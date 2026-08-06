@@ -43,7 +43,12 @@ export interface GGIDAuthState {
 }
 
 export interface GGIDAuthContextValue extends GGIDAuthState {
+  /** Password-based login (direct grant) */
   login: (username: string, password: string) => Promise<void>;
+  /** OAuth2 Authorization Code + PKCE login - redirects browser to GGID authorize endpoint */
+  loginWithOAuth: () => Promise<void>;
+  /** Handle OAuth2 callback (exchange code for token) */
+  handleOAuthCallback: (code: string) => Promise<boolean>;
   logout: () => void;
   getAccessToken: () => string | null;
   hasRole: (role: string) => boolean;

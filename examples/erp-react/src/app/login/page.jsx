@@ -1,17 +1,19 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { getUser, buildAuthUrl } from '../../lib/auth';
+import { useState } from 'react';
+import { useGGIDAuth } from '@ggid/sdk-react/useGGIDAuth';
 
 export default function LoginPage() {
-  const router = useRouter();
+  const { loginWithOAuth, isAuthenticated } = useGGIDAuth();
   const [loading, setLoading] = useState(false);
-  useEffect(() => { if (getUser()) router.push('/dashboard'); }, [router]);
+
+  if (isAuthenticated) {
+    window.location.href = '/dashboard';
+  }
 
   const handleLogin = async () => {
     setLoading(true);
-    const authUrl = await buildAuthUrl();
-    window.location.href = authUrl;
+    await loginWithOAuth();
+    // Browser redirects to GGID authorize endpoint
   };
 
   return (

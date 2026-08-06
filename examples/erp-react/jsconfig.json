@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@ggid/sdk-react": ["../../sdk/react/src/index.ts"],
+      "@ggid/sdk-react/*": ["../../sdk/react/src/*"]
+    }
+  }
+}

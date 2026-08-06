@@ -1,21 +1,22 @@
 'use client';
 import { Suspense, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { exchangeCodeForToken } from '../../lib/auth';
+import { useGGIDAuth } from '@ggid/sdk-react/useGGIDAuth';
 
 function CallbackHandler() {
   const router = useRouter();
   const params = useSearchParams();
+  const { handleOAuthCallback } = useGGIDAuth();
 
   useEffect(() => {
     const code = params.get('code');
     if (!code) { router.push('/login'); return; }
 
-    exchangeCodeForToken(code).then(token => {
-      if (token) router.push('/dashboard');
+    handleOAuthCallback(code).then(success => {
+      if (success) router.push('/dashboard');
       else router.push('/login');
     }).catch(() => router.push('/login'));
-  }, [router, params]);
+  }, [router, params, handleOAuthCallback]);
 
   return (
     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', fontFamily: 'system-ui' }}>

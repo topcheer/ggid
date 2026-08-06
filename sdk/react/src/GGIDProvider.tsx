@@ -201,9 +201,94 @@ export function GGIDProvider({
     return state.user.permissions.includes(permission);
   }, [state.user]);
 
+  // --- OAuth2 Authorization Code + PKCE ---
+
+  const loginWithOAuth = useCallback(async () => {
+    if (!config.clientId || !config.redirectUri) {
+      throw new Error('clientId and redirectUri are required for OAuth2 PKCE flow');
+    }
+
+    // Generate PKCE code_verifier and code_challenge
+    const verifierBytes = new Uint8Array(32);
+    (globalThis.crypto ?? window.crypto).getRandomValues(verifierBytes);
+    const verifier = btoa(String.fromCharCode(...verifierBytes))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+
+    const encoder = new TextEncoder();
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(verifier));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+
+    // Store verifier for callback
+    localStorage.setItem(`${storageKey}_pkce_verifier`, verifier);
+
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: config.clientId,
+      redirect_uri: config.redirectUri,
+      scope: (config.scopes || ['openid', 'profile', 'email']).join(' '),
+      state: crypto.randomUUID(),
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+
+    const authUrl = `${config.apiBaseUrl}/api/v1/oauth/authorize?${params.toString()}`;
+    window.location.href = authUrl;
+  }, [config.apiBaseUrl, config.clientId, config.redirectUri, config.scopes, storageKey]);
+
+  const handleOAuthCallback = useCallback(async (code: string): Promise<boolean> => {
+    const verifier = localStorage.getItem(`${storageKey}_pkce_verifier`);
+    if (!verifier) return false;
+
+    try {
+      const resp = await fetch(`${config.apiBaseUrl}/api/v1/oauth/token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Tenant-ID': config.tenantId,
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: config.redirectUri!,
+          client_id: config.clientId!,
+          code_verifier: verifier,
+        }),
+      });
+
+      if (!resp.ok) return false;
+
+      const tokenSet: GGIDTokenSet = await resp.json();
+      localStorage.removeItem(`${storageKey}_pkce_verifier`);
+      saveTokenSet(storageKey, tokenSet);
+
+      // Load user profile
+      const userResp = await fetch(`${config.apiBaseUrl}/api/v1/users/me`, {
+        headers: {
+          Authorization: `Bearer ${tokenSet.access_token}`,
+          'X-Tenant-ID': config.tenantId,
+        },
+      });
+      const user = userResp.ok ? await userResp.json() : null;
+
+      setState({
+        user,
+        tokenSet,
+        isLoading: false,
+        isAuthenticated: true,
+        error: null,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [config.apiBaseUrl, config.clientId, config.redirectUri, config.tenantId, storageKey]);
+
   const ctx: GGIDAuthContextValue = {
     ...state,
     login,
+    loginWithOAuth,
+    handleOAuthCallback,
     logout,
     getAccessToken,
     hasRole,

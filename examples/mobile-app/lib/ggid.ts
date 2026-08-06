@@ -1,47 +1,38 @@
 /**
- * GGID OAuth Client for React Native (Expo)
- * 
- * Implements the authorization code flow using expo-web-browser.
- * Flow: open browser → user logs in → redirect back with code → exchange token → get userinfo
+ * GGID React Native SDK integration layer.
+ * Previously hand-rolled OAuth - now uses @ggid/react-native-sdk.
+ * This file provides backward-compatible wrappers for the App component.
  */
 
-import * as WebBrowser from 'expo-web-browser';
-import * as SecureStore from 'expo-secure-store';
+import { GGIDClient } from '../../sdk/react-native/src/client';
+import type { GGIDConfig, GGIDSession, GGIDUser, GGIDClaims } from '../../sdk/react-native/src/types';
 
-// ─── Configuration ───────────────────────────────────────────
-const GGID_URL = process.env.EXPO_PUBLIC_GGID_URL || 'https://ggid.iot2.win';
-const CLIENT_ID = process.env.EXPO_PUBLIC_CLIENT_ID || 'gcid__sbYZX3_2aJ4eDz-Oy1qRQ';
-const REDIRECT_URI = process.env.EXPO_PUBLIC_REDIRECT_URI || 'exp://localhost:8081/+redirect';
-const TENANT_ID = '00000000-0000-0000-0000-000000000001';
-const SCOPES = 'openid profile email';
+// --- Configuration ---
+export const GGID_CONFIG = {
+  url: process.env.EXPO_PUBLIC_GGID_URL || 'https://ggid.iot2.win',
+  clientId: process.env.EXPO_PUBLIC_CLIENT_ID || 'gcid__sbYZX3_2aJ4eDz-Oy1qRQ',
+  redirectUri: process.env.EXPO_PUBLIC_REDIRECT_URI || 'exp://localhost:8081/+redirect',
+  tenantId: process.env.EXPO_PUBLIC_TENANT_ID || '00000000-0000-0000-0000-000000000001',
+  scopes: 'openid profile email',
+};
 
-// PKCE helpers
-function generateRandomString(length: number): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+// --- Lazy singleton client ---
+let _client: GGIDClient | null = null;
+
+function getClient(): GGIDClient {
+  if (!_client) {
+    _client = new GGIDClient({
+      baseUrl: GGID_CONFIG.url,
+      tenantId: GGID_CONFIG.tenantId,
+      clientId: GGID_CONFIG.clientId,
+      redirectUri: GGID_CONFIG.redirectUri,
+      scopes: GGID_CONFIG.scopes,
+    });
   }
-  return result;
+  return _client;
 }
 
-async function sha256(plain: string): Promise<string> {
-  // Use SubtleCrypto if available (Expo web), otherwise simple hash fallback
-  try {
-    const crypto = globalThis.crypto;
-    if (crypto?.subtle) {
-      const encoder = new TextEncoder();
-      const data = encoder.encode(plain);
-      const hash = await crypto.subtle.digest('SHA-256', data);
-      return btoa(String.fromCharCode(...new Uint8Array(hash)))
-        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    }
-  } catch {}
-  // Fallback: simple base64 (not cryptographically secure, but works for demo)
-  return btoa(plain).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-// ─── Types ──────────────────────────────────────────────────
+// --- Backward-compatible types for App.tsx ---
 export interface UserInfo {
   sub: string;
   email?: string;
@@ -50,6 +41,21 @@ export interface UserInfo {
   preferred_username?: string;
   picture?: string;
   tenant_id?: string;
+  roles?: string[];
+}
+
+export interface JWTCclaims {
+  sub?: string;
+  iss?: string;
+  aud?: string;
+  exp?: number;
+  iat?: number;
+  email?: string;
+  scope?: string;
+  permissions?: string[];
+  tenant_id?: string;
+  roles?: string[];
+  [key: string]: any;
 }
 
 export interface TokenResponse {
@@ -61,191 +67,69 @@ export interface TokenResponse {
   scope?: string;
 }
 
-export interface JWTClaims {
-  sub?: string;
-  iss?: string;
-  aud?: string;
-  exp?: number;
-  iat?: number;
-  email?: string;
-  scope?: string;          // OAuth scopes only (openid, profile, email)
-  permissions?: string[];  // Fine-grained permissions (inventory:read)
-  tenant_id?: string;
-  roles?: string[];
-  [key: string]: any;
+// --- Map SDK GGIDUser to legacy UserInfo ---
+function toUserInfo(user: GGIDUser | null): UserInfo | null {
+  if (!user) return null;
+  return {
+    sub: user.sub,
+    name: user.name,
+    email: user.email,
+    preferred_username: user.name,
+    picture: user.picture,
+    roles: user.roles,
+  };
 }
 
-// ─── Storage ────────────────────────────────────────────────
-const TOKEN_KEY = 'ggid_access_token';
-const REFRESH_KEY = 'ggid_refresh_token';
-const USERINFO_KEY = 'ggid_userinfo';
+// --- Public API (same signatures as before, backed by SDK) ---
 
-export async function saveSession(token: TokenResponse, userInfo: UserInfo): Promise<void> {
-  await SecureStore.setItemAsync(TOKEN_KEY, token.access_token);
-  if (token.refresh_token) {
-    await SecureStore.setItemAsync(REFRESH_KEY, token.refresh_token);
-  }
-  await SecureStore.setItemAsync(USERINFO_KEY, JSON.stringify(userInfo));
+export async function login(): Promise<{ token: TokenResponse; userInfo: UserInfo }> {
+  const client = getClient();
+  const session = await client.login();
+  if (!session) throw new Error('Login cancelled or failed');
+
+  const userInfo = toUserInfo(session.user);
+  if (!userInfo) throw new Error('Failed to get user info');
+
+  return {
+    token: {
+      access_token: session.accessToken,
+      token_type: 'Bearer',
+      expires_in: Math.floor((session.expiresAt - Date.now()) / 1000),
+      refresh_token: session.refreshToken,
+    },
+    userInfo,
+  };
+}
+
+export async function logout(): Promise<void> {
+  await getClient().logout();
 }
 
 export async function getStoredToken(): Promise<string | null> {
-  try {
-    return await SecureStore.getItemAsync(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  const session = await getClient().getSession();
+  return session?.accessToken || null;
 }
 
 export async function getStoredUserInfo(): Promise<UserInfo | null> {
-  try {
-    const raw = await SecureStore.getItemAsync(USERINFO_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  const session = await getClient().getSession();
+  return toUserInfo(session?.user ?? null);
 }
 
 export async function clearSession(): Promise<void> {
-  await SecureStore.deleteItemAsync(TOKEN_KEY);
-  await SecureStore.deleteItemAsync(REFRESH_KEY);
-  await SecureStore.deleteItemAsync(USERINFO_KEY);
+  await getClient().logout();
 }
 
-// ─── OAuth Flow ─────────────────────────────────────────────
-
-/**
- * Step 1: Open browser for user to log in at GGID
- * Returns the authorization code from the redirect URL
- */
-export async function authorize(): Promise<string | null> {
-  const state = generateRandomString(32);
-  const codeVerifier = generateRandomString(64);
-  const codeChallenge = await sha256(codeVerifier);
-
-  // Build authorize URL
-  const params = new URLSearchParams({
-    client_id: CLIENT_ID,
-    redirect_uri: REDIRECT_URI,
-    response_type: 'code',
-    scope: SCOPES,
-    state,
-    code_challenge: codeChallenge,
-    code_challenge_method: 'S256',
-  });
-
-  const authorizeUrl = `${GGID_URL}/oauth/authorize?${params.toString()}`;
-
-  // Open system browser for auth
-  const result = await WebBrowser.openAuthSessionAsync(authorizeUrl, REDIRECT_URI);
-
-  if (result.type !== 'success') {
-    return null;
-  }
-
-  // Parse redirect URL for code and state
-  const redirectUrl = new URL(result.url);
-  const code = redirectUrl.searchParams.get('code');
-  const returnedState = redirectUrl.searchParams.get('state');
-
-  if (!code || returnedState !== state) {
-    throw new Error('Invalid OAuth redirect: code or state mismatch');
-  }
-
-  // Store code_verifier for token exchange
-  await SecureStore.setItemAsync('ggid_code_verifier', codeVerifier);
-
-  return code;
-}
-
-/**
- * Step 2: Exchange authorization code for access token
- */
-export async function exchangeToken(code: string): Promise<TokenResponse> {
-  const codeVerifier = await SecureStore.getItemAsync('ggid_code_verifier');
-  await SecureStore.deleteItemAsync('ggid_code_verifier');
-
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code,
-    redirect_uri: REDIRECT_URI,
-    client_id: CLIENT_ID,
-    ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
-  });
-
-  const res = await fetch(`${GGID_URL}/api/v1/oauth/token`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'X-Tenant-ID': TENANT_ID,
-    },
-    body: body.toString(),
-  });
-
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Token exchange failed: ${res.status} ${err}`);
-  }
-
-  return res.json();
-}
-
-/**
- * Step 3: Get user info using access token
- */
-export async function getUserInfo(accessToken: string): Promise<UserInfo> {
-  const res = await fetch(`${GGID_URL}/api/v1/oauth/userinfo`, {
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'X-Tenant-ID': TENANT_ID,
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`UserInfo failed: ${res.status}`);
-  }
-
-  return res.json();
-}
-
-/**
- * Parse JWT token to extract claims (without verification)
- */
 export function parseJWT(token: string): JWTCclaims {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return {};
-    const payload = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(payload);
-  } catch {
-    return {};
-  }
+  const claims = getClient().decodeClaims(token);
+  if (!claims) return {};
+  return {
+    sub: claims.sub,
+    iss: claims.iss,
+    exp: claims.exp,
+    iat: claims.iat,
+    scope: claims.scope,
+    permissions: claims.permissions,
+    tenant_id: claims.tenant_id,
+    roles: claims.roles,
+  };
 }
-
-/**
- * Full login flow: authorize → exchange token → get userinfo
- */
-export async function login(): Promise<{ token: TokenResponse; userInfo: UserInfo }> {
-  const code = await authorize();
-  if (!code) throw new Error('Authorization cancelled');
-
-  const token = await exchangeToken(code);
-  const userInfo = await getUserInfo(token.access_token);
-  await saveSession(token, userInfo);
-
-  return { token, userInfo };
-}
-
-/**
- * Logout: clear local session
- */
-export async function logout(): Promise<void> {
-  await clearSession();
-}
-
-export const GGID_CONFIG = {
-  url: GGID_URL,
-  clientId: CLIENT_ID,
-  redirectUri: REDIRECT_URI,
-  tenantId: TENANT_ID,
-  scopes: SCOPES,
-};
