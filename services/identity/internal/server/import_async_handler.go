@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"encoding/csv"
 	"encoding/json"
 	"io"
@@ -247,7 +248,7 @@ func parseCSVRecords(data []byte) ([]ImportUserRecord, error) {
 	var records []ImportUserRecord
 	for {
 		row, err := reader.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

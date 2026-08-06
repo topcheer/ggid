@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"database/sql"
 
 	"github.com/ggid/ggid/services/auth/internal/domain"
@@ -105,7 +106,7 @@ func scanRefreshToken(row rowScanner) (*domain.RefreshToken, error) {
 		&t.ExpiresAt, &rotatedFrom, &revokedAt, &t.CreatedAt,
 	)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

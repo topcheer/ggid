@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -43,7 +44,7 @@ func (s *AuthService) RecordFailedLoginAnomaly(ctx context.Context, username str
 	pipe.ZCard(ctx, key)
 	pipe.Expire(ctx, key, anomalyWindow+time.Minute)
 	cmdrs, err := pipe.Exec(ctx)
-	if err != nil && err != redis.Nil {
+	if err != nil && !errors.Is(err, redis.Nil) {
 		return result, err
 	}
 

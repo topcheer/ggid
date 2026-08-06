@@ -88,7 +88,7 @@ func LoadMigrations(migrationsDir string) ([]Migration, error) {
 			if len(parts) < 2 {
 				continue
 			}
-			fmt.Sscanf(parts[0], "%d", &version)
+			_, _ = fmt.Sscanf(parts[0], "%d", &version)
 			migName = parts[1]
 		} else if strings.HasSuffix(name, ".down.sql") {
 			base := strings.TrimSuffix(name, ".down.sql")
@@ -96,7 +96,7 @@ func LoadMigrations(migrationsDir string) ([]Migration, error) {
 			if len(parts) < 2 {
 				continue
 			}
-			fmt.Sscanf(parts[0], "%d", &version)
+			_, _ = fmt.Sscanf(parts[0], "%d", &version)
 			migName = parts[1]
 		} else {
 			continue

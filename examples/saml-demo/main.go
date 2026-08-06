@@ -30,10 +30,10 @@ type PageData struct {
 }
 
 type UserInfo struct {
-	NameID  string
-	Email   string
-	Name    string
-	Groups  []string
+	NameID string
+	Email  string
+	Name   string
+	Groups []string
 }
 
 func main() {
@@ -77,13 +77,13 @@ func loadIdPCert() {
 		log.Printf("Warning: cannot fetch IdP metadata: %v", err)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var md struct {
-		XMLName xml.Name `xml:"EntityDescriptor"`
+		XMLName          xml.Name `xml:"EntityDescriptor"`
 		IDPSSODescriptor struct {
 			KeyDescriptor []struct {
-				Use string `xml:"use,attr"`
+				Use     string `xml:"use,attr"`
 				KeyInfo struct {
 					X509Data struct {
 						X509Certificate string `xml:"X509Certificate"`
@@ -124,7 +124,7 @@ func parseCert(pem string) (*x509.Certificate, error) {
 func handleHome(w http.ResponseWriter, r *http.Request) {
 	user := getUserFromSession(r)
 	tmpl := template.Must(template.New("page").Parse(homeTemplate))
-	tmpl.Execute(w, PageData{Title: "SAML Demo App", User: user})
+	_ = tmpl.Execute(w, PageData{Title: "SAML Demo App", User: user})
 }
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -171,8 +171,8 @@ func handleACS(w http.ResponseWriter, r *http.Request) {
 	attrs := saml.ExtractAttributes(assertion)
 	user := &UserInfo{
 		NameID: assertion.Subject.NameID,
-		Email: saml.GetAttribute(assertion, "email"),
-		Name:  saml.GetAttribute(assertion, "name"),
+		Email:  saml.GetAttribute(assertion, "email"),
+		Name:   saml.GetAttribute(assertion, "name"),
 	}
 	if groups, ok := attrs["groups"]; ok {
 		user.Groups = groups
@@ -183,7 +183,7 @@ func handleACS(w http.ResponseWriter, r *http.Request) {
 
 	// Show success page
 	tmpl := template.Must(template.New("page").Parse(successTemplate))
-	tmpl.Execute(w, PageData{Title: "SAML Login Success", User: user, Message: "SAML authentication successful!"})
+	_ = tmpl.Execute(w, PageData{Title: "SAML Login Success", User: user, Message: "SAML authentication successful!"})
 }
 
 func handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +221,7 @@ func clearSession(w http.ResponseWriter) {
 
 func renderError(w http.ResponseWriter, msg string) {
 	tmpl := template.Must(template.New("page").Parse(errorTemplate))
-	tmpl.Execute(w, PageData{Title: "SAML Error", Message: msg})
+	_ = tmpl.Execute(w, PageData{Title: "SAML Error", Message: msg})
 }
 
 const homeTemplate = `<!DOCTYPE html>

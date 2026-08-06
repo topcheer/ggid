@@ -2,6 +2,8 @@ package rls
 
 import (
 	"context"
+	"errors"
+
 	"testing"
 
 	"github.com/ggid/ggid/pkg/tenant"
@@ -40,7 +42,7 @@ func TestApplyRLSHooks_SetsAfterRelease(t *testing.T) {
 
 func TestErrorRow(t *testing.T) {
 	r := errorRow{err: context.DeadlineExceeded}
-	if err := r.Scan(); err != context.DeadlineExceeded {
+	if err := r.Scan(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
 }

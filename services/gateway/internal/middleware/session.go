@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -55,7 +56,7 @@ func (sm *SessionManager) Middleware(next http.Handler) http.Handler {
 
 		// Check if session is revoked
 		val, err := sm.rdb.Get(ctx, key).Result()
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			// Session not in Redis — could be revoked or expired
 			writeSessionError(w, "session revoked or expired")
 			return
@@ -80,7 +81,7 @@ func (sm *SessionManager) IsSessionRevoked(ctx context.Context, sessionID string
 		return false
 	}
 	_, err := sm.rdb.Get(ctx, sessionKey(sessionID)).Result()
-	return err == redis.Nil
+	return errors.Is(err, redis.Nil)
 }
 
 // MarkSessionRevoked removes a session from Redis.

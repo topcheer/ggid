@@ -2946,7 +2946,7 @@ func parsePrivateKeyPEM(data []byte) (*rsa.PrivateKey, error) {
 	if err != nil {
 		keyAny, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err2 != nil {
-			return nil, fmt.Errorf("parse private key: %w (pkcs8: %v)", err, err2)
+			return nil, fmt.Errorf("parse private key: %w (pkcs8: %w)", err, err2)
 		}
 		rsaKey, ok := keyAny.(*rsa.PrivateKey)
 		if !ok {

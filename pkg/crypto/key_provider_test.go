@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"errors"
 	"testing"
 )
 
@@ -55,7 +56,7 @@ func TestNewKeyProvider_Local(t *testing.T) {
 
 func TestNewKeyProvider_Unsupported(t *testing.T) {
 	_, err := NewKeyProvider(context.Background(), KeyProviderConfig{Provider: "unknown"})
-	if err != ErrKeyProviderNotSupported {
+	if !errors.Is(err, ErrKeyProviderNotSupported) {
 		t.Errorf("expected ErrKeyProviderNotSupported, got %v", err)
 	}
 }

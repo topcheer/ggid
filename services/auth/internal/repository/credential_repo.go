@@ -3,6 +3,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -163,7 +164,7 @@ func scanCredential(row rowScanner) (*domain.Credential, error) {
 		&c.Enabled, &c.FailedAttempts, &lockedUntil, &c.CreatedAt, &c.UpdatedAt, &lastUsedAt,
 	)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

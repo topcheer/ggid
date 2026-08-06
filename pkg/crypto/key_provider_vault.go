@@ -67,9 +67,9 @@ func newVaultTransitKeyProvider(ctx context.Context, cfg VaultTransitConfig) (*v
 	return p, nil
 }
 
-func (p *vaultTransitKeyProvider) Metadata() KeyMetadata { return p.metadata }
+func (p *vaultTransitKeyProvider) Metadata() KeyMetadata    { return p.metadata }
 func (p *vaultTransitKeyProvider) Public() crypto.PublicKey { return p.pubKey }
-func (p *vaultTransitKeyProvider) Close() error { return nil }
+func (p *vaultTransitKeyProvider) Close() error             { return nil }
 
 // Signer returns a crypto.Signer that delegates to Vault Transit /sign endpoint.
 func (p *vaultTransitKeyProvider) Signer() crypto.Signer {
@@ -207,7 +207,7 @@ func (p *vaultTransitKeyProvider) doRequest(req *http.Request) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)

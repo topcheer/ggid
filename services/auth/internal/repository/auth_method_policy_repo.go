@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -175,7 +176,7 @@ func scanAuthMethodPolicyRow(row interface {
 		&p.Priority, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

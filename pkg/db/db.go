@@ -119,6 +119,10 @@ func (p *sqlPool) Query(ctx context.Context, query string, args ...any) (Rows, e
 	if err != nil {
 		return nil, err
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	return &sqlRows{rows: rows}, nil
 }
 

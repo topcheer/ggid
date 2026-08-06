@@ -34,7 +34,7 @@ func newSM2KeyProvider(cfg SM2KeyProviderConfig) (*sm2KeyProvider, error) {
 		}
 		keyAny, err := smx509.ParsePKCS8PrivateKey(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("%w: parse SM2 private key: %v", ErrKeyProviderConfig, err)
+			return nil, fmt.Errorf("%w: parse SM2 private key: %w", ErrKeyProviderConfig, err)
 		}
 		var ok bool
 		priv, ok = keyAny.(*sm2.PrivateKey)

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -265,7 +266,7 @@ func scanCAPRow(row interface {
 		&p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

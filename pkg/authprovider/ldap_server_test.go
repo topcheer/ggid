@@ -404,7 +404,7 @@ func (w *startTLSDialWrapper) makeDialFunc() func(ctx context.Context) (ldapConn
 		}
 		conn := w.server.newConn()
 		if err := conn.StartTLS(&tls.Config{MinVersion: tls.VersionTLS12}); err != nil {
-			conn.Close()
+			_ = conn.Close()
 			return nil, err
 		}
 		return conn, nil

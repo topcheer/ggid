@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	stderrors "errors"
 	"database/sql"
 	"fmt"
 	"time"
@@ -118,7 +119,7 @@ func (r *apiKeyRepo) FindForKeyValidation(ctx context.Context, id uuid.UUID) (*A
 		FROM api_keys
 		WHERE id = $1`, id,
 	).Scan(&rec.ID, &rec.TenantID, &rec.Name, &rec.KeyHash, &rec.Scopes, &rec.Status, &rec.CreatedAt, &expiresAt, &lastUsedAt)
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -172,7 +173,7 @@ func (r *apiKeyRepo) VerifySecret(ctx context.Context, id uuid.UUID, plaintextSe
 		WHERE id = $1 AND status = 'active'`,
 		id,
 	).Scan(&rec.ID, &rec.TenantID, &rec.Name, &rec.KeyHash, &rec.Scopes, &rec.Status, &rec.CreatedAt, &expiresAt, &lastUsedAt)
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -202,7 +203,7 @@ func scanAPIKeyPublic(row apiKeyRowScanner) (*APIKeyRecord, error) {
 	var rec APIKeyRecord
 	var expiresAt, lastUsedAt sql.NullTime
 	err := row.Scan(&rec.ID, &rec.TenantID, &rec.Name, &rec.Scopes, &rec.Status, &rec.CreatedAt, &expiresAt, &lastUsedAt)
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

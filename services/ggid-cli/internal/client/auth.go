@@ -55,10 +55,10 @@ type DeviceAuthResponse struct {
 
 // DeviceTokenPollResult represents the result of polling the device token endpoint.
 type DeviceTokenPollResult struct {
-	Token     *TokenResponse
-	Pending   bool   // true if authorization is still pending
-	SlowDown  bool   // true if polling too fast
-	Error     string // error message if not pending and no token
+	Token    *TokenResponse
+	Pending  bool   // true if authorization is still pending
+	SlowDown bool   // true if polling too fast
+	Error    string // error message if not pending and no token
 }
 
 // RegisterViaDCR registers the CLI as a public OAuth client (no secret) using

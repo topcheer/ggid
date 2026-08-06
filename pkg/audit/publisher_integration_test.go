@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats-server/v2/server"
 	natsserver "github.com/nats-io/nats-server/v2/test"
+
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -220,7 +221,7 @@ func TestPublish_RoundtripViaConsumer(t *testing.T) {
 				t.Errorf("actor ID mismatch")
 			}
 		}
-		msg.Ack()
+		_ = msg.Ack()
 	}
 
 	if !found {

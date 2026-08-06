@@ -140,7 +140,7 @@ func listTables(ctx context.Context, p Pool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var tables []string
 	for rows.Next() {
@@ -159,7 +159,7 @@ func queryTableData(ctx context.Context, p Pool, tableName string) (*TableData, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	// Get column names (we'll read all as []byte and convert)
 	// Since our Rows interface doesn't expose Columns(), we'll use a different approach:

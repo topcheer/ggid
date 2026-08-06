@@ -3,6 +3,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -131,7 +132,7 @@ func (c *EventConsumer) Start() error {
 
 			batch, err := cons.FetchNoWait(batchSize)
 			if err != nil {
-				if err == jetstream.ErrNoMessages {
+				if errors.Is(err, jetstream.ErrNoMessages) {
 					time.Sleep(500 * time.Millisecond)
 					continue
 				}
@@ -151,9 +152,9 @@ func (c *EventConsumer) Start() error {
 					}()
 					if err := c.processMessage(ctx, msg); err != nil {
 						slog.Error("Audit Consumer: process error", "error", err)
-						msg.Nak()
+						_ = msg.Nak()
 					} else {
-						msg.Ack()
+						_ = msg.Ack()
 					}
 				}()
 			}
@@ -169,7 +170,7 @@ func (c *EventConsumer) processMessage(ctx context.Context, msg jetstream.Msg) e
 	if err := json.Unmarshal(msg.Data(), &event); err != nil {
 		// If we can't decode, ack and drop — don't retry forever.
 		slog.Error("Audit Consumer: failed to decode event", "error", err)
-		return nil // returning nil so msg.Ack() is called
+		return nil // returning nil so _ = msg.Ack() is called
 	}
 
 	// Defensive: default ActorType to "user" if empty — DB enum rejects "".

@@ -4,18 +4,19 @@
 // with GGID using OAuth 2.0 Authorization Code flow with PKCE.
 //
 // Prerequisites:
-//   1. Create an OAuth client in GGID:
-//      POST /api/v1/oauth/clients
-//      {"client_name":"Demo App","redirect_uris":["http://localhost:9099/callback"],"grant_types":["authorization_code"],"response_types":["code"],"scopes":["openid profile email"]}
 //
-//   2. Set env vars and run:
-//      GGID_ISSUER=https://ggid.iot2.win \
-//      CLIENT_ID=<your_client_id> \
-//      CLIENT_SECRET=<your_client_secret> \
-//      TENANT_ID=00000000-0000-0000-0000-000000000001 \
-//      go run examples/demo-app/main.go
+//  1. Create an OAuth client in GGID:
+//     POST /api/v1/oauth/clients
+//     {"client_name":"Demo App","redirect_uris":["http://localhost:9099/callback"],"grant_types":["authorization_code"],"response_types":["code"],"scopes":["openid profile email"]}
 //
-//   3. Open http://localhost:9099
+//  2. Set env vars and run:
+//     GGID_ISSUER=https://ggid.iot2.win \
+//     CLIENT_ID=<your_client_id> \
+//     CLIENT_SECRET=<your_client_secret> \
+//     TENANT_ID=00000000-0000-0000-0000-000000000001 \
+//     go run examples/demo-app/main.go
+//
+//  3. Open http://localhost:9099
 package main
 
 import (
@@ -33,22 +34,22 @@ import (
 )
 
 var (
-	ggidIssuer = getenv("GGID_ISSUER", "http://localhost:8080")
-	clientID   = getenv("CLIENT_ID", "")
-	clientSec  = getenv("CLIENT_SECRET", "")
-	tenantID   = getenv("TENANT_ID", "00000000-0000-0000-0000-000000000001")
-	listenAddr = getenv("LISTEN_ADDR", ":9099")
+	ggidIssuer  = getenv("GGID_ISSUER", "http://localhost:8080")
+	clientID    = getenv("CLIENT_ID", "")
+	clientSec   = getenv("CLIENT_SECRET", "")
+	tenantID    = getenv("TENANT_ID", "00000000-0000-0000-0000-000000000001")
+	listenAddr  = getenv("LISTEN_ADDR", ":9099")
 	redirectURI = getenv("REDIRECT_URI", "http://localhost:9099/callback")
 )
 
 // In-memory session store (PKCE verifiers + states)
 var (
-	sessions   = sync.Map{}
+	sessions = sync.Map{}
 )
 
 type session struct {
-	State       string
-	CodeVerifier string
+	State         string
+	CodeVerifier  string
 	CodeChallenge string
 }
 
@@ -82,7 +83,7 @@ func handleHome(w http.ResponseWriter, r *http.Request) {
 
 	// Show login button
 	tmpl := template.Must(template.New("login").Parse(loginHTML))
-	tmpl.Execute(w, map[string]string{
+	_ = tmpl.Execute(w, map[string]string{
 		"Issuer":   ggidIssuer,
 		"ClientID": clientID,
 	})
@@ -95,8 +96,8 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Store session
 	sessions.Store(state, session{
-		State:        state,
-		CodeVerifier: verifier,
+		State:         state,
+		CodeVerifier:  verifier,
 		CodeChallenge: challenge,
 	})
 
@@ -205,7 +206,7 @@ func exchangeToken(code, codeVerifier string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("POST /oauth/token: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
@@ -228,7 +229,7 @@ func fetchUserInfo(accessToken string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GET /oauth/userinfo: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
@@ -261,7 +262,7 @@ func pkceChallenge(verifier string) string {
 func sha256Bytes(b []byte) []byte {
 	// Inline to keep imports minimal
 	h := newSHA256()
-	h.Write(b)
+	_, _ = h.Write(b)
 	return h.Sum(nil)
 }
 
@@ -294,17 +295,17 @@ func showWelcome(w http.ResponseWriter, user map[string]any) {
 	claims, _ := json.MarshalIndent(user, "", "  ")
 
 	tmpl := template.Must(template.New("welcome").Parse(welcomeHTML))
-	tmpl.Execute(w, map[string]any{
-		"Name":    name,
+	_ = tmpl.Execute(w, map[string]any{
+		"Name":     name,
 		"Username": username,
-		"Email":   email,
-		"Claims":  template.HTML(string(claims)),
+		"Email":    email,
+		"Claims":   template.HTML(string(claims)),
 	})
 }
 
 func showError(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "text/html")
-	fmt.Fprintf(w, `<html><body><h2>Error</h2><p>%s</p><p><a href="/">← Back to Home</a></p></body></html>`, template.HTMLEscapeString(msg))
+	_, _ = fmt.Fprintf(w, `<html><body><h2>Error</h2><p>%s</p><p><a href="/">← Back to Home</a></p></body></html>`, template.HTMLEscapeString(msg))
 }
 
 func getStr(m map[string]any, key string) string {

@@ -176,7 +176,7 @@ func (ps *PasswordService) ConsumeResetToken(ctx context.Context, token string) 
 	// If GETDEL is unavailable, fall back to pipeline Get+Del.
 	val, err := ps.rdb.GetDel(ctx, key).Result()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			return uuid.Nil, uuid.Nil, ErrInvalidResetToken
 		}
 		return uuid.Nil, uuid.Nil, err

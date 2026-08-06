@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"database/sql"
 	"encoding/json"
 	"log/slog"
@@ -176,7 +177,7 @@ func scanSession(row rowScanner) (*domain.Session, error) {
 		&s.ExpiresAt, &revokedAt, &s.CreatedAt, &metadata,
 	)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,7 +114,7 @@ func (r *AAGUIDAllowlistRepository) IsApproved(ctx context.Context, aaguid strin
 	var status string
 	err := r.pool.QueryRow(ctx, `SELECT status FROM webauthn_aaguid_allowlist WHERE aaguid = $1`, aaguid).Scan(&status)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			// Check if allowlist is empty — empty = allow all.
 			var count int
 			r.pool.QueryRow(ctx, `SELECT count(*) FROM webauthn_aaguid_allowlist WHERE status = 'approved'`).Scan(&count)
@@ -172,7 +173,7 @@ func (r *AAGUIDAllowlistRepository) GetByID(ctx context.Context, aaguid string) 
 	var rec AAGUIDRecord
 	err := row.Scan(&rec.AAGUID, &rec.Name, &rec.Description, &rec.Status, &rec.AddedBy, &rec.AddedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err

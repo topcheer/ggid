@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -72,7 +73,7 @@ func (r *AuditRepository) Insert(ctx context.Context, e *domain.AuditEvent) erro
 			 WHERE tenant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
 			e.TenantID,
 		).Scan(&ph)
-		if err != nil && err != pgx.ErrNoRows {
+		if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("query prev hash: %w", err)
 		}
 		e.PrevHash = ph
@@ -466,7 +467,7 @@ func (r *AuditRepository) AnonymizeOlderThan(ctx context.Context, tenantID *uuid
 }
 
 func mapErr(err error, resource, id string) error {
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return errors.NotFound(resource, id)
 	}
 	return errors.Wrap(errors.ErrInternal, "database error", err)

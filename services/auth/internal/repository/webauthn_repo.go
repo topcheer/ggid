@@ -3,6 +3,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	"github.com/ggid/ggid/services/auth/internal/webauthn"
@@ -61,7 +62,7 @@ func (s *pgWebAuthnCredentialStore) GetCredentialByID(ctx context.Context, tenan
 		FROM webauthn_credentials
 		WHERE tenant_id = $1 AND credential_id = $2
 	`, tenantID, credID).Scan(&c.ID, &c.TenantID, &c.UserID, &c.Name, &c.CredentialID, &c.PublicKey, &transports, &c.Counter, &c.CreatedAt, &c.LastUsedAt, &c.BackupEligible, &c.BackupState)
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

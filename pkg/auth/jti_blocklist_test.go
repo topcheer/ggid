@@ -18,7 +18,7 @@ func newTestBlocklist(t *testing.T) (*JTIBlocklist, *miniredis.Miniredis) {
 	t.Cleanup(mr.Close)
 
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 
 	return NewJTIBlocklist(rdb), mr
 }

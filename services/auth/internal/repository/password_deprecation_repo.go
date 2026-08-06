@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,7 +69,7 @@ func (r *PasswordDeprecationRepository) Get(ctx context.Context, tenantID uuid.U
 	var enforcementDate *time.Time
 	err := row.Scan(&cfg.TenantID, &cfg.Level, &enforcementDate, &cfg.GracePeriodDays, &cfg.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return &PasswordDeprecationConfig{TenantID: tenantID, Level: DeprecationOff, GracePeriodDays: 30}, nil
 		}
 		return nil, err

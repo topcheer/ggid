@@ -204,6 +204,9 @@ func (e *jitMigrationEngine) LookupLegacyUser(ctx context.Context, username stri
 		return nil, fmt.Errorf("query legacy user: %w", err)
 	}
 	defer rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query legacy user rows: %w", err)
+	}
 
 	if !rows.Next() {
 		return nil, fmt.Errorf("user not found in legacy system")

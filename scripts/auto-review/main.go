@@ -150,13 +150,13 @@ func wasPreviouslyReported(id string) bool {
 func recordFindings(findings []Finding) {
 	prev := make(map[string]string)
 	if data, err := os.ReadFile(dedupFile); err == nil {
-		json.Unmarshal(data, &prev)
+		_ = json.Unmarshal(data, &prev)
 	}
 	for _, f := range findings {
 		prev[f.ID] = f.Title
 	}
 	data, _ := json.MarshalIndent(prev, "", "  ")
-	os.WriteFile(dedupFile, data, 0644)
+	_ = os.WriteFile(dedupFile, data, 0644)
 }
 
 func runRFCCompliance(repoRoot string) []Finding {
@@ -193,9 +193,9 @@ func reviewOAuth21(repoRoot string) []Finding {
 						ID: "rfc-oauth21-1", Perspective: "RFC Standards Compliance",
 						Category: "OAuth 2.1", Severity: "High",
 						File: "services/oauth/internal/service/oauth_service.go", Line: i + 1,
-						Title: "Implicit/hybrid flow response types may violate OAuth 2.1",
-						Description: "OAuth 2.1 disallows the implicit flow (response_type=token). If 'token' or 'id_token' response types are advertised or accepted, clients may attempt flows that are insecure by design.",
-						Evidence: strings.TrimSpace(line),
+						Title:          "Implicit/hybrid flow response types may violate OAuth 2.1",
+						Description:    "OAuth 2.1 disallows the implicit flow (response_type=token). If 'token' or 'id_token' response types are advertised or accepted, clients may attempt flows that are insecure by design.",
+						Evidence:       strings.TrimSpace(line),
 						Recommendation: "Remove 'token' and 'id_token' from ResponseTypesSupported. Only advertise 'code'.",
 					})
 					break
@@ -207,9 +207,9 @@ func reviewOAuth21(repoRoot string) []Finding {
 				ID: "rfc-oauth21-2", Perspective: "RFC Standards Compliance",
 				Category: "OAuth 2.1", Severity: "Medium",
 				File: "services/oauth/internal/service/oauth_service.go", Line: 0,
-				Title: "Password grant type advertised in discovery",
-				Description: "OAuth 2.1 removes the password grant type (RFC 6749 §4.3). While still present for backward compatibility, advertising it encourages insecure patterns.",
-				Evidence: "GrantTypesSupported includes 'password'",
+				Title:          "Password grant type advertised in discovery",
+				Description:    "OAuth 2.1 removes the password grant type (RFC 6749 §4.3). While still present for backward compatibility, advertising it encourages insecure patterns.",
+				Evidence:       "GrantTypesSupported includes 'password'",
 				Recommendation: "Consider deprecating the password grant. If kept for migration, document it as legacy and recommend authorization code + PKCE.",
 			})
 		}
@@ -230,9 +230,9 @@ func reviewPKCE(repoRoot string) []Finding {
 						ID: "rfc-pkce-1", Perspective: "RFC Standards Compliance",
 						Category: "PKCE (RFC 7636)", Severity: "Low",
 						File: "services/oauth/internal/domain/models.go", Line: i + 1,
-						Title: "PKCE 'plain' method still supported",
-						Description: "RFC 7636 §4.2 states that the 'plain' method is vulnerable to attacks if the code challenge is leaked. OAuth 2.1 mandates S256 only.",
-						Evidence: strings.TrimSpace(line),
+						Title:          "PKCE 'plain' method still supported",
+						Description:    "RFC 7636 §4.2 states that the 'plain' method is vulnerable to attacks if the code challenge is leaked. OAuth 2.1 mandates S256 only.",
+						Evidence:       strings.TrimSpace(line),
 						Recommendation: "Deprecate 'plain' method. Only accept S256 for new clients.",
 					})
 					break
@@ -264,9 +264,9 @@ func reviewOIDC(repoRoot string) []Finding {
 				ID: "rfc-oidc-1", Perspective: "RFC Standards Compliance",
 				Category: "OIDC Discovery (RFC 8414)", Severity: "Medium",
 				File: "services/oauth/internal/service/oauth_service.go", Line: 0,
-				Title: "OIDC discovery document missing required fields",
-				Description: fmt.Sprintf("The OIDC discovery document is missing required fields per OIDC Core §3: %s", strings.Join(missing, ", ")),
-				Evidence: fmt.Sprintf("Missing: %s", strings.Join(missing, ", ")),
+				Title:          "OIDC discovery document missing required fields",
+				Description:    fmt.Sprintf("The OIDC discovery document is missing required fields per OIDC Core §3: %s", strings.Join(missing, ", ")),
+				Evidence:       fmt.Sprintf("Missing: %s", strings.Join(missing, ", ")),
 				Recommendation: "Add all missing fields to the discovery document to ensure OIDC compliance.",
 			})
 		}
@@ -284,9 +284,9 @@ func reviewJWT(repoRoot string) []Finding {
 				ID: "rfc-jwt-1", Perspective: "RFC Standards Compliance",
 				Category: "JWT (RFC 7519)", Severity: "Medium",
 				File: "services/oauth/internal/service/oauth_service.go", Line: 0,
-				Title: "JWT 'jti' (JWT ID) claim may be missing from access tokens",
-				Description: "RFC 7519 §4.1.7 defines the 'jti' claim for unique token identification. Needed for revocation and replay protection.",
-				Evidence: "No 'jti' claim found in access token issuance",
+				Title:          "JWT 'jti' (JWT ID) claim may be missing from access tokens",
+				Description:    "RFC 7519 §4.1.7 defines the 'jti' claim for unique token identification. Needed for revocation and replay protection.",
+				Evidence:       "No 'jti' claim found in access token issuance",
 				Recommendation: "Include a unique 'jti' claim in all issued JWTs for revocation and replay detection.",
 			})
 		}
@@ -308,9 +308,9 @@ func reviewWebAuthn(repoRoot string) []Finding {
 							ID: "rfc-webauthn-1", Perspective: "RFC Standards Compliance",
 							Category: "WebAuthn (W3C)", Severity: "Medium",
 							File: filepath.Join("services/auth/internal/webauthn", f.Name()), Line: 0,
-							Title: "User Verification may not be set to 'required'",
-							Description: "WebAuthn Level 3 recommends setting userVerification to 'required' for passwordless authentication.",
-							Evidence: "UserVerification found but not set to 'required'",
+							Title:          "User Verification may not be set to 'required'",
+							Description:    "WebAuthn Level 3 recommends setting userVerification to 'required' for passwordless authentication.",
+							Evidence:       "UserVerification found but not set to 'required'",
 							Recommendation: "Set userVerification to 'required' in WebAuthn assertion options.",
 						})
 					}
@@ -329,9 +329,9 @@ func reviewSCIM(repoRoot string) []Finding {
 			ID: "rfc-scim-1", Perspective: "RFC Standards Compliance",
 			Category: "SCIM 2.0 (RFC 7643/7644)", Severity: "Low",
 			File: "services/identity/internal/scim/", Line: 0,
-			Title: "SCIM implementation directory not found",
-			Description: "The identity service references SCIM but the SCIM implementation directory does not exist.",
-			Evidence: "Directory services/identity/internal/scim/ does not exist",
+			Title:          "SCIM implementation directory not found",
+			Description:    "The identity service references SCIM but the SCIM implementation directory does not exist.",
+			Evidence:       "Directory services/identity/internal/scim/ does not exist",
 			Recommendation: "Verify SCIM 2.0 implementation exists and covers RFC 7643 (core schema) and RFC 7644 (protocol).",
 		})
 	}
@@ -348,9 +348,9 @@ func reviewTokenSecurity(repoRoot string) []Finding {
 				ID: "sec-token-1", Perspective: "Security & Migration Analysis",
 				Category: "Token Security", Severity: "Medium",
 				File: "services/oauth/internal/service/oauth_service.go", Line: 0,
-				Title: "No DPoP or token binding support",
-				Description: "Competitors like Keycloak and Auth0 support DPoP and token binding to prevent token replay.",
-				Evidence: "No DPoP or token binding found in token issuance",
+				Title:          "No DPoP or token binding support",
+				Description:    "Competitors like Keycloak and Auth0 support DPoP and token binding to prevent token replay.",
+				Evidence:       "No DPoP or token binding found in token issuance",
 				Recommendation: "Implement DPoP (RFC 9449) or token binding (RFC 8473) for access tokens to prevent replay attacks.",
 			})
 		}
@@ -368,9 +368,9 @@ func reviewPasswordSecurity(repoRoot string) []Finding {
 				ID: "sec-pw-1", Perspective: "Security & Migration Analysis",
 				Category: "Password Security", Severity: "Low",
 				File: "services/auth/internal/domain/password_policy.go", Line: 0,
-				Title: "No maximum password length enforced",
-				Description: "NIST 800-63B recommends a maximum password length of 64 characters to prevent DoS.",
-				Evidence: "No MaxLength field in PasswordPolicy",
+				Title:          "No maximum password length enforced",
+				Description:    "NIST 800-63B recommends a maximum password length of 64 characters to prevent DoS.",
+				Evidence:       "No MaxLength field in PasswordPolicy",
 				Recommendation: "Add a MaxLength field (default 64) and reject passwords longer than this.",
 			})
 		}
@@ -388,9 +388,9 @@ func reviewSessionSecurity(repoRoot string) []Finding {
 				ID: "sec-session-1", Perspective: "Security & Migration Analysis",
 				Category: "Session Security", Severity: "Medium",
 				File: "services/auth/internal/domain/session.go", Line: 0,
-				Title: "Idle session timeout may be missing",
-				Description: "NIST 800-63B recommends idle session timeouts.",
-				Evidence: "No idle timeout field found in Session struct",
+				Title:          "Idle session timeout may be missing",
+				Description:    "NIST 800-63B recommends idle session timeouts.",
+				Evidence:       "No idle timeout field found in Session struct",
 				Recommendation: "Add idle timeout tracking to sessions and enforce automatic logout after inactivity.",
 			})
 		}
@@ -399,9 +399,9 @@ func reviewSessionSecurity(repoRoot string) []Finding {
 				ID: "sec-session-2", Perspective: "Security & Migration Analysis",
 				Category: "Session Security", Severity: "Low",
 				File: "services/auth/internal/domain/session.go", Line: 0,
-				Title: "Concurrent session limit may be missing",
-				Description: "Competitors like Okta and Keycloak allow configuring maximum concurrent sessions per user.",
-				Evidence: "No concurrent session limit found in Session struct",
+				Title:          "Concurrent session limit may be missing",
+				Description:    "Competitors like Okta and Keycloak allow configuring maximum concurrent sessions per user.",
+				Evidence:       "No concurrent session limit found in Session struct",
 				Recommendation: "Add configurable concurrent session limits per user/tenant.",
 			})
 		}
@@ -424,9 +424,9 @@ func reviewAuthFlowSecurity(repoRoot string) []Finding {
 				ID: "sec-auth-1", Perspective: "Security & Migration Analysis",
 				Category: "Authentication Flow", Severity: "Low",
 				File: "services/auth/internal/", Line: 0,
-				Title: "Limited MFA method diversity",
-				Description: "Competitors like Keycloak and Okta support multiple MFA methods (TOTP, SMS, WebAuthn, Email, Push).",
-				Evidence: fmt.Sprintf("Only %d MFA method files found", authMethods),
+				Title:          "Limited MFA method diversity",
+				Description:    "Competitors like Keycloak and Okta support multiple MFA methods (TOTP, SMS, WebAuthn, Email, Push).",
+				Evidence:       fmt.Sprintf("Only %d MFA method files found", authMethods),
 				Recommendation: "Add additional MFA methods (WebAuthn, SMS, Email) for broader compatibility.",
 			})
 		}
@@ -458,9 +458,9 @@ func reviewMigrationGaps(repoRoot string) []Finding {
 			ID: "mig-1", Perspective: "Security & Migration Analysis",
 			Category: "Migration Gap Analysis", Severity: "Low",
 			File: "N/A", Line: 0,
-			Title: fmt.Sprintf("Missing features compared to Keycloak/Auth0/Okta/Authentik (%d gaps)", len(missing)),
-			Description: fmt.Sprintf("The following features are present in major competitors but may be missing or incomplete in GGID: %s", strings.Join(missing, "; ")),
-			Evidence: fmt.Sprintf("Missing: %s", strings.Join(missing, "; ")),
+			Title:          fmt.Sprintf("Missing features compared to Keycloak/Auth0/Okta/Authentik (%d gaps)", len(missing)),
+			Description:    fmt.Sprintf("The following features are present in major competitors but may be missing or incomplete in GGID: %s", strings.Join(missing, "; ")),
+			Evidence:       fmt.Sprintf("Missing: %s", strings.Join(missing, "; ")),
 			Recommendation: "Prioritize implementing high-value gaps based on migration use cases. Focus on SCIM provisioning, adaptive MFA, and policy-based access.",
 		})
 	}
@@ -469,7 +469,7 @@ func reviewMigrationGaps(repoRoot string) []Finding {
 
 func searchRecursive(root, term string) bool {
 	found := false
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}

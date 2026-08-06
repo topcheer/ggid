@@ -3,12 +3,13 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/redis/go-redis/v9"
-	"time"
 )
 
 const revokedJTIKey = "ggid:revoked_jti"
@@ -92,7 +93,7 @@ func (b *JTIBlocklist) IsRevoked(ctx context.Context, jti string) bool {
 	}
 	score, err := b.rdb.ZScore(ctx, revokedJTIKey, jti).Result()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			// Key doesn't exist - token is NOT revoked
 			return false
 		}

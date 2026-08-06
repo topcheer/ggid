@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	stderrors "errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -93,7 +94,7 @@ func (v *DBAPIKeyValidator) Validate(ctx context.Context, key string) (string, s
 		keyID,
 	).Scan(&tenantID, &storedHash, &scopes, &status, &expiresAt)
 
-	if err == pgx.ErrNoRows {
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		// P2-5: Cache negative result to prevent repeated Argon2id DoS
 		v.cache.Store(keyHash, &cachedKey{keyID: keyID, status: "not_found", cachedAt: time.Now()})
 		return "", "", nil, fmt.Errorf("invalid api key")
