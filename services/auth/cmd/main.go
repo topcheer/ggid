@@ -27,6 +27,7 @@ import (
 	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/rbac"
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/ggid/ggid/pkg/shutdown"
 	"github.com/ggid/ggid/pkg/sysconfig"
 	"github.com/ggid/ggid/pkg/truststore"
@@ -37,9 +38,9 @@ import (
 	"github.com/ggid/ggid/services/auth/internal/tap"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/nats-io/nats.go"
 	"github.com/redis/go-redis/v9"
+
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
@@ -83,6 +84,7 @@ func main() {
 	if config.MaxConnIdleTime == 0 {
 		config.MaxConnIdleTime = 5 * time.Minute
 	}
+	rls.ApplyRLSHooks(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		log.Fatalf("failed to connect to database: %v", err)

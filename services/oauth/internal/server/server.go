@@ -46,6 +46,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -152,6 +153,7 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 			if cfg.Database.MinConns > 0 {
 				poolCfg.MinConns = cfg.Database.MinConns
 			}
+			rls.ApplyRLSHooks(poolCfg)
 			p, err := pgxpool.NewWithConfig(ctx, poolCfg)
 			if err == nil && p.Ping(ctx) == nil {
 				pool = p

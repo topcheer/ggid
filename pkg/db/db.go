@@ -199,6 +199,13 @@ func newPostgresPool(url string) (Pool, error) {
 		config.MaxConnIdleTime = 5 * time.Minute
 	}
 
+	// RLS safety: reset app.tenant_id when connections are returned to the
+	// pool to prevent cross-tenant data leakage between requests.
+	config.AfterRelease = func(c *pgx.Conn) bool {
+		_, err := c.Exec(context.Background(), "SET app.tenant_id = ''")
+		return err == nil
+	}
+
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("postgres connect: %w", err)

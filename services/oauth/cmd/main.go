@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/ggid/ggid/services/oauth/internal/conf"
 	"github.com/ggid/ggid/services/oauth/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -162,6 +163,7 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 	if cfg.MaxConnLifetime == 0 {
 		cfg.MaxConnLifetime = 30 * time.Minute
 	}
+	rls.ApplyRLSHooks(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		log.Printf("token cleanup: failed to connect DB: %v", err)

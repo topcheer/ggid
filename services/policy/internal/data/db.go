@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -42,6 +43,7 @@ func New(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		poolCfg.MaxConnLifetime = cfg.MaxConnLifetime
 	}
 
+	rls.ApplyRLSHooks(poolCfg)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create db pool: %w", err)
