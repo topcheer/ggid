@@ -115,11 +115,17 @@ services:
       - -c
       - |
         apk add --no-cache postgresql-client
-        TABLES=$(psql "$DATABASE_URL" -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" | tr -d ' ')
-        if [ "$TABLES" -gt 0 ]; then
-          echo "Database already initialized ($TABLES tables), skipping migrations"
+        TABLES=$$(psql "$$DATABASE_URL" -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" | tr -d ' ')
+        if [ "$$TABLES" -gt 0 ]; then
+          echo "Database already initialized ($$TABLES tables), skipping migrations"
         else
-          cat /migrations/*.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q
+          # (#13) Apply in NUMERIC version order - the shell glob is lexical
+          # (01_all_up.sql sorts AFTER 010_itdr.sql) and 013_sessions_jti.sql
+          # ALTERs a table 01_all_up.sql creates, so fresh installs abort.
+          for f in $$(ls /migrations/*.sql | sed 's|.*/||' | sort -n | sed 's|^|/migrations/|'); do
+            echo "applying $$f"
+            psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$$f"
+          done
           echo 'Migrations complete'
         fi
     volumes:

@@ -1,0 +1,68 @@
+# (#13) Generates the ggid-migrations ConfigMap from deploy/migrations/*.sql
+# for the db-migrate Job. Lives at deploy/ root because kustomize's load
+# restrictor requires generated files inside the kustomization root
+# (which must span both migrations/ and k8s/).
+# Apply with: kubectl apply -k deploy/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - k8s/db-migrate-job.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: ggid-migrations
+    files:
+      - migrations/010_itdr.sql
+      - migrations/011_iga_campaigns.sql
+      - migrations/012_iga_campaign_items.sql
+      - migrations/013_sessions_jti.sql
+      - migrations/014_break_glass.sql
+      - migrations/015_scim_tokens.sql
+      - migrations/016_jit_requests.sql
+      - migrations/017_jml_rules.sql
+      - migrations/018_data_governance.sql
+      - migrations/019_protected_apps.sql
+      - migrations/01_all_up.sql
+      - migrations/020_device_posture.sql
+      - migrations/022_federation_entities.sql
+      - migrations/023_dlp_policies.sql
+      - migrations/024_memory_map_batch2.sql
+      - migrations/025_secret_broker.sql
+      - migrations/026_policy_memory_maps.sql
+      - migrations/027_wasm_plugins.sql
+      - migrations/028_memory_map_batch4.sql
+      - migrations/029_consent_management.sql
+      - migrations/02_add_webauthn_backup_flags.sql
+      - migrations/030_batch5_policy_identity_maps.sql
+      - migrations/031_batch5c_oauth_maps.sql
+      - migrations/032_unified_pdp.sql
+      - migrations/033_unified_risk_engine.sql
+      - migrations/034_hr_connectors.sql
+      - migrations/035_dormant_accounts.sql
+      - migrations/036_rls_tenant_isolation.sql
+      - migrations/037_verification_tokens.sql
+      - migrations/038_compliance_mappings.sql
+      - migrations/039_role_route_permissions.sql
+      - migrations/03_audit_hash_chain.sql
+      - migrations/040_impersonation_consent.sql
+      - migrations/041_sys_config.sql
+      - migrations/042_dynamic_rbac_seeds.sql
+      - migrations/043_audit_worm.sql
+      - migrations/044_encrypt_totp_secrets.sql
+      - migrations/044_refresh_token_families.sql
+      - migrations/045_audit_hash_versioning.sql
+      - migrations/046_alert_rules_db.sql
+      - migrations/046_tenant_idp_configs.sql
+      - migrations/047_api_keys.sql
+      - migrations/047_rls_extend_coverage.sql
+      - migrations/047_zt_posture_history.sql
+      - migrations/048_api_usage_metering.sql
+      - migrations/049_geofence_tenant_rules.sql
+      - migrations/04_trust_store.sql
+      - migrations/050_missing_feature_tables.sql
+      - migrations/051_oidc_refresh_tokens_index.sql
+      - migrations/052_fix_oidc_refresh_tokens_index.sql
+      - migrations/053_trgm_ilike_indexes.sql
+      - migrations/054_saml_sp_registry.sql
+      - migrations/055_saml_sp_constraints.sql
+      - migrations/05_webauthn_credentials.sql

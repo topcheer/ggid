@@ -31,7 +31,14 @@ export default function LoginPage() {
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [backupCode, setBackupCode] = useState("");
   const [remember, setRemember] = useState(true);
-  const redirectTo = useRef(typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("redirect_to") || "/" : "/").current;
+  // (#15) SECURITY: only allow same-origin relative redirects. An absolute
+  // URL (https://evil.example) or protocol-relative (//evil.example) value
+  // would perform a full navigation to an attacker page post-login
+  // (credential-phishing open redirect). Also reject backslash tricks.
+  const rawRedirect = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("redirect_to") || "/" : "/";
+  const redirectTo = useRef(
+    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") && !rawRedirect.startsWith("/\\") ? rawRedirect : "/"
+  ).current;
   const [showPassword, setShowPassword] = useState(false);
   const [mfaToken, setMfaToken] = useState("");
   const [error, setError] = useState("");
