@@ -301,6 +301,9 @@ func main() {
 	// (#19) Wire the blocklist into AuthService so self-logout immediately
 	// invalidates the live access-token JTI (not just refresh + session row).
 	authSvc.SetJTIBlocklist(jtiBlocklist)
+	// (#27) Cross-store logout: also revoke oauth-native refresh tokens
+	// (oidc_refresh_tokens) when presented to /auth/logout.
+	authSvc.SetRevocationPool(pool)
 	// Start JTI blocklist cleanup goroutine to evict expired entries.
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)

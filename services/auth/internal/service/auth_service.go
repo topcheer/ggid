@@ -46,6 +46,16 @@ type AuthService struct {
 	// (#19) JTI blocklist for immediate access-token invalidation on logout.
 	// Wired via SetJTIBlocklist (created later in cmd/main.go than this service).
 	jtiBlocklist *ggidauth.JTIBlocklist
+	// (#27) Optional pool for cross-store revocation: /auth/logout must also
+	// revoke oauth-native refresh tokens (oidc_refresh_tokens) when presented.
+	// Mirrors the reverse direction in oauth RevokeToken (token_revocation.go).
+	revocationPool RevocationPool
+}
+
+// RevocationPool (#27) is the executor surface Logout needs for the
+// oauth-native mirror UPDATE. *pgxpool.Pool satisfies it in production.
+type RevocationPool interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // PasswordResetEmailSender sends password reset emails.
@@ -190,6 +200,11 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	return userID, false, nil
 }
 
+// SetRevocationPool wires the optional cross-store revocation pool (#27).
+// Called from cmd/main.go after the pgxpool is built; nil keeps Logout
+// auth-store-only (previous behavior).
+func (s *AuthService) SetRevocationPool(p RevocationPool) { s.revocationPool = p }
+
 // SetJTIBlocklist wires the Redis-backed JTI blocklist (#19). Called from
 // cmd/main.go after the blocklist is constructed; without it logout only
 // revokes the refresh token + session row and live access tokens survive.
@@ -217,6 +232,21 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 			// transient DB errors with zero observability. Sibling precedent:
 			// session_revocation_manager.go slog.Warn on the same class.
 			slog.Warn("logout: session lookup failed - access-token JTI will NOT be blocklisted", "session_id", sessionID, "error", err)
+		}
+	}
+	// (#27) Cross-store mirror: the presented token may be oauth-native
+	// (oidc_refresh_tokens, same sha256 scheme) - the auth-store lookup
+	// above missed it. Mirror the oauth side's reverse UPDATE
+	// (token_revocation.go:52-58) so logout covers both stores. Best-effort:
+	// oidc_refresh_tokens is not RLS-listed (036), so a raw exec by the
+	// high-entropy hash is safe and tenant-blindness is by-design here.
+	// Runs BEFORE the auth-store revoke: an oauth-native token makes
+	// RevokeRefreshToken fail with not-found and return early.
+	if s.revocationPool != nil {
+		if _, err := s.revocationPool.Exec(ctx,
+			`UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE token_hash = $1 AND revoked = false`,
+			tokenHash); err != nil {
+			slog.Warn("logout: failed to revoke oauth-native refresh token", "error", err) // (#26 telemetry rule)
 		}
 	}
 	// Revoke the refresh token.

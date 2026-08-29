@@ -104,6 +104,11 @@ curl -s -X POST $GW/api/v1/auth/logout \
 
 **200 OK:** `{"status":"logged out"}`
 
+> **Note:** `/api/v1/auth/logout` accepts both auth-store refresh tokens
+> (from `/api/v1/auth/login`) and OAuth-native tokens. Clients using the
+> OAuth password grant should prefer RFC 7009 `POST /api/v1/oauth/revoke`,
+> which additionally blacklists the token hash for introspection.
+
 ---
 
 ### Forgot Password
