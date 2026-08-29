@@ -10,9 +10,10 @@ function CallbackHandler() {
 
   useEffect(() => {
     const code = params.get('code');
+    const state = params.get('state');
     if (!code) { router.push('/login'); return; }
 
-    handleOAuthCallback(code).then(success => {
+    handleOAuthCallback(code, state ?? undefined).then(success => {
       if (success) router.push('/dashboard');
       else router.push('/login');
     }).catch(() => router.push('/login'));

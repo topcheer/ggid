@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/rbac"
+	"github.com/ggid/ggid/services/gateway/internal/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -524,7 +525,8 @@ func (gw *Gateway) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 		slog.Error("tenant create: DB connection failed", "error", err)
 	} else {
 		defer conn.Close(r.Context())
-		_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, r.Header.Get("X-Tenant-ID")) // set RLS context from admin's tenant
+		// SECURITY (#3): derive RLS context from verified JWT claims, not spoofable header
+		_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
 		_, err := conn.Exec(r.Context(),
 			`INSERT INTO tenants (id, name, slug, plan, status, max_users) VALUES ($1, $2, $3, $4, 'active', 50)`,
 			tenantID, req.Name, req.Slug, req.Plan)
@@ -553,6 +555,11 @@ func (gw *Gateway) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 // handleTenantList returns all tenants from DB.
 // GET /api/v1/tenants
 func (gw *Gateway) handleTenantList(w http.ResponseWriter, r *http.Request) {
+	// SECURITY (#3): cross-tenant listing requires platform:admin scope
+	if !gw.hasPlatformAdminScope(r) {
+		writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	dbURL := gw.cfg.DatabaseURL
 	if dbURL == "" {
 		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
@@ -565,7 +572,7 @@ func (gw *Gateway) handleTenantList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(r.Context())
-	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, r.Header.Get("X-Tenant-ID")) // set RLS context
+	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
 
 	rows, err := conn.Query(r.Context(),
 		`SELECT id::text, name, slug, plan, status, max_users, created_at FROM tenants ORDER BY created_at DESC LIMIT 500`)
@@ -619,9 +626,15 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(r.Context())
-	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, r.Header.Get("X-Tenant-ID"))
+	// SECURITY (#3): derive RLS context from verified JWT claims, not spoofable header
+	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
 
 	if r.Method == http.MethodDelete {
+		// SECURITY (#3): destructive tenant deletion requires platform:admin scope
+		if !gw.hasPlatformAdminScope(r) {
+			writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
+			return
+		}
 		_, err := conn.Exec(r.Context(), `DELETE FROM tenants WHERE id::text = $1 OR slug = $1`, tenantIDStr)
 		if err != nil {
 			writeGatewayJSONError(w, http.StatusInternalServerError, "delete failed")

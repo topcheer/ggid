@@ -47,8 +47,8 @@ export interface GGIDAuthContextValue extends GGIDAuthState {
   login: (username: string, password: string) => Promise<void>;
   /** OAuth2 Authorization Code + PKCE login - redirects browser to GGID authorize endpoint */
   loginWithOAuth: () => Promise<void>;
-  /** Handle OAuth2 callback (exchange code for token) */
-  handleOAuthCallback: (code: string) => Promise<boolean>;
+  /** Handle OAuth2 callback (exchange code for token; validates state against stored value to prevent login CSRF) */
+  handleOAuthCallback: (code: string, state?: string) => Promise<boolean>;
   logout: () => void;
   getAccessToken: () => string | null;
   hasRole: (role: string) => boolean;

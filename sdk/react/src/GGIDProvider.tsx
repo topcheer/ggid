@@ -219,15 +219,17 @@ export function GGIDProvider({
     const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 
-    // Store verifier for callback
+    // Store verifier and state for callback (state prevents login CSRF)
+    const state = crypto.randomUUID();
     localStorage.setItem(`${storageKey}_pkce_verifier`, verifier);
+    localStorage.setItem(`${storageKey}_oauth_state`, state);
 
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: config.clientId,
       redirect_uri: config.redirectUri,
       scope: (config.scopes || ['openid', 'profile', 'email']).join(' '),
-      state: crypto.randomUUID(),
+      state,
       code_challenge: challenge,
       code_challenge_method: 'S256',
     });
@@ -236,9 +238,17 @@ export function GGIDProvider({
     window.location.href = authUrl;
   }, [config.apiBaseUrl, config.clientId, config.redirectUri, config.scopes, storageKey]);
 
-  const handleOAuthCallback = useCallback(async (code: string): Promise<boolean> => {
+  const handleOAuthCallback = useCallback(async (code: string, receivedState?: string): Promise<boolean> => {
     const verifier = localStorage.getItem(`${storageKey}_pkce_verifier`);
+    const expectedState = localStorage.getItem(`${storageKey}_oauth_state`);
     if (!verifier) return false;
+
+    // CSRF protection: state must match what we generated in loginWithOAuth
+    if (!expectedState || receivedState !== expectedState) {
+      localStorage.removeItem(`${storageKey}_pkce_verifier`);
+      localStorage.removeItem(`${storageKey}_oauth_state`);
+      return false;
+    }
 
     try {
       const resp = await fetch(`${config.apiBaseUrl}/api/v1/oauth/token`, {
@@ -259,7 +269,6 @@ export function GGIDProvider({
       if (!resp.ok) return false;
 
       const tokenSet: GGIDTokenSet = await resp.json();
-      localStorage.removeItem(`${storageKey}_pkce_verifier`);
       saveTokenSet(storageKey, tokenSet);
 
       // Load user profile
@@ -281,6 +290,10 @@ export function GGIDProvider({
       return true;
     } catch {
       return false;
+    } finally {
+      // Clear one-time secrets regardless of outcome
+      localStorage.removeItem(`${storageKey}_pkce_verifier`);
+      localStorage.removeItem(`${storageKey}_oauth_state`);
     }
   }, [config.apiBaseUrl, config.clientId, config.redirectUri, config.tenantId, storageKey]);
 
