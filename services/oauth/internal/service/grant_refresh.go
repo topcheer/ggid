@@ -280,9 +280,21 @@ func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid
 	// revoked-session gate + live-JTI persistence.
 	var userID, userTenantID, sessionID uuid.UUID
 	if s.pool != nil {
-		err = s.pool.QueryRow(ctx,
-			`SELECT user_id, tenant_id, COALESCE(session_id, '00000000-0000-0000-0000-000000000000') FROM refresh_tokens WHERE id = $1`,
-			tokenID).Scan(&userID, &userTenantID, &sessionID)
+		// (#28) refresh_tokens is RLS-FORCED (migration 047) - a raw query on
+		// s.pool runs with an empty app.tenant_id and silently matches zero
+		// rows under enforced RLS, bricking console-token refresh AND
+		// destroying the client's token (the GetDel above already consumed
+		// the Redis entry). Same tenant-in-ctx routing as #24.
+		if p := s.rlsPool(); p != nil {
+			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tenantID})
+			err = rls.WithTenantQueryRow(tctx, p,
+				`SELECT user_id, tenant_id, COALESCE(session_id, '00000000-0000-0000-0000-000000000000') FROM refresh_tokens WHERE id = $1`,
+				tokenID).Scan(&userID, &userTenantID, &sessionID)
+		} else {
+			err = s.pool.QueryRow(ctx,
+				`SELECT user_id, tenant_id, COALESCE(session_id, '00000000-0000-0000-0000-000000000000') FROM refresh_tokens WHERE id = $1`,
+				tokenID).Scan(&userID, &userTenantID, &sessionID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("refresh token not found in auth store")
 		}

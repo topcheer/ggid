@@ -17,6 +17,7 @@ import (
 	"github.com/ggid/ggid/services/auth/internal/conf"
 	"github.com/ggid/ggid/services/auth/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 )
@@ -52,10 +53,12 @@ type AuthService struct {
 	revocationPool RevocationPool
 }
 
-// RevocationPool (#27) is the executor surface Logout needs for the
-// oauth-native mirror UPDATE. *pgxpool.Pool satisfies it in production.
+// RevocationPool (#27/#30) is the executor surface Logout needs for the
+// oauth-native mirror UPDATE (+ #30 RETURNING capture). *pgxpool.Pool
+// satisfies it in production.
 type RevocationPool interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // PasswordResetEmailSender sends password reset emails.
@@ -218,6 +221,30 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	if rt, err := s.tokenService.FindRefreshTokenByHash(ctx, tokenHash); err == nil && rt != nil {
 		sessionID = rt.SessionID
 	}
+	// (#27/#30) Cross-store mirror: the presented token may be oauth-native
+	// (oidc_refresh_tokens, same sha256 scheme) - the auth-store lookup above
+	// missed it. Mirror the oauth side's reverse UPDATE (token_revocation.go:52-58)
+	// and CAPTURE session_id via RETURNING (#30): without it the #19 JTI
+	// blocklist never fires for password-grant tokens (live access token
+	// survives logout until natural exp - the exact gap #19 closed).
+	// Runs BEFORE the auth-store revoke (R10 lesson: oauth-native tokens make
+	// RevokeRefreshToken return early) and BEFORE the JTI capture chain so the
+	// captured sessionID feeds FindByID. Sessions is a shared table since #24,
+	// so cross-store FindByID works; the row is only revoked, never deleted.
+	// oidc_refresh_tokens is not RLS-listed (036/047) so the raw exec by the
+	// high-entropy hash is safe.
+	if s.revocationPool != nil {
+		var oauthSessionID uuid.UUID
+		err := s.revocationPool.QueryRow(ctx,
+			`UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE token_hash = $1 AND revoked = false RETURNING COALESCE(session_id, '00000000-0000-0000-0000-000000000000')`,
+			tokenHash).Scan(&oauthSessionID)
+		switch {
+		case err == nil && sessionID == uuid.Nil:
+			sessionID = oauthSessionID
+		case err != nil && !stderrors.Is(err, pgx.ErrNoRows):
+			slog.Warn("logout: failed to revoke oauth-native refresh token", "error", err) // (#26 telemetry rule)
+		}
+	}
 	// (#19) Capture the session's live access-token JTI before revocation
 	// so it can be blocklisted - otherwise the access token stays valid at
 	// the gateway until natural exp even after logout.
@@ -232,21 +259,6 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 			// transient DB errors with zero observability. Sibling precedent:
 			// session_revocation_manager.go slog.Warn on the same class.
 			slog.Warn("logout: session lookup failed - access-token JTI will NOT be blocklisted", "session_id", sessionID, "error", err)
-		}
-	}
-	// (#27) Cross-store mirror: the presented token may be oauth-native
-	// (oidc_refresh_tokens, same sha256 scheme) - the auth-store lookup
-	// above missed it. Mirror the oauth side's reverse UPDATE
-	// (token_revocation.go:52-58) so logout covers both stores. Best-effort:
-	// oidc_refresh_tokens is not RLS-listed (036), so a raw exec by the
-	// high-entropy hash is safe and tenant-blindness is by-design here.
-	// Runs BEFORE the auth-store revoke: an oauth-native token makes
-	// RevokeRefreshToken fail with not-found and return early.
-	if s.revocationPool != nil {
-		if _, err := s.revocationPool.Exec(ctx,
-			`UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE token_hash = $1 AND revoked = false`,
-			tokenHash); err != nil {
-			slog.Warn("logout: failed to revoke oauth-native refresh token", "error", err) // (#26 telemetry rule)
 		}
 	}
 	// Revoke the refresh token.
