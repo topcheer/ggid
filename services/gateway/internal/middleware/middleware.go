@@ -678,10 +678,13 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				if !HasPermissionForRoute(r.URL.Path, r.Method, scopes) {
 					// Fallback: wildcard or admin scopes bypass resource check
 					hasWildcard := false
+					hasPlatform := false
 					for _, s := range scopes {
 						if s == "*" || s == "platform:admin" || s == "tenant:admin" {
 							hasWildcard = true
-							break
+						}
+						if s == "*" || s == "platform:admin" {
+							hasPlatform = true
 						}
 					}
 					if !hasWildcard {
@@ -689,6 +692,19 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 						w.WriteHeader(http.StatusForbidden)
 						json.NewEncoder(w).Encode(map[string]any{
 							"error": "API key lacks required scope for this resource",
+						})
+						return
+					}
+					// (#20) SECURITY: on platform-only paths the wildcard fallback is
+					// NOT sufficient for tenant:admin - unmapped routes (e.g.
+					// /api/v1/org/tenants/*) previously let a tenant:admin API key
+					// through the gateway, leaving enforcement solely to the backend.
+					// Same single-source list as RequireAdminScope (rbac.go).
+					if isPlatformOnlyPath(r.URL.Path) && !hasPlatform {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						json.NewEncoder(w).Encode(map[string]any{
+							"error": "platform:admin scope required for this endpoint",
 						})
 						return
 					}

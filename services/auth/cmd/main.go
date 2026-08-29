@@ -298,6 +298,9 @@ func main() {
 
 	// CAE Phase 2: SessionRevocationManager + JTI Blocklist
 	jtiBlocklist := ggidauth.NewJTIBlocklist(rdb)
+	// (#19) Wire the blocklist into AuthService so self-logout immediately
+	// invalidates the live access-token JTI (not just refresh + session row).
+	authSvc.SetJTIBlocklist(jtiBlocklist)
 	// Start JTI blocklist cleanup goroutine to evict expired entries.
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)

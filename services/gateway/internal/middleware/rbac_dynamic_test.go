@@ -74,6 +74,42 @@ func TestRequireAdminScope_APIKeyPlatformOnlyPaths(t *testing.T) {
 	}
 }
 
+// (#20) regression: JWTAuth's API-key wildcard fallback must not let
+// tenant:admin through platform-only paths that lack a resource mapping
+// (org/tenants/* etc.); platform:admin / * still pass.
+func TestJWTAuth_APIKeyWildcardPlatformOnlyPaths(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := JWTAuth(nil, false, "", "")(okHandler)
+
+	mk := func(path string, scopes ...string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("X-API-Key", "ggid_test_key")
+		ctx := context.WithValue(req.Context(), APIKeyScopesKey, []string(scopes))
+		return req.WithContext(ctx)
+	}
+
+	// tenant:admin wildcard on unmapped platform-only path -> 403 (was allowed pre-#20).
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, mk("/api/v1/org/tenants/suspend", "tenant:admin"))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("tenant:admin API key on /api/v1/org/tenants/suspend: %d, want 403", rec.Code)
+	}
+	// platform:admin on the same path -> allowed by the gateway gate.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, mk("/api/v1/org/tenants/suspend", "platform:admin"))
+	if rec.Code != http.StatusOK {
+		t.Errorf("platform:admin API key on /api/v1/org/tenants/suspend: %d, want 200", rec.Code)
+	}
+	// tenant:admin on an unmapped NON-platform path -> wildcard still works.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, mk("/api/v1/some/unmapped/route", "tenant:admin"))
+	if rec.Code != http.StatusOK {
+		t.Errorf("tenant:admin API key on unmapped non-platform route: %d, want 200", rec.Code)
+	}
+}
+
 // (#16) single source of truth: the middleware list covers both the old
 // middleware-only paths and the router-only paths merged in.
 func TestIsPlatformOnlyPath_MergedList(t *testing.T) {

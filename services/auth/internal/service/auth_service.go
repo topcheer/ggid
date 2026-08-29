@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	ggidauth "github.com/ggid/ggid/pkg/auth"
 	"github.com/ggid/ggid/pkg/authprovider"
 	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/tenant"
@@ -42,6 +43,9 @@ type AuthService struct {
 	backupCodeSvc   *BackupCodeService
 	emailService    *EmailService
 	emailSender     PasswordResetEmailSender
+	// (#19) JTI blocklist for immediate access-token invalidation on logout.
+	// Wired via SetJTIBlocklist (created later in cmd/main.go than this service).
+	jtiBlocklist *ggidauth.JTIBlocklist
 }
 
 // PasswordResetEmailSender sends password reset emails.
@@ -186,6 +190,11 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	return userID, false, nil
 }
 
+// SetJTIBlocklist wires the Redis-backed JTI blocklist (#19). Called from
+// cmd/main.go after the blocklist is constructed; without it logout only
+// revokes the refresh token + session row and live access tokens survive.
+func (s *AuthService) SetJTIBlocklist(b *ggidauth.JTIBlocklist) { s.jtiBlocklist = b }
+
 // Logout revokes the session and all associated refresh tokens.
 func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	// SECURITY: Look up session ID BEFORE revoking (revoke deletes the record).
@@ -194,6 +203,17 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	if rt, err := s.tokenService.FindRefreshTokenByHash(ctx, tokenHash); err == nil && rt != nil {
 		sessionID = rt.SessionID
 	}
+	// (#19) Capture the session's live access-token JTI before revocation
+	// so it can be blocklisted - otherwise the access token stays valid at
+	// the gateway until natural exp even after logout.
+	var liveJTI string
+	var liveExp time.Time
+	if sessionID != uuid.Nil && s.sessionService != nil {
+		if sess, err := s.sessionService.FindByID(ctx, sessionID); err == nil && sess != nil {
+			liveJTI = sess.JTI
+			liveExp = sess.TokenExp
+		}
+	}
 	// Revoke the refresh token.
 	if err := s.tokenService.RevokeRefreshToken(ctx, refreshToken); err != nil {
 		return err
@@ -201,6 +221,11 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	// Also revoke the server-side session to fully invalidate the login.
 	if sessionID != uuid.Nil && s.sessionService != nil {
 		_ = s.sessionService.Revoke(ctx, sessionID)
+	}
+	// (#19) Best-effort JTI blocklist write: gateway CAECheck rejects the
+	// access token immediately instead of honoring it until exp.
+	if s.jtiBlocklist != nil && liveJTI != "" && liveExp.After(time.Now()) {
+		_ = s.jtiBlocklist.Revoke(ctx, liveJTI, liveExp)
 	}
 	return nil
 }
