@@ -71,3 +71,45 @@ func TestTenantDetail_EmptyID(t *testing.T) {
 		t.Fatalf("expected 400 for missing tenant id, got %d", w.Code)
 	}
 }
+
+// #6 regression: malformed tenant refs (path traversal, oversized, bad
+// charset) are rejected with 400 before any DB work.
+func TestTenantDetail_InvalidRefFormat(t *testing.T) {
+	gw := &Gateway{cfg: &config.Config{}}
+	for _, bad := range []string{"../admin", "foo%20bar", "a%2Fb", strings.Repeat("x", 65), "tenant%3Bdrop"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+bad, nil)
+		w := httptest.NewRecorder()
+		gw.handleTenantDetail(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("ref %q: expected 400, got %d", bad, w.Code)
+		}
+	}
+}
+
+// #6 regression: GET tenant detail also requires platform:admin (cross-tenant read).
+func TestTenantDetail_GetRequiresPlatformAdmin(t *testing.T) {
+	gw := &Gateway{cfg: &config.Config{}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/some-slug", nil)
+	req = withClaims(req, middleware.JWTCClaims{Subject: "u1", TenantID: "t1", Scopes: []string{"openid"}})
+	w := httptest.NewRecorder()
+	gw.handleTenantDetail(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin GET, got %d", w.Code)
+	}
+}
+
+// #6 unit: tenant ref format validation.
+func TestIsValidTenantRef(t *testing.T) {
+	valid := []string{"fb44ca98-2a8a-498b-a9b2-00fc014524ce", "acme", "acme-corp-1", "A1"}
+	invalid := []string{"", "../admin", "a b", strings.Repeat("x", 65), "acme_corp", "-acme"}
+	for _, v := range valid {
+		if !isValidTenantRef(v) {
+			t.Errorf("%q should be valid", v)
+		}
+	}
+	for _, v := range invalid {
+		if isValidTenantRef(v) {
+			t.Errorf("%q should be invalid", v)
+		}
+	}
+}

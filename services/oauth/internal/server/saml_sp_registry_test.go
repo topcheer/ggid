@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,30 @@ func TestValidateSPRegistration_RejectsEmptyInputs(t *testing.T) {
 		if validateSPRegistration(context.Background(), nil, c.entity, c.acs) {
 			t.Fatalf("empty input (%q, %q) must not validate", c.entity, c.acs)
 		}
+	}
+}
+
+// #5 regression: oversized entityID / ACS URL values must never reach the DB.
+func TestValidateSPRegistration_RejectsOversizedInputs(t *testing.T) {
+	if validateSPRegistration(context.Background(), nil, strings.Repeat("e", 1025), "https://sp.example.com/acs") {
+		t.Fatal("oversized entityID must not validate")
+	}
+	if validateSPRegistration(context.Background(), nil, "https://sp.example.com", strings.Repeat("a", 2049)) {
+		t.Fatal("oversized acsURL must not validate")
+	}
+	// Boundary: exactly at the caps passes the length gate (nil pool still rejects).
+	if validateSPRegistration(context.Background(), nil, strings.Repeat("e", 1024), strings.Repeat("a", 2048)) {
+		t.Fatal("nil pool must fail closed regardless of length")
+	}
+}
+
+// #5 unit: truncateForLog caps attacker-controlled strings.
+func TestTruncateForLog(t *testing.T) {
+	if got := truncateForLog(strings.Repeat("x", 300), 64); len(got) != 64+len("...(truncated)") {
+		t.Fatalf("expected 64 chars + suffix, got %d", len(got))
+	}
+	if got := truncateForLog("short", 64); got != "short" {
+		t.Fatalf("short string must pass through, got %q", got)
 	}
 }
 

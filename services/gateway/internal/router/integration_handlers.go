@@ -606,6 +606,21 @@ func (gw *Gateway) handleTenantList(w http.ResponseWriter, r *http.Request) {
 	writeGatewayJSON(w, http.StatusOK, map[string]any{"tenants": tenants})
 }
 
+// isValidTenantRef reports whether s is a plausible tenant identifier:
+// UUID or slug (^[a-z0-9][a-z0-9-]{0,63}$). SECURITY (#6): bounds the
+// value shipped to Postgres and blocks path traversal before DB connect.
+var tenantRefRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$`)
+
+func isValidTenantRef(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	if _, err := uuid.Parse(s); err == nil {
+		return true
+	}
+	return tenantRefRe.MatchString(s)
+}
+
 // handleTenantDetail returns tenant details + usage stats from DB.
 // GET/DELETE /api/v1/tenants/:id
 func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
@@ -614,10 +629,17 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		writeGatewayJSONError(w, http.StatusBadRequest, "tenant_id required")
 		return
 	}
+	// SECURITY (#6): validate format before DB work - must be UUID or slug.
+	// Prevents oversized/path-traversal strings reaching Postgres bind params.
+	if !isValidTenantRef(tenantIDStr) {
+		writeGatewayJSONError(w, http.StatusBadRequest, "invalid tenant_id format")
+		return
+	}
 
-	// SECURITY (#3): destructive tenant deletion requires platform:admin scope.
-	// Checked before any DB work so unauthorized callers never reach the query.
-	if r.Method == http.MethodDelete && !gw.hasPlatformAdminScope(r) {
+	// SECURITY (#3/#6): tenant detail (GET) and deletion (DELETE) expose
+	// cross-tenant data - both require platform:admin. Checked before any
+	// DB work so unauthorized callers never reach the query.
+	if (r.Method == http.MethodDelete || r.Method == http.MethodGet) && !gw.hasPlatformAdminScope(r) {
 		writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
 		return
 	}

@@ -1623,15 +1623,31 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 		rawReader := bytes.NewReader(rawCompressed)
 		flateReader := flate.NewReader(rawReader)
-		rawXML, err := io.ReadAll(flateReader)
+		// SECURITY (#4): cap decompressed size at 1MB. Flate ratio is ~1032:1,
+		// so a 7.5MB body could otherwise inflate to ~7.7GB (unauthenticated
+		// memory-exhaustion DoS). Real AuthnRequests are a few KB. limit+1 lets
+		// us detect overflow instead of silently truncating.
+		const maxAuthnXML = 1 << 20
+		rawXML, err := io.ReadAll(io.LimitReader(flateReader, maxAuthnXML+1))
 		flateReader.Close()
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "failed to decompress SAMLRequest"}})
 			return
 		}
+		if len(rawXML) > maxAuthnXML {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "SAMLRequest too large"}})
+			return
+		}
 
 		// Parse AuthnRequest to extract SP info
 		spEntityID, spACSURL, requestID := parseAuthnRequest(rawXML)
+
+		// SECURITY (#6): RelayState is echoed into Location/HTML - cap at 8KB
+		// (SAML deployments use 80B-8KB) to prevent response amplification.
+		if len(relayState) > 8<<10 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "RelayState too large"}})
+			return
+		}
 
 		// If no bearer token, redirect to login with callback
 		if bearerToken == "" {
@@ -1671,7 +1687,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// exist in the saml_service_providers allowlist. Fails closed on any
 		// lookup error so no assertion is ever minted for an unverified SP.
 		if !validateSPRegistration(r.Context(), pool, spEntityID, spACSURL) {
-			slog.Warn("SAML IdP SSO: unregistered SP rejected", "entity_id", spEntityID, "acs_url", spACSURL)
+			// SECURITY (#5): truncate before logging - full attacker-controlled
+			// strings can be megabytes (log-flood amplification).
+			slog.Warn("SAML IdP SSO: unregistered SP rejected",
+				"entity_id", truncateForLog(spEntityID, 64), "acs_url", truncateForLog(spACSURL, 128))
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "service provider not registered", "detail": "this SP is not in the allowlist; contact the platform administrator"}})
 			return
 		}
@@ -3016,8 +3035,22 @@ var (
 // pair) is registered in the saml_service_providers allowlist.
 // SECURITY (#2): fail closed - nil pool, DB error, or empty inputs all
 // return false, so no signed assertion is ever produced for an unverified SP.
+// truncateForLog caps an attacker-controlled string before structured
+// logging to prevent log-flood amplification (#5).
+func truncateForLog(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "...(truncated)"
+}
+
 func validateSPRegistration(ctx context.Context, pool *pgxpool.Pool, entityID, acsURL string) bool {
 	if pool == nil || entityID == "" || acsURL == "" {
+		return false
+	}
+	// SECURITY (#5): reject oversized values before shipping them to the
+	// DB as bind params (registered values are capped by migration 055).
+	if len(entityID) > 1024 || len(acsURL) > 2048 {
 		return false
 	}
 	var n int
