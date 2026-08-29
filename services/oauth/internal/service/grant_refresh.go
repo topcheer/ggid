@@ -6,17 +6,20 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 	"log/slog"
+	"strings"
 	"time"
 
 	"crypto/sha256"
 	"encoding/base64"
+
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
+
 func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenRequest) (*TokenResponse, error) {
 	// 1. Look up the client.
 	client, err := s.clientRepo.GetClientByID(ctx, req.TenantID, req.ClientID)
@@ -33,7 +36,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		}
 	}
 
-	// 3. Reject disabled clients — disabling a client must immediately stop
+	// 3. Reject disabled clients - disabling a client must immediately stop
 	//    all token issuance, including refresh-token rotation.
 	if !client.Enabled {
 		return nil, errors.InvalidArgument("client is disabled")
@@ -69,14 +72,26 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, errors.Unauthenticated("refresh token was issued to a different client")
 	}
 
+	// 4c. (#21) SECURITY: a revoked session must not mint new tokens. This
+	// closes the Logout-vs-refresh TOCTOU (refresh landing after logout
+	// previously minted a fresh access+refresh pair). Legacy rows without
+	// session linkage (uuid.Nil) keep the previous behavior.
+	if record.SessionID != uuid.Nil && s.pool != nil {
+		var revokedAt *time.Time
+		if err := s.pool.QueryRow(ctx, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt); err == nil && revokedAt != nil {
+			s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
+			return nil, errors.Unauthenticated("session has been revoked")
+		}
+	}
+
 	// 5. Reuse detection (RFC 6749 §10.4): a used/revoked token presented
-	// again means theft — mark the family and revoke ALL of its tokens.
+	// again means theft - mark the family and revoke ALL of its tokens.
 	if record.Used || record.Revoked {
 		if record.FamilyID != "" && s.tokenFamilyStore != nil {
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
-		return nil, errors.Unauthenticated("refresh token reuse detected — all tokens revoked")
+		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
 	// 6. Check expiry.
@@ -87,7 +102,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, errors.Unauthenticated("refresh token expired")
 	}
 
-	// 7. Token is valid — rotate it (mark old as used, issue new).
+	// 7. Token is valid - rotate it (mark old as used, issue new).
 
 	// 6b. SECURITY: verify the user is still active. A soft-deleted, suspended,
 	// or locked user must not be able to refresh tokens indefinitely.
@@ -107,8 +122,8 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 
 	// 7. Atomically consume the old token (rotation). The conditional UPDATE
 	// closes the check-then-use TOCTOU race: exactly one concurrent request
-	// can consume the token; a loser means the token was already consumed —
-	// i.e. reuse — and must trigger theft response.
+	// can consume the token; a loser means the token was already consumed -
+	// i.e. reuse - and must trigger theft response.
 	// Auth-store (Redis) tokens are not in the DB, so consume misses them;
 	// skip reuse handling for that path (its old token lifecycle is owned by
 	// the Auth service).
@@ -118,13 +133,13 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, errors.Internal("token rotation failed", err)
 	}
 	if !consumed && !fromAuthStore {
-		slog.Warn("oauth: refresh token consumed concurrently — treating as reuse",
+		slog.Warn("oauth: refresh token consumed concurrently - treating as reuse",
 			"tenant", req.TenantID, "family", record.FamilyID)
 		if record.FamilyID != "" && s.tokenFamilyStore != nil {
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
-		return nil, errors.Unauthenticated("refresh token reuse detected — all tokens revoked")
+		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
 	// 7a. Resolve the rotation family: inherit from the consumed token, or
@@ -137,7 +152,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// 8. Issue new access token.
 	// SECURITY: Filter client-requested scopes to standard OAuth scopes only.
 	// Admin scopes (platform:*, tenant:*) come from the user's DB role keys,
-	// not from the refresh request — prevents scope escalation.
+	// not from the refresh request - prevents scope escalation.
 	// RFC 6749 §6: requested scope must not include any scope not originally granted.
 	safeScopes := filterSafeScopes(req.Scope)
 	// Narrow to scopes that were in the original authorization (record.Scope).
@@ -161,6 +176,18 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, err
 	}
 
+	// 8a. (#21) Persist the CURRENT access-token JTI to the session so that
+	// Logout's JTI blocklist targets the live token. Before this, sessions.jti
+	// held the login-time JTI forever - after any refresh the blocklist missed
+	// the token the client actually holds. WHERE revoked_at IS NULL: a session
+	// revoked concurrently with this refresh stays revoked (no zombie jti).
+	if jti := jtiFromToken(accessToken); jti != "" && record.SessionID != uuid.Nil && s.pool != nil {
+		if _, err := s.pool.Exec(ctx, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
+			record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
+			slog.Warn("oauth: failed to update session JTI on refresh", "err", err)
+		}
+	}
+
 	// 9. Issue new refresh token (rotation).
 	newRefreshToken, err := pkgcrypto.GenerateRandomToken(32)
 	if err != nil {
@@ -175,9 +202,10 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		Scope:     safeScopes,
 		ExpiresAt: time.Now().Add(30 * 24 * time.Hour), // 30 days
 		FamilyID:  familyID,
+		SessionID: record.SessionID, // (#21) rotation preserves session linkage
 	}
 	// SECURITY: if storing the new token fails we must not hand the client an
-	// unusable refresh token — fail the request instead.
+	// unusable refresh token - fail the request instead.
 	if err := s.tokenRepo.StoreRefreshToken(ctx, newRecord); err != nil {
 		slog.Error("oauth: failed to store rotated refresh token", "err", err)
 		return nil, errors.Internal("store refresh token", err)
@@ -217,7 +245,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 // then construct a RefreshTokenRecord so the caller can issue new tokens.
 func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash, plaintext string, requestingClientID uuid.UUID) (*domain.RefreshTokenRecord, error) {
 	redisKey := "ggid:rt:" + tokenHash
-	// SECURITY: Use GetDel for one-time use semantics — prevents indefinite token reuse.
+	// SECURITY: Use GetDel for one-time use semantics - prevents indefinite token reuse.
 	tokenIDStr, err := s.rdb.GetDel(ctx, redisKey)
 	if err != nil || tokenIDStr == "" {
 		return nil, fmt.Errorf("refresh token not found in auth redis")
@@ -231,11 +259,14 @@ func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid
 	// SECURITY (R24 P1): Restore UserID from the Auth service's refresh_tokens
 	// table. Without this, record.UserID = uuid.Nil → production user-status
 	// check fails (token rotation broken) / dev issues nil-subject tokens.
-	var userID, userTenantID uuid.UUID
+	// (#21) session_id is also restored: auth tokens carry it (auth repo
+	// INSERT includes session_id) and the refresh flow needs it for the
+	// revoked-session gate + live-JTI persistence.
+	var userID, userTenantID, sessionID uuid.UUID
 	if s.pool != nil {
 		err = s.pool.QueryRow(ctx,
-			`SELECT user_id, tenant_id FROM refresh_tokens WHERE id = $1`,
-			tokenID).Scan(&userID, &userTenantID)
+			`SELECT user_id, tenant_id, COALESCE(session_id, '00000000-0000-0000-0000-000000000000') FROM refresh_tokens WHERE id = $1`,
+			tokenID).Scan(&userID, &userTenantID, &sessionID)
 		if err != nil {
 			return nil, fmt.Errorf("refresh token not found in auth store")
 		}
@@ -244,14 +275,14 @@ func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid
 			return nil, fmt.Errorf("refresh token tenant mismatch")
 		}
 	} else {
-		// dev/test: no DB, cannot verify user — fail-closed.
+		// dev/test: no DB, cannot verify user - fail-closed.
 		return nil, fmt.Errorf("auth store unavailable")
 	}
 
 	// SECURITY (P2-56): Bind the token to the requesting client so the
 	// caller's client_id binding check (L1654) applies. Auth-issued tokens
 	// are first-party (gcid-console), so binding to the requesting client
-	// is correct — only the client that received the token can refresh it.
+	// is correct - only the client that received the token can refresh it.
 	return &domain.RefreshTokenRecord{
 		ID:        tokenID,
 		TenantID:  tenantID,
@@ -259,7 +290,20 @@ func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid
 		ClientID:  requestingClientID,
 		TokenHash: tokenHash,
 		ExpiresAt: time.Now().Add(30 * 24 * time.Hour), // Auth tokens expire in 30 days
+		SessionID: sessionID,
 	}, nil
+}
+
+// jtiFromToken (#21) extracts the jti claim from a token we JUST minted
+// in-process. ParseUnverified is safe here: the input is our own signed
+// output, never attacker-controlled.
+func jtiFromToken(token string) string {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		return ""
+	}
+	jti, _ := claims["jti"].(string)
+	return jti
 }
 
 // --- Client Credentials Grant ---

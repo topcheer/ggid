@@ -65,4 +65,5 @@ configMapGenerator:
       - migrations/053_trgm_ilike_indexes.sql
       - migrations/054_saml_sp_registry.sql
       - migrations/055_saml_sp_constraints.sql
+      - migrations/056_refresh_session_link.sql
       - migrations/05_webauthn_credentials.sql

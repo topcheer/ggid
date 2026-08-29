@@ -192,3 +192,13 @@ jobs:
           chmod +x scripts/e2e-business-flows.sh
           bash -n scripts/e2e-business-flows.sh
           echo "E2E script syntax OK"
+
+  migrations-drift-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: kustomization migration list must match deploy/migrations (#23)
+        shell: bash
+        run: |
+          diff <(ls deploy/migrations/*.sql | xargs -n1 basename | sort) \
+               <(grep -oE 'migrations/[A-Za-z0-9_.-]+\.sql' deploy/kustomization.yaml | sed 's|migrations/||' | sort)

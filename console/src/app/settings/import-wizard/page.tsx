@@ -161,7 +161,14 @@ export default function ImportWizardPage() {
           mapping,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      // (#22) Without res.ok the wizard rendered a SUCCESS screen on 413/any
+      // error (data.total undefined -> fell back to rows.length).
+      if (!res.ok) {
+        setError(data.error?.message || `Import failed (HTTP ${res.status})`);
+        setStep("preview");
+        return;
+      }
       setResult({
         total: data.total || rows.length,
         valid: data.valid || rows.filter((r: any) => r.status === "valid").length,

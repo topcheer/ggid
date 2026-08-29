@@ -124,6 +124,10 @@ type RefreshTokenRecord struct {
 	Revoked   bool
 	Used      bool
 	CreatedAt time.Time
+	// SessionID links the refresh token to its session row (#21): enables
+	// revoked-session rejection at refresh time and live-JTI persistence.
+	// uuid.Nil for legacy/machine tokens with no session.
+	SessionID uuid.UUID
 	// FamilyID groups tokens created through rotation (RFC 6749 §10.4).
 	// All tokens in a family descend from one initial grant; reuse of any
 	// rotated token revokes the whole family.

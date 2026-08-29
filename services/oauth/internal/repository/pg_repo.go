@@ -14,8 +14,8 @@ import (
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -402,13 +402,13 @@ var _ = time.Now
 
 func (r *pgIDTokenRepo) GetRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (*domain.RefreshTokenRecord, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at
+		SELECT id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at, session_id
 		FROM oidc_refresh_tokens
 		WHERE tenant_id = $1 AND token_hash = $2`,
 		tenantID, tokenHash)
 	var rec domain.RefreshTokenRecord
 	var scopeStr string
-	err := row.Scan(&rec.ID, &rec.TenantID, &rec.UserID, &rec.ClientID, &rec.TokenHash, &scopeStr, &rec.ExpiresAt, &rec.Revoked, &rec.Used, &rec.FamilyID, &rec.CreatedAt)
+	err := row.Scan(&rec.ID, &rec.TenantID, &rec.UserID, &rec.ClientID, &rec.TokenHash, &scopeStr, &rec.ExpiresAt, &rec.Revoked, &rec.Used, &rec.FamilyID, &rec.CreatedAt, &rec.SessionID)
 	if err != nil {
 		return nil, ggiderrors.Wrap(ggiderrors.ErrNotFound, "refresh token not found", err)
 	}
@@ -426,10 +426,10 @@ func (r *pgIDTokenRepo) RevokeAllRefreshTokens(ctx context.Context, tenantID, cl
 
 func (r *pgIDTokenRepo) StoreRefreshToken(ctx context.Context, record *domain.RefreshTokenRecord) error {
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO oidc_refresh_tokens (id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, created_at, family_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, false, false, $8, NULLIF($9, ''))`,
+		INSERT INTO oidc_refresh_tokens (id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, created_at, family_id, session_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, false, false, $8, NULLIF($9, ''), NULLIF($10, '00000000-0000-0000-0000-000000000000'))`,
 		record.ID, record.TenantID, record.UserID, record.ClientID, record.TokenHash,
-		strings.Join(record.Scope, " "), record.ExpiresAt, record.CreatedAt, record.FamilyID)
+		strings.Join(record.Scope, " "), record.ExpiresAt, record.CreatedAt, record.FamilyID, record.SessionID)
 	if err != nil {
 		return ggiderrors.Wrap(ggiderrors.ErrInternal, "store refresh token", err)
 	}

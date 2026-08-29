@@ -206,9 +206,13 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		Scope:       scopeStr,
 	}
 
+	// (#21) Hoist session ID creation so the refresh token record can be
+	// linked to the same session as the access token's jti INSERT below.
+	sessionID := uuid.New()
+
 	if contains(filteredScopes, "offline_access") {
 		if client, err := s.clientRepo.GetClientByID(ctx, tenantID, req.ClientID); err == nil && client.SupportsGrantType("refresh_token") {
-			refreshPlain, err := s.issueRefreshTokenRecord(ctx, tenantID, client.ID, userID, filteredScopes, "")
+			refreshPlain, err := s.issueRefreshTokenRecord(ctx, tenantID, client.ID, userID, sessionID, filteredScopes, "")
 			if err != nil {
 				return nil, err
 			}
@@ -217,7 +221,6 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	}
 
 	if s.pool != nil {
-		sessionID := uuid.New()
 		_, _ = s.pool.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID.String())
 		tokenJTI, _ := claimsMap["jti"].(string)
 		_, sessionErr := s.pool.Exec(ctx, `

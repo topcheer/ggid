@@ -257,7 +257,7 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, req *Token
 	// family (RFC 6749 §10.4) — without this, web clients can never reach
 	// the refresh_token grant at all.
 	if contains(code.Scope, "offline_access") && client.SupportsGrantType("refresh_token") {
-		refreshPlain, err := s.issueRefreshTokenRecord(ctx, code.TenantID, client.ID, code.UserID, code.Scope, "")
+		refreshPlain, err := s.issueRefreshTokenRecord(ctx, code.TenantID, client.ID, code.UserID, uuid.Nil, code.Scope, "")
 		if err != nil {
 			return nil, err
 		}
@@ -270,7 +270,7 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, req *Token
 // issueRefreshTokenRecord creates and stores a refresh token record.
 // When familyID is empty, the record roots a new rotation family at its
 // own ID; otherwise it joins the given family.
-func (s *OAuthService) issueRefreshTokenRecord(ctx context.Context, tenantID, clientID, userID uuid.UUID, scope []string, familyID string) (string, error) {
+func (s *OAuthService) issueRefreshTokenRecord(ctx context.Context, tenantID, clientID, userID, sessionID uuid.UUID, scope []string, familyID string) (string, error) {
 	refreshPlain, err := pkgcrypto.GenerateRandomToken(32)
 	if err != nil {
 		return "", errors.Internal("generate refresh token", err)
@@ -285,6 +285,7 @@ func (s *OAuthService) issueRefreshTokenRecord(ctx context.Context, tenantID, cl
 		ExpiresAt: time.Now().Add(30 * 24 * time.Hour), // 30 days
 		CreatedAt: time.Now(),
 		FamilyID:  familyID,
+		SessionID: sessionID, // (#21) link for revoked-session gate + JTI persistence
 	}
 	if rec.FamilyID == "" {
 		rec.FamilyID = rec.ID.String() // family root

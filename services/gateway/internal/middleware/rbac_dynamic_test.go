@@ -162,6 +162,9 @@ func TestRBACResolver_PlatformOnlyPathsRequirePlatformAdmin(t *testing.T) {
 		"/api/v1/impersonate",
 		"/api/v1/auth/impersonate",
 		"/api/v1/tenants",
+		"/api/v1/system/settings",     // (#21) was missing from this slice
+		"/api/v1/org/tenants/suspend",  // (#16-merged, was untested here)
+		"/api/v1/org/tenants/activate", // (#16-merged, was untested here)
 	}
 	for _, path := range platformOnly {
 		allow, handled := r.CheckAccess(ctx, path, http.MethodGet, JWTCClaims{Scopes: []string{"tenant:admin"}})
