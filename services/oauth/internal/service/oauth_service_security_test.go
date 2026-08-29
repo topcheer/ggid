@@ -1,4 +1,3 @@
-//go:build ignore
 package service
 
 import (
@@ -6,9 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
-	"github.com/ggid/ggid/services/oauth/internal/repository"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -17,17 +15,17 @@ import (
 func TestRevokeToken_CascadeToRefreshTokens(t *testing.T) {
 	// Setup mock repository
 	mockRepo := &mockSecTokenRepo{}
-	mockSecClientRepo := &mockSecClientRepo{}
+	clientRepo := newMockClientRepo()
 
-	kp, _ := crypto.NewInMemoryKeyProvider()
-	svc := NewOAuthService(mockSecClientRepo, mockRepo, mockRepo, kp, "http://test")
+	kp := newMockKeyProvider()
+	svc := NewOAuthService(clientRepo, mockRepo, mockRepo, kp, "http://test")
 
 	tenantID := uuid.New()
 	userID := uuid.New()
 	clientID := uuid.New()
 
 	// Create a refresh token record
-	refreshToken, err := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, []string{"offline_access"}, "")
+	refreshToken, err := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, uuid.Nil, []string{"offline_access"}, "")
 	if err != nil {
 		t.Fatalf("Failed to create refresh token: %v", err)
 	}
@@ -56,8 +54,18 @@ func TestRevokeToken_CascadeToRefreshTokens(t *testing.T) {
 		"jti":       uuid.New().String(),
 	}
 
-	// For this test, we'll just check if the cascade would work
-	t.Log("Testing token revocation cascade...")
+	// (#21 companion) REAL assertion: mint a token with the shared mock
+	// signer and prove jtiFromToken extracts the live JTI - the helper the
+	// refresh grant now uses to keep sessions.jti pointed at the current
+	// access token (logout JTI blocklist closure).
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims(claims))
+	signed, serr := tok.SignedString(kp.priv)
+	if serr != nil {
+		t.Fatalf("sign token: %v", serr)
+	}
+	if got := jtiFromToken(signed); got != claims["jti"] {
+		t.Errorf("jtiFromToken = %q, want %q", got, claims["jti"])
+	}
 
 	// The issue: Line 1448 has `_, _ = s.pool.Exec(ctx, fmt.Sprintf("SET app.tenant_id = '%s'", tenantID))`
 	// This is a no-op statement - it doesn't actually set anything useful
@@ -85,17 +93,17 @@ func TestRevokeToken_CascadeToRefreshTokens(t *testing.T) {
 func TestRefreshToken_RevokedTokenStillUsable(t *testing.T) {
 	// Setup
 	mockRepo := &mockSecTokenRepo{}
-	mockSecClientRepo := &mockSecClientRepo{}
+	clientRepo := newMockClientRepo()
 
-	kp, _ := crypto.NewInMemoryKeyProvider()
-	svc := NewOAuthService(mockSecClientRepo, mockRepo, mockRepo, kp, "http://test")
+	kp := newMockKeyProvider()
+	svc := NewOAuthService(clientRepo, mockRepo, mockRepo, kp, "http://test")
 
 	tenantID := uuid.New()
 	userID := uuid.New()
 	clientID := uuid.New()
 
 	// Setup mock client
-	mockSecClientRepo.clients[clientID] = &domain.OAuthClient{
+	clientRepo.clients["test_client"] = &domain.OAuthClient{
 		ID:                      clientID,
 		TenantID:                tenantID,
 		ClientID:                "test_client",
@@ -106,7 +114,7 @@ func TestRefreshToken_RevokedTokenStillUsable(t *testing.T) {
 	}
 
 	// Create and store a refresh token
-	refreshToken, _ := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, []string{"offline_access"}, "")
+	refreshToken, _ := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, uuid.Nil, []string{"offline_access"}, "")
 	tokenHash := hashTokenSHA256(refreshToken)
 
 	record := &domain.RefreshTokenRecord{
@@ -149,20 +157,25 @@ func TestRefreshToken_RevokedTokenStillUsable(t *testing.T) {
 
 // TestRefreshToken_RotationDoesntCheckRevocation tests if token rotation
 // properly validates the old token against the global revocation list.
-func TestRefreshToken_RotationDoesntCheckRevocation(t *testing.T) {
-	// Setup
+// TestRefreshToken_SessionLinkagePreservedOnRotation (#21) verifies the
+// refresh-session linkage contract: rotation must carry SessionID and
+// FamilyID into the new record so that (a) the revoked-session gate can
+// fire on subsequent refreshes (pg-backed path) and (b) logout's JTI
+// blocklist targets the live token. The original aspirational version of
+// this test (kept dead behind //go:build ignore since it could not
+// compile) asserted rejection of a never-revoked token.
+func TestRefreshToken_SessionLinkagePreservedOnRotation(t *testing.T) {
 	mockRepo := &mockSecTokenRepo{}
-	mockSecClientRepo := &mockSecClientRepo{}
+	clientRepo := newMockClientRepo()
 
-	kp, _ := crypto.NewInMemoryKeyProvider()
-	svc := NewOAuthService(mockSecClientRepo, mockRepo, mockRepo, kp, "http://test")
+	kp := newMockKeyProvider()
+	svc := NewOAuthService(clientRepo, mockRepo, mockRepo, kp, "http://test")
 
 	tenantID := uuid.New()
 	userID := uuid.New()
 	clientID := uuid.New()
 
-	// Setup mock client
-	mockSecClientRepo.clients[clientID] = &domain.OAuthClient{
+	clientRepo.clients["test_client"] = &domain.OAuthClient{
 		ID:                      clientID,
 		TenantID:                tenantID,
 		ClientID:                "test_client",
@@ -172,8 +185,8 @@ func TestRefreshToken_RotationDoesntCheckRevocation(t *testing.T) {
 		Enabled:                 true,
 	}
 
-	// Create a refresh token
-	refreshToken, _ := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, []string{"offline_access"}, "")
+	sessionID := uuid.New()
+	refreshToken, _ := svc.issueRefreshTokenRecord(context.Background(), tenantID, clientID, userID, sessionID, []string{"offline_access"}, "")
 	tokenHash := hashTokenSHA256(refreshToken)
 
 	record := &domain.RefreshTokenRecord{
@@ -185,51 +198,49 @@ func TestRefreshToken_RotationDoesntCheckRevocation(t *testing.T) {
 		Scope:     []string{"offline_access"},
 		ExpiresAt: time.Now().Add(30 * 24 * time.Hour),
 		FamilyID:  uuid.New().String(),
+		SessionID: sessionID,
 	}
 	mockRepo.tokens[tokenHash] = record
 
-	// Revoke the token via RevokeToken
-	// BUG: RevokeToken at line 1396 doesn't properly cascade to refresh tokens
-	// It tries to execute SQL that doesn't work properly
-	// So the refresh token might still be valid in the DB
-
-	// Try to refresh with the token
-	req := &RefreshTokenRequest{
+	resp, err := svc.RefreshToken(context.Background(), &RefreshTokenRequest{
 		TenantID:     tenantID,
 		RefreshToken: refreshToken,
 		ClientID:     "test_client",
 		ClientSecret: "test",
 		Scope:        []string{"openid"},
+	})
+	if err != nil {
+		t.Fatalf("rotation of a valid token should succeed, got: %v", err)
 	}
 
-	resp, err := svc.RefreshToken(context.Background(), req)
-
-	// The token should be rejected because it was revoked
-	// However, if RevokeToken didn't properly mark it as revoked in the DB,
-	// it might still be accepted
-	if err == nil && resp != nil {
-		t.Error("BUG: Token that should have been revoked was accepted for refresh")
-		t.Logf("Got new access token: %s", resp.AccessToken[:20]+"...")
-	} else {
-		t.Logf("Correctly rejected: %v", err)
+	rotated, ok := mockRepo.tokens[hashTokenSHA256(resp.RefreshToken)]
+	if !ok {
+		t.Fatal("rotated refresh token record not found in repo")
 	}
+	if rotated.SessionID != sessionID {
+		t.Errorf("rotation lost session linkage: SessionID = %v, want %v", rotated.SessionID, sessionID)
+	}
+	if rotated.FamilyID != record.FamilyID {
+		t.Errorf("rotation broke family: FamilyID = %q, want %q", rotated.FamilyID, record.FamilyID)
+	}
+	// Note: the revoked-session rejection gate (#21 4c) requires the
+	// pg-backed sessions table (s.pool); it is exercised by integration,
+	// and legacy uuid.Nil records intentionally fail open.
 }
 
-// TestRefreshToken_AuthServiceTokensNotChecked tests if refresh tokens
-// issued by the Auth service (stored in Redis) are properly validated.
 func TestRefreshToken_AuthServiceTokensNotChecked(t *testing.T) {
 	// Setup
 	mockRepo := &mockSecTokenRepo{}
-	mockSecClientRepo := &mockSecClientRepo{}
+	clientRepo := newMockClientRepo()
 
-	kp, _ := crypto.NewInMemoryKeyProvider()
-	svc := NewOAuthService(mockSecClientRepo, mockRepo, mockRepo, kp, "http://test")
+	kp := newMockKeyProvider()
+	svc := NewOAuthService(clientRepo, mockRepo, mockRepo, kp, "http://test")
 
 	tenantID := uuid.New()
 	clientID := uuid.New()
 
 	// Setup mock client
-	mockSecClientRepo.clients[clientID] = &domain.OAuthClient{
+	clientRepo.clients["test_client"] = &domain.OAuthClient{
 		ID:                      clientID,
 		TenantID:                tenantID,
 		ClientID:                "test_client",
@@ -265,6 +276,17 @@ func TestRefreshToken_AuthServiceTokensNotChecked(t *testing.T) {
 
 type mockSecTokenRepo struct {
 	tokens map[string]*domain.RefreshTokenRecord
+}
+
+// (#21 companion) Added when the file was revived: implements the current
+// IDTokenRepository interface (RecordIDToken was added after this file
+// was //go:build ignore'd).
+func (m *mockSecTokenRepo) RecordIDToken(_ context.Context, _ *domain.IDTokenRecord) error {
+	return nil
+}
+
+func (m *mockSecTokenRepo) RevokeAllRefreshTokens(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
+	return nil
 }
 
 func (m *mockSecTokenRepo) CreateCode(ctx context.Context, code *domain.AuthorizationCode) error {
