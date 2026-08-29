@@ -32,6 +32,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // OAuthService implements OAuth2 client management and the authorization code flow.
@@ -51,6 +52,19 @@ type PoolQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// rlsPool (#24) returns the production *pgxpool.Pool backing s.pool, or nil
+// when unset / a test fake. Statements touching RLS-protected tables
+// (sessions, users) must go through pkg/rls helpers on this pool with the
+// tenant in ctx - raw Exec/QueryRow on s.pool runs with an empty
+// app.tenant_id and silently matches zero rows under enforced RLS.
+func (s *OAuthService) rlsPool() *pgxpool.Pool {
+	p, ok := s.pool.(*pgxpool.Pool)
+	if !ok {
+		return nil
+	}
+	return p
 }
 
 // RedisCmdable is the minimal subset of go-redis used by the state store.

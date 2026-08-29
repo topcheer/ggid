@@ -12,6 +12,8 @@ import (
 	"time"
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/pkg/errors"
 
 	"github.com/google/uuid"
@@ -210,6 +212,30 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	// linked to the same session as the access token's jti INSERT below.
 	sessionID := uuid.New()
 
+	// (#24) Persist the session BEFORE issuing any tokens so the refresh
+	// record can never reference a session row that failed to exist, and so
+	// the INSERT lands with the tenant in ctx: sessions is RLS-FORCED
+	// (migration 036) and the previous set_config(...,true) on an autocommit
+	// Exec was transaction-local - it never covered this INSERT, which ran
+	// with an empty app.tenant_id and was rejected by the RLS policy.
+	if s.pool != nil {
+		if p := s.rlsPool(); p != nil {
+			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tenantID})
+			tokenJTI, _ := claimsMap["jti"].(string)
+			_, sessionErr := rls.WithTenantExec(tctx, p, `
+				INSERT INTO sessions (id, tenant_id, user_id, token_hash, jti, token_exp, ip_address, user_agent, expires_at, created_at)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')::inet, $8, $9, NOW())`,
+				sessionID, tenantID, userID,
+				"jwt:"+signed[:min(64, len(signed))],
+				tokenJTI, expiresAt,
+				ctxIP(ctx), ctxUserAgent(ctx),
+				expiresAt)
+			if sessionErr != nil {
+				slog.Warn("password grant: failed to create session record - session tracking degraded (fail-open per #21 design)", "error", sessionErr, "user_id", userID)
+			}
+		}
+	}
+
 	if contains(filteredScopes, "offline_access") {
 		if client, err := s.clientRepo.GetClientByID(ctx, tenantID, req.ClientID); err == nil && client.SupportsGrantType("refresh_token") {
 			refreshPlain, err := s.issueRefreshTokenRecord(ctx, tenantID, client.ID, userID, sessionID, filteredScopes, "")
@@ -217,22 +243,6 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 				return nil, err
 			}
 			resp.RefreshToken = refreshPlain
-		}
-	}
-
-	if s.pool != nil {
-		_, _ = s.pool.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID.String())
-		tokenJTI, _ := claimsMap["jti"].(string)
-		_, sessionErr := s.pool.Exec(ctx, `
-			INSERT INTO sessions (id, tenant_id, user_id, token_hash, jti, token_exp, ip_address, user_agent, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')::inet, $8, $9, NOW())`,
-			sessionID, tenantID, userID,
-			"jwt:"+signed[:min(64, len(signed))],
-			tokenJTI, expiresAt,
-			ctxIP(ctx), ctxUserAgent(ctx),
-			expiresAt)
-		if sessionErr != nil {
-			slog.Warn("password grant: failed to create session record", "error", sessionErr, "user_id", userID)
 		}
 	}
 

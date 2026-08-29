@@ -15,9 +15,12 @@ import (
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenRequest) (*TokenResponse, error) {
@@ -76,17 +79,27 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// closes the Logout-vs-refresh TOCTOU (refresh landing after logout
 	// previously minted a fresh access+refresh pair). Legacy rows without
 	// session linkage (uuid.Nil) keep the previous behavior.
-	if record.SessionID != uuid.Nil && s.pool != nil {
-		var revokedAt *time.Time
-		if err := s.pool.QueryRow(ctx, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt); err == nil && revokedAt != nil {
-			s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
-			return nil, errors.Unauthenticated("session has been revoked")
+	if record.SessionID != uuid.Nil {
+		if p := s.rlsPool(); p != nil {
+			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: req.TenantID})
+			var revokedAt *time.Time
+			err := rls.WithTenantQueryRow(tctx, p, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
+			if err == nil && revokedAt != nil {
+				slog.Warn("oauth: refresh rejected - session revoked", // (#26)
+					"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
+				s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
+				return nil, errors.Unauthenticated("session has been revoked")
+			} else if err != nil && err != pgx.ErrNoRows {
+				slog.Warn("oauth: session revocation check failed - failing open", "session_id", record.SessionID, "err", err)
+			}
 		}
 	}
 
 	// 5. Reuse detection (RFC 6749 §10.4): a used/revoked token presented
 	// again means theft - mark the family and revoke ALL of its tokens.
 	if record.Used || record.Revoked {
+		slog.Warn("oauth: refresh token reuse detected - revoking family", // (#26) theft signal must be observable
+			"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", record.FamilyID)
 		if record.FamilyID != "" && s.tokenFamilyStore != nil {
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
@@ -181,10 +194,13 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// held the login-time JTI forever - after any refresh the blocklist missed
 	// the token the client actually holds. WHERE revoked_at IS NULL: a session
 	// revoked concurrently with this refresh stays revoked (no zombie jti).
-	if jti := jtiFromToken(accessToken); jti != "" && record.SessionID != uuid.Nil && s.pool != nil {
-		if _, err := s.pool.Exec(ctx, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
-			record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
-			slog.Warn("oauth: failed to update session JTI on refresh", "err", err)
+	if jti := jtiFromToken(accessToken); jti != "" && record.SessionID != uuid.Nil {
+		if p := s.rlsPool(); p != nil {
+			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: req.TenantID})
+			if _, err := rls.WithTenantExec(tctx, p, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
+				record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
+				slog.Warn("oauth: failed to update session JTI on refresh - logout blocklist may miss the live token", "err", err)
+			}
 		}
 	}
 

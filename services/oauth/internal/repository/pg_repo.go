@@ -402,7 +402,7 @@ var _ = time.Now
 
 func (r *pgIDTokenRepo) GetRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (*domain.RefreshTokenRecord, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at, session_id
+		SELECT id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at, COALESCE(session_id, '00000000-0000-0000-0000-000000000000')
 		FROM oidc_refresh_tokens
 		WHERE tenant_id = $1 AND token_hash = $2`,
 		tenantID, tokenHash)

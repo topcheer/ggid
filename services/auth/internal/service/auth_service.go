@@ -212,6 +212,11 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		if sess, err := s.sessionService.FindByID(ctx, sessionID); err == nil && sess != nil {
 			liveJTI = sess.JTI
 			liveExp = sess.TokenExp
+		} else if err != nil {
+			// (#26) Silent fail-open made the whole #19 blocklist no-op on
+			// transient DB errors with zero observability. Sibling precedent:
+			// session_revocation_manager.go slog.Warn on the same class.
+			slog.Warn("logout: session lookup failed - access-token JTI will NOT be blocklisted", "session_id", sessionID, "error", err)
 		}
 	}
 	// Revoke the refresh token.
@@ -225,7 +230,9 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	// (#19) Best-effort JTI blocklist write: gateway CAECheck rejects the
 	// access token immediately instead of honoring it until exp.
 	if s.jtiBlocklist != nil && liveJTI != "" && liveExp.After(time.Now()) {
-		_ = s.jtiBlocklist.Revoke(ctx, liveJTI, liveExp)
+		if err := s.jtiBlocklist.Revoke(ctx, liveJTI, liveExp); err != nil {
+			slog.Warn("logout: JTI blocklist write failed - access token survives until exp", "error", err) // (#26)
+		}
 	}
 	return nil
 }
