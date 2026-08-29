@@ -1635,9 +1635,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		// If no bearer token, redirect to login with callback
 		if bearerToken == "" {
-			loginURL := cfg.Issuer + "/api/v1/auth/verify?redirect=/saml/idp/sso&SAMLRequest=" + samlRequestB64
+			// SECURITY (#2): QueryEscape SAMLRequest (base64 contains +/= which
+			// corrupts to spaces) and RelayState (prevents query-param injection).
+			loginURL := cfg.Issuer + "/api/v1/auth/verify?redirect=/saml/idp/sso&SAMLRequest=" + url.QueryEscape(samlRequestB64)
 			if relayState != "" {
-				loginURL += "&RelayState=" + relayState
+				loginURL += "&RelayState=" + url.QueryEscape(relayState)
 			}
 			http.Redirect(w, r, loginURL, http.StatusFound)
 			return
@@ -1662,6 +1664,16 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		displayName := ""
 		if dn, ok := claims["name"].(string); ok {
 			displayName = dn
+		}
+
+		// SECURITY (#2): never sign assertions for unregistered SPs. The
+		// entityID + ACS URL pair from the (unauthenticated) AuthnRequest must
+		// exist in the saml_service_providers allowlist. Fails closed on any
+		// lookup error so no assertion is ever minted for an unverified SP.
+		if !validateSPRegistration(r.Context(), pool, spEntityID, spACSURL) {
+			slog.Warn("SAML IdP SSO: unregistered SP rejected", "entity_id", spEntityID, "acs_url", spACSURL)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "service provider not registered", "detail": "this SP is not in the allowlist; contact the platform administrator"}})
+			return
 		}
 
 		// Build IdP and create signed SAML Response
@@ -3000,6 +3012,24 @@ var (
 // buildIdP constructs a SAML IdentityProvider from the OAuth server config.
 // The signing key is resolved from file mounts or the persisted sys_config
 // entry so SP trust survives restarts.
+// validateSPRegistration checks that the requesting SP (entityID + ACS URL
+// pair) is registered in the saml_service_providers allowlist.
+// SECURITY (#2): fail closed - nil pool, DB error, or empty inputs all
+// return false, so no signed assertion is ever produced for an unverified SP.
+func validateSPRegistration(ctx context.Context, pool *pgxpool.Pool, entityID, acsURL string) bool {
+	if pool == nil || entityID == "" || acsURL == "" {
+		return false
+	}
+	var n int
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM saml_service_providers WHERE entity_id = $1 AND acs_url = $2 AND status = 'active'`,
+		entityID, acsURL).Scan(&n); err != nil {
+		slog.Error("SAML SP registry lookup failed (fail closed)", "error", err)
+		return false
+	}
+	return n > 0
+}
+
 func buildIdP(cfg *conf.Config, pool *pgxpool.Pool) *saml.IdentityProvider {
 	privKey, certDER := loadSAMLSigningKey(cfg, pool)
 

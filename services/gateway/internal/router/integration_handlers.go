@@ -615,6 +615,13 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SECURITY (#3): destructive tenant deletion requires platform:admin scope.
+	// Checked before any DB work so unauthorized callers never reach the query.
+	if r.Method == http.MethodDelete && !gw.hasPlatformAdminScope(r) {
+		writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
+
 	dbURL := gw.cfg.DatabaseURL
 	if dbURL == "" {
 		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
@@ -630,11 +637,6 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
 
 	if r.Method == http.MethodDelete {
-		// SECURITY (#3): destructive tenant deletion requires platform:admin scope
-		if !gw.hasPlatformAdminScope(r) {
-			writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
-			return
-		}
 		_, err := conn.Exec(r.Context(), `DELETE FROM tenants WHERE id::text = $1 OR slug = $1`, tenantIDStr)
 		if err != nil {
 			writeGatewayJSONError(w, http.StatusInternalServerError, "delete failed")

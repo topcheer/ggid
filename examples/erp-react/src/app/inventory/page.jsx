@@ -1,27 +1,25 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { ERPUser, getUser, hasPermission, authHeader, API_BASE } from '../../lib/auth';
+import { useGGIDAuth } from '@ggid/sdk-react/useGGIDAuth';
+import { authHeader, API_BASE } from '../../lib/auth';
 import { ERPLayout } from '../../components/ERPLayout';
 import { PermissionGate } from '../../components/PermissionGate';
 
 export default function InventoryPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
+  const { user, hasPermission } = useGGIDAuth();
   const [items, setItems] = useState([]);
 
   useEffect(() => {
-    const u = getUser(); if (!u) { router.push('/login'); return; } setUser(u);
     fetch(`${API_BASE}/api/inventory`, { headers: { ...authHeader() } })
       .then(r => r.json()).then(d => setItems(d.items || [])).catch(() => {});
-  }, [router]);
+  }, []);
 
   if (!user) return null;
-  const canWrite = hasPermission(user, 'inventory:write');
-  const canDelete = hasPermission(user, 'inventory:delete');
+  const canWrite = hasPermission('inventory:write');
+  const canDelete = hasPermission('inventory:delete');
 
   return (
-    <PermissionGate user={user} perm="inventory:read">
+    <PermissionGate perm="inventory:read">
       <ERPLayout user={user}>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <h1 style={{ fontSize: 24 }}>Inventory</h1>

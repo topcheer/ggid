@@ -1,27 +1,25 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { ERPUser, getUser, hasPermission, authHeader, API_BASE } from '../../lib/auth';
+import { useGGIDAuth } from '@ggid/sdk-react/useGGIDAuth';
+import { authHeader, API_BASE } from '../../lib/auth';
 import { ERPLayout } from '../../components/ERPLayout';
 import { PermissionGate } from '../../components/PermissionGate';
 
 export default function OrdersPage() {
-  const router = useRouter();
-  const [user, setUser] = useState(null);
+  const { user, hasPermission } = useGGIDAuth();
   const [orders, setOrders] = useState([]);
 
   useEffect(() => {
-    const u = getUser(); if (!u) { router.push('/login'); return; } setUser(u);
     fetch(`${API_BASE}/api/orders`, { headers: { ...authHeader() } })
       .then(r => r.json()).then(d => setOrders(d.orders || [])).catch(() => {});
-  }, [router]);
+  }, []);
 
   if (!user) return null;
-  const canWrite = hasPermission(user, 'orders:write');
-  const canApprove = hasPermission(user, 'orders:approve');
+  const canWrite = hasPermission('orders:write');
+  const canApprove = hasPermission('orders:approve');
 
   return (
-    <PermissionGate user={user} perm="orders:read">
+    <PermissionGate perm="orders:read">
       <ERPLayout user={user}>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <h1 style={{ fontSize: 24 }}>Orders</h1>

@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "jest"
+    "test": "node --test src/*.test.ts"
   },
   "files": [
     "dist"

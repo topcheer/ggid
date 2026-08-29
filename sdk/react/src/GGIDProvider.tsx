@@ -9,6 +9,7 @@
 
 import { createContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import type { GGIDConfig, GGIDUser, GGIDTokenSet, GGIDAuthState, GGIDAuthContextValue } from './types';
+import { generateOAuthState, validateOAuthState } from './oauthState';
 
 // --- Context ---
 
@@ -220,7 +221,7 @@ export function GGIDProvider({
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 
     // Store verifier and state for callback (state prevents login CSRF)
-    const state = crypto.randomUUID();
+    const state = generateOAuthState();
     localStorage.setItem(`${storageKey}_pkce_verifier`, verifier);
     localStorage.setItem(`${storageKey}_oauth_state`, state);
 
@@ -244,7 +245,7 @@ export function GGIDProvider({
     if (!verifier) return false;
 
     // CSRF protection: state must match what we generated in loginWithOAuth
-    if (!expectedState || receivedState !== expectedState) {
+    if (!validateOAuthState(expectedState, receivedState)) {
       localStorage.removeItem(`${storageKey}_pkce_verifier`);
       localStorage.removeItem(`${storageKey}_oauth_state`);
       return false;

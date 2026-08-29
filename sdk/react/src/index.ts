@@ -6,6 +6,7 @@
  */
 
 export { GGIDProvider, GGIDAuthContext } from './GGIDProvider';
+export { generateOAuthState, validateOAuthState } from './oauthState';
 export { useGGIDAuth } from './useGGIDAuth';
 export { useUser } from './useUser';
 export { ProtectedRoute } from './ProtectedRoute';
