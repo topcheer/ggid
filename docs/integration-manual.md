@@ -631,7 +631,11 @@ ggid-cli system bootstrap --admin-user admin --admin-password 'SecurePass123!'
 ### C. kubectl 部署
 
 ```bash
-kubectl apply -f deploy/k8s/
+# (#18) Use the kustomization at deploy/ root: it generates the
+# ggid-migrations ConfigMap from deploy/migrations/*.sql. A plain
+# `kubectl apply -f deploy/k8s/` would create the Job WITHOUT the
+# ConfigMap (zero migrations -> crash-loop).
+kubectl apply -k deploy/
 kubectl get pods -n ggid
 ```
 

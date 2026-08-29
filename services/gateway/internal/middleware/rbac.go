@@ -164,6 +164,23 @@ func RequireAdminScope(next http.Handler) http.Handler {
 					})
 					return
 				}
+				// (#16) SECURITY: platform-only paths require platform:admin for
+				// API keys too - this branch previously returned before the
+				// platform-only check, letting a tenant:admin API key reach
+				// /api/v1/admin/* where a tenant:admin JWT is 403'd.
+				if isPlatformOnlyPath(r.URL.Path) {
+					hasPlatform := false
+					for _, s := range scopes {
+						if s == "platform:admin" {
+							hasPlatform = true
+							break
+						}
+					}
+					if !hasPlatform {
+						writeAdminForbidden(w, r)
+						return
+					}
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -221,6 +238,8 @@ func writeAdminForbidden(w http.ResponseWriter, r *http.Request) {
 var platformOnlyPaths = []string{
 	"/api/v1/admin/", // Admin route management (toggle/stats) affects all tenants
 	"/api/v1/admin/secrets",
+	"/api/v1/org/tenants/suspend",  // (#16) merged from router's now-deleted divergent copy
+	"/api/v1/org/tenants/activate", // (#16) merged - was enforced only by checkRouteScope
 	"/api/v1/admin/backup",
 	"/api/v1/admin/key-rotation",
 	"/api/v1/impersonate",
@@ -263,6 +282,10 @@ func hasAdminScope(scopes []string) bool {
 	}
 	return false
 }
+
+// IsPlatformOnlyPath (#16) exported single source of truth - the router
+// package previously kept a divergent same-named copy that drifted.
+func IsPlatformOnlyPath(path string) bool { return isPlatformOnlyPath(path) }
 
 // hasPlatformAdminScope checks for platform:admin scope only.
 // Used for platform-only paths where tenant:admin is insufficient.

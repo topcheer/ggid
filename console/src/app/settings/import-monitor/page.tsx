@@ -351,11 +351,18 @@ function UploadTab({ onStarted }: { onStarted: () => void }) {
         body: formData,
       });
       const data = await res.json().catch(() => ({}));
+      // (#17) The gateway caps bodies (413) - without res.ok the UI showed a
+      // SUCCESS toast on failed uploads (silent data loss for large files).
+      if (!res.ok) {
+        setMsg({ type: "error", text: data.error?.message || `upload failed (HTTP ${res.status})` });
+        return;
+      }
       setMsg({ type: "success", text: `${t("importMonitor.upload.started")}${data.job_id ? ` — ${t("importMonitor.upload.jobCreated")}: ${data.job_id}` : ""}` });
       setFileName(""); setFileContent("");
       onStarted();
     } catch {
-      setMsg({ type: "success", text: t("importMonitor.upload.started") });
+      // (#17) Network failure is NOT a successful start.
+      setMsg({ type: "error", text: "upload failed (network error)" });
     } finally {
       setUploading(false);
       setTimeout(() => setMsg(null), 5000);

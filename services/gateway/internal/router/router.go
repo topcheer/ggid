@@ -741,12 +741,11 @@ func (gw *Gateway) matchBackend(path string) (*httputil.ReverseProxy, string) {
 func (gw *Gateway) Handler() http.Handler {
 	// Inner handler: JWT enforcement + gateway routing
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// (#11) SECURITY: server-wide 10MB body cap (same convention as the
-		// oauth service). Bounds memory for every downstream read - in
-		// particular injectTenantIntoBody's io.ReadAll on the proxy path.
-		// Server-level Read/WriteTimeout are deliberately omitted for HTTP/2
-		// correctness, so this is the only global bound on request size.
-		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+		// (#11/#17) SECURITY: cap the buffered body before ReadAll. Uses the
+		// CONFIGURED limit (GATEWAY_MAX_BODY_SIZE_BYTES / max_body_size yaml,
+		// default 10MB) - the previous hardcoded 10<<20 silently clamped any
+		// configured raise, deadening the knob.
+		r.Body = http.MaxBytesReader(w, r.Body, gw.maxBodySize())
 		// Check if this is a public path
 		isPublic := false
 		for _, pp := range publicPaths {
@@ -849,13 +848,9 @@ var AdminOnlyPaths = []string{
 	"/oauth/clients",
 }
 
-// platformOnlyPaths require platform:admin scope.
-var platformOnlyPaths = []string{
-	"/api/v1/system/", "/api/v1/tenants/create",
-	"/api/v1/org/tenants/suspend", "/api/v1/org/tenants/activate",
-	"/api/v1/admin/audit/global", "/api/v1/admin/threats/dashboard",
-}
-
+// (#16) platform-only enforcement reuses middleware.IsPlatformOnlyPath -
+// this file previously declared its own divergent platformOnlyPaths copy
+// (missing /admin/secrets etc. while the middleware copy missed org paths).
 // checkRouteScope verifies the user has the required scope for the request path.
 // Returns true if access is allowed, false if 403 was written.
 func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool {
@@ -918,12 +913,10 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 		}
 	}
 
-	// Check platform-only paths
-	for _, prefix := range platformOnlyPaths {
-		if strings.HasPrefix(path, prefix) && !hasPlatform {
-			writeGatewayJSONError(w, http.StatusForbidden, "platform admin access required")
-			return false
-		}
+	// Check platform-only paths (#16: shared list in middleware)
+	if middleware.IsPlatformOnlyPath(path) && !hasPlatform {
+		writeGatewayJSONError(w, http.StatusForbidden, "platform admin access required")
+		return false
 	}
 
 	// Check tenant-admin paths (but allow self-service endpoints)

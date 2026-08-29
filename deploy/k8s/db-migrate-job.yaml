@@ -24,6 +24,13 @@ spec:
         - |
           set -e
           echo "Running GGID database migrations..."
+          # (#18) Skip-if-initialized guard, matching dev+prod compose - with
+          # ON_ERROR_STOP=1 a re-apply on an initialized DB would fail hard.
+          TABLES=$(psql -h ggid-postgresql -U ggid -d ggid -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" | tr -d ' ')
+          if [ "$TABLES" -gt 0 ]; then
+            echo "Database already initialized ($TABLES tables), skipping migrations"
+            exit 0
+          fi
           # (#13) Apply in NUMERIC version order - lexical glob order runs
           # 010_*..019_* before the 01_all_up.sql baseline ('0' < '_').
           for f in $(ls /migrations/*.sql | sed 's|.*/||' | sort -n | sed 's|^|/migrations/|'); do
