@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -32,6 +33,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ggid/ggid/pkg/audit"
 	"github.com/ggid/ggid/pkg/crypto"
@@ -1686,7 +1688,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// entityID + ACS URL pair from the (unauthenticated) AuthnRequest must
 		// exist in the saml_service_providers allowlist. Fails closed on any
 		// lookup error so no assertion is ever minted for an unverified SP.
-		if !validateSPRegistration(r.Context(), pool, spEntityID, spACSURL) {
+		registered, lookupErr := validateSPRegistration(r.Context(), pool, spEntityID, spACSURL)
+		if lookupErr != nil {
+			// (#8) infrastructure failure - 503, not a misleading 400.
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "unavailable", "message": "SP registry unavailable", "detail": "try again later"}})
+			return
+		}
+		if !registered {
 			// SECURITY (#5): truncate before logging - full attacker-controlled
 			// strings can be megabytes (log-flood amplification).
 			slog.Warn("SAML IdP SSO: unregistered SP rejected",
@@ -3036,31 +3044,45 @@ var (
 // SECURITY (#2): fail closed - nil pool, DB error, or empty inputs all
 // return false, so no signed assertion is ever produced for an unverified SP.
 // truncateForLog caps an attacker-controlled string before structured
-// logging to prevent log-flood amplification (#5).
+// logging to prevent log-flood amplification (#5). Rune-safe (#9): backs
+// off to a rune boundary so multi-byte characters are not split.
 func truncateForLog(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "...(truncated)"
+	cut := s[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "...(truncated)"
 }
 
-func validateSPRegistration(ctx context.Context, pool *pgxpool.Pool, entityID, acsURL string) bool {
-	if pool == nil || entityID == "" || acsURL == "" {
-		return false
+// validateSPRegistration checks that the requesting SP (entityID + ACS URL
+// pair) is registered in the saml_service_providers allowlist.
+// SECURITY (#2): fail closed - nil pool, DB error, or empty inputs never
+// validate, so no signed assertion is ever produced for an unverified SP.
+// (#8) returns a distinct error for infrastructure failures (nil pool, DB
+// error) so callers can answer 503 instead of a misleading 400.
+func validateSPRegistration(ctx context.Context, pool *pgxpool.Pool, entityID, acsURL string) (bool, error) {
+	if entityID == "" || acsURL == "" {
+		return false, nil
 	}
 	// SECURITY (#5): reject oversized values before shipping them to the
 	// DB as bind params (registered values are capped by migration 055).
 	if len(entityID) > 1024 || len(acsURL) > 2048 {
-		return false
+		return false, nil
+	}
+	if pool == nil {
+		return false, errors.New("no database pool configured")
 	}
 	var n int
 	if err := pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM saml_service_providers WHERE entity_id = $1 AND acs_url = $2 AND status = 'active'`,
 		entityID, acsURL).Scan(&n); err != nil {
 		slog.Error("SAML SP registry lookup failed (fail closed)", "error", err)
-		return false
+		return false, fmt.Errorf("registry lookup: %w", err)
 	}
-	return n > 0
+	return n > 0, nil
 }
 
 func buildIdP(cfg *conf.Config, pool *pgxpool.Pool) *saml.IdentityProvider {

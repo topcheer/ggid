@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -473,138 +474,10 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 
 // --- Tenant Provisioning ---
 
-// TenantCreateRequest is the body for POST /api/v1/tenants.
-type TenantCreateRequest struct {
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	DisplayName string `json:"display_name"`
-	Plan        string `json:"plan"`
-	Isolation   string `json:"isolation"` // shared or dedicated
-}
-
-// handleTenantCreate creates a new tenant by inserting into the tenants table.
-// POST /api/v1/tenants
-func (gw *Gateway) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	var req TenantCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeGatewayJSONError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	if req.Name == "" {
-		writeGatewayJSONError(w, http.StatusBadRequest, "name is required")
-		return
-	}
-
-	// Auto-generate slug from name if not provided
-	if req.Slug == "" {
-		req.Slug = strings.ToLower(strings.TrimSpace(req.Name))
-		req.Slug = regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(req.Slug, "-")
-		req.Slug = strings.Trim(req.Slug, "-")
-	}
-	if req.Plan == "" {
-		req.Plan = "free"
-	}
-
-	tenantID := uuid.New()
-	apiKey := "gkey_" + uuid.New().String()
-
-	// Write to DB
-	dbURL := gw.cfg.DatabaseURL
-	if dbURL == "" {
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
-		return
-	}
-	conn, err := pgx.Connect(r.Context(), dbURL)
-	if err != nil {
-		slog.Error("tenant create: DB connection failed", "error", err)
-	} else {
-		defer conn.Close(r.Context())
-		// SECURITY (#3): derive RLS context from verified JWT claims, not spoofable header
-		_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
-		_, err := conn.Exec(r.Context(),
-			`INSERT INTO tenants (id, name, slug, plan, status, max_users) VALUES ($1, $2, $3, $4, 'active', 50)`,
-			tenantID, req.Name, req.Slug, req.Plan)
-		if err != nil {
-			if strings.Contains(err.Error(), "tenants_slug_key") {
-				writeGatewayJSONError(w, http.StatusConflict, "subdomain '"+req.Slug+"' is already taken")
-				return
-			}
-			slog.Error("tenant create: DB insert error", "error", err)
-		}
-	}
-
-	writeGatewayJSON(w, http.StatusCreated, map[string]any{
-		"tenant_id":    tenantID.String(),
-		"name":         req.Name,
-		"slug":         req.Slug,
-		"display_name": req.DisplayName,
-		"plan":         req.Plan,
-		"isolation":    "shared",
-		"api_key":      apiKey,
-		"created_at":   time.Now().UTC().Format(time.RFC3339),
-		"message":      "Tenant created. Save the API key — it won't be shown again.",
-	})
-}
-
-// handleTenantList returns all tenants from DB.
-// GET /api/v1/tenants
-func (gw *Gateway) handleTenantList(w http.ResponseWriter, r *http.Request) {
-	// SECURITY (#3): cross-tenant listing requires platform:admin scope
-	if !gw.hasPlatformAdminScope(r) {
-		writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
-		return
-	}
-	dbURL := gw.cfg.DatabaseURL
-	if dbURL == "" {
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
-		return
-	}
-	conn, err := pgx.Connect(r.Context(), dbURL)
-	if err != nil {
-		slog.Error("tenant list: DB connection failed", "error", err)
-		writeGatewayJSON(w, http.StatusOK, map[string]any{"tenants": []any{}})
-		return
-	}
-	defer conn.Close(r.Context())
-	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
-
-	rows, err := conn.Query(r.Context(),
-		`SELECT id::text, name, slug, plan, status, max_users, created_at FROM tenants ORDER BY created_at DESC LIMIT 500`)
-	if err != nil {
-		writeGatewayJSON(w, http.StatusOK, map[string]any{"tenants": []any{}})
-		return
-	}
-	defer rows.Close()
-
-	type Tenant struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		Slug      string `json:"slug"`
-		Plan      string `json:"plan"`
-		Status    string `json:"status"`
-		MaxUsers  int    `json:"max_users"`
-		CreatedAt string `json:"created_at"`
-	}
-
-	tenants := []Tenant{}
-	for rows.Next() {
-		var t Tenant
-		var createdAt time.Time
-		if err := rows.Scan(&t.ID, &t.Name, &t.Slug, &t.Plan, &t.Status, &t.MaxUsers, &createdAt); err != nil {
-			continue
-		}
-		t.CreatedAt = createdAt.Format(time.RFC3339)
-		tenants = append(tenants, t)
-	}
-
-	writeGatewayJSON(w, http.StatusOK, map[string]any{"tenants": tenants})
-}
+// (#7) handleTenantCreate and handleTenantList were removed: they were
+// dead code (create/list are proxied to the identity service via the
+// /api/v1/tenants proxy route) and handleTenantCreate returned 201 Created
+// with a fabricated api_key after DB failures. See issue #7.
 
 // isValidTenantRef reports whether s is a plausible tenant identifier:
 // UUID or slug (^[a-z0-9][a-z0-9-]{0,63}$). SECURITY (#6): bounds the
@@ -655,8 +528,13 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(r.Context())
-	// SECURITY (#3): derive RLS context from verified JWT claims, not spoofable header
-	_, _ = conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID)
+	// SECURITY (#3): derive RLS context from verified JWT claims, not spoofable header.
+	// (#8) If SET fails the query result is untrustworthy (no RLS context) - fail loud.
+	if _, err := conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID); err != nil {
+		slog.Error("tenant detail: SET app.tenant_id failed", "error", err)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to set tenant context")
+		return
+	}
 
 	if r.Method == http.MethodDelete {
 		_, err := conn.Exec(r.Context(), `DELETE FROM tenants WHERE id::text = $1 OR slug = $1`, tenantIDStr)
@@ -680,15 +558,25 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		`SELECT id::text, name, slug, plan, status, max_users, created_at FROM tenants WHERE id::text = $1 OR slug = $1`,
 		tenantIDStr).Scan(&id, &name, &slug, &plan, &status, &maxUsers, &createdAt)
 	if err != nil {
-		writeGatewayJSONError(w, http.StatusNotFound, "tenant not found")
+		// (#8) Distinguish not-found from real DB errors; never mask the latter as 404.
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeGatewayJSONError(w, http.StatusNotFound, "tenant not found")
+		} else {
+			slog.Error("tenant detail: query failed", "error", err)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "tenant lookup failed")
+		}
 		return
 	}
 
-	// Aggregate usage
+	// Aggregate usage (#8: log scan failures instead of silently rendering 0)
 	var userCount, sessionCount int
 	tenantUUID, _ := uuid.Parse(id)
-	_ = conn.QueryRow(r.Context(), `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantUUID).Scan(&userCount)
-	_ = conn.QueryRow(r.Context(), `SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.tenant_id = $1 AND s.revoked_at IS NULL`, tenantUUID).Scan(&sessionCount)
+	if err := conn.QueryRow(r.Context(), `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantUUID).Scan(&userCount); err != nil {
+		slog.Warn("tenant detail: user count query failed", "error", err)
+	}
+	if err := conn.QueryRow(r.Context(), `SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.tenant_id = $1 AND s.revoked_at IS NULL`, tenantUUID).Scan(&sessionCount); err != nil {
+		slog.Warn("tenant detail: session count query failed", "error", err)
+	}
 
 	writeGatewayJSON(w, http.StatusOK, map[string]any{
 		"id":         id,

@@ -822,7 +822,10 @@ var AdminOnlyPaths = []string{
 	"/api/v1/users", "/api/v1/roles", "/api/v1/audit/",
 	"/api/v1/policies", "/api/v1/policy/", "/api/v1/webhooks", "/api/v1/oauth/clients",
 	"/api/v1/settings/", "/api/v1/admin/", "/api/v1/identity/dashboard",
-	"/api/v1/tenants", "/api/v1/impersonate", "/api/v1/auth/impersonate",
+	// (#9) "/api/v1/tenants" removed from AdminOnlyPaths: the wired fallback
+	// handler + rbac platformOnlyPaths both gate on platform:admin; requiring
+	// tenant:admin here made the endpoint demand BOTH scopes in one token.
+	"/api/v1/impersonate", "/api/v1/auth/impersonate",
 	"/api/v1/api-keys", "/api/v1/access-keys",
 	"/api/v1/admin/secrets", "/api/v1/admin/key-rotation", "/api/v1/admin/backup",
 	// Admin-level management endpoints (self-service MFA setup/verify are in publicPaths)

@@ -328,7 +328,9 @@ services:
       OAUTH_PRIVATE_KEY_PATH: "/configs/rsa_private.pem"
       OAUTH_PUBLIC_KEY_PATH: "/configs/rsa_public.pem"
     ports:
-      - "9005:9005"
+      # (#9) Loopback-only: preserves local dev access without exposing the
+      # unthrottled direct path (bypasses gateway rate limiting) to the LAN.
+      - "127.0.0.1:9005:9005"
     volumes:
       - ggid-configs:/configs:ro
     healthcheck:

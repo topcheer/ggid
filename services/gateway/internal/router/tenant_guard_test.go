@@ -49,17 +49,7 @@ func TestTenantDelete_PlatformAdminPassesScopeGate(t *testing.T) {
 	}
 }
 
-// #3 regression: tenant list without platform:admin scope must be rejected.
-func TestTenantList_RequiresPlatformAdminScope(t *testing.T) {
-	gw := &Gateway{cfg: &config.Config{}}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
-	req = withClaims(req, middleware.JWTCClaims{Subject: "u1", TenantID: "t1", Scopes: []string{"openid"}})
-	w := httptest.NewRecorder()
-	gw.handleTenantList(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-admin tenant list, got %d", w.Code)
-	}
-}
+// #7: TestTenantList_RequiresPlatformAdminScope removed with handleTenantList (dead code deletion).
 
 // #3 regression: missing tenant id is rejected with 400.
 func TestTenantDetail_EmptyID(t *testing.T) {
