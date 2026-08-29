@@ -741,6 +741,12 @@ func (gw *Gateway) matchBackend(path string) (*httputil.ReverseProxy, string) {
 func (gw *Gateway) Handler() http.Handler {
 	// Inner handler: JWT enforcement + gateway routing
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#11) SECURITY: server-wide 10MB body cap (same convention as the
+		// oauth service). Bounds memory for every downstream read - in
+		// particular injectTenantIntoBody's io.ReadAll on the proxy path.
+		// Server-level Read/WriteTimeout are deliberately omitted for HTTP/2
+		// correctness, so this is the only global bound on request size.
+		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 		// Check if this is a public path
 		isPublic := false
 		for _, pp := range publicPaths {
@@ -982,6 +988,8 @@ func (gw *Gateway) hostValidationConfig() middleware.HostValidationConfig {
 // injectTenantIntoBody injects tenant_id into the JSON body of POST/PUT/PATCH requests.
 // It only modifies flat JSON objects and preserves the original body if it's not JSON
 // or already contains a tenant_id field.
+// Defense-in-depth (#11): caps its own buffering at 10MB on top of the
+// server-wide MaxBytesReader wired in Handler().
 func injectTenantIntoBody(req *http.Request, tenantID string) {
 	if req.Body == nil || tenantID == "" {
 		return
@@ -995,9 +1003,20 @@ func injectTenantIntoBody(req *http.Request, tenantID string) {
 		return
 	}
 
-	bodyBytes, err := io.ReadAll(req.Body)
+	// (#11) SECURITY: cap the buffered body before ReadAll. Without this a
+	// client streaming a multi-GB JSON body to any proxied write endpoint
+	// exhausts gateway memory (server deliberately omits ReadTimeout for
+	// HTTP/2, and BodyLimit middleware was never wired anywhere).
+	const maxProxyBody = 10 << 20 // 10MB, consistent with oauth's server-wide cap
+	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, maxProxyBody+1))
 	req.Body.Close()
 	if err != nil {
+		return // unreadable body: let downstream surface the error
+	}
+	if len(bodyBytes) > maxProxyBody {
+		// Unreachable when the server-wide MaxBytesReader is wired; kept as
+		// defense-in-depth so this helper can never buffer unbounded memory
+		// even if called outside the gateway chain.
 		return
 	}
 	// Restore body if anything fails

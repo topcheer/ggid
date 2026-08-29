@@ -34,6 +34,52 @@ func TestRBACResolver_UnavailableWithoutData(t *testing.T) {
 	}
 }
 
+// (#12) regression: the dynamic any-admin superuser bypass must NOT shadow
+// the static platformOnlyPaths gate - a tenant:admin token reaching
+// /api/v1/admin/secrets (or /impersonate, /api/v1/tenants) must be denied
+// even though hasAdminScope(tenant:admin) is true.
+func TestRBACResolver_PlatformOnlyPathsRequirePlatformAdmin(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rdb.Close()
+
+	seedSnapshot(t, rdb, []routePermRow{
+		{RoleName: "Administrator", RoleKey: "admin", Prefix: "/api/v1/", Level: "admin"},
+	})
+
+	r := NewRBACResolver(rdb, "")
+	r.WarmStart(context.Background())
+	if !r.Available() {
+		t.Fatal("resolver should be available after warm start")
+	}
+	ctx := context.Background()
+
+	platformOnly := []string{
+		"/api/v1/admin/secrets",
+		"/api/v1/admin/backup",
+		"/api/v1/admin/key-rotation",
+		"/api/v1/impersonate",
+		"/api/v1/auth/impersonate",
+		"/api/v1/tenants",
+	}
+	for _, path := range platformOnly {
+		allow, handled := r.CheckAccess(ctx, path, http.MethodGet, JWTCClaims{Scopes: []string{"tenant:admin"}})
+		if !handled || allow {
+			t.Errorf("tenant:admin on %s: allow=%v handled=%v - must be handled+denied", path, allow, handled)
+		}
+	}
+	// platform:admin still passes the platform-only gate.
+	allow, handled := r.CheckAccess(ctx, "/api/v1/admin/secrets", http.MethodGet, JWTCClaims{Scopes: []string{"platform:admin"}})
+	if !handled || !allow {
+		t.Errorf("platform:admin on /api/v1/admin/secrets: allow=%v handled=%v - must be allowed", allow, handled)
+	}
+	// Non-platform paths keep the any-admin bypass (backwards compatible).
+	allow, handled = r.CheckAccess(ctx, "/api/v1/users", http.MethodPost, JWTCClaims{Scopes: []string{"tenant:admin"}})
+	if !handled || !allow {
+		t.Errorf("tenant:admin on /api/v1/users: allow=%v handled=%v - must stay allowed", allow, handled)
+	}
+}
+
 func TestRBACResolver_RoleGrantAndDeny(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

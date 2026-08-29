@@ -161,7 +161,16 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	permissions, _ := s.fetchUserPermissions(ctx, tenantID, userID)
 	roles := s.fetchUserRoles(ctx, tenantID, userID)
 
-	filteredScopes := filterSafeScopes(req.Scope)
+	// SECURITY (#12): intersect requested scopes with the client's registered
+	// scopes (same rule as the authorization_code grant) before safety
+	// filtering - otherwise the password grant echoes any requested
+	// non-admin scope verbatim, over-granting vs client registration.
+	// Empty client.Scopes means unrestricted registration (no intersection).
+	requestedScopes := req.Scope
+	if len(client.Scopes) > 0 {
+		requestedScopes = intersectScopes(req.Scope, client.Scopes)
+	}
+	filteredScopes := filterSafeScopes(requestedScopes)
 	roleKeys := s.fetchUserRoleKeys(ctx, tenantID, userID)
 	scopeStr := strings.TrimSpace(joinScopes(filteredScopes) + " " + strings.Join(roleKeys, " "))
 	// Map legacy "admin" scope to "tenant:admin" for gateway RBAC compatibility.

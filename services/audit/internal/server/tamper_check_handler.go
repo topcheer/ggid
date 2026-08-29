@@ -329,69 +329,82 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load all events in chain order (oldest first).
-	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, tenant_id, actor_type, NULLIF(actor_id, '00000000-0000-0000-0000-000000000000'),
-		       COALESCE(actor_name,''), action,
-		       COALESCE(resource_type, ''), NULLIF(resource_id, '00000000-0000-0000-0000-000000000000'),
-		       COALESCE(resource_name,''), result,
-		       COALESCE(host(ip_address), ''),
-		       COALESCE(user_agent,''), COALESCE(request_id,''),
-		       created_at
-		FROM audit_events
-		WHERE tenant_id = $1
-		ORDER BY created_at ASC, id ASC`, tenantID)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
-		return
-	}
-	defer rows.Close()
-
-	type repairItem struct {
-		id    uuid.UUID
-		event domain.AuditEvent
-	}
-	var items []repairItem
-	for rows.Next() {
-		var e domain.AuditEvent
-		if err := rows.Scan(
-			&e.ID, &e.TenantID, &e.ActorType, &e.ActorID, &e.ActorName, &e.Action,
-			&e.ResourceType, &e.ResourceID, &e.ResourceName, &e.Result,
-			&e.IPAddress, &e.UserAgent, &e.RequestID, &e.CreatedAt,
-		); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
-			return
-		}
-		items = append(items, repairItem{id: e.ID, event: e})
-	}
-
-	// Recompute chain. Set WORM bypass for authorized maintenance.
+	// (#10) SECURITY/perf: stream the chain in keyset batches instead of
+	// loading the entire tenant history into memory (the unbounded slice
+	// could OOM the audit service on tenants with long retention). Chain
+	// order is preserved: batches follow (created_at, id) ascending and
+	// prevHash carries across batches.
 	_, _ = s.pool.Exec(r.Context(), "SET app.allow_audit_mutation = on")
 	defer s.pool.Exec(r.Context(), "SET app.allow_audit_mutation = off")
 
+	const repairBatch = 1000
 	prevHash := ""
-	repaired := 0
-	for _, item := range items {
-		e := item.event
-		e.PrevHash = prevHash
-		newHash := e.ComputeHash(prevHash)
-		if newHash != e.Hash || e.PrevHash != prevHash {
-			_, err := s.pool.Exec(r.Context(),
-				`UPDATE audit_events SET prev_hash = $1, hash = $2 WHERE id = $3`,
-				prevHash, newHash, item.id)
-			if err != nil {
-				slog.Error("repair-chain update failed", "id", item.id, "error", err)
-				continue
-			}
-			repaired++
+	total, repaired := 0, 0
+	lastCreatedAt := time.Time{}
+	lastID := uuid.UUID{}
+
+	for {
+		rows, err := s.pool.Query(r.Context(), `
+			SELECT id, tenant_id, actor_type, NULLIF(actor_id, '00000000-0000-0000-0000-000000000000'),
+			       COALESCE(actor_name,''), action,
+			       COALESCE(resource_type, ''), NULLIF(resource_id, '00000000-0000-0000-0000-000000000000'),
+			       COALESCE(resource_name,''), result,
+			       COALESCE(host(ip_address), ''),
+			       COALESCE(user_agent,''), COALESCE(request_id,''),
+			       created_at
+			FROM audit_events
+			WHERE tenant_id = $1 AND (created_at, id) > ($2, $3)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $4`, tenantID, lastCreatedAt, lastID, repairBatch)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			return
 		}
-		prevHash = newHash
+
+		batch := 0
+		for rows.Next() {
+			var e domain.AuditEvent
+			if err := rows.Scan(
+				&e.ID, &e.TenantID, &e.ActorType, &e.ActorID, &e.ActorName, &e.Action,
+				&e.ResourceType, &e.ResourceID, &e.ResourceName, &e.Result,
+				&e.IPAddress, &e.UserAgent, &e.RequestID, &e.CreatedAt,
+			); err != nil {
+				rows.Close()
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+				return
+			}
+			e.PrevHash = prevHash
+			newHash := e.ComputeHash(prevHash)
+			if newHash != e.Hash || e.PrevHash != prevHash {
+				if _, err := s.pool.Exec(r.Context(),
+					`UPDATE audit_events SET prev_hash = $1, hash = $2 WHERE id = $3`,
+					prevHash, newHash, e.ID); err != nil {
+					slog.Error("repair-chain update failed", "id", e.ID, "error", err)
+				} else {
+					repaired++
+				}
+			}
+			prevHash = newHash
+			lastCreatedAt = e.CreatedAt
+			lastID = e.ID
+			total++
+			batch++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			return
+		}
+		rows.Close()
+		if batch < repairBatch {
+			break // last batch reached - chain fully processed
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "ok",
 		"tenant_id":    tenantIDStr,
-		"total_events": len(items),
+		"total_events": total,
 		"repaired":     repaired,
 		"repaired_at":  time.Now().UTC().Format(time.RFC3339),
 	})

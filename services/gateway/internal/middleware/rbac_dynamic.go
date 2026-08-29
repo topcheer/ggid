@@ -352,6 +352,14 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 	// grant superuser access: a tenant admin can create a role named
 	// "Administrator" and would otherwise escalate to platform admin.
 	// Role-based access is handled by rule 2 (role_route_permissions).
+	// SECURITY (#12): platform-only paths require platform:admin SPECIFICALLY.
+	// Without this gate the any-admin allow below would shadow RequireAdminScope's
+	// static platformOnlyPaths enforcement, letting tenant:admin tokens reach
+	// /api/v1/admin/secrets, /admin/backup, /admin/key-rotation, /impersonate,
+	// /auth/impersonate and /api/v1/tenants.
+	if isPlatformOnlyPath(path) && !hasPlatformAdminScope(claims.Scopes) {
+		return false, true // handled: denied - do not fall back to static logic
+	}
 	if hasAdminScope(claims.Scopes) {
 		return true, true
 	}
