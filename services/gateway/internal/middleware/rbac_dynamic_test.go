@@ -34,6 +34,71 @@ func TestRBACResolver_UnavailableWithoutData(t *testing.T) {
 	}
 }
 
+// (#16) regression: the shared platform-only list must include the paths
+// merged from the router's deleted copy, and tenant:admin API keys must be
+// denied on platform-only paths (the API-key branch previously returned
+// before the platform-only check).
+func TestRequireAdminScope_APIKeyPlatformOnlyPaths(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	mkAPIKeyReq := func(path string, scopes ...string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		ctx := context.WithValue(req.Context(), APIKeyScopesKey, []string(scopes))
+		return req.WithContext(ctx)
+	}
+
+	// tenant:admin API key on a platform-only path -> 403 (was allowed pre-#16).
+	rec := httptest.NewRecorder()
+	RequireAdminScope(okHandler).ServeHTTP(rec, mkAPIKeyReq("/api/v1/admin/secrets", "tenant:admin"))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("tenant:admin API key on /api/v1/admin/secrets: %d, want 403", rec.Code)
+	}
+	// NOTE: /api/v1/org/tenants/* is NOT an IsAdminEndpoint path, so this
+	// middleware lets it through; its platform-only enforcement lives in the
+	// router's checkRouteScope (JWT) / JWTAuth route permissions (API keys).
+	// The merged-list coverage for org paths is asserted separately in
+	// TestIsPlatformOnlyPath_MergedList.
+	// platform:admin API key on a platform-only path -> allowed.
+	rec = httptest.NewRecorder()
+	RequireAdminScope(okHandler).ServeHTTP(rec, mkAPIKeyReq("/api/v1/admin/secrets", "platform:admin"))
+	if rec.Code != http.StatusOK {
+		t.Errorf("platform:admin API key on /api/v1/admin/secrets: %d, want 200", rec.Code)
+	}
+	// tenant:admin API key on an admin-but-not-platform path -> still allowed.
+	rec = httptest.NewRecorder()
+	RequireAdminScope(okHandler).ServeHTTP(rec, mkAPIKeyReq("/api/v1/roles", "tenant:admin"))
+	if rec.Code != http.StatusOK {
+		t.Errorf("tenant:admin API key on /api/v1/roles: %d, want 200", rec.Code)
+	}
+}
+
+// (#16) single source of truth: the middleware list covers both the old
+// middleware-only paths and the router-only paths merged in.
+func TestIsPlatformOnlyPath_MergedList(t *testing.T) {
+	for _, p := range []string{
+		"/api/v1/admin/secrets",
+		"/api/v1/admin/backup",
+		"/api/v1/admin/key-rotation",
+		"/api/v1/impersonate",
+		"/api/v1/auth/impersonate",
+		"/api/v1/tenants",
+		"/api/v1/system/anything",
+		"/api/v1/org/tenants/suspend",
+		"/api/v1/org/tenants/activate",
+	} {
+		if !isPlatformOnlyPath(p) {
+			t.Errorf("isPlatformOnlyPath(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"/api/v1/users", "/api/v1/roles", "/api/v1/org/tenants/list"} {
+		if isPlatformOnlyPath(p) {
+			t.Errorf("isPlatformOnlyPath(%q) = true, want false", p)
+		}
+	}
+}
+
 // (#12) regression: the dynamic any-admin superuser bypass must NOT shadow
 // the static platformOnlyPaths gate - a tenant:admin token reaching
 // /api/v1/admin/secrets (or /impersonate, /api/v1/tenants) must be denied
