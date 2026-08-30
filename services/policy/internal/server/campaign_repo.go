@@ -172,7 +172,7 @@ func (r *CampaignRepo) ListRevokeItems(ctx context.Context, campaignID string) (
 }
 
 // ListItems returns ALL items for a campaign (regardless of decision).
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant enumeration.
+// NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; enforce caller-tenant checks at the handler/service layer (see #56).
 func (r *CampaignRepo) ListItems(ctx context.Context, campaignID string) ([]*CampaignItem, error) {
 	if r.pool == nil {
 		return []*CampaignItem{}, nil
