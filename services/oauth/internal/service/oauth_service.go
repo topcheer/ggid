@@ -25,6 +25,7 @@ import (
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/ggid/ggid/services/oauth/internal/repository"
@@ -692,12 +693,23 @@ func (s *OAuthService) fetchUserRoleKeys(ctx context.Context, tenantID, userID u
 	if s.pool == nil {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, `
+	// (#29) user_roles + roles are RLS-FORCED (036) - a raw query runs with
+	// an empty app.tenant_id and silently matches zero rows under enforced
+	// RLS, stripping every role-derived scope from issued access tokens.
+	// Tenant-in-ctx routing via rlsPool(); fakes fall back to raw Query.
+	const roleSQL = `
 		SELECT r.key
 		FROM user_roles ur
 		JOIN roles r ON r.id = ur.role_id
-		WHERE ur.user_id = $1 AND r.tenant_id = $2`,
-		userID, tenantID)
+		WHERE ur.user_id = $1 AND r.tenant_id = $2`
+	var rows pgx.Rows
+	var err error
+	if p := s.rlsPool(); p != nil {
+		tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tenantID})
+		rows, err = rls.WithTenantQuery(tctx, p, roleSQL, userID, tenantID)
+	} else {
+		rows, err = s.pool.Query(ctx, roleSQL, userID, tenantID)
+	}
 	if err != nil {
 		return nil
 	}

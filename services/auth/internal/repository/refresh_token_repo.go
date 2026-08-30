@@ -4,7 +4,10 @@ import (
 	"context"
 	stderrors "errors"
 	"database/sql"
+	"log/slog"
 
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/auth/internal/domain"
 	"github.com/google/uuid"
 
@@ -12,6 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// (#29) refresh_tokens is RLS-FORCED (migration 047). Every statement must
+// carry the tenant context (injected by ServeHTTP from the gateway's
+// X-Tenant-ID, itself derived from verified JWT claims). pkg/rls helpers
+// degrade to plain pool execution when ctx has no tenant (system ops /
+// tests), preserving prior behavior. Fail-closed note: under enforced RLS
+// a tenant-less query matches zero rows - callers already treat that as
+// not-found.
 
 // RefreshTokenRepository manages refresh-token persistence.
 type RefreshTokenRepository struct {
@@ -32,17 +43,32 @@ func (r *RefreshTokenRepository) Create(ctx context.Context, t *domain.RefreshTo
 	if t.RotatedFrom != nil {
 		rotatedFrom = *t.RotatedFrom
 	}
-	_, err := r.db.Exec(ctx, `
+	// (#29) INSERT under RLS-FORCED 047 needs app.tenant_id set in the same
+	// transaction (WITH CHECK derives from the policy) - login path carries
+	// the tenant via ctx from X-Tenant-ID.
+	tx, err := rls.BeginTxWithTenant(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO refresh_tokens (id, tenant_id, user_id, session_id, client_id, token_hash, scope, expires_at, rotated_from)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		t.ID, t.TenantID, t.UserID, t.SessionID, clientID, t.TokenHash, t.Scope, t.ExpiresAt, rotatedFrom,
-	)
-	return err
+	); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // FindByHash looks up a refresh token by its hash.
 func (r *RefreshTokenRepository) FindByHash(ctx context.Context, tokenHash string) (*domain.RefreshToken, error) {
-	row := r.db.QueryRow(ctx, `
+	// (#29) Tenant arrives via ctx (logout path is gateway-authenticated);
+	// absence means an unfenced caller - observability per the #26 rule.
+	if _, err := tenant.FromContext(ctx); err != nil {
+		slog.Warn("refresh_token_repo: FindByHash without tenant ctx - RLS may hide the row", "error", err)
+	}
+	row := rls.WithTenantQueryRow(ctx, r.db, `
 		SELECT id, tenant_id, user_id, session_id, client_id, token_hash, scope,
 		       expires_at, rotated_from, revoked_at, created_at
 		FROM refresh_tokens
@@ -55,7 +81,7 @@ func (r *RefreshTokenRepository) FindByHash(ctx context.Context, tokenHash strin
 
 // Revoke marks a token as revoked.
 func (r *RefreshTokenRepository) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id)
+	_, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id)
 	return err
 }
 
@@ -64,7 +90,7 @@ func (r *RefreshTokenRepository) Revoke(ctx context.Context, id uuid.UUID) error
 // token before either revokes it. Returns the token if exactly one row was
 // affected (i.e., the caller won the race).
 func (r *RefreshTokenRepository) ConsumeRefreshToken(ctx context.Context, tokenHash string) (*domain.RefreshToken, error) {
-	row := r.db.QueryRow(ctx, `
+	row := rls.WithTenantQueryRow(ctx, r.db, `
 		UPDATE refresh_tokens
 		SET revoked_at = NOW()
 		WHERE token_hash = $1
@@ -82,13 +108,13 @@ func (r *RefreshTokenRepository) ConsumeRefreshToken(ctx context.Context, tokenH
 
 // RevokeAllForSession revokes all refresh tokens tied to a session.
 func (r *RefreshTokenRepository) RevokeAllForSession(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1`, sessionID)
+	_, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1`, sessionID)
 	return err
 }
 
 // RevokeAllForUser revokes all active refresh tokens for a user.
 func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, tenantID, userID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `
+	_, err := rls.WithTenantExec(ctx, r.db, `
 		UPDATE refresh_tokens SET revoked_at = NOW()
 		WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
 		tenantID, userID,
