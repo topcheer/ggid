@@ -96,6 +96,7 @@ COPY --from=console-builder /app/public /app/console/public
 
 # Copy supervisord config and entrypoint
 COPY deploy/all-in-one/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+COPY deploy/all-in-one/reown-revoke-fn.sql /app/reown-revoke-fn.sql
 COPY deploy/all-in-one/entrypoint.sh /app/entrypoint.sh
 COPY deploy/all-in-one/postgres-start.sh /app/postgres-start.sh
 COPY deploy/all-in-one/wait-for-db.sh /app/wait-for-db.sh
@@ -153,12 +154,14 @@ ENV PGPASSWORD=ggid
 # Do NOT expose backend ports (8081/9001/9005/8070-8072) — they bypass gateway auth.
 EXPOSE 8080 3000
 
-# Run as non-root user for security (CIS Docker benchmark 4.1)
-# PostgreSQL runs as 'postgres' user via supervisord; Go services and console
-# also run unprivileged. Create 'appuser' and add to postgres group for DB access.
-RUN addgroup -S appuser && adduser -S -G appuser appuser && \
-    addgroup appuser postgres
-USER appuser
+# Run supervisord as ROOT master: per-program user= directives (Go services
+# and console drop to appuser) and the postgres/migrations programs need root
+# to su(1). The previous USER appuser broke the postgres program itself
+# (su - postgres denied) and the migrations re-own step (#40 R18) - the
+# per-program user= switches only take effect under a root master.
+# CIS benchmark exposure is limited: every long-running service still runs
+# unprivileged via user=appuser.
+USER root
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
