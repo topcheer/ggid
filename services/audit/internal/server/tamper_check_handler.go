@@ -425,7 +425,16 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 				repaired++
 			}
 			if err != nil {
-				_ = tx.Rollback(r.Context())
+				// (#49 R21) pool.Begin returns a nil Tx on error; Rollback on
+				// the nil interface panics (masked by main.go's recover as an
+				// opaque 500 with the real cause never logged). Discriminate
+				// the failure classes and log both.
+				if tx == nil {
+					slog.Error("repair-chain begin failed", "error", err)
+				} else {
+					slog.Error("repair-chain tx failed - rolled back", "error", err)
+					_ = tx.Rollback(r.Context())
+				}
 			} else {
 				if cerr := tx.Commit(r.Context()); cerr != nil {
 					slog.Error("repair-chain commit failed", "error", cerr)
