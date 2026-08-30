@@ -21,3 +21,12 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
 CREATE INDEX IF NOT EXISTS idx_webauthn_tenant_user ON webauthn_credentials (tenant_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_webauthn_credential_id ON webauthn_credentials (credential_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_webauthn_cred_unique ON webauthn_credentials (tenant_id, credential_id);
+
+-- (R16) Re-apply 02's flag ALTERs: 02 sorts before this file on fresh
+-- chains and skips when the table is absent (see guard there); these
+-- idempotent statements make a fresh linear run converge to the same schema.
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS backup_eligible BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS backup_state BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS aaguid BYTEA;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS user_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attestation_type TEXT;

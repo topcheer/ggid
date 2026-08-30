@@ -537,24 +537,30 @@ CREATE TABLE IF NOT EXISTS audit_events_2025_12 PARTITION OF audit_events
 -- Seed system roles and permissions for a default tenant.
 -- This migration can be run per-tenant during provisioning.
 
+-- Default tenant (seeded before role/permission defaults that reference it)
+
+INSERT INTO tenants (id, name, slug, plan, status, max_users)
+VALUES (gen_random_uuid(), 'Default', 'default', 'enterprise', 'active', 10000)
+ON CONFLICT (slug) DO NOTHING;
+
 -- System roles
 INSERT INTO roles (tenant_id, key, name, description, system_role) VALUES
-    (SELECT id FROM tenants WHERE slug = 'default'), 'admin', 'Administrator', 'Full system access', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'editor', 'Editor', 'Read and write access, no admin', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'viewer', 'Viewer', 'Read-only access', TRUE)
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'admin', 'Administrator', 'Full system access', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'editor', 'Editor', 'Read and write access, no admin', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'viewer', 'Viewer', 'Read-only access', TRUE)
 ON CONFLICT (tenant_id, key) DO NOTHING;
 
 -- System permissions
 INSERT INTO permissions (tenant_id, key, name, resource_type, action, description, system_perm) VALUES
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:read',    'Read Users',    'users',    'read',   'View user profiles', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:write',   'Write Users',   'users',    'write',  'Create/update users', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:delete',  'Delete Users',  'users',    'delete', 'Delete users', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:roles:read',    'Read Roles',    'roles',    'read',   'View roles', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:roles:write',   'Write Roles',   'roles',    'write',  'Create/update roles', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:orgs:read',     'Read Orgs',     'organizations', 'read', 'View organizations', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:orgs:write',    'Write Orgs',    'organizations', 'write', 'Manage organizations', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:audit:read',    'Read Audit',    'audit',    'read',   'View audit logs', TRUE),
-    (SELECT id FROM tenants WHERE slug = 'default'), 'iam:policies:write', 'Write Policies', 'policies', 'write', 'Manage policies', TRUE)
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:read',    'Read Users',    'users',    'read',   'View user profiles', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:write',   'Write Users',   'users',    'write',  'Create/update users', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:users:delete',  'Delete Users',  'users',    'delete', 'Delete users', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:roles:read',    'Read Roles',    'roles',    'read',   'View roles', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:roles:write',   'Write Roles',   'roles',    'write',  'Create/update roles', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:orgs:read',     'Read Orgs',     'organizations', 'read', 'View organizations', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:orgs:write',    'Write Orgs',    'organizations', 'write', 'Manage organizations', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:audit:read',    'Read Audit',    'audit',    'read',   'View audit logs', TRUE),
+    ((SELECT id FROM tenants WHERE slug = 'default'), 'iam:policies:write', 'Write Policies', 'policies', 'write', 'Manage policies', TRUE)
 ON CONFLICT (tenant_id, key) DO NOTHING;
 
 -- Assign all permissions to admin role

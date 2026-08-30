@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 	"log/slog"
 	"strconv"
@@ -49,11 +51,21 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 		}
 		// SECURITY: Also revoke in the Auth service's refresh_tokens table
 		// (separate from oauth's oidc_refresh_tokens).
+		// (#29 Option-B, R16) refresh_tokens is RLS-FORCED (047) and /revoke
+		// carries no tenant context, so a raw UPDATE matches zero rows under
+		// enforced RLS (and historically ALSO referenced a nonexistent
+		// "revoked" boolean column - the error was swallowed below, so the
+		// mirror never worked). Route through the tenant-blind SECURITY
+		// DEFINER function created by migration 058; fall back to a
+		// corrected raw UPDATE (revoked_at form) on pre-058 environments.
 		if s.pool != nil {
 			if _, err := s.pool.Exec(context.Background(),
-				`UPDATE refresh_tokens SET revoked = true, revoked_at = NOW() WHERE token_hash = $1 AND revoked = false`,
-				tokenHash); err != nil {
-				slog.Warn("oauth: failed to revoke auth refresh token in DB", "err", err)
+				`SELECT revoke_auth_refresh_by_hash($1)`, tokenHash); err != nil {
+				if _, uerr := s.pool.Exec(context.Background(),
+					`UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`,
+					tokenHash); uerr != nil {
+					slog.Warn("oauth: failed to revoke auth refresh token in DB", "err", uerr)
+				}
 			}
 		}
 		return nil
@@ -119,9 +131,21 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 				// Mark the sessions row revoked so DB-backed revocation
 				// checks (IsTokenRevoked fallback, token exchange B1)
 				// observe the revocation even after Redis TTL expiry.
+				// (#29 R16) sessions is RLS-FORCED (036): a raw tenant-less
+				// UPDATE silently no-ops under enforced RLS. The access
+				// token's own claims carry the tenant - no chicken-and-egg.
 				if s.pool != nil {
-					_, _ = s.pool.Exec(context.Background(),
-						`UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`, jti)
+					sessStmt := `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`
+					if p := s.rlsPool(); p != nil {
+						if tid, perr := uuid.Parse(getStringClaim(claims, "tenant_id")); perr == nil && tid != uuid.Nil {
+							tctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tid})
+							_, _ = rls.WithTenantExec(tctx, p, sessStmt, jti)
+						} else {
+							_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+						}
+					} else {
+						_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+					}
 				}
 			}
 			return nil
@@ -168,9 +192,22 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var revoked bool
-	err = s.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM sessions WHERE jti = $1 AND revoked_at IS NOT NULL)`,
-		jti).Scan(&revoked)
+	// (#29 R16) sessions is RLS-FORCED (036): the raw tenant-less lookup
+	// below matched zero rows under enforced RLS, making this authoritative
+	// tier silently fail-open on every Redis miss. The parsed access-token
+	// claims carry the tenant - scope the query through pkg/rls when both
+	// are available; keep the raw form for legacy pools/tests.
+	stmt := `SELECT EXISTS(SELECT 1 FROM sessions WHERE jti = $1 AND revoked_at IS NOT NULL)`
+	if p := s.rlsPool(); p != nil {
+		if tid, perr := uuid.Parse(getStringClaim(claims, "tenant_id")); perr == nil && tid != uuid.Nil {
+			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tid})
+			err = rls.WithTenantQueryRow(tctx, p, stmt, jti).Scan(&revoked)
+		} else {
+			err = s.pool.QueryRow(ctx, stmt, jti).Scan(&revoked)
+		}
+	} else {
+		err = s.pool.QueryRow(ctx, stmt, jti).Scan(&revoked)
+	}
 	if err == nil && revoked {
 		// Cache in Redis for future lookups.
 		if s.rdb != nil {
