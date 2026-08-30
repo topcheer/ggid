@@ -98,7 +98,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			if err == nil && revokedAt != nil {
 				slog.Warn("oauth: refresh rejected - session revoked", // (#26)
 					"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
-				s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
+				s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
 				return nil, errors.Unauthenticated("session has been revoked")
 			} else if err != nil && err != pgx.ErrNoRows {
 				slog.Warn("oauth: session revocation check failed - failing open", "session_id", record.SessionID, "err", err)
@@ -114,7 +114,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		if record.FamilyID != "" && s.tokenFamilyStore != nil {
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
-		s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
+		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
@@ -162,7 +162,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		if record.FamilyID != "" && s.tokenFamilyStore != nil {
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
-		s.revokeFamily(ctx, req.TenantID, client.ID, record.FamilyID)
+		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 

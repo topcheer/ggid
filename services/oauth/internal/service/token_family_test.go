@@ -18,10 +18,15 @@ type familyAwareTokenRepo struct {
 	mockTokenRepo
 	familyRevoked []string
 	revokeAll     int
+	userClient    int
+	familyErr     error // injected: family revoke failure to test escalation
 }
 
 func (m *familyAwareTokenRepo) RevokeRefreshTokensByFamily(_ context.Context, _ uuid.UUID, familyID string) error {
 	m.familyRevoked = append(m.familyRevoked, familyID)
+	if m.familyErr != nil {
+		return m.familyErr
+	}
 	// Mirror real behavior: mark all tokens in the family revoked.
 	for _, rt := range m.refreshTokens {
 		if rt.FamilyID == familyID {
@@ -33,6 +38,11 @@ func (m *familyAwareTokenRepo) RevokeRefreshTokensByFamily(_ context.Context, _ 
 
 func (m *familyAwareTokenRepo) RevokeAllRefreshTokens(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
 	m.revokeAll++
+	return nil
+}
+
+func (m *familyAwareTokenRepo) RevokeRefreshTokensByUserClient(_ context.Context, _, _, _ uuid.UUID) error {
+	m.userClient++
 	return nil
 }
 
@@ -219,7 +229,10 @@ func TestRefreshToken_ReuseLegacyWithoutFamily(t *testing.T) {
 	svc, clientRepo, tokenRepo, fam := newFamilyTestService()
 	client := addRefreshClient(t, clientRepo, "gcid_family_4")
 
-	// Revoked token with NO family → legacy client-wide revocation.
+	// Revoked token with NO family → (R18) legacy tokens now land on the
+	// user+client tier of the escalation ladder (narrower than the old
+	// client-wide default; still revokes every token the thief could hold,
+	// since a stolen legacy token belongs to exactly this user+client).
 	legacy := &domain.RefreshTokenRecord{
 		ID: uuid.New(), TenantID: testTenantID, ClientID: client.ID, UserID: uuid.New(),
 		TokenHash: hashTokenSHA256("legacy-revoked"), Revoked: true,
@@ -233,8 +246,11 @@ func TestRefreshToken_ReuseLegacyWithoutFamily(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected reuse detection error")
 	}
-	if tokenRepo.revokeAll != 1 {
-		t.Errorf("legacy path: revokeAll = %d, want 1", tokenRepo.revokeAll)
+	if tokenRepo.userClient != 1 {
+		t.Errorf("legacy path: userClient = %d, want 1", tokenRepo.userClient)
+	}
+	if tokenRepo.revokeAll != 0 {
+		t.Errorf("legacy path: revokeAll = %d, want 0 (user+client tier suffices)", tokenRepo.revokeAll)
 	}
 	if len(tokenRepo.familyRevoked) != 0 {
 		t.Error("family revoke must not run without a family ID")

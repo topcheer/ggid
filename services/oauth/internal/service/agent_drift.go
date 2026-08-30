@@ -8,23 +8,23 @@ import (
 type DriftType string
 
 const (
-	DriftScopeExpansion  DriftType = "scope_expansion"
-	DriftNewMCPTool       DriftType = "new_mcp_tool_access"
-	DriftUnauthorizedOp  DriftType = "unauthorized_operation"
+	DriftScopeExpansion DriftType = "scope_expansion"
+	DriftNewMCPTool     DriftType = "new_mcp_tool_access"
+	DriftUnauthorizedOp DriftType = "unauthorized_operation"
 )
 
 type DriftReport struct {
-	AgentID         string     `json:"agent_id"`
-	DetectedScopes  []string   `json:"detected_scopes"`
-	DeclaredScopes  []string   `json:"declared_scopes"`
-	DriftType       DriftType  `json:"drift_type"`
-	Severity        string     `json:"severity"`
-	DetectedAt      time.Time  `json:"detected_at"`
-	Description     string     `json:"description"`
+	AgentID        string    `json:"agent_id"`
+	DetectedScopes []string  `json:"detected_scopes"`
+	DeclaredScopes []string  `json:"declared_scopes"`
+	DriftType      DriftType `json:"drift_type"`
+	Severity       string    `json:"severity"`
+	DetectedAt     time.Time `json:"detected_at"`
+	Description    string    `json:"description"`
 }
 
 type DriftDetector struct {
-	mu     sync.RWMutex
+	mu      sync.RWMutex
 	reports map[string][]DriftReport
 }
 

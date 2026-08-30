@@ -164,10 +164,14 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 	tokenHash := hashTokenSHA256(tokenStr)
 	cacheKey := "oauth:revoked:" + tokenHash
 
-	// 1. Redis cache (fast path).
+	// 1. Redis cache (fast path). Value "neg" is a short-TTL negative
+	// marker written by the DB tier (R18): within its window the answer is
+	// "not revoked" without a JWT parse + DB roundtrip per introspection.
+	// Any positive write (RevokeToken) overwrites the marker immediately,
+	// so revocation latency is bounded by the negative TTL (15s), not lost.
 	if s.rdb != nil {
-		if _, err := s.rdb.Get(context.Background(), cacheKey); err == nil {
-			return true
+		if val, err := s.rdb.Get(context.Background(), cacheKey); err == nil {
+			return val != "neg"
 		}
 	}
 
@@ -220,6 +224,12 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 		}
 		revokedTokens.Store(tokenHash, getInt64Claim(claims, "exp"))
 		return true
+	}
+	// (R18) Negative result: cache a short-TTL "neg" marker so the hot
+	// introspection path skips the JWT parse + DB EXISTS for the next 15s.
+	// Positive revocation overwrites the same key immediately.
+	if err == nil && s.rdb != nil {
+		_ = s.rdb.Set(context.Background(), cacheKey, "neg", 15*time.Second)
 	}
 
 	return false

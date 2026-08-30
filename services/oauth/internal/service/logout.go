@@ -13,11 +13,11 @@ import (
 
 // RPInitiatedLogoutRequest holds parameters for the RP-initiated logout endpoint.
 type RPInitiatedLogoutRequest struct {
-	IDTokenHint            string // ID token previously issued to the RP
-	ClientID               string // optional: identifies the RP
-	PostLogoutRedirectURI  string // registered post-logout redirect target
-	State                  string // opaque value echoed back in redirect
-	SessionID              string // optional session identifier
+	IDTokenHint           string // ID token previously issued to the RP
+	ClientID              string // optional: identifies the RP
+	PostLogoutRedirectURI string // registered post-logout redirect target
+	State                 string // opaque value echoed back in redirect
+	SessionID             string // optional session identifier
 }
 
 // RPInitiatedLogoutResult indicates the result of the logout operation.

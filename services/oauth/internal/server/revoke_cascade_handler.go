@@ -10,12 +10,12 @@ import (
 
 // cascadeNode represents a node in the token revocation cascade tree.
 type cascadeNode struct {
-	TokenID    string        `json:"token_id"`
-	TokenType  string        `json:"token_type"` // access, refresh, delegated
-	UserID     string        `json:"user_id"`
-	ClientID   string        `json:"client_id"`
-	Children   []cascadeNode `json:"children,omitempty"`
-	Revoked    bool          `json:"revoked"`
+	TokenID   string        `json:"token_id"`
+	TokenType string        `json:"token_type"` // access, refresh, delegated
+	UserID    string        `json:"user_id"`
+	ClientID  string        `json:"client_id"`
+	Children  []cascadeNode `json:"children,omitempty"`
+	Revoked   bool          `json:"revoked"`
 }
 
 // POST /api/v1/oauth/revoke-cascade

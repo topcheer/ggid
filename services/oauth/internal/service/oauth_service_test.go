@@ -105,8 +105,8 @@ func (m *mockCodeRepo) ResolveTenantFromCode(_ context.Context, codeHash string)
 }
 
 type mockTokenRepo struct {
-	tokens         []*domain.IDTokenRecord
-	refreshTokens  []*domain.RefreshTokenRecord
+	tokens        []*domain.IDTokenRecord
+	refreshTokens []*domain.RefreshTokenRecord
 }
 
 func (m *mockTokenRepo) RecordIDToken(_ context.Context, record *domain.IDTokenRecord) error {
@@ -146,7 +146,13 @@ func (m *mockTokenRepo) ConsumeRefreshToken(_ context.Context, _ uuid.UUID, toke
 	}
 	return false, nil
 }
-func (m *mockTokenRepo) RevokeAllRefreshTokens(_ context.Context, _ uuid.UUID, _ uuid.UUID) error { return nil }
+func (m *mockTokenRepo) RevokeAllRefreshTokens(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
+	return nil
+}
+
+func (m *mockTokenRepo) RevokeRefreshTokensByUserClient(_ context.Context, _, _, _ uuid.UUID) error {
+	return nil
+}
 
 // --- Mock KeyProvider ---
 
@@ -181,7 +187,7 @@ func newMockKeyProvider() *mockKeyProvider {
 
 func (kp *mockKeyProvider) PublicKey() *rsa.PublicKey   { return kp.pub }
 func (kp *mockKeyProvider) PrivateKey() *rsa.PrivateKey { return kp.priv }
-func (kp *mockKeyProvider) KeyID() string                { return kp.kid }
+func (kp *mockKeyProvider) KeyID() string               { return kp.kid }
 
 // pkg/crypto.KeyProvider implementation.
 func (kp *mockKeyProvider) Metadata() ggidcrypto.KeyMetadata {
@@ -189,7 +195,7 @@ func (kp *mockKeyProvider) Metadata() ggidcrypto.KeyMetadata {
 }
 func (kp *mockKeyProvider) Public() crypto.PublicKey { return kp.pub }
 func (kp *mockKeyProvider) Signer() crypto.Signer    { return kp.priv }
-func (kp *mockKeyProvider) Close() error                { return nil }
+func (kp *mockKeyProvider) Close() error             { return nil }
 
 // --- Helpers ---
 
@@ -447,14 +453,14 @@ func TestExchangeAuthorizationCode_Success(t *testing.T) {
 
 	// Create an authorization code.
 	plainCode, err := svc.CreateAuthorizationCode(context.Background(), &AuthorizeRequest{
-		TenantID:    testTenantID,
-		ClientID:    "test_client",
-		RedirectURI: "https://app.example.com/callback",
+		TenantID:     testTenantID,
+		ClientID:     "test_client",
+		RedirectURI:  "https://app.example.com/callback",
 		ResponseType: "code",
-		State:       "test-state",
-		Scope:       []string{"openid", "profile"},
-		Nonce:       "test-nonce",
-		UserID:      userID,
+		State:        "test-state",
+		Scope:        []string{"openid", "profile"},
+		Nonce:        "test-nonce",
+		UserID:       userID,
 	})
 	if err != nil {
 		t.Fatalf("CreateAuthorizationCode failed: %v", err)
@@ -537,13 +543,13 @@ func TestExchangeAuthorizationCode_CodeReplayPrevented(t *testing.T) {
 	}
 
 	plainCode, _ := svc.CreateAuthorizationCode(context.Background(), &AuthorizeRequest{
-		TenantID:    testTenantID,
-		ClientID:    "test_client",
-		RedirectURI: "https://app.example.com/callback",
+		TenantID:     testTenantID,
+		ClientID:     "test_client",
+		RedirectURI:  "https://app.example.com/callback",
 		ResponseType: "code",
-		State:       "test-state",
-		Scope:       []string{"openid"},
-		UserID:      uuid.New(),
+		State:        "test-state",
+		Scope:        []string{"openid"},
+		UserID:       uuid.New(),
 	})
 
 	// First exchange succeeds.
@@ -588,12 +594,12 @@ func TestExchangeAuthorizationCode_RedirectURIMismatch(t *testing.T) {
 	}
 
 	plainCode, _ := svc.CreateAuthorizationCode(context.Background(), &AuthorizeRequest{
-		TenantID:    testTenantID,
-		ClientID:    "test_client",
-		RedirectURI: "https://app.example.com/callback",
+		TenantID:     testTenantID,
+		ClientID:     "test_client",
+		RedirectURI:  "https://app.example.com/callback",
 		ResponseType: "code",
-		State:       "test-state",
-		UserID:      uuid.New(),
+		State:        "test-state",
+		UserID:       uuid.New(),
 	})
 
 	_, err := svc.ExchangeAuthorizationCode(context.Background(), &TokenExchangeRequest{

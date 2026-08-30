@@ -46,27 +46,39 @@ func (m *testClientRepo) DeleteClient(_ context.Context, _ uuid.UUID, _ string) 
 type testCodeRepo struct{}
 
 func (m *testCodeRepo) CreateCode(_ context.Context, _ *domain.AuthorizationCode) error { return nil }
-func (m *testCodeRepo) ConsumeCode(_ context.Context, _ string) (*domain.AuthorizationCode, error) { return nil, nil }
-func (m *testCodeRepo) ResolveTenantFromCode(_ context.Context, _ string) (uuid.UUID, error) { return uuid.Nil, nil }
+func (m *testCodeRepo) ConsumeCode(_ context.Context, _ string) (*domain.AuthorizationCode, error) {
+	return nil, nil
+}
+func (m *testCodeRepo) ResolveTenantFromCode(_ context.Context, _ string) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
 
 type testTokenRepo struct{}
 
 func (m *testTokenRepo) RecordIDToken(_ context.Context, _ *domain.IDTokenRecord) error { return nil }
-func (m *testTokenRepo) StoreRefreshToken(_ context.Context, _ *domain.RefreshTokenRecord) error { return nil }
+func (m *testTokenRepo) StoreRefreshToken(_ context.Context, _ *domain.RefreshTokenRecord) error {
+	return nil
+}
 func (m *testTokenRepo) GetRefreshToken(_ context.Context, _ uuid.UUID, _ string) (*domain.RefreshTokenRecord, error) {
 	return nil, nil
 }
-func (m *testTokenRepo) RevokeRefreshToken(_ context.Context, _ uuid.UUID, _ string) error { return nil }
+func (m *testTokenRepo) RevokeRefreshToken(_ context.Context, _ uuid.UUID, _ string) error {
+	return nil
+}
 func (m *testTokenRepo) ConsumeRefreshToken(_ context.Context, _ uuid.UUID, _ string) (bool, error) {
 	return true, nil
 }
 func (m *testTokenRepo) RevokeAllRefreshTokens(_ context.Context, _, _ uuid.UUID) error { return nil }
 
+func (m *testTokenRepo) RevokeRefreshTokensByUserClient(_ context.Context, _, _, _ uuid.UUID) error {
+	return nil
+}
+
 type testKeyProvider struct{}
 
 func (testKeyProvider) Metadata() ggidcrypto.KeyMetadata { return ggidcrypto.KeyMetadata{} }
-func (testKeyProvider) Public() crypto.PublicKey       { return nil }
-func (testKeyProvider) Signer() crypto.Signer          { return nil }
+func (testKeyProvider) Public() crypto.PublicKey         { return nil }
+func (testKeyProvider) Signer() crypto.Signer            { return nil }
 func (testKeyProvider) Close() error                     { return nil }
 
 func newTestOAuthService(clients []*domain.OAuthClient) *service.OAuthService {

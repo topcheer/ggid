@@ -123,9 +123,9 @@ func (r *MemoryCodeRepository) ConsumeCode(_ context.Context, codeHash string) (
 
 // MemoryIDTokenRepository is an in-memory IDTokenRepository.
 type MemoryIDTokenRepository struct {
-	mu       sync.RWMutex
-	tokens   map[string]*domain.IDTokenRecord
-	refresh  map[string]*domain.RefreshTokenRecord
+	mu      sync.RWMutex
+	tokens  map[string]*domain.IDTokenRecord
+	refresh map[string]*domain.RefreshTokenRecord
 }
 
 func NewMemoryIDTokenRepository() *MemoryIDTokenRepository {
@@ -184,6 +184,18 @@ func (r *MemoryIDTokenRepository) ConsumeRefreshToken(_ context.Context, tenantI
 	c.Used = true
 	c.Revoked = true
 	return true, nil
+}
+
+func (r *MemoryIDTokenRepository) RevokeRefreshTokensByUserClient(_ context.Context, tenantID, userID, clientID uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, rec := range r.refresh {
+		if rec.TenantID == tenantID && rec.UserID == userID && rec.ClientID == clientID {
+			rec.Revoked = true
+			r.refresh[k] = rec
+		}
+	}
+	return nil
 }
 
 func (r *MemoryIDTokenRepository) RevokeAllRefreshTokens(_ context.Context, _, _ uuid.UUID) error {

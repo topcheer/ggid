@@ -289,6 +289,10 @@ func (m *mockSecTokenRepo) RevokeAllRefreshTokens(_ context.Context, _ uuid.UUID
 	return nil
 }
 
+func (m *mockSecTokenRepo) RevokeRefreshTokensByUserClient(_ context.Context, _, _, _ uuid.UUID) error {
+	return nil
+}
+
 func (m *mockSecTokenRepo) CreateCode(ctx context.Context, code *domain.AuthorizationCode) error {
 	return nil
 }

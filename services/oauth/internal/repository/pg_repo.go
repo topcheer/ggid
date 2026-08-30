@@ -416,6 +416,14 @@ func (r *pgIDTokenRepo) GetRefreshToken(ctx context.Context, tenantID uuid.UUID,
 	return &rec, nil
 }
 
+func (r *pgIDTokenRepo) RevokeRefreshTokensByUserClient(ctx context.Context, tenantID, userID, clientID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND client_id = $3 AND revoked = false`, tenantID, userID, clientID)
+	if err != nil {
+		return ggiderrors.Wrap(ggiderrors.ErrInternal, "revoke refresh tokens by user+client", err)
+	}
+	return nil
+}
+
 func (r *pgIDTokenRepo) RevokeAllRefreshTokens(ctx context.Context, tenantID, clientID uuid.UUID) error {
 	_, err := r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND client_id = $2`, tenantID, clientID)
 	if err != nil {

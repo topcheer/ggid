@@ -37,4 +37,9 @@ type IDTokenRepository interface {
 	// closes the check-then-use TOCTOU race in refresh-token rotation.
 	ConsumeRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (consumed bool, err error)
 	RevokeAllRefreshTokens(ctx context.Context, tenantID, clientID uuid.UUID) error
+	// RevokeRefreshTokensByUserClient revokes ONE user's refresh tokens for one
+	// client - the middle tier of the reuse-detection escalation ladder
+	// (family -> user+client -> client-wide). Narrower than RevokeAllRefreshTokens,
+	// which logs out every user of the client.
+	RevokeRefreshTokensByUserClient(ctx context.Context, tenantID, userID, clientID uuid.UUID) error
 }

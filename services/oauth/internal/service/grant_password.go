@@ -12,9 +12,9 @@ import (
 	"time"
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/rls"
 	"github.com/ggid/ggid/pkg/tenant"
-	"github.com/ggid/ggid/pkg/errors"
 
 	"github.com/google/uuid"
 
