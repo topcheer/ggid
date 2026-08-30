@@ -1,6 +1,8 @@
 package router
 
 import (
+	"context"
+	"net"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"context"
 	"time"
 
 	"github.com/ggid/ggid/services/gateway/internal/middleware"
@@ -86,6 +87,25 @@ func (r *ProtectedAppRouter) RegisterApp(app *ProtectedApp) {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	// (#76 R35) Hardened Transport (was raw http.DefaultTransport: no
+	// ResponseHeaderTimeout/TLSHandshakeTimeout/IdleConnTimeout tuning,
+	// no per-host connection cap). ZTNA has no per-route timeout map, so
+	// fixed defaults mirror guardedTransport's shape; the 30s request
+	// context in HandleRequest bounds the overall call.
+	proxy.Transport = &http.Transport{
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   64,
+		MaxConnsPerHost:       100, // prevent upstream pool exhaustion
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
@@ -204,6 +224,16 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	}
 
 	// --- Header injection: clear forged headers + inject identity ---
+	// (#76 R35) Unconditional forged-header strip BEFORE proxying:
+	// previously X-Is-Admin / X-User-Role (singular) / X-Device-Trusted /
+	// X-Device-ID / X-Device-JWT-ID were NOT in the strip list, and apps
+	// without an access_policy skipped evaluatePolicy's clear entirely -
+	// client-supplied values reached the third-party upstream verbatim.
+	for _, h := range []string{
+		"X-Is-Admin", "X-User-Role", "X-Device-Trusted", "X-Device-ID", "X-Device-JWT-ID",
+	} {
+		req.Header.Del(h)
+	}
 	r.injectHeaders(app, req)
 
 	// --- Proxy to upstream ---
@@ -212,10 +242,26 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	// hung upstream pin the client connection indefinitely.
 	proxyCtx, cancelProxy := context.WithTimeout(req.Context(), 30*time.Second)
 	defer cancelProxy()
-	proxy.ServeHTTP(w, req.WithContext(proxyCtx))
+	// (#76 R35) Capture the real upstream status: previously logAccess
+	// hardcoded http.StatusOK, so upstream 5xx and ErrorHandler 502 were
+	// persisted to app_access_logs as 200 (systematically wrong metrics).
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	proxy.ServeHTTP(rec, req.WithContext(proxyCtx))
 
-	r.logAccess(app, req, http.StatusOK, time.Since(start), "allow", "")
+	r.logAccess(app, req, rec.status, time.Since(start), "allow", "")
 	return true
+}
+
+// statusRecorder captures the status code actually written by the proxy
+// (or its ErrorHandler) for access logging (#76 R35).
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
 }
 
 // evaluatePolicy performs simplified ABAC evaluation for the app.

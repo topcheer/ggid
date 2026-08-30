@@ -222,19 +222,7 @@ func (gw *Gateway) buildProxies() {
 		// Optimized connection pooling Transport
 		// Per-route timeout configuration
 		to := gw.cfg.GetRouteTimeout(prefix)
-		proxy.Transport = &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 64,
-			MaxConnsPerHost:     100, // prevent backend pool exhaustion
-			IdleConnTimeout:     to.Idle,
-			DialContext: (&net.Dialer{
-				Timeout:   to.Dial,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     false,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
+		proxy.Transport = guardedTransport(to)
 
 		originalDirector := proxy.Director
 		proxy.Director = func(req *http.Request) {
@@ -1349,6 +1337,27 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 	}
 }
 
+// guardedTransport is THE single hardened backend Transport literal
+// (#75 R35). buildProxies and newGuardedProxy previously carried two
+// hand-copied literals that drifted (the reload-built copy silently lost
+// MaxConnsPerHost, re-opening backend pool exhaustion after any admin
+// reload/toggle). One constructor, zero drift.
+func guardedTransport(to config.RouteTimeout) *http.Transport {
+	return &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 64,
+		MaxConnsPerHost:     100, // prevent backend pool exhaustion
+		IdleConnTimeout:     to.Idle,
+		DialContext: (&net.Dialer{
+			Timeout:   to.Dial,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 // newGuardedProxy builds a reverse proxy with the full hardening stack:
 // bounded Transport, identity-header hygiene Director (strip/re-derive
 // X-User-ID/X-Scopes/X-User-Role/X-Is-Admin/X-Tenant-ID, internal request
@@ -1360,18 +1369,7 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 	proxy := httputil.NewSingleHostReverseProxy(parsed)
 
 	to := gw.cfg.GetRouteTimeout(prefix)
-	proxy.Transport = &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 64,
-		IdleConnTimeout:     to.Idle,
-		DialContext: (&net.Dialer{
-			Timeout:   to.Dial,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     false,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
+	proxy.Transport = guardedTransport(to)
 
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {

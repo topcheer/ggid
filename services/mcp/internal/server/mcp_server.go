@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -50,6 +51,17 @@ func New(cli *client.Client) *Server {
 
 // ListenAndServe starts the HTTP server with JWT auth + SSE endpoint for MCP.
 func (s *Server) ListenAndServe(addr string) error {
+	return s.serve(addr, nil)
+}
+
+// Serve starts the server and gracefully drains when ctx is cancelled
+// (#77 R35: SIGTERM previously killed the process immediately, dropping
+// all in-flight tools/call requests mid-gateway-round-trip).
+func (s *Server) Serve(ctx context.Context, addr string) error {
+	return s.serve(addr, ctx)
+}
+
+func (s *Server) serve(addr string, ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.jwtAuth(s.handleMCP))
 	mux.HandleFunc("/mcp/audit", s.jwtAuth(s.HandleAuditQuery))
@@ -62,12 +74,40 @@ func (s *Server) ListenAndServe(addr string) error {
 	})
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      mux,
+		Handler:      s.recoverMiddleware(mux),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-	return srv.ListenAndServe()
+	if ctx == nil {
+		return srv.ListenAndServe()
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// recoverMiddleware converts a panicking handler into a JSON-RPC -32603
+// internal error envelope (#77 R35): previously a panic in a tool handler
+// dropped the connection with no envelope, leaving the MCP client without
+// any protocol-level error.
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil && rec != http.ErrAbortHandler {
+				log.Printf("panic in MCP handler %s %s: %v", r.Method, r.URL.Path, rec)
+				writeJSONRPCError(w, nil, -32603, "internal error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // jwtAuth middleware validates a Bearer JWT token before allowing MCP requests.
