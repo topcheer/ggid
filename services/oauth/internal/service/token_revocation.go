@@ -121,35 +121,45 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 		}
 	}
 
-	// Try Redis first (for HA/multi-instance).
+	// (#42 R19) DB-backed sessions revoke runs REGARDLESS of the Redis
+	// outcome. It previously sat inside the rdb.Set-success branch below:
+	// when Set failed (Redis blip at revoke time) the sessions row was
+	// never marked revoked and the only record was the in-memory store,
+	// which IsTokenRevoked's tier-1 'neg' marker then masked indefinitely
+	// via a 15s re-arm cycle (each marker expiry, any pod's DB tier found
+	// the unrevoked row and re-wrote 'neg'). Hoisting lets the
+	// authoritative tier converge: after a Redis blip the next DB check
+	// finds revoked_at set and caches "1" instead.
+	// (#29 R16) sessions is RLS-FORCED (036): a raw tenant-less UPDATE
+	// silently no-ops under enforced RLS. The access token's own claims
+	// carry the tenant - no chicken-and-egg.
+	if jti := getStringClaim(claims, "jti"); jti != "" && exp > 0 && s.pool != nil {
+		sessStmt := `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`
+		if p := s.rlsPool(); p != nil {
+			if tid, perr := uuid.Parse(getStringClaim(claims, "tenant_id")); perr == nil && tid != uuid.Nil {
+				tctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tid})
+				_, _ = rls.WithTenantExec(tctx, p, sessStmt, jti)
+			} else {
+				_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+			}
+		} else {
+			_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+		}
+	}
+
+	// Try Redis next (for HA/multi-instance propagation).
 	if s.rdb != nil {
 		if e := s.rdb.Set(context.Background(), "oauth:revoked:"+tokenHash, strconv.FormatInt(exp, 10), ttl); e == nil {
 			// Also add JTI to the Gateway CAE blocklist ZSET so the gateway
 			// can reject revoked tokens on every request (continuous access evaluation).
 			if jti := getStringClaim(claims, "jti"); jti != "" && exp > 0 {
 				s.rdb.ZAdd(context.Background(), "ggid:revoked_jti", float64(exp), jti)
-				// Mark the sessions row revoked so DB-backed revocation
-				// checks (IsTokenRevoked fallback, token exchange B1)
-				// observe the revocation even after Redis TTL expiry.
-				// (#29 R16) sessions is RLS-FORCED (036): a raw tenant-less
-				// UPDATE silently no-ops under enforced RLS. The access
-				// token's own claims carry the tenant - no chicken-and-egg.
-				if s.pool != nil {
-					sessStmt := `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`
-					if p := s.rlsPool(); p != nil {
-						if tid, perr := uuid.Parse(getStringClaim(claims, "tenant_id")); perr == nil && tid != uuid.Nil {
-							tctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tid})
-							_, _ = rls.WithTenantExec(tctx, p, sessStmt, jti)
-						} else {
-							_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
-						}
-					} else {
-						_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
-					}
-				}
 			}
 			return nil
 		}
+		// Set failed: fall through to the in-memory fallback below. The
+		// sessions UPDATE above already ran, so the DB tier converges to
+		// "1" once Redis recovers - the fallback is a same-pod stopgap.
 	}
 	revokedTokens.Store(tokenHash, exp)
 
