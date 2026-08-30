@@ -999,7 +999,8 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, policyToJSON(policy))
 	case http.MethodPut, http.MethodPatch:
-		// Update policy: delete old + create new with same ID
+		// Update policy in place (#73 R34): tenant-scoped single UPDATE,
+		// validation before mutation, attachments preserved.
 		var req struct {
 			TenantID    string   `json:"tenant_id"`
 			Name        string   `json:"name"`
@@ -1015,7 +1016,7 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		// SECURITY: verify ownership before delete+recreate;
+		// SECURITY: verify ownership before the update;
 		// tenant comes from the verified header, never the body
 		existing, err := s.policySvc.GetPolicy(r.Context(), id)
 		if err != nil {
