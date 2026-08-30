@@ -231,7 +231,14 @@ func (c *Client) Execute(ctx context.Context, targetName string, op SCIMOperatio
 		backoff := time.Duration(1<<attempt) * time.Second
 		select {
 		case <-ctx.Done():
-			break
+			// (#57 R29) `break` here only exited the select, not the
+			// loop: cancellation kept paying ctx-unaware backoffs and
+			// the final recordFailure() counted the cancellation as a
+			// target failure (circuit-breaker pollution on shutdown).
+			logEntry.Status = "failed"
+			logEntry.Error = ctx.Err().Error()
+			c.persistLog(context.WithoutCancel(ctx), logEntry)
+			return logEntry, ctx.Err()
 		case <-time.After(backoff):
 		}
 	}

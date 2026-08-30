@@ -389,6 +389,15 @@ func (h *HTTPHandler) jmlProcessEvent(w http.ResponseWriter, r *http.Request) {
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	go func() {
 		defer cancel()
+		// (#55 R29) A panic in ProcessEvent would take down the whole
+		// identity process - HTTP PanicRecovery middleware does not cover
+		// standalone goroutines.
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("JML background event processing panicked",
+					"panic", p, "event_type", event.EventType, "user_id", event.UserID)
+			}
+		}()
 		h.lifecycleEngine.ProcessEvent(bgCtx, event)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "processing"})

@@ -8,12 +8,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -89,7 +91,12 @@ func (r *keyRotationRepo) Rotate(ctx context.Context, keyType string, graceDays 
 		}
 		// Capture the superseded key for the audit trail (#54: OldKeyID was
 		// never assigned, breaking the rotation chain). No rows = first rotation.
-		_ = tx.QueryRow(ctx, `SELECT new_key_id FROM key_rotation_log WHERE key_type=$1 AND status='grace' ORDER BY rotated_at DESC LIMIT 1`, keyType).Scan(&entry.OldKeyID)
+		// (#54 R29) Only ErrNoRows (first rotation) is tolerable here; any
+		// other error must abort the tx - previously every error was
+		// swallowed and the rotation committed with a broken audit chain.
+		if sErr := tx.QueryRow(ctx, `SELECT new_key_id FROM key_rotation_log WHERE key_type=$1 AND status='grace' ORDER BY rotated_at DESC LIMIT 1`, keyType).Scan(&entry.OldKeyID); sErr != nil && !errors.Is(sErr, pgx.ErrNoRows) {
+			return nil, sErr
+		}
 		if _, iErr := tx.Exec(ctx,
 			`INSERT INTO key_rotation_log (id,key_type,old_key_id,new_key_id,status,grace_expires_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 			entry.ID, entry.KeyType, entry.OldKeyID, entry.NewKeyID, entry.Status, entry.GraceExpiresAt); iErr != nil {
@@ -192,8 +199,8 @@ func (h *Handler) handleKeyList(w http.ResponseWriter, r *http.Request) {
 	}
 	keys, err := h.keyRotationRepo.ListActiveKeys(r.Context())
 	if err != nil {
-		// (#54 R28) Previously swallowed - a DB failure reported count:0 as success.
-		writeError(w, http.StatusInternalServerError, "failed to list active keys")
+		// (#54 R29) Surface the cause server-side - previously a silent 500.
+		writeInternalError(w, "list active keys", err)
 		return
 	}
 	if keys == nil {
@@ -222,7 +229,8 @@ func (h *Handler) handleKeyRotate(w http.ResponseWriter, r *http.Request) {
 	// no row in key_rotation_log.
 	entry, err := h.keyRotationRepo.Rotate(r.Context(), keyType, 7)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "key rotation failed")
+		// (#54 R29) Surface the cause server-side - previously a silent 500.
+		writeInternalError(w, "rotate "+keyType, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rotated", "entry": entry})
@@ -240,8 +248,8 @@ func (h *Handler) handleKeyHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	history, err := h.keyRotationRepo.ListHistory(r.Context(), 50)
 	if err != nil {
-		// (#54 R28) Previously swallowed - a DB failure reported an empty history as success.
-		writeError(w, http.StatusInternalServerError, "failed to list key rotation history")
+		// (#54 R29) Surface the cause server-side - previously a silent 500.
+		writeInternalError(w, "list key rotation history", err)
 		return
 	}
 	if history == nil {

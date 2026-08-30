@@ -289,6 +289,10 @@ func (e *Engine) deliver(ctx context.Context, ep *Endpoint, eventType string, pa
 			select {
 			case <-ctx.Done():
 				d.Status = "failed"
+				// (#58 R29) Previously returned without persisting - the
+				// cancelled delivery was invisible to Replay/GetDeliveries.
+				// Detach from the cancelled ctx so the record can land.
+				e.persistDelivery(context.WithoutCancel(ctx), d)
 				return d
 			case <-time.After(backoff):
 			}
@@ -370,9 +374,14 @@ func (e *Engine) GetDeliveries(ctx context.Context, endpointID string, limit int
 	for rows.Next() {
 		var d Delivery
 		if err := rows.Scan(&d.ID, &d.EndpointID, &d.EventType, &d.Payload, &d.Status, &d.Attempts, &d.ResponseCode, &d.NextRetryAt, &d.DeliveredAt, &d.CreatedAt); err != nil {
-			continue
+			// (#58 R29) Corrupted rows were silently dropped from a
+			// "successful" listing - fail loudly instead.
+			return nil, fmt.Errorf("scan delivery row: %w", err)
 		}
 		deliveries = append(deliveries, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return deliveries, nil
 }

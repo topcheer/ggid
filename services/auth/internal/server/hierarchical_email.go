@@ -25,15 +25,26 @@ type HierarchicalEmailSender struct {
 
 func NewHierarchicalEmailSender(pool *pgxpool.Pool, tenantID *uuid.UUID, clientID *string, fallback *EmailConfig) *HierarchicalEmailSender {
 	return &HierarchicalEmailSender{
-		pool:      pool,
-		tenantID:  tenantID,
-		clientID:  clientID,
-		fallback:  fallback,
+		pool:     pool,
+		tenantID: tenantID,
+		clientID: clientID,
+		fallback: fallback,
 	}
 }
 
 func (h *HierarchicalEmailSender) SendEmail(msg EmailMessage) error {
 	ctx := context.Background()
+
+	// (#59 R29) A corrupt stored config previously hard-failed every
+	// send for the scope even when a valid env fallback existed; now we
+	// log and degrade instead of failing closed.
+	fallback := func(reason error) error {
+		if h.fallback != nil && h.fallback.Host != "" {
+			log.Printf("hierarchical email: invalid stored config (tenant=%s client=%v), falling back to env config: %v", h.tenantID, h.clientID, reason)
+			return sendViaSMTP(*h.fallback, msg)
+		}
+		return fmt.Errorf("invalid email provider config: %w", reason)
+	}
 
 	// Try hierarchical config
 	cfg, err := hierarchy.GetConfig(ctx, h.pool, hierarchy.KeyEmailProvider, h.tenantID, h.clientID, nil)
@@ -51,10 +62,10 @@ func (h *HierarchicalEmailSender) SendEmail(msg EmailMessage) error {
 					HTTPWebhook *service.HTTPProviderConfig `json:"http_webhook"`
 				}
 				if err := json.Unmarshal(cfg.Config, &httpCfg); err != nil {
-					return fmt.Errorf("invalid http_webhook email config: %w", err)
+					return fallback(fmt.Errorf("invalid http_webhook email config: %w", err))
 				}
 				if httpCfg.HTTPWebhook == nil {
-					return fmt.Errorf("http_webhook config is empty")
+					return fallback(fmt.Errorf("http_webhook config is empty"))
 				}
 				fromEmail := ""
 				if h.fallback != nil {
@@ -68,7 +79,7 @@ func (h *HierarchicalEmailSender) SendEmail(msg EmailMessage) error {
 		// Default: SMTP
 		var emailCfg EmailConfig
 		if err := json.Unmarshal(cfg.Config, &emailCfg); err != nil {
-			return fmt.Errorf("invalid email provider config: %w", err)
+			return fallback(err)
 		}
 		return sendViaSMTP(emailCfg, msg)
 	}

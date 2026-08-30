@@ -30,6 +30,10 @@ func (s *HTTPServer) handleABACEvaluate(w http.ResponseWriter, r *http.Request) 
 	type matchedRule struct {
 		Field   string `json:"field"`
 		Matched bool   `json:"matched"`
+		// (#59 R29) InvalidRegex marks a regex condition whose pattern
+		// failed to compile - previously such conditions silently evaluated
+		// as "no match", indistinguishable from a legitimate non-match.
+		InvalidRegex bool `json:"invalid_regex,omitempty"`
 	}
 	var matched []matchedRule
 	allMatched := true
@@ -37,6 +41,7 @@ func (s *HTTPServer) handleABACEvaluate(w http.ResponseWriter, r *http.Request) 
 	for _, cond := range req.Conditions {
 		actual, exists := req.Attributes[cond.Field]
 		matchedResult := false
+		invalidRegex := false
 		if exists {
 			switch cond.Operator {
 			case "eq":
@@ -67,14 +72,19 @@ func (s *HTTPServer) handleABACEvaluate(w http.ResponseWriter, r *http.Request) 
 			case "regex":
 				if s1, ok := actual.(string); ok {
 					if s2, ok := cond.Value.(string); ok {
-						if re, err := regexp.Compile(s2); err == nil {
+						if re, cErr := regexp.Compile(s2); cErr == nil {
 							matchedResult = re.MatchString(s1)
+						} else {
+							// (#59 R29) Surface the invalid pattern instead of a
+							// silent no-match; the rule result stays false and
+							// allMatched is not polluted further than before.
+							invalidRegex = true
 						}
 					}
 				}
 			}
 		}
-		matched = append(matched, matchedRule{Field: cond.Field, Matched: matchedResult})
+		matched = append(matched, matchedRule{Field: cond.Field, Matched: matchedResult, InvalidRegex: invalidRegex})
 		if !matchedResult {
 			allMatched = false
 		}
