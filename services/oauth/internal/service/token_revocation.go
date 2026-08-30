@@ -239,7 +239,13 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 	// introspection path skips the JWT parse + DB EXISTS for the next 15s.
 	// Positive revocation overwrites the same key immediately.
 	if err == nil && s.rdb != nil {
-		_ = s.rdb.Set(context.Background(), cacheKey, "neg", 15*time.Second)
+		// (#46 R20) SetNX, not Set: a plain Set could clobber a positive
+		// marker written by a RevokeToken that committed between this
+		// request's DB read and this write (lost update -> revoked token
+		// reads as valid for up to the neg TTL). SetNX never overwrites;
+		// positive writers keep using plain Set and still overwrite a
+		// standing neg immediately.
+		_, _ = s.rdb.SetNX(context.Background(), cacheKey, "neg", 15*time.Second)
 	}
 
 	return false
