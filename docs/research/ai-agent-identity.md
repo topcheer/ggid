@@ -243,7 +243,7 @@ Agent wants to read invoices on behalf of Alice:
 
 | Endpoint | File:Line | Status | Reusable? |
 |----------|-----------|--------|-----------|
-| `POST /api/v1/oauth/token-exchange-delegation` | `token_exchange_delegation.go:18` | **Works** ✅ | Yes — core delegation |
+| `POST /api/v1/oauth/token-exchange-delegation` | `token_exchange_delegation.go:18` | **501 not implemented** (was a simulated empty-token 200; see #51) | No — use `/oauth/token` RFC 8693 exchange |
 | Agent consent (in-memory) | `agent_consent_handler.go:18` | **In-memory** ❌ | Replace with DB |
 | Scope delegation | `scope_delegation_handler.go` | **Works** | Yes — scope narrowing |
 | Delegation chain store | `delegation_pg.go:13` | **DB-backed** ✅ | Yes — chain tracking |

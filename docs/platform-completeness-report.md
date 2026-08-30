@@ -282,7 +282,7 @@ All services extract X-Tenant-ID at the handler level and set up ggidtenant cont
 
 **Recent commits checked:**
 - RFC 8693 Token Exchange (07bcf5cb): Route wired at /api/v1/oauth/token grant_type=token-exchange ✓
-- Token Exchange Delegation: /api/v1/oauth/token-exchange-delegation ✓
+- Token Exchange Delegation: /api/v1/oauth/token-exchange-delegation — 501 not implemented (#51); real path is /oauth/token RFC 8693
 - SCIM Token Hash Upgrade (13731f72): HMAC-SHA256 hashSCIMToken ✓
 - Identity tenant context fix (c18d5f22): Verified live ✓
 

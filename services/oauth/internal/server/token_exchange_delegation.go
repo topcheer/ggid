@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/ggid/ggid/services/oauth/internal/service"
-	"github.com/google/uuid"
 )
 
 // DelegationEntry tracks one link in a delegation chain.
@@ -96,42 +94,16 @@ func handleTokenExchangeDelegation(svc *service.OAuthService) http.HandlerFunc {
 		}
 		narrowedScope := strings.Join(requested, " ")
 
-		// Build delegation chain entry (token fragments only, for audit).
-		sub, _ := actorClaims["sub"].(string)
-		if sub == "" {
-			sub = "unknown"
-		}
-		entry := DelegationEntry{
-			Actor:   "actor:" + sub,
-			Subject: "subject:" + func() string { s, _ := subjectClaims["sub"].(string); return s }(),
-			Scope:   narrowedScope,
-			Reason:  req.Reason,
-		}
-
-		// Persist delegation chain to PG.
-		chainID := uuid.New().String()
-		if mapRepoVar != nil {
-			mapRepoVar.Store(r.Context(), "oauth_delegation_chains", chainID, map[string]any{
-				"actor": entry.Actor, "subject": entry.Subject,
-				"scope": entry.Scope, "reason": entry.Reason,
-				"created_at": time.Now().UTC(),
-			})
-		}
-
-		// Build act claim for the token.
-		actClaim := map[string]any{
-			"sub": entry.Actor,
-		}
-
-		// Return a simulated token response with delegation info.
-		writeJSON(w, http.StatusOK, map[string]any{
-			"access_token":     "", // no dev tokens in production code,
-			"token_type":       "Bearer",
-			"expires_in":       3600,
-			"scope":            narrowedScope,
-			"delegation_chain": []DelegationEntry{entry},
-			"act":              actClaim,
-			"chain_id":         chainID,
+		// (#N1 R24) Delegated token exchange is not implemented: previously
+		// this returned a simulated 200 Bearer response with an empty
+		// access_token (and persisted a delegation chain for a token that
+		// was never issued) - a fake success receipt. Fail honestly; the
+		// real RFC 8693 exchange lives at POST /oauth/token with
+		// grant_type=urn:ietf:params:oauth:grant-type:token-exchange.
+		_ = narrowedScope
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error":             "not_implemented",
+			"error_description": "delegated token exchange is not implemented; use POST /oauth/token with grant_type=urn:ietf:params:oauth:grant-type:token-exchange",
 		})
 	}
 }
