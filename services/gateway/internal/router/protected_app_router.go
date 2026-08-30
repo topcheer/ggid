@@ -2,10 +2,10 @@ package router
 
 import (
 	"context"
-	"net"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -262,6 +262,21 @@ type statusRecorder struct {
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// Flush forwards to the underlying writer (sa-39): without it the embedded
+// interface hides the concrete writer's Flusher, so ReverseProxy skips its
+// immediate-flush path for chunked/SSE upstreams and events buffer.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap exposes the underlying writer (sa-39) so http.ResponseController
+// and type assertions can reach Flusher/Hijacker on the real connection.
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
 }
 
 // evaluatePolicy performs simplified ABAC evaluation for the app.
