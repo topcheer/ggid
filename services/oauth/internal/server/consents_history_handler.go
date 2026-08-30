@@ -4,7 +4,14 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// consentHistoryPool is set during server init (#53 R26 batch 3): consent
+// history is backed by the real consent_records store.
+var consentHistoryPool *pgxpool.Pool
 
 // consentHistoryEntry represents a consent grant or revocation event.
 type consentHistoryEntry struct {
@@ -38,21 +45,72 @@ func handleConsentsHistory(w http.ResponseWriter, r *http.Request) {
 	userFilter := r.URL.Query().Get("user_id")
 	actionFilter := r.URL.Query().Get("action")
 
-	consentHistoryStore.RLock()
 	result := []consentHistoryEntry{}
-	for _, e := range consentHistoryStore.entries {
-		if clientFilter != "" && e.ClientID != clientFilter {
-			continue
+	servedFromStore := false
+	// (#53 R26 batch 3) Real backing: consent_records rows map to history
+	// events (status active -> granted, withdrawn -> revoked). The in-memory
+	// store below remains only as a test/dev fallback without a pool.
+	if consentHistoryPool != nil {
+		userID := r.Header.Get("X-User-ID")
+		tenantID := r.Header.Get("X-Tenant-ID")
+		if uid, uerr := uuid.Parse(userID); uerr == nil && uid != uuid.Nil {
+			if tid, terr := uuid.Parse(tenantID); terr == nil && tid != uuid.Nil {
+				rows, qerr := consentHistoryPool.Query(r.Context(), `
+					SELECT id, client_id, scopes, status, granted_at, withdrawn_at
+					FROM consent_records
+					WHERE tenant_id=$1 AND user_id=$2::text
+					ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
+				if qerr == nil {
+					for rows.Next() {
+						var id, clientID string
+						var scopes []string
+						var status string
+						var grantedAt time.Time
+						var withdrawnAt *time.Time
+						if serr := rows.Scan(&id, &clientID, &scopes, &status, &grantedAt, &withdrawnAt); serr != nil {
+							continue
+						}
+						action := "granted"
+						ts := grantedAt.Format(time.RFC3339)
+						if status == "withdrawn" {
+							action = "revoked"
+							if withdrawnAt != nil {
+								ts = withdrawnAt.Format(time.RFC3339)
+							}
+						}
+						if clientFilter != "" && clientID != clientFilter {
+							continue
+						}
+						if actionFilter != "" && action != actionFilter {
+							continue
+						}
+						result = append(result, consentHistoryEntry{
+							ID: id, ClientID: clientID, UserID: userID,
+							Scopes: scopes, Action: action, Timestamp: ts,
+						})
+					}
+					rows.Close()
+					servedFromStore = true
+				}
+			}
 		}
-		if userFilter != "" && e.UserID != userFilter {
-			continue
-		}
-		if actionFilter != "" && e.Action != actionFilter {
-			continue
-		}
-		result = append(result, e)
 	}
-	consentHistoryStore.RUnlock()
+	if !servedFromStore {
+		consentHistoryStore.RLock()
+		for _, e := range consentHistoryStore.entries {
+			if clientFilter != "" && e.ClientID != clientFilter {
+				continue
+			}
+			if userFilter != "" && e.UserID != userFilter {
+				continue
+			}
+			if actionFilter != "" && e.Action != actionFilter {
+				continue
+			}
+			result = append(result, e)
+		}
+		consentHistoryStore.RUnlock()
+	}
 
 	// Summary
 	byAction := map[string]int{}

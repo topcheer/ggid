@@ -171,6 +171,7 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 				scopeLifecycleAdapterVar = newScopeLifecycleAdapter(pool)
 				// Initialize map repo for remaining in-memory stores.
 				mapRepoVar = newOAuthMapRepo(pool)
+				consentHistoryPool = pool
 				if err := mapRepoVar.EnsureSchema(ctx); err != nil {
 					log.Printf("warning: oauth map repo schema error: %v", err)
 				}
@@ -2146,7 +2147,58 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method not allowed"}})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"consents": []any{}})
+		// (#53 R26 batch 3) Real backing: consent_records, scoped to the
+		// gateway-injected identity headers (previously a hardcoded empty
+		// list despite the store existing).
+		userID := r.Header.Get("X-User-ID")
+		tenantID := r.Header.Get("X-Tenant-ID")
+		if userID == "" || tenantID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "authentication required"}})
+			return
+		}
+		uid, uerr := uuid.Parse(userID)
+		tid, terr := uuid.Parse(tenantID)
+		if uerr != nil || terr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid user or tenant id"}})
+			return
+		}
+		if pool == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"consents": []any{}})
+			return
+		}
+		rows, qerr := pool.Query(r.Context(), `
+			SELECT client_id, scopes, granted_at, expires_at, status
+			FROM consent_records
+			WHERE tenant_id=$1 AND user_id=$2::text
+			ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
+		if qerr != nil {
+			slog.Warn("consent list query failed", "error", qerr)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to list consents"}})
+			return
+		}
+		defer rows.Close()
+		consents := []map[string]any{}
+		for rows.Next() {
+			var clientID string
+			var scopes []string
+			var grantedAt time.Time
+			var expiresAt *time.Time
+			var status string
+			if serr := rows.Scan(&clientID, &scopes, &grantedAt, &expiresAt, &status); serr != nil {
+				continue
+			}
+			entry := map[string]any{
+				"client_id":  clientID,
+				"scopes":     scopes,
+				"granted_at": grantedAt,
+				"status":     status,
+			}
+			if expiresAt != nil {
+				entry["expires_at"] = expiresAt
+			}
+			consents = append(consents, entry)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"consents": consents})
 	})
 	mux.HandleFunc("/api/v1/oauth/consent/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/receipt") {
