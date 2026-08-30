@@ -159,8 +159,14 @@ EXPOSE 8080 3000
 # to su(1). The previous USER appuser broke the postgres program itself
 # (su - postgres denied) and the migrations re-own step (#40 R18) - the
 # per-program user= switches only take effect under a root master.
+# (#42/R19 boot-smoke fix) appuser must still EXIST: supervisord validates
+# every user= against passwd at startup and exits if missing (the R18 edit
+# dropped this RUN along with USER appuser, and the then-broken console
+# build hid the integration failure).
 # CIS benchmark exposure is limited: every long-running service still runs
 # unprivileged via user=appuser.
+RUN addgroup -S appuser && adduser -S -G appuser appuser && \
+    addgroup appuser postgres
 USER root
 
 ENTRYPOINT ["/app/entrypoint.sh"]
