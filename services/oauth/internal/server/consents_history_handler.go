@@ -109,6 +109,15 @@ func handleConsentsHistory(w http.ResponseWriter, r *http.Request) {
 				Scopes: scopes, Action: action, Timestamp: ts,
 			})
 		}
+		// (#53 R28) Mid-stream failures (pg_terminate_backend / network
+		// reset / ctx cancel) make rows.Next() return false early - without
+		// this check the handler returned 200 with a silently truncated list.
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			slog.Warn("consents history stream failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to load consent history"}})
+			return
+		}
 		rows.Close()
 	} else {
 		consentHistoryStore.RLock()

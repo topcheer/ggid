@@ -29,7 +29,7 @@ func (r *TeamRepository) Create(ctx context.Context, team *domain.Team) error {
 }
 
 // GetByID retrieves a team by ID.
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant BOLA.
+// NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
 func (r *TeamRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Team, error) {
 	team := &domain.Team{}
 	query := `SELECT id, org_id, name, description, created_by, created_at FROM teams WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM teams WHERE id = $1)`
@@ -41,7 +41,7 @@ func (r *TeamRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Tea
 }
 
 // ListByOrg lists teams within an organization.
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant enumeration.
+// NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; handler-layer validateObjectTenant is the effective guard (see #56).
 func (r *TeamRepository) ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, error) {
 	query := `
 		SELECT id, org_id, name, description, created_by, created_at

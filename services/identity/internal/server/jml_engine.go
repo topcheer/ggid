@@ -306,19 +306,38 @@ func (h *HTTPHandler) jmlCreateRule(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
 		return
 	}
-	var rule LifecycleRule
+	// (#55 R28) Request struct with *bool, mirroring the sibling handler
+	// /users/lifecycle/rules (lifecycle_handler.go:55-77): plain-bool decode
+	// cannot distinguish omitted from explicit false, so the old heuristic
+	// at this site silently force-enabled explicit `enabled:false` drafts -
+	// and with matchConditions returning true for empty conditions
+	// (jml_repo.go:146-149) such a "draft" hit every user on its trigger.
+	var req struct {
+		Name       string            `json:"name"`
+		Trigger    string            `json:"trigger"`
+		Conditions map[string]any    `json:"conditions"`
+		Actions    []LifecycleAction `json:"actions"`
+		Enabled    *bool             `json:"enabled"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	rule.TenantID = tc.TenantID.String()
-	if rule.Name == "" || rule.Trigger == "" {
+	if req.Name == "" || req.Trigger == "" {
 		writeJSONError(w, http.StatusBadRequest, "name and trigger are required")
 		return
 	}
-	if rule.Enabled == false && rule.Conditions == nil {
-		rule.Enabled = true
+	rule := LifecycleRule{
+		TenantID:   tc.TenantID.String(),
+		Name:       req.Name,
+		Trigger:    req.Trigger,
+		Conditions: req.Conditions,
+		Actions:    req.Actions,
+		Enabled:    true, // default only when omitted
+	}
+	if req.Enabled != nil {
+		rule.Enabled = *req.Enabled
 	}
 	if err := h.lifecycleRepo.CreateRule(r.Context(), tc.TenantID, &rule); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create rule")
@@ -362,7 +381,16 @@ func (h *HTTPHandler) jmlProcessEvent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"rules": []any{}, "count": 0})
 		return
 	}
-	go h.lifecycleEngine.ProcessEvent(r.Context(), event)
+	// (#55 R28) Detach from the request lifecycle: net/http cancels
+	// r.Context() as soon as this handler returns, which raced every
+	// background execution into "context canceled" - rules never ran and
+	// lifecycle_executions never landed. Keep request-scoped values
+	// (tenant/auth), drop the cancellation, bound the work.
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	go func() {
+		defer cancel()
+		h.lifecycleEngine.ProcessEvent(bgCtx, event)
+	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "processing"})
 }
 

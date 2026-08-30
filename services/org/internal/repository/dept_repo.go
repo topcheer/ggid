@@ -59,7 +59,7 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 }
 
 // GetByID retrieves a department by ID.
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant BOLA.
+// NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
 func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Department, error) {
 	dept := &domain.Department{}
 	var metaBytes []byte
@@ -77,7 +77,7 @@ func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Dep
 }
 
 // ListByOrg lists departments within an organization.
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant enumeration.
+// NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; handler-layer validateObjectTenant is the effective guard (see #56).
 func (r *DeptRepository) ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*domain.Department, error) {
 	query := `
 		SELECT id, org_id, parent_id, name, path::text, manager_id, metadata, created_at

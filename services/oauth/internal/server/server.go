@@ -2198,6 +2198,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			}
 			consents = append(consents, entry)
 		}
+		// (#53 R28) Mid-stream failures (pg_terminate_backend / network
+		// reset / ctx cancel) make rows.Next() return false early - without
+		// this check the handler returned 200 with a silently truncated list.
+		if err := rows.Err(); err != nil {
+			slog.Warn("consent list stream failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to list consents"}})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"consents": consents})
 	})
 	mux.HandleFunc("/api/v1/oauth/consent/", func(w http.ResponseWriter, r *http.Request) {

@@ -57,7 +57,7 @@ func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID) error {
 }
 
 // GetByID retrieves a membership by ID.
-// SECURITY: Self-referencing tenant_id subquery prevents cross-tenant BOLA.
+// NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
 func (r *MembershipRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error) {
 	m := &domain.Membership{}
 	var metaBytes []byte
