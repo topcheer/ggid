@@ -499,7 +499,6 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/resource-allowed"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Resource Allowed")}
 	m["/api/v1/oauth/resource-indicator"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Resource Indicator")}
 	m["/api/v1/oauth/revoke"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Revoke token (RFC 7009)")}
-	m["/api/v1/oauth/revoke-cascade"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Revoke Cascade")}
 	m["/api/v1/oauth/rotation-policy"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Rotation Policy")}
 	m["/api/v1/oauth/scope-delegation"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scope Delegation")}
 	m["/api/v1/oauth/scope-drift"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scope Drift")}
