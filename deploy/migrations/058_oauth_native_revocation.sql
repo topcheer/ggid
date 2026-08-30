@@ -55,3 +55,32 @@ END
 $fn$;
 COMMENT ON FUNCTION revoke_auth_refresh_by_hash(TEXT) IS
     '(#29 Option-B) tenant-blind revocation keyed on high-entropy token hash; SECURITY DEFINER required because refresh_tokens is RLS-FORCED and /revoke has no tenant context';
+
+-- 3. (#39 R17) Definer-owner hardening. SECURITY DEFINER switches to the fn
+--    OWNER; if the migration runner is the (non-superuser, non-BYPASSRLS)
+--    table owner - the all-in-one topology runs migrations as role ggid -
+--    FORCE ROW LEVEL SECURITY still applies to that owner and the UPDATE
+--    matches zero rows. When the runner IS a superuser, transfer ownership
+--    to it explicitly and restrict EXECUTE (default is PUBLIC). All-in-one
+--    additionally re-applies the transfer as the bootstrap superuser in its
+--    migrations step (supervisord.conf).
+DO $$
+DECLARE
+    runner TEXT := current_user;
+    rol_super BOOLEAN;
+    rol_bypass BOOLEAN;
+BEGIN
+    SELECT rolsuper, rolbypassrls INTO rol_super, rol_bypass
+    FROM pg_roles WHERE rolname = runner;
+    IF rol_super THEN
+        EXECUTE format('ALTER FUNCTION revoke_auth_refresh_by_hash(TEXT) OWNER TO %I', runner);
+        REVOKE EXECUTE ON FUNCTION revoke_auth_refresh_by_hash(TEXT) FROM PUBLIC;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ggid') THEN
+            GRANT EXECUTE ON FUNCTION revoke_auth_refresh_by_hash(TEXT) TO ggid;
+        ELSE
+            RAISE WARNING '058: no ggid app role found - EXECUTE limited to %; grant your app role explicitly', runner;
+        END IF;
+    ELSIF NOT rol_bypass THEN
+        RAISE WARNING '058: fn owner is non-superuser/non-BYPASSRLS role % - under enforced RLS the SECURITY DEFINER body is still row-filtered (all-in-one topology); the all-in-one migrations step re-owns this fn as the bootstrap superuser, other topologies should run migrations as superuser', runner;
+    END IF;
+END $$;
