@@ -33,6 +33,12 @@ var orgTransferStore = struct {
 // Body: {"from_org_id": "...", "to_org_id": "...", "default_roles": [...]}
 // Transfers a user between organizations: revokes old roles, assigns new defaults, notifies, audits.
 func (h *HTTPHandler) handleTransferOrg(w http.ResponseWriter, r *http.Request) {
+	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
+	// in-memory store: every org transfer "succeeded" with 200/201 and silently
+	// vanished on restart (freeze even fabricated a sessions_revoked
+	// count). Until real persistence lands, fail honestly.
+	writeJSONError(w, http.StatusNotImplemented, "org transfer is not implemented: writes were not persisted (see issue #53)")
+	return
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

@@ -30,6 +30,12 @@ var deprovisionStore = struct {
 // POST /api/v1/identity/users/{id}/deprovision-schedule
 // GET  /api/v1/identity/users/{id}/deprovision-schedule — list schedules for user
 func (h *HTTPHandler) handleDeprovisionSchedule(w http.ResponseWriter, r *http.Request) {
+	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
+	// in-memory store: every deprovision scheduling "succeeded" with 200/201 and silently
+	// vanished on restart (freeze even fabricated a sessions_revoked
+	// count). Until real persistence lands, fail honestly.
+	writeJSONError(w, http.StatusNotImplemented, "deprovision scheduling is not implemented: writes were not persisted (see issue #53)")
+	return
 	// Extract user ID
 	path := r.URL.Path
 	userID := ""

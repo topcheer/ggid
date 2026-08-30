@@ -8,13 +8,12 @@ import (
 // GGIDOpenAPISpec is the unified OpenAPI 3.1 spec for all services.
 // Generated from swag annotations + manual curation.
 type GGIDOpenAPISpec struct {
-	OpenAPI    string                    `json:"openapi"`
-	Info       OpenAPIInfo               `json:"info"`
-	Servers    []OpenAPIServer           `json:"servers"`
-	Paths      map[string]OpenAPIPath    `json:"paths"`
-	Components OpenAPIComponents         `json:"components"`
+	OpenAPI    string                 `json:"openapi"`
+	Info       OpenAPIInfo            `json:"info"`
+	Servers    []OpenAPIServer        `json:"servers"`
+	Paths      map[string]OpenAPIPath `json:"paths"`
+	Components OpenAPIComponents      `json:"components"`
 }
-
 
 type OpenAPIServer struct {
 	URL         string `json:"url"`
@@ -29,10 +28,10 @@ type OpenAPIPath struct {
 }
 
 type OpenAPIOperation struct {
-	Tags       []string            `json:"tags"`
-	Summary    string              `json:"summary"`
-	Security   []map[string][]string `json:"security,omitempty"`
-	Responses  map[string]OpenAPIResponse `json:"responses"`
+	Tags      []string                   `json:"tags"`
+	Summary   string                     `json:"summary"`
+	Security  []map[string][]string      `json:"security,omitempty"`
+	Responses map[string]OpenAPIResponse `json:"responses"`
 }
 
 type OpenAPIResponse struct {
@@ -42,8 +41,8 @@ type OpenAPIResponse struct {
 // op creates an OpenAPIOperation with tags + summary.
 func op(tags []string, summary string) *OpenAPIOperation {
 	return &OpenAPIOperation{
-		Tags:      tags,
-		Summary:   summary,
+		Tags:    tags,
+		Summary: summary,
 		Responses: map[string]OpenAPIResponse{
 			"200": {Description: "OK"},
 			"400": {Description: "Bad Request"},
@@ -54,7 +53,7 @@ func op(tags []string, summary string) *OpenAPIOperation {
 
 type OpenAPIComponents struct {
 	SecuritySchemes map[string]OpenAPISecurityScheme `json:"securitySchemes"`
-	Schemas         map[string]SchemaRef            `json:"schemas,omitempty"`
+	Schemas         map[string]SchemaRef             `json:"schemas,omitempty"`
 }
 
 type OpenAPISecurityScheme struct {
@@ -83,9 +82,9 @@ func GenerateOpenAPISpec() *GGIDOpenAPISpec {
 		Components: OpenAPIComponents{
 			SecuritySchemes: map[string]OpenAPISecurityScheme{
 				"bearerAuth": {Type: "http", Scheme: "bearer", BearerFormat: "JWT", Description: "JWT Bearer token"},
-				"dpop":      {Type: "http", Scheme: "DPoP", Description: "DPoP proof"},
-				"apiKey":    {Type: "apiKey", In: "header", Name: "X-API-Key", Description: "API key auth"},
-				"mtls":      {Type: "mutualTLS", Description: "mTLS client cert"},
+				"dpop":       {Type: "http", Scheme: "DPoP", Description: "DPoP proof"},
+				"apiKey":     {Type: "apiKey", In: "header", Name: "X-API-Key", Description: "API key auth"},
+				"mtls":       {Type: "mutualTLS", Description: "mTLS client cert"},
 			},
 			Schemas: coreSchemas(),
 		},
@@ -519,7 +518,6 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token)")}
 	m["/api/v1/oauth/token-entropy"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Entropy")}
 	m["/api/v1/oauth/token-events/stream"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Events Stream")}
-	m["/api/v1/oauth/token-exchange-delegation"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Exchange Delegation")}
 	m["/api/v1/oauth/token-families/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Families")}
 	m["/api/v1/oauth/token-lifetime"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Lifetime")}
 	m["/api/v1/oauth/token-lifetime/analytics"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Lifetime Analytics")}

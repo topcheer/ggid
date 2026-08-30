@@ -11,13 +11,13 @@ import (
 
 // userFreezeRecord tracks freeze/unfreeze operations.
 type userFreezeRecord struct {
-	UserID      string `json:"user_id"`
-	Status      string `json:"status"` // frozen, active
-	Reason      string `json:"reason"`
-	FrozenAt    string `json:"frozen_at,omitempty"`
-	UnfrozenAt  string `json:"unfrozen_at,omitempty"`
-	FrozenBy    string `json:"frozen_by,omitempty"`
-	SessionsRevoked int `json:"sessions_revoked"`
+	UserID          string `json:"user_id"`
+	Status          string `json:"status"` // frozen, active
+	Reason          string `json:"reason"`
+	FrozenAt        string `json:"frozen_at,omitempty"`
+	UnfrozenAt      string `json:"unfrozen_at,omitempty"`
+	FrozenBy        string `json:"frozen_by,omitempty"`
+	SessionsRevoked int    `json:"sessions_revoked"`
 }
 
 var userFreezeStore = struct {
@@ -28,6 +28,12 @@ var userFreezeStore = struct {
 // POST /api/v1/users/{id}/freeze — emergency freeze: revoke sessions, block login
 // POST /api/v1/users/{id}/unfreeze — restore user access
 func (h *HTTPHandler) handleFreezeUnfreeze(w http.ResponseWriter, r *http.Request) {
+	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
+	// in-memory store: every freeze/unfreeze - an emergency security control "succeeded" with 200/201 and silently
+	// vanished on restart (freeze even fabricated a sessions_revoked
+	// count). Until real persistence lands, fail honestly.
+	writeJSONError(w, http.StatusNotImplemented, "freeze/unfreeze is not implemented: writes were not persisted (see issue #53)")
+	return
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -100,10 +106,10 @@ func (h *HTTPHandler) handleFreezeUnfreeze(w http.ResponseWriter, r *http.Reques
 		record.Reason = ""
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user_id":       userID,
-			"status":        "active",
-			"unfrozen_at":   record.UnfrozenAt,
-			"login_blocked": false,
+			"user_id":         userID,
+			"status":          "active",
+			"unfrozen_at":     record.UnfrozenAt,
+			"login_blocked":   false,
 			"requires_reauth": true,
 		})
 	}

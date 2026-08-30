@@ -29,6 +29,12 @@ var userAliasStore = struct {
 // GET    /api/v1/users/{id}/aliases -- list aliases
 // DELETE /api/v1/users/{id}/aliases?id=X -- delete alias
 func (h *HTTPHandler) handleUserAliases(w http.ResponseWriter, r *http.Request) {
+	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
+	// in-memory store: every user alias management "succeeded" with 200/201 and silently
+	// vanished on restart (freeze even fabricated a sessions_revoked
+	// count). Until real persistence lands, fail honestly.
+	writeJSONError(w, http.StatusNotImplemented, "user alias management is not implemented: writes were not persisted (see issue #53)")
+	return
 	// SECURITY: Require tenant context for isolation.
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {
