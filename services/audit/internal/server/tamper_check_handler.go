@@ -334,8 +334,14 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 	// could OOM the audit service on tenants with long retention). Chain
 	// order is preserved: batches follow (created_at, id) ascending and
 	// prevHash carries across batches.
-	_, _ = s.pool.Exec(r.Context(), "SET app.allow_audit_mutation = on")
-	defer s.pool.Exec(r.Context(), "SET app.allow_audit_mutation = off")
+	// (#41 R18) The previous session-scoped `SET app.allow_audit_mutation`
+	// ran on an arbitrary pooled connection: it (a) left the GUC poisoned
+	// on whatever conn it landed on and (b) did NOT apply to the repair
+	// UPDATEs below, which each acquired different conns and were rejected
+	// by the WORM trigger - repairs silently never worked. Repairs now run
+	// per read-batch inside a short transaction with SET LOCAL (same
+	// pattern as cmd/repair-chain), which scopes the GUC to exactly the
+	// UPDATEs that need it.
 
 	const repairBatch = 1000
 	prevHash := ""
@@ -361,6 +367,9 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Drain the read batch fully (bounded: repairBatch) before any
+		// repair tx, so UPDATEs never share an open rows cursor.
+		events := make([]domain.AuditEvent, 0, repairBatch)
 		batch := 0
 		for rows.Next() {
 			var e domain.AuditEvent
@@ -373,21 +382,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 				return
 			}
-			e.PrevHash = prevHash
-			newHash := e.ComputeHash(prevHash)
-			if newHash != e.Hash || e.PrevHash != prevHash {
-				if _, err := s.pool.Exec(r.Context(),
-					`UPDATE audit_events SET prev_hash = $1, hash = $2 WHERE id = $3`,
-					prevHash, newHash, e.ID); err != nil {
-					slog.Error("repair-chain update failed", "id", e.ID, "error", err)
-				} else {
-					repaired++
-				}
-			}
-			prevHash = newHash
-			lastCreatedAt = e.CreatedAt
-			lastID = e.ID
-			total++
+			events = append(events, e)
 			batch++
 		}
 		if err := rows.Err(); err != nil {
@@ -396,6 +391,47 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rows.Close()
+
+		// Repair pass for this batch: one short tx, GUC scoped via SET LOCAL.
+		pending := events[:0]
+		for i := range events {
+			e := &events[i]
+			e.PrevHash = prevHash
+			newHash := e.ComputeHash(prevHash)
+			if newHash != e.Hash || e.PrevHash != prevHash {
+				e.Hash = newHash
+				pending = append(pending, *e)
+			}
+			prevHash = newHash
+			lastCreatedAt = e.CreatedAt
+			lastID = e.ID
+			total++
+		}
+		if len(pending) > 0 {
+			tx, err := s.pool.Begin(r.Context())
+			if err == nil {
+				_, err = tx.Exec(r.Context(), `SET LOCAL app.allow_audit_mutation = 'on'`)
+			}
+			for err == nil && len(pending) > 0 {
+				e := pending[0]
+				pending = pending[1:]
+				if _, uerr := tx.Exec(r.Context(),
+					`UPDATE audit_events SET prev_hash = $1, hash = $2 WHERE id = $3`,
+					e.PrevHash, e.Hash, e.ID); uerr != nil {
+					err = uerr
+					slog.Error("repair-chain update failed", "id", e.ID, "error", err)
+					break
+				}
+				repaired++
+			}
+			if err != nil {
+				_ = tx.Rollback(r.Context())
+			} else {
+				if cerr := tx.Commit(r.Context()); cerr != nil {
+					slog.Error("repair-chain commit failed", "error", cerr)
+				}
+			}
+		}
 		if batch < repairBatch {
 			break // last batch reached - chain fully processed
 		}
