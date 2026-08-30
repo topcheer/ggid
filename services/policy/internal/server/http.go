@@ -1027,9 +1027,15 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tenantID := existing.TenantID
-		// Delete existing, then create updated
-		_ = s.policySvc.DeletePolicy(r.Context(), id) // best-effort delete on update path
-		policy, err := s.policySvc.CreatePolicy(r.Context(), &domain.Policy{
+		// (#73 R34) Update in place: validation happens inside
+		// UpdatePolicy BEFORE any mutation (previously the row was
+		// deleted before the replacement was validated - a 400 body
+		// permanently destroyed the policy), the single tenant-scoped
+		// UPDATE is atomic (no PK-conflict 500 under concurrent PUTs, no
+		// resurrection of a concurrently deleted policy), and
+		// attachments are preserved (the delete+recreate path cascaded
+		// them away on every update).
+		updated := &domain.Policy{
 			ID:          id,
 			TenantID:    tenantID,
 			Name:        req.Name,
@@ -1038,12 +1044,14 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 			Actions:     req.Actions,
 			Resources:   req.Resources,
 			Priority:    req.Priority,
-		})
-		if err != nil {
+			CreatedAt:   existing.CreatedAt,
+		}
+		if err := s.policySvc.UpdatePolicy(r.Context(), updated); err != nil {
 			writeServiceError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, policyToJSON(policy))
+		s.publishAuditEvent("policy.update", "success", "policy", id, tenantID)
+		writeJSON(w, http.StatusOK, policyToJSON(updated))
 	case http.MethodDelete:
 		existing, err := s.policySvc.GetPolicy(r.Context(), id)
 		if err != nil {

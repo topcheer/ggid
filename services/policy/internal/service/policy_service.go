@@ -15,6 +15,9 @@ type PolicyRepo interface {
 	GetByID(ctx context.Context, tenantID, id uuid.UUID) (*domain.Policy, error)
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Policy, error)
 	Delete(ctx context.Context, tenantID, id uuid.UUID) error
+	// (#73 R34) Update mutates a policy in place (tenant-scoped, atomic,
+	// attachment-preserving).
+	Update(ctx context.Context, p *domain.Policy) error
 	AttachPolicy(ctx context.Context, att *domain.PolicyAttachment) error
 	DetachPolicy(ctx context.Context, policyID uuid.UUID, pt domain.PrincipalType, principalID uuid.UUID) error
 	// (#62 R30) PrincipalExistsInTenant verifies the attachment target
@@ -49,6 +52,17 @@ func (s *PolicyService) CreatePolicy(ctx context.Context, p *domain.Policy) (*do
 }
 
 // GetPolicy retrieves a policy by ID with tenant scope.
+func (s *PolicyService) UpdatePolicy(ctx context.Context, p *domain.Policy) error {
+	// (#73 R34) Same validation as create, enforced BEFORE any mutation.
+	if p.Effect != domain.EffectAllow && p.Effect != domain.EffectDeny {
+		return errors.InvalidArgument("effect must be 'allow' or 'deny'")
+	}
+	if err := s.policyRepo.Update(ctx, p); err != nil {
+		return errors.Wrap(errors.ErrInternal, "update policy", err)
+	}
+	return nil
+}
+
 func (s *PolicyService) GetPolicy(ctx context.Context, id uuid.UUID) (*domain.Policy, error) {
 	tc, err := tenant.FromContext(ctx)
 	if err != nil {

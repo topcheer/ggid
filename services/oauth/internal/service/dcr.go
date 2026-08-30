@@ -69,9 +69,19 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 		case "openid", "profile", "email", "offline_access", "address", "phone":
 			safeScopes = append(safeScopes, sc)
 		default:
-			// Block admin, platform, system, tenant prefixed scopes (case-insensitive)
-			if !strings.HasPrefix(lowerScope, "admin") && !strings.HasPrefix(lowerScope, "platform") &&
-				!strings.HasPrefix(lowerScope, "system") && !strings.HasPrefix(lowerScope, "tenant") {
+			// (#72 R34) Allowlist semantics, not a prefix blocklist: DCR
+			// is an unauthenticated self-service endpoint and granted
+			// scopes flow verbatim into client_credentials JWT
+			// "permissions" claims, which the gateway permission-key
+			// fallback trusts on non-admin routes. The old blocklist
+			// (admin*/platform*/system*/tenant*) let RBAC permission
+			// keys like users:write / webhooks:manage / policies:write
+			// pass straight through. Every RBAC permission key is
+			// colon-namespaced (resource:action), so third-party DCR
+			// clients get generic colon-free OAuth scopes (read, write,
+			// ...) plus the explicitly public "api:read" - never RBAC
+			// permission keys.
+			if !strings.Contains(lowerScope, ":") || lowerScope == "api:read" {
 				safeScopes = append(safeScopes, sc)
 			}
 		}

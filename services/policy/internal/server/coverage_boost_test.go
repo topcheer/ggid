@@ -233,6 +233,10 @@ func (m *testPolicyRepo) ListByTenant(_ context.Context, tid uuid.UUID, limit, o
 	return res, nil
 }
 
+func (m *testPolicyRepo) Update(_ context.Context, _ *domain.Policy) error {
+	return nil
+}
+
 func (m *testPolicyRepo) Delete(_ context.Context, _ uuid.UUID, id uuid.UUID) error {
 	if m.deleteErr != nil {
 		return m.deleteErr

@@ -194,6 +194,10 @@ func (s *HTTPServer) EvaluateAuthorize(ctx context.Context, req *AuthorizeReques
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("goroutine panic", "location", "RBAC check", "error", r)
+				// (#74 R34) Fail CLOSED: a panic must never leave the allow
+				// flag at its initial true (matches the explicit error path).
+				rbacAllow = false
+				rbacReason = "RBAC evaluation panic"
 			}
 			defer wg.Done()
 		}()
@@ -244,6 +248,9 @@ func (s *HTTPServer) EvaluateAuthorize(ctx context.Context, req *AuthorizeReques
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("goroutine panic", "location", "ABAC check", "error", r)
+				// (#74 R34) Fail CLOSED on panic.
+				abacAllow = false
+				abacReason = "ABAC evaluation panic"
 			}
 			defer wg.Done()
 		}()
@@ -264,6 +271,9 @@ func (s *HTTPServer) EvaluateAuthorize(ctx context.Context, req *AuthorizeReques
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("goroutine panic", "location", "ReBAC check", "error", r)
+				// (#74 R34) Fail CLOSED on panic.
+				rebacAllow = false
+				rebacReason = "ReBAC evaluation panic"
 			}
 			defer wg.Done()
 		}()

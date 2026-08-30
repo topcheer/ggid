@@ -148,6 +148,29 @@ func (r *PolicyRepository) Create(ctx context.Context, policy *domain.Policy) er
 	).Scan(&policy.ID, &policy.CreatedAt)
 }
 
+// Update mutates an existing policy in place (single statement, tenant-
+// scoped). Unlike the old delete+recreate path it preserves attachments
+// and cannot destroy the row on a validation failure or resurrect a
+// concurrently deleted policy (#73 R34).
+func (r *PolicyRepository) Update(ctx context.Context, policy *domain.Policy) error {
+	query := `
+		UPDATE policies
+		SET name = $3, description = $4, effect = $5, actions = $6, resources = $7, conditions = $8, priority = $9
+		WHERE id = $1 AND tenant_id = $2`
+	condJSON, _ := json.Marshal(policy.Conditions)
+	cmd, err := r.db.Exec(ctx, query,
+		policy.ID, policy.TenantID, policy.Name, policy.Description, policy.Effect,
+		policy.Actions, policy.Resources, condJSON, policy.Priority,
+	)
+	if err != nil {
+		return fmt.Errorf("update policy: %w", err)
+	}
+	if cmd.RowsAffected() == 0 {
+		return notFound("policy", policy.ID.String())
+	}
+	return nil
+}
+
 // GetByID retrieves a policy by ID with tenant scope (defense-in-depth BOLA protection).
 func (r *PolicyRepository) GetByID(ctx context.Context, tenantID, id uuid.UUID) (*domain.Policy, error) {
 	policy := &domain.Policy{}

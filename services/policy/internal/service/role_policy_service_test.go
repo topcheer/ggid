@@ -184,6 +184,18 @@ func (m *mockPolicyRepo) Create(_ context.Context, p *domain.Policy) error {
 	m.policies[p.ID] = p
 	return nil
 }
+
+func (m *mockPolicyRepo) Update(_ context.Context, p *domain.Policy) error {
+	if m.policies == nil {
+		m.policies = map[uuid.UUID]*domain.Policy{}
+	}
+	if _, ok := m.policies[p.ID]; !ok {
+		return errors.NotFound("policy", p.ID.String())
+	}
+	m.policies[p.ID] = p
+	return nil
+}
+
 func (m *mockPolicyRepo) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.Policy, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
