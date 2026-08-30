@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	gwmw "github.com/ggid/ggid/services/gateway/internal/middleware"
 )
 
 func TestServeProxiedWithGuards_AppliesRouteTimeout(t *testing.T) {
@@ -19,7 +21,10 @@ func TestServeProxiedWithGuards_AppliesRouteTimeout(t *testing.T) {
 		<-r.Context().Done() // hang until the guard cancels us
 		w.WriteHeader(http.StatusOK)
 	})
-	gw := &Gateway{timeouts: map[string]time.Duration{"/api/v1/identity/tenants/": 50 * time.Millisecond}}
+	gw := &Gateway{
+		timeouts:        map[string]time.Duration{"/api/v1/identity/tenants/": 50 * time.Millisecond},
+		circuitRegistry: gwmw.NewCircuitRegistry(gwmw.CircuitConfig{}),
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/00000000-0000-0000-0000-000000000001", nil)
 	w := httptest.NewRecorder()
@@ -46,7 +51,10 @@ func TestServeProxiedWithGuards_NoTimeoutEntryPassthrough(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	gw := &Gateway{timeouts: map[string]time.Duration{}}
+	gw := &Gateway{
+		timeouts:        map[string]time.Duration{},
+		circuitRegistry: gwmw.NewCircuitRegistry(gwmw.CircuitConfig{}),
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/x", nil)
 	w := httptest.NewRecorder()
