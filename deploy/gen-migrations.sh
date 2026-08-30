@@ -58,6 +58,6 @@ sql = re.sub(r'CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)', lambda m: f'CREATE {m.
 sql = re.sub(r'CREATE SEQUENCE (?!IF NOT EXISTS)', 'CREATE SEQUENCE IF NOT EXISTS ', sql)
 
 sys.stdout.write(sql)
-" > deploy/migrations/01_all_up.sql
+" > deploy/migrations/001_all_up.sql
 
-wc -l deploy/migrations/01_all_up.sql
+wc -l deploy/migrations/001_all_up.sql

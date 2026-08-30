@@ -22,7 +22,7 @@ configMapGenerator:
       - migrations/017_jml_rules.sql
       - migrations/018_data_governance.sql
       - migrations/019_protected_apps.sql
-      - migrations/01_all_up.sql
+      - migrations/001_all_up.sql
       - migrations/020_device_posture.sql
       - migrations/022_federation_entities.sql
       - migrations/023_dlp_policies.sql
@@ -32,7 +32,7 @@ configMapGenerator:
       - migrations/027_wasm_plugins.sql
       - migrations/028_memory_map_batch4.sql
       - migrations/029_consent_management.sql
-      - migrations/02_add_webauthn_backup_flags.sql
+      - migrations/002_add_webauthn_backup_flags.sql
       - migrations/030_batch5_policy_identity_maps.sql
       - migrations/031_batch5c_oauth_maps.sql
       - migrations/032_unified_pdp.sql
@@ -43,7 +43,7 @@ configMapGenerator:
       - migrations/037_verification_tokens.sql
       - migrations/038_compliance_mappings.sql
       - migrations/039_role_route_permissions.sql
-      - migrations/03_audit_hash_chain.sql
+      - migrations/003_audit_hash_chain.sql
       - migrations/040_impersonation_consent.sql
       - migrations/041_sys_config.sql
       - migrations/042_dynamic_rbac_seeds.sql
@@ -58,7 +58,7 @@ configMapGenerator:
       - migrations/047_zt_posture_history.sql
       - migrations/048_api_usage_metering.sql
       - migrations/049_geofence_tenant_rules.sql
-      - migrations/04_trust_store.sql
+      - migrations/004_trust_store.sql
       - migrations/050_missing_feature_tables.sql
       - migrations/051_oidc_refresh_tokens_index.sql
       - migrations/052_fix_oidc_refresh_tokens_index.sql
@@ -66,4 +66,4 @@ configMapGenerator:
       - migrations/054_saml_sp_registry.sql
       - migrations/055_saml_sp_constraints.sql
       - migrations/056_refresh_session_link.sql
-      - migrations/05_webauthn_credentials.sql
+      - migrations/005_webauthn_credentials.sql
