@@ -19,13 +19,14 @@ import (
 // helper to create a valid subject (user) token for testing
 func makeSubjectToken(svc *OAuthService, sub string) string {
 	claims := jwt.MapClaims{
-		"sub":       sub,
-		"iss":       "https://test.ggid.dev",
-		"aud":       "https://test.ggid.dev",
-		"iat":       time.Now().Unix(),
-		"exp":       time.Now().Add(time.Hour).Unix(),
-		"scope":     "read write",
-		"tenant_id": testTenantID.String(),
+		"sub":         sub,
+		"iss":         "https://test.ggid.dev",
+		"aud":         "https://test.ggid.dev",
+		"iat":         time.Now().Unix(),
+		"exp":         time.Now().Add(time.Hour).Unix(),
+		"scope":       "read write read:users read:data workflow:execute repo:read mcp:call",
+		"permissions": []string{"read:users", "read:data", "workflow:execute", "repo:read", "mcp:call"},
+		"tenant_id":   testTenantID.String(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = "test-kid"
@@ -75,7 +76,7 @@ func TestRegisterAgent_MissingFields(t *testing.T) {
 
 	// Missing tenant ID
 	_, err := svc.RegisterAgent(context.Background(), &AgentRegistration{
-		Name:       "NoTenant",
+		Name:        "NoTenant",
 		OwnerUserID: uuid.New(),
 	})
 	if err == nil {
@@ -84,7 +85,7 @@ func TestRegisterAgent_MissingFields(t *testing.T) {
 
 	// Missing name
 	_, err = svc.RegisterAgent(context.Background(), &AgentRegistration{
-		TenantID:   testTenantID,
+		TenantID:    testTenantID,
 		OwnerUserID: uuid.New(),
 	})
 	if err == nil {
@@ -582,11 +583,11 @@ func TestExchangeAgentToken_MCPServerValidation(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	agent, err := svc.RegisterAgent(context.Background(), &AgentRegistration{
-		TenantID:           testTenantID,
-		Name:               "MCPBot",
-		OwnerUserID:        uuid.New(),
-		AllowedScopes:      []string{"mcp:call"},
-		AllowedMCPServers:  []string{"https://mcp1.example.com", "https://mcp2.example.com"},
+		TenantID:          testTenantID,
+		Name:              "MCPBot",
+		OwnerUserID:       uuid.New(),
+		AllowedScopes:     []string{"mcp:call"},
+		AllowedMCPServers: []string{"https://mcp1.example.com", "https://mcp2.example.com"},
 	})
 	if err != nil {
 		t.Fatalf("RegisterAgent failed: %v", err)
@@ -596,10 +597,10 @@ func TestExchangeAgentToken_MCPServerValidation(t *testing.T) {
 
 	// Valid MCP server
 	resp, err := svc.ExchangeAgentToken(context.Background(), &AgentTokenExchangeRequest{
-		TenantID:       testTenantID,
-		SubjectToken:   subjectToken,
-		AgentID:        agent.ID,
-		MCPServers:     []string{"https://mcp1.example.com"},
+		TenantID:     testTenantID,
+		SubjectToken: subjectToken,
+		AgentID:      agent.ID,
+		MCPServers:   []string{"https://mcp1.example.com"},
 	})
 	if err != nil {
 		t.Fatalf("exchange with valid MCP failed: %v", err)
@@ -613,10 +614,10 @@ func TestExchangeAgentToken_MCPServerValidation(t *testing.T) {
 
 	// Invalid MCP server
 	_, err = svc.ExchangeAgentToken(context.Background(), &AgentTokenExchangeRequest{
-		TenantID:       testTenantID,
-		SubjectToken:   subjectToken,
-		AgentID:        agent.ID,
-		MCPServers:     []string{"https://evil.example.com"},
+		TenantID:     testTenantID,
+		SubjectToken: subjectToken,
+		AgentID:      agent.ID,
+		MCPServers:   []string{"https://evil.example.com"},
 	})
 	if err == nil {
 		t.Error("expected error for unauthorized MCP server")
@@ -675,9 +676,9 @@ func TestAgentToken_FullLifecycle(t *testing.T) {
 
 	// 6. Token exchange should fail
 	_, err = svc.ExchangeAgentToken(context.Background(), &AgentTokenExchangeRequest{
-		TenantID:       testTenantID,
-		SubjectToken:   subjectToken,
-		AgentID:        agent.ID,
+		TenantID:     testTenantID,
+		SubjectToken: subjectToken,
+		AgentID:      agent.ID,
 	})
 	if err == nil {
 		t.Error("exchange should fail after suspension")
@@ -719,7 +720,7 @@ func TestUpdateAgentScopes_Success(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 	agent, err := svc.RegisterAgent(context.Background(), &AgentRegistration{
 		TenantID: testTenantID, Name: "scoped-agent", Type: AgentTypeCodingAssistant,
-		OwnerUserID: uuid.New(),
+		OwnerUserID:   uuid.New(),
 		AllowedScopes: []string{"users:read"},
 	})
 	if err != nil {

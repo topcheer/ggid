@@ -1334,13 +1334,130 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid backend URL"})
 			return
 		}
-		gw.proxies[prefix] = httputil.NewSingleHostReverseProxy(parsed)
+		// (#69 R33) Enable must use the same hardened construction as
+		// buildProxies/buildProxiesLocked - the previous raw
+		// NewSingleHostReverseProxy here shipped the DEFAULT Director
+		// (forwards client-supplied X-User-ID/X-Scopes/X-Is-Admin verbatim
+		// to header-trusting backends = privilege escalation) and the
+		// DEFAULT Transport (no timeouts, no internal signing).
+		gw.proxies[prefix] = gw.newGuardedProxy(parsed, prefix)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"prefix":  prefix,
 			"enabled": true,
 		})
 	}
+}
+
+// newGuardedProxy builds a reverse proxy with the full hardening stack:
+// bounded Transport, identity-header hygiene Director (strip/re-derive
+// X-User-ID/X-Scopes/X-User-Role/X-Is-Admin/X-Tenant-ID, internal request
+// signing, request ID), JSON error handler, and Content-Length preserve.
+// Used by buildProxies, buildProxiesLocked, and the admin route toggle
+// (#69 R33 - the toggle previously re-enabled routes with a RAW proxy).
+// Caller must hold gw.mu.
+func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.ReverseProxy {
+	proxy := httputil.NewSingleHostReverseProxy(parsed)
+
+	to := gw.cfg.GetRouteTimeout(prefix)
+	proxy.Transport = &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     to.Idle,
+		DialContext: (&net.Dialer{
+			Timeout:   to.Dial,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
+	originalDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		originalDirector(req)
+		if requestID, ok := req.Context().Value(middleware.RequestIDKey).(string); ok {
+			req.Header.Set("X-Request-ID", requestID)
+			pkgmiddleware.SignInternalRequest(req, "gateway", gw.internalSecret)
+		}
+		// Security: always overwrite X-User-ID — set verified value from JWT,
+		// or clear any client-supplied value to prevent spoofing.
+		if userID, ok := middleware.UserIDFromRequest(req); ok {
+			req.Header.Set("X-User-ID", userID.String())
+		} else {
+			req.Header.Del("X-User-ID")
+		}
+		// SECURITY (P0): same identity-header hygiene as the primary
+		// Director — this reload-built proxy must also strip
+		// client-supplied X-Scopes/X-User-Role/X-Is-Admin.
+		req.Header.Del("X-Scopes")
+		req.Header.Del("X-User-Role")
+		req.Header.Del("X-User-Roles")
+		req.Header.Del("X-User-Scopes")
+		req.Header.Del("X-Is-Admin")
+		req.Header.Del("X-Step-Up-Token")
+		req.Header.Del("X-Impersonated")
+		jwtClaims := middleware.ExtractJWTClaims(req)
+		if len(jwtClaims.Scopes) > 0 {
+			req.Header.Set("X-Scopes", strings.Join(jwtClaims.Scopes, ","))
+			for _, s := range jwtClaims.Scopes {
+				sl := strings.ToLower(s)
+				// SECURITY: Only standard OAuth scopes grant admin (consistent with rbac.go).
+				if sl == "platform:admin" || sl == "tenant:admin" {
+					req.Header.Set("X-User-Role", s)
+					req.Header.Set("X-Is-Admin", "true")
+					break
+				}
+			}
+		}
+		req.Header.Del("X-Tenant-ID")
+		// SECURITY: strip rate-limiting dimension headers (same as primary Director).
+		req.Header.Del("X-Tier")
+		req.Header.Del("X-API-Key")
+		req.Header.Del("X-Real-IP")
+		// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
+		req.Header.Del("X-Forwarded-For")
+		if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
+			req.Header.Set("X-Tenant-ID", tenantID)
+			// Match the primary Director: unconditionally overwrite the
+			// client-provided tenant_id query param.
+			q := req.URL.Query()
+			q.Set("tenant_id", tenantID)
+			req.URL.RawQuery = q.Encode()
+			injectTenantIntoBody(req, tenantID, gw.maxBodySize())
+		}
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		// (#48 R21) An oversized body aborted by MaxBytesReader surfaces
+		// here as *http.MaxBytesError (raw - net/http unwraps the
+		// requestBodyReadError before the handler). Mapping it to 413
+		// instead of the generic 502 keeps client retry logic from
+		// mistaking a rejected body for a backend outage.
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
+			return
+		}
+		slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "backend service unavailable"})
+	}
+	// Preserve Content-Length from backend response so HTTP/2 clients
+	// know exactly how many bytes to expect (prevents INTERNAL_ERROR on stream close).
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.ContentLength > 0 && resp.Header.Get("Content-Length") == "" {
+			resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		}
+		return nil
+	}
+	if to.Read > 0 {
+		gw.timeouts[prefix] = to.Read
+	}
+	return proxy
 }
 
 // buildProxiesLocked builds proxies without acquiring the write lock.
@@ -1352,107 +1469,7 @@ func (gw *Gateway) buildProxiesLocked() {
 			slog.Error("invalid backend URL", "backend_url", backendURL, "error", err)
 			continue
 		}
-		proxy := httputil.NewSingleHostReverseProxy(parsed)
-
-		to := gw.cfg.GetRouteTimeout(prefix)
-		proxy.Transport = &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 64,
-			IdleConnTimeout:     to.Idle,
-			DialContext: (&net.Dialer{
-				Timeout:   to.Dial,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     false,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
-
-		originalDirector := proxy.Director
-		proxy.Director = func(req *http.Request) {
-			originalDirector(req)
-			if requestID, ok := req.Context().Value(middleware.RequestIDKey).(string); ok {
-				req.Header.Set("X-Request-ID", requestID)
-				pkgmiddleware.SignInternalRequest(req, "gateway", gw.internalSecret)
-			}
-			// Security: always overwrite X-User-ID — set verified value from JWT,
-			// or clear any client-supplied value to prevent spoofing.
-			if userID, ok := middleware.UserIDFromRequest(req); ok {
-				req.Header.Set("X-User-ID", userID.String())
-			} else {
-				req.Header.Del("X-User-ID")
-			}
-			// SECURITY (P0): same identity-header hygiene as the primary
-			// Director — this reload-built proxy must also strip
-			// client-supplied X-Scopes/X-User-Role/X-Is-Admin.
-			req.Header.Del("X-Scopes")
-			req.Header.Del("X-User-Role")
-			req.Header.Del("X-User-Roles")
-			req.Header.Del("X-User-Scopes")
-			req.Header.Del("X-Is-Admin")
-			req.Header.Del("X-Step-Up-Token")
-			req.Header.Del("X-Impersonated")
-			jwtClaims := middleware.ExtractJWTClaims(req)
-			if len(jwtClaims.Scopes) > 0 {
-				req.Header.Set("X-Scopes", strings.Join(jwtClaims.Scopes, ","))
-				for _, s := range jwtClaims.Scopes {
-					sl := strings.ToLower(s)
-					// SECURITY: Only standard OAuth scopes grant admin (consistent with rbac.go).
-					if sl == "platform:admin" || sl == "tenant:admin" {
-						req.Header.Set("X-User-Role", s)
-						req.Header.Set("X-Is-Admin", "true")
-						break
-					}
-				}
-			}
-			req.Header.Del("X-Tenant-ID")
-			// SECURITY: strip rate-limiting dimension headers (same as primary Director).
-			req.Header.Del("X-Tier")
-			req.Header.Del("X-API-Key")
-			req.Header.Del("X-Real-IP")
-			// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
-			req.Header.Del("X-Forwarded-For")
-			if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
-				req.Header.Set("X-Tenant-ID", tenantID)
-				// Match the primary Director: unconditionally overwrite the
-				// client-provided tenant_id query param.
-				q := req.URL.Query()
-				q.Set("tenant_id", tenantID)
-				req.URL.RawQuery = q.Encode()
-				injectTenantIntoBody(req, tenantID, gw.maxBodySize())
-			}
-		}
-		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-			// (#48 R21) An oversized body aborted by MaxBytesReader surfaces
-			// here as *http.MaxBytesError (raw - net/http unwraps the
-			// requestBodyReadError before the handler). Mapping it to 413
-			// instead of the generic 502 keeps client retry logic from
-			// mistaking a rejected body for a backend outage.
-			var mbe *http.MaxBytesError
-			if errors.As(err, &mbe) {
-				slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
-				return
-			}
-			slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "backend service unavailable"})
-		}
-		// Preserve Content-Length from backend response so HTTP/2 clients
-		// know exactly how many bytes to expect (prevents INTERNAL_ERROR on stream close).
-		proxy.ModifyResponse = func(resp *http.Response) error {
-			if resp.ContentLength > 0 && resp.Header.Get("Content-Length") == "" {
-				resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-			}
-			return nil
-		}
-		gw.proxies[prefix] = proxy
-		if to.Read > 0 {
-			gw.timeouts[prefix] = to.Read
-		}
+		gw.proxies[prefix] = gw.newGuardedProxy(parsed, prefix)
 	}
 }
 

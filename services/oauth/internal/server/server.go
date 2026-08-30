@@ -1303,6 +1303,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		result := oauthSvc.IntrospectToken(token)
+		// (#71 R33) cross-tenant introspection is masked, not disclosed.
+		if maskIntrospectIfCrossTenant(oauthSvc, r, result) {
+			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
+			return
+		}
 		writeJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("/api/v1/oauth/introspect", func(w http.ResponseWriter, r *http.Request) {
@@ -1326,6 +1331,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			return
 		}
 		result := oauthSvc.IntrospectToken(token)
+		// (#71 R33) cross-tenant introspection is masked, not disclosed.
+		if maskIntrospectIfCrossTenant(oauthSvc, r, result) {
+			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
+			return
+		}
 		writeJSON(w, http.StatusOK, result)
 	})
 
@@ -2784,6 +2794,39 @@ func introspectRequestAuthenticated(oauthSvc *service.OAuthService, r *http.Requ
 		return resp.Aud == "introspection"
 	}
 
+	return false
+}
+
+// introspectCallerTenantID returns the tenant binding of the authenticated
+// introspection caller: for Basic/form client auth it is the X-Tenant-ID the
+// credentials were verified against; for Bearer auth it is the bearer
+// token's own tenant. Empty when no binding can be established.
+func introspectCallerTenantID(oauthSvc *service.OAuthService, r *http.Request) string {
+	if extractAuthClientID(r) != "" {
+		return r.Header.Get("X-Tenant-ID")
+	}
+	authHeader := r.Header.Get("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if resp := oauthSvc.IntrospectToken(token); resp != nil && resp.Active {
+			return resp.TenantID
+		}
+	}
+	return ""
+}
+
+// maskIntrospectIfCrossTenant enforces the (#71 R33) caller binding: an
+// authenticated client may only introspect tokens from its OWN tenant.
+// Cross-tenant lookups return {"active": false} (RFC 7662 pattern for
+// unauthorized introspection) instead of disclosing another tenant's
+// session/role metadata. Returns true when the result was masked.
+func maskIntrospectIfCrossTenant(oauthSvc *service.OAuthService, r *http.Request, result *service.IntrospectionResponse) bool {
+	if result == nil || !result.Active || result.TenantID == "" {
+		return false
+	}
+	if ct := introspectCallerTenantID(oauthSvc, r); ct != "" && result.TenantID != ct {
+		return true
+	}
 	return false
 }
 

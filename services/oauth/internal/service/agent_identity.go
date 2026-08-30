@@ -38,29 +38,29 @@ const (
 type AgentStatus string
 
 const (
-	AgentStatusActive   AgentStatus = "active"
+	AgentStatusActive    AgentStatus = "active"
 	AgentStatusSuspended AgentStatus = "suspended"
-	AgentStatusRevoked  AgentStatus = "revoked"
+	AgentStatusRevoked   AgentStatus = "revoked"
 )
 
 // AgentRegistration holds the parameters for registering a new AI agent.
 type AgentRegistration struct {
-	ID                uuid.UUID      `json:"id"`
-	TenantID          uuid.UUID      `json:"tenant_id"`
-	Name              string         `json:"name"`
-	Type              AgentType      `json:"type"`
-	OwnerUserID       uuid.UUID      `json:"owner_user_id"`
-	Description       string         `json:"description,omitempty"`
-	AllowedScopes     []string       `json:"allowed_scopes"`
-	AllowedMCPServers []string       `json:"allowed_mcp_servers,omitempty"`
-	MaxDelegationDepth int           `json:"max_delegation_depth"` // 0 = no sub-delegation
-	RateLimitPerMin    int           `json:"rate_limit_per_min"`
-	Status            AgentStatus    `json:"status"`
-	ClientID          string         `json:"client_id"`
-	ClientSecret      string         `json:"-"` // never serialized to JSON responses
-	Metadata          map[string]any `json:"metadata,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID                 uuid.UUID      `json:"id"`
+	TenantID           uuid.UUID      `json:"tenant_id"`
+	Name               string         `json:"name"`
+	Type               AgentType      `json:"type"`
+	OwnerUserID        uuid.UUID      `json:"owner_user_id"`
+	Description        string         `json:"description,omitempty"`
+	AllowedScopes      []string       `json:"allowed_scopes"`
+	AllowedMCPServers  []string       `json:"allowed_mcp_servers,omitempty"`
+	MaxDelegationDepth int            `json:"max_delegation_depth"` // 0 = no sub-delegation
+	RateLimitPerMin    int            `json:"rate_limit_per_min"`
+	Status             AgentStatus    `json:"status"`
+	ClientID           string         `json:"client_id"`
+	ClientSecret       string         `json:"-"` // never serialized to JSON responses
+	Metadata           map[string]any `json:"metadata,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 // AgentTokenClaims extends standard JWT claims with agent identity metadata.
@@ -85,8 +85,8 @@ type AgentTokenClaims struct {
 
 // DelegationHop represents one level in the delegation chain.
 type DelegationHop struct {
-	Subject  string `json:"sub"`
-	AgentID  string `json:"agent_id,omitempty"`
+	Subject   string `json:"sub"`
+	AgentID   string `json:"agent_id,omitempty"`
 	AgentType string `json:"agent_type,omitempty"`
 }
 
@@ -103,13 +103,13 @@ type AgentTokenExchangeRequest struct {
 
 // AgentTokenResponse is the token response for agent token exchange.
 type AgentTokenResponse struct {
-	AccessToken      string `json:"access_token"`
-	TokenType        string `json:"token_type"`
-	ExpiresIn        int    `json:"expires_in"`
-	Scope            string `json:"scope,omitempty"`
-	AgentID          string `json:"agent_id"`
-	DelegationDepth  int    `json:"delegation_depth_remaining"`
-	IssuedTokenType  string `json:"issued_token_type"`
+	AccessToken     string `json:"access_token"`
+	TokenType       string `json:"token_type"`
+	ExpiresIn       int    `json:"expires_in"`
+	Scope           string `json:"scope,omitempty"`
+	AgentID         string `json:"agent_id"`
+	DelegationDepth int    `json:"delegation_depth_remaining"`
+	IssuedTokenType string `json:"issued_token_type"`
 }
 
 // --- Agent registry (in-memory + Redis persistent) ---
@@ -202,7 +202,7 @@ func (s *OAuthService) RegisterAgent(ctx context.Context, reg *AgentRegistration
 
 	// Generate OAuth client credentials for the agent
 	reg.ClientID = "agent_" + reg.ID.String()[:8]
-	secret, err :=pkgcrypto.GenerateRandomToken(32)
+	secret, err := pkgcrypto.GenerateRandomToken(32)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate agent secret: %w", err)
 	}
@@ -304,6 +304,23 @@ func ValidateAgentScopes(scopes []string) []string {
 	return result
 }
 
+// subjectGrantSet collects the scopes the SUBJECT token actually grants:
+// the space-separated "scope" claim plus the "permissions" claim. Used by
+// ExchangeAgentToken to downscope agent tokens (#70 R33) - mirrors the
+// carry-forward filtering of the RFC 8693 exchange in oauth_service.go.
+func subjectGrantSet(claims jwt.MapClaims) map[string]bool {
+	grants := map[string]bool{}
+	if sc, ok := claims["scope"].(string); ok {
+		for _, g := range strings.Fields(sc) {
+			grants[g] = true
+		}
+	}
+	for _, p := range getStringSliceClaim(claims, "permissions") {
+		grants[p] = true
+	}
+	return grants
+}
+
 // ExchangeAgentToken implements RFC 8693 token exchange for AI agents.
 // It validates the subject token (user's access token), checks that the
 // requested scopes are within the agent's allowed scope set, and issues
@@ -363,6 +380,27 @@ func (s *OAuthService) ExchangeAgentToken(ctx context.Context, req *AgentTokenEx
 		}
 	}
 
+	// 3b. (#70 R33) SECURITY: downscope to the SUBJECT's actual grants.
+	// The agent's AllowedScopes come from the (self-service) registration
+	// request body, so the check above alone let any authenticated user
+	// mint an agent token carrying users:write/roles:write they never
+	// held. The agent token may only carry scopes the subject token
+	// itself grants; fail closed when the intersection is empty.
+	requested := req.RequestedScope
+	if len(requested) == 0 {
+		requested = agent.AllowedScopes
+	}
+	subjectGrants := subjectGrantSet(claims)
+	effective := make([]string, 0, len(requested))
+	for _, sc := range requested {
+		if subjectGrants[sc] {
+			effective = append(effective, sc)
+		}
+	}
+	if len(effective) == 0 {
+		return nil, fmt.Errorf("subject token grants none of the requested scopes")
+	}
+
 	// 4. Validate MCP servers are in allowed list
 	if len(req.MCPServers) > 0 && len(agent.AllowedMCPServers) > 0 {
 		allowedMCP := make(map[string]bool)
@@ -402,10 +440,9 @@ func (s *OAuthService) ExchangeAgentToken(ctx context.Context, req *AgentTokenEx
 	// 6. Issue agent token
 	now := time.Now()
 	expiresIn := 3600 // 1 hour default
-	scopeStr := strings.Join(req.RequestedScope, " ")
-	if scopeStr == "" {
-		scopeStr = strings.Join(agent.AllowedScopes, " ")
-	}
+	// (#70 R33) scopeStr comes from the subject-downscoped effective set,
+	// never straight from the request body or the agent record.
+	scopeStr := strings.Join(effective, " ")
 
 	agentClaims := AgentTokenClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -558,7 +595,6 @@ func getIntClaimFromToken(claims jwt.Claims, key string) int {
 		return 0
 	}
 }
-
 
 // ResetAgentStore clears all registered agents (for testing only).
 func ResetAgentStore() {
