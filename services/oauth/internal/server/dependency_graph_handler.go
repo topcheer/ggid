@@ -7,12 +7,12 @@ import (
 
 // dependencyNode represents a client in the dependency graph.
 type dependencyNode struct {
-	ClientID    string   `json:"client_id"`
-	ClientName  string   `json:"client_name"`
-	Type        string   `json:"type"` // first_party, third_party, service
+	ClientID     string   `json:"client_id"`
+	ClientName   string   `json:"client_name"`
+	Type         string   `json:"type"` // first_party, third_party, service
 	SharedScopes []string `json:"shared_scopes"`
-	DependsOn   []string `json:"depends_on"` // client IDs this client delegates to
-	DelegatedBy []string `json:"delegated_by"` // client IDs that delegate to this one
+	DependsOn    []string `json:"depends_on"`   // client IDs this client delegates to
+	DelegatedBy  []string `json:"delegated_by"` // client IDs that delegate to this one
 }
 
 var dependencyGraphStore = struct {
@@ -83,9 +83,9 @@ func handleDependencyGraph(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				edges = append(edges, map[string]any{
-					"from":         n.ClientID,
-					"to":           dep,
-					"type":         edgeType,
+					"from":          n.ClientID,
+					"to":            dep,
+					"type":          edgeType,
 					"shared_scopes": shared,
 				})
 			}
@@ -133,12 +133,12 @@ func handleDependencyGraph(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes":              nodes,
-		"edges":              edges,
-		"delegation_chains":  delegationChains,
-		"impact_analysis":    impactAnalysis,
-		"total_clients":      len(nodes),
-		"total_edges":        len(edges),
+		"nodes":             nodes,
+		"edges":             edges,
+		"delegation_chains": delegationChains,
+		"impact_analysis":   impactAnalysis,
+		"total_clients":     len(nodes),
+		"total_edges":       len(edges),
 		"total_shared_scope_pairs": func() int {
 			count := 0
 			for _, e := range edges {

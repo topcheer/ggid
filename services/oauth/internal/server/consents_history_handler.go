@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -45,57 +46,71 @@ func handleConsentsHistory(w http.ResponseWriter, r *http.Request) {
 	userFilter := r.URL.Query().Get("user_id")
 	actionFilter := r.URL.Query().Get("action")
 
+	// (#53 R27) Identity contract parity with /consent/list: gateway-injected
+	// identity is required (401), malformed or nil UUIDs rejected (400), and a
+	// store failure is a 500 - never a silent 200-with-empty that reports
+	// "no consent history" during a DB outage.
+	userID := r.Header.Get("X-User-ID")
+	tenantID := r.Header.Get("X-Tenant-ID")
+	if userID == "" || tenantID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "authentication required"}})
+		return
+	}
+	uid, uerr := uuid.Parse(userID)
+	tid, terr := uuid.Parse(tenantID)
+	if uerr != nil || terr != nil || uid == uuid.Nil || tid == uuid.Nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid user or tenant id"}})
+		return
+	}
+
 	result := []consentHistoryEntry{}
-	servedFromStore := false
 	// (#53 R26 batch 3) Real backing: consent_records rows map to history
 	// events (status active -> granted, withdrawn -> revoked). The in-memory
 	// store below remains only as a test/dev fallback without a pool.
+	// (#53 R27) Legacy rows (pre-fix tenant_id = uuid.Nil) are merged with the
+	// same clause identity's consent registry uses, so both consent surfaces
+	// show the caller the same set of records.
 	if consentHistoryPool != nil {
-		userID := r.Header.Get("X-User-ID")
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if uid, uerr := uuid.Parse(userID); uerr == nil && uid != uuid.Nil {
-			if tid, terr := uuid.Parse(tenantID); terr == nil && tid != uuid.Nil {
-				rows, qerr := consentHistoryPool.Query(r.Context(), `
-					SELECT id, client_id, scopes, status, granted_at, withdrawn_at
-					FROM consent_records
-					WHERE tenant_id=$1 AND user_id=$2::text
-					ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
-				if qerr == nil {
-					for rows.Next() {
-						var id, clientID string
-						var scopes []string
-						var status string
-						var grantedAt time.Time
-						var withdrawnAt *time.Time
-						if serr := rows.Scan(&id, &clientID, &scopes, &status, &grantedAt, &withdrawnAt); serr != nil {
-							continue
-						}
-						action := "granted"
-						ts := grantedAt.Format(time.RFC3339)
-						if status == "withdrawn" {
-							action = "revoked"
-							if withdrawnAt != nil {
-								ts = withdrawnAt.Format(time.RFC3339)
-							}
-						}
-						if clientFilter != "" && clientID != clientFilter {
-							continue
-						}
-						if actionFilter != "" && action != actionFilter {
-							continue
-						}
-						result = append(result, consentHistoryEntry{
-							ID: id, ClientID: clientID, UserID: userID,
-							Scopes: scopes, Action: action, Timestamp: ts,
-						})
-					}
-					rows.Close()
-					servedFromStore = true
+		rows, qerr := consentHistoryPool.Query(r.Context(), `
+			SELECT id, client_id, scopes, status, granted_at, withdrawn_at
+			FROM consent_records
+			WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
+			ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
+		if qerr != nil {
+			slog.Warn("consents history query failed", "error", qerr)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to load consent history"}})
+			return
+		}
+		for rows.Next() {
+			var id, clientID string
+			var scopes []string
+			var status string
+			var grantedAt time.Time
+			var withdrawnAt *time.Time
+			if serr := rows.Scan(&id, &clientID, &scopes, &status, &grantedAt, &withdrawnAt); serr != nil {
+				continue
+			}
+			action := "granted"
+			ts := grantedAt.Format(time.RFC3339)
+			if status == "withdrawn" {
+				action = "revoked"
+				if withdrawnAt != nil {
+					ts = withdrawnAt.Format(time.RFC3339)
 				}
 			}
+			if clientFilter != "" && clientID != clientFilter {
+				continue
+			}
+			if actionFilter != "" && action != actionFilter {
+				continue
+			}
+			result = append(result, consentHistoryEntry{
+				ID: id, ClientID: clientID, UserID: userID,
+				Scopes: scopes, Action: action, Timestamp: ts,
+			})
 		}
-	}
-	if !servedFromStore {
+		rows.Close()
+	} else {
 		consentHistoryStore.RLock()
 		for _, e := range consentHistoryStore.entries {
 			if clientFilter != "" && e.ClientID != clientFilter {

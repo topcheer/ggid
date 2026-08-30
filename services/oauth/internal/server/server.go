@@ -2158,7 +2158,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 		uid, uerr := uuid.Parse(userID)
 		tid, terr := uuid.Parse(tenantID)
-		if uerr != nil || terr != nil {
+		if uerr != nil || terr != nil || uid == uuid.Nil || tid == uuid.Nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid user or tenant id"}})
 			return
 		}
@@ -2169,7 +2169,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		rows, qerr := pool.Query(r.Context(), `
 			SELECT client_id, scopes, granted_at, expires_at, status
 			FROM consent_records
-			WHERE tenant_id=$1 AND user_id=$2::text
+			WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
 			ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
 		if qerr != nil {
 			slog.Warn("consent list query failed", "error", qerr)
