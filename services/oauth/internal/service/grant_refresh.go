@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -296,7 +297,18 @@ func (s *OAuthService) lookupAuthRefreshToken(ctx context.Context, tenantID uuid
 				tokenID).Scan(&userID, &userTenantID, &sessionID)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("refresh token not found in auth store")
+			if stderrors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("refresh token not found in auth store")
+			}
+			// (#31) Infra failure (connection refused, rls begin-tx error,
+			// timeout) must NOT masquerade as invalid_grant: the GetDel above
+			// already consumed the one-time Redis entry, so this error class
+			// bricks the token through no fault of the client - surface it as
+			// a 500-class server_error (errors.Internal renders the
+			// 'internal:' keyword the token endpoint maps to 500) instead of
+			// a 400 the client will read as "token invalid".
+			slog.Warn("oauth: auth-store refresh lookup failed after GetDel consumed the redis entry", "error", err)
+			return nil, errors.Internal(fmt.Sprintf("auth store lookup failed: %v", err), err)
 		}
 		// SECURITY: Verify the token belongs to the requesting tenant.
 		if userTenantID != tenantID {

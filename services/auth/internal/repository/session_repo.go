@@ -110,8 +110,14 @@ func (r *SessionRepository) ListByUser(ctx context.Context, tenantID, userID uui
 
 // Revoke marks a session as revoked.
 func (r *SessionRepository) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := rls.WithTenantExec(ctx, r.db, `UPDATE sessions SET revoked_at = NOW() WHERE id = $1`, id)
-	return err
+	tag, err := rls.WithTenantExec(ctx, r.db, `UPDATE sessions SET revoked_at = NOW() WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 { // (#33) already-revoked or RLS-hidden - observability for the security revoke
+		slog.Warn("session_repo: Revoke matched 0 rows", "session_id", id)
+	}
+	return nil
 }
 
 // RevokeAllForUser revokes all active sessions for a user except the given one.

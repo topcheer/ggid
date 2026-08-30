@@ -81,8 +81,14 @@ func (r *RefreshTokenRepository) FindByHash(ctx context.Context, tokenHash strin
 
 // Revoke marks a token as revoked.
 func (r *RefreshTokenRepository) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id)
-	return err
+	tag, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 { // (#33) concurrent revoke is benign; RLS-hiding is not - observability either way
+		slog.Warn("refresh_token_repo: Revoke matched 0 rows", "token_id", id)
+	}
+	return nil
 }
 
 // ConsumeRefreshToken atomically finds and revokes a refresh token in a single
@@ -108,18 +114,30 @@ func (r *RefreshTokenRepository) ConsumeRefreshToken(ctx context.Context, tokenH
 
 // RevokeAllForSession revokes all refresh tokens tied to a session.
 func (r *RefreshTokenRepository) RevokeAllForSession(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1`, sessionID)
-	return err
+	tag, err := rls.WithTenantExec(ctx, r.db, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE session_id = $1`, sessionID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 { // (#33)
+		slog.Warn("refresh_token_repo: RevokeAllForSession matched 0 rows", "session_id", sessionID)
+	}
+	return nil
 }
 
 // RevokeAllForUser revokes all active refresh tokens for a user.
 func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, tenantID, userID uuid.UUID) error {
-	_, err := rls.WithTenantExec(ctx, r.db, `
+	tag, err := rls.WithTenantExec(ctx, r.db, `
 		UPDATE refresh_tokens SET revoked_at = NOW()
 		WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
 		tenantID, userID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 { // (#33) user with no active tokens is normal - debug-grade noise tolerated for security surface
+		slog.Warn("refresh_token_repo: RevokeAllForUser matched 0 rows", "tenant_id", tenantID, "user_id", userID)
+	}
+	return nil
 }
 
 func scanRefreshToken(row rowScanner) (*domain.RefreshToken, error) {

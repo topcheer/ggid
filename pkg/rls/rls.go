@@ -69,13 +69,13 @@ func WithTenantQuery(ctx context.Context, pool *pgxpool.Pool, sql string, args .
 	}
 
 	if err := setTenantOnTx(ctx, tx); err != nil {
-		_ = tx.Rollback(ctx)
+		_ = tx.Rollback(context.WithoutCancel(ctx)) // (#32) detached: request ctx may be the failure cause
 		return nil, err
 	}
 
 	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
-		_ = tx.Rollback(ctx)
+		_ = tx.Rollback(context.WithoutCancel(ctx)) // (#32)
 		return nil, err
 	}
 
@@ -97,7 +97,7 @@ func WithTenantQueryRow(ctx context.Context, pool *pgxpool.Pool, sql string, arg
 	}
 
 	if err := setTenantOnTx(ctx, tx); err != nil {
-		_ = tx.Rollback(ctx)
+		_ = tx.Rollback(context.WithoutCancel(ctx)) // (#32)
 		return errorRow{err: err}
 	}
 
@@ -124,11 +124,11 @@ func WithTenantExec(ctx context.Context, pool *pgxpool.Pool, sql string, args ..
 
 	ct, err := tx.Exec(ctx, sql, args...)
 	if err != nil {
-		_ = tx.Rollback(ctx)
+		_ = tx.Rollback(context.WithoutCancel(ctx)) // (#32) detached cleanup
 		return pgconn.CommandTag{}, err
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(context.WithoutCancel(ctx)); err != nil { // (#32) finalize must survive caller cancel
 		return pgconn.CommandTag{}, fmt.Errorf("rls: commit: %w", err)
 	}
 
@@ -194,7 +194,10 @@ type rlsRows struct {
 func (r *rlsRows) Close() {
 	r.Rows.Close()
 	// Best-effort commit - the query is done, just clean up the tx.
-	_ = r.tx.Commit(r.ctx)
+	// (#32) Detached ctx: a client disconnect between query completion and
+	// Close would cancel the commit and strand the connection in the pool
+	// idle-in-transaction.
+	_ = r.tx.Commit(context.WithoutCancel(r.ctx))
 }
 
 // rlsRow wraps pgx.Row so that Scan also ends the wrapping transaction.
@@ -206,7 +209,7 @@ type rlsRow struct {
 
 func (r *rlsRow) Scan(dest ...any) error {
 	err := r.Row.Scan(dest...)
-	_ = r.tx.Rollback(r.ctx) // Read-only, rollback is safe
+	_ = r.tx.Rollback(context.WithoutCancel(r.ctx)) // Read-only, rollback is safe; (#32) detached ctx
 	return err
 }
 
