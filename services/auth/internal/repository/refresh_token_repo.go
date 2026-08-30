@@ -134,8 +134,8 @@ func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, tenantID,
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 { // (#33) user with no active tokens is normal - debug-grade noise tolerated for security surface
-		slog.Warn("refresh_token_repo: RevokeAllForUser matched 0 rows", "tenant_id", tenantID, "user_id", userID)
+	if tag.RowsAffected() == 0 { // (#33→R14) 0 rows is NORMAL here (idempotent logout-all, lockout of idle account) - Debug, not Warn
+		slog.Debug("refresh_token_repo: RevokeAllForUser matched 0 rows", "tenant_id", tenantID, "user_id", userID)
 	}
 	return nil
 }

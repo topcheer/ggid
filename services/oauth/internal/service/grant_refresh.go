@@ -59,7 +59,17 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		// Fallback: check if this is a refresh token issued by the Auth service.
 		// Auth service stores tokens in Redis with key "ggid:rt:{sha256_hex}".
 		if s.rdb != nil {
-			if authRecord, authErr := s.lookupAuthRefreshToken(ctx, req.TenantID, tokenHash, req.RefreshToken, client.ID); authErr == nil && authRecord != nil {
+			authRecord, authErr := s.lookupAuthRefreshToken(ctx, req.TenantID, tokenHash, req.RefreshToken, client.ID)
+			// (#34) Infra-class failure must NOT fall through to the generic
+			// invalid-token 400: the lookup already consumed the one-time
+			// Redis entry, so a DB outage bricks the token through no fault
+			// of the client - propagate as 500-class so clients/metrics can
+			// distinguish and retry appropriately. Plain errors (not-found,
+			// tenant mismatch, invalid id) keep the 400 fall-through.
+			if gerr, ok := errors.AsGGIDError(authErr); ok && gerr.Code == errors.ErrInternal {
+				return nil, gerr
+			}
+			if authErr == nil && authRecord != nil {
 				record = authRecord
 				fromAuthStore = true
 			}

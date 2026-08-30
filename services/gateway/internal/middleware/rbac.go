@@ -240,8 +240,12 @@ var platformOnlyPaths = []string{
 	"/api/v1/admin/secrets",
 	"/api/v1/org/tenants/suspend",  // (#16) merged from router's now-deleted divergent copy
 	"/api/v1/org/tenants/activate", // (#16) merged - was enforced only by checkRouteScope
-	"/api/v1/admin/backup",
-	"/api/v1/admin/key-rotation",
+	// (#35) old dead entries /api/v1/admin/backup (actual route is plural
+	// /api/v1/admin/backups*, already covered by the /api/v1/admin/ prefix)
+	// and /api/v1/admin/key-rotation (route never existed) replaced by the
+	// REAL credential-rotation routes (auth http.go: rotation/due|execute) -
+	// key-rotation policy is platform-level key management.
+	"/api/v1/auth/credentials/rotation",
 	"/api/v1/impersonate",
 	"/api/v1/auth/impersonate",
 	"/api/v1/system/",

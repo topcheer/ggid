@@ -355,7 +355,7 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 	// SECURITY (#12): platform-only paths require platform:admin SPECIFICALLY.
 	// Without this gate the any-admin allow below would shadow RequireAdminScope's
 	// static platformOnlyPaths enforcement, letting tenant:admin tokens reach
-	// /api/v1/admin/secrets, /admin/backup, /admin/key-rotation, /impersonate,
+	// /api/v1/admin/secrets, /admin/backups (via prefix), /auth/credentials/rotation, /impersonate,
 	// /auth/impersonate and /api/v1/tenants.
 	if isPlatformOnlyPath(path) && !hasPlatformAdminScope(claims.Scopes) {
 		return false, true // handled: denied - do not fall back to static logic

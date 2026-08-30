@@ -832,7 +832,7 @@ var AdminOnlyPaths = []string{
 	// tenant:admin here made the endpoint demand BOTH scopes in one token.
 	"/api/v1/impersonate", "/api/v1/auth/impersonate",
 	"/api/v1/api-keys", "/api/v1/access-keys",
-	"/api/v1/admin/secrets", "/api/v1/admin/key-rotation", "/api/v1/admin/backup",
+	"/api/v1/admin/secrets", "/api/v1/auth/credentials/rotation", // (#35) real rotation routes (old key-rotation/backup entries were dead)
 	// Admin-level management endpoints (self-service MFA setup/verify are in publicPaths)
 	"/api/v1/auth/mfa/factors",          // MFA factor configuration (admin)
 	"/api/v1/auth/mfa/admin/",           // Admin MFA management for other users

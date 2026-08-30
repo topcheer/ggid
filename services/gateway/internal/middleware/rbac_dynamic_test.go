@@ -115,8 +115,7 @@ func TestJWTAuth_APIKeyWildcardPlatformOnlyPaths(t *testing.T) {
 func TestIsPlatformOnlyPath_MergedList(t *testing.T) {
 	for _, p := range []string{
 		"/api/v1/admin/secrets",
-		"/api/v1/admin/backup",
-		"/api/v1/admin/key-rotation",
+		"/api/v1/auth/credentials/rotation", // (#35) real route (old pair was dead)
 		"/api/v1/impersonate",
 		"/api/v1/auth/impersonate",
 		"/api/v1/tenants",
@@ -157,8 +156,7 @@ func TestRBACResolver_PlatformOnlyPathsRequirePlatformAdmin(t *testing.T) {
 
 	platformOnly := []string{
 		"/api/v1/admin/secrets",
-		"/api/v1/admin/backup",
-		"/api/v1/admin/key-rotation",
+		"/api/v1/auth/credentials/rotation", // (#35) real route (old pair was dead)
 		"/api/v1/impersonate",
 		"/api/v1/auth/impersonate",
 		"/api/v1/tenants",
