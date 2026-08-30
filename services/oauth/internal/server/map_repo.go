@@ -68,8 +68,6 @@ func (r *oauthMapRepo) EnsureSchema(ctx context.Context) error {
 		CREATE TABLE IF NOT EXISTS oauth_client_events (id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
 		CREATE TABLE IF NOT EXISTS oauth_client_certs (id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
 		CREATE TABLE IF NOT EXISTS oauth_consent_screens (id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
-		CREATE TABLE IF NOT EXISTS oauth_device_codes (id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
-		CREATE TABLE IF NOT EXISTS oauth_agent_registrations (id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
 	`)
 	return err
 }
