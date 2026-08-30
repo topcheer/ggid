@@ -2,8 +2,8 @@ package server
 
 import (
 	"context"
-	stderrors "errors"
 	"database/sql"
+	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -145,17 +145,26 @@ func (r *apiKeyRepo) UpdateStatus(ctx context.Context, tenantID, id uuid.UUID, s
 
 // Rotate generates a new hash for an existing key, replacing key_hash and resetting status to active.
 // Returns the new plaintext secret (returned exactly once).
+// (#68 R32) Only ACTIVE keys can rotate: a revoked key must not be revived
+// (revocation is a security decision; rotating it back to active silently
+// undoes it). Zero rows affected (unknown/tenant-mismatch/revoked) → NotFound.
 func (r *apiKeyRepo) Rotate(ctx context.Context, tenantID, id uuid.UUID, plaintextSecret string) error {
 	keyHash, err := ggidcrypto.HashPassword(plaintextSecret)
 	if err != nil {
 		return fmt.Errorf("hash rotated api key: %w", err)
 	}
-	_, err = r.pool.Exec(ctx, `
+	cmd, err := r.pool.Exec(ctx, `
 		UPDATE api_keys SET key_hash = $3, status = 'active', last_used_at = NULL
-		WHERE id = $1 AND tenant_id = $2`,
+		WHERE id = $1 AND tenant_id = $2 AND status = 'active'`,
 		id, tenantID, keyHash,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return fmt.Errorf("api key %s: not found or not rotatable", id)
+	}
+	return nil
 }
 
 // TouchLastUsed updates last_used_at for a key (best-effort, non-fatal on error).

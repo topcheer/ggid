@@ -1,11 +1,11 @@
 package httpserver
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // nullIfEmpty returns nil for an empty string so SQL `($N IS NULL OR ...)`
@@ -94,79 +94,32 @@ func (s *HTTPServer) handleRetentionExecute(w http.ResponseWriter, r *http.Reque
 
 		cutoff := now.AddDate(0, 0, -p.RetentionDays)
 
-		if p.Action == "delete" {
-			// Scoped delete in a tx: SET LOCAL only works inside a
-			// transaction, and the DELETE must honor the policy's tenant
-			// and event_type — the old single-Exec multi-statement form
-			// failed under pgx AND would have deleted every tenant's
-			// events (P0). Error details go to logs, not the client.
-			tx, terr := s.pool.Begin(r.Context())
-			if terr != nil {
-				slog.Error("retention execute: begin tx failed", "policy_id", p.ID, "error", terr)
+		// (#66 R32) All retention mutations now run through runBatched:
+		// bounded ctid batches, each in its own short transaction with a
+		// lock_timeout - a large cutoff window previously produced ONE
+		// unbounded DELETE/UPDATE holding row locks across millions of rows
+		// on the hottest table with no timeout guard anywhere in the stack.
+		// The SET LOCAL mutation-unlock stays per-batch (pgx extended
+		// protocol rejects multi-statement Exec - R149 lesson).
+		if p.Action == "delete" || p.Action == "anonymize" {
+			if p.TenantID == "" {
+				// Unreachable (skipped at load) but kept as a fail-closed
+				// guard: an untenant-scoped purge must never run implicitly.
+				continue
+			}
+			n, merr := s.runBatched(r.Context(), p, cutoff, p.Action == "anonymize")
+			if merr != nil {
+				slog.Error("retention execute: mutation failed", "policy_id", p.ID, "action", p.Action, "error", merr)
 				executedPolicies = append(executedPolicies, map[string]any{
 					"policy_id": p.ID, "event_type": p.EventType,
 					"action": p.Action, "error": "execution failed",
 				})
 				continue
 			}
-			if _, terr = tx.Exec(r.Context(), `SET LOCAL app.allow_audit_mutation = 'on'`); terr == nil {
-				var tag pgconn.CommandTag
-				if p.TenantID == "" {
-					tag, terr = tx.Exec(r.Context(),
-						`DELETE FROM audit_events WHERE created_at < $1 AND ($2::text IS NULL OR event_type = $2)`, cutoff, nullIfEmpty(p.EventType))
-				} else {
-					tag, terr = tx.Exec(r.Context(),
-						`DELETE FROM audit_events WHERE created_at < $1 AND tenant_id = $2 AND ($3::text IS NULL OR event_type = $3)`, cutoff, p.TenantID, nullIfEmpty(p.EventType))
-				}
-				if terr == nil {
-					totalDeleted += int(tag.RowsAffected())
-					terr = tx.Commit(r.Context())
-				}
-			}
-			if terr != nil {
-				_ = tx.Rollback(r.Context())
-				slog.Error("retention execute: delete failed", "policy_id", p.ID, "error", terr)
-				executedPolicies = append(executedPolicies, map[string]any{
-					"policy_id": p.ID, "event_type": p.EventType,
-					"action": p.Action, "error": "execution failed",
-				})
-				continue
-			}
-		} else if p.Action == "anonymize" {
-			// Anonymize: nullify PII fields but keep the event for compliance.
-			// Same scoping rules as delete — tenant + event_type filters,
-			// tx for SET LOCAL, generic client error (R149 P1-7).
-			tx, terr := s.pool.Begin(r.Context())
-			if terr != nil {
-				slog.Error("retention execute: begin tx failed", "policy_id", p.ID, "error", terr)
-				executedPolicies = append(executedPolicies, map[string]any{
-					"policy_id": p.ID, "event_type": p.EventType,
-					"action": p.Action, "error": "execution failed",
-				})
-				continue
-			}
-			if _, terr = tx.Exec(r.Context(), `SET LOCAL app.allow_audit_mutation = 'on'`); terr == nil {
-				var tag pgconn.CommandTag
-				if p.TenantID == "" {
-					tag, terr = tx.Exec(r.Context(),
-						`UPDATE audit_events SET actor_ip = NULL, user_agent = NULL, metadata = '{}'::jsonb WHERE created_at < $1 AND ($2::text IS NULL OR event_type = $2)`, cutoff, nullIfEmpty(p.EventType))
-				} else {
-					tag, terr = tx.Exec(r.Context(),
-						`UPDATE audit_events SET actor_ip = NULL, user_agent = NULL, metadata = '{}'::jsonb WHERE created_at < $1 AND tenant_id = $2 AND ($3::text IS NULL OR event_type = $3)`, cutoff, p.TenantID, nullIfEmpty(p.EventType))
-				}
-				if terr == nil {
-					totalAnonymized += int(tag.RowsAffected())
-					terr = tx.Commit(r.Context())
-				}
-			}
-			if terr != nil {
-				_ = tx.Rollback(r.Context())
-				slog.Error("retention execute: anonymize failed", "policy_id", p.ID, "error", terr)
-				executedPolicies = append(executedPolicies, map[string]any{
-					"policy_id": p.ID, "event_type": p.EventType,
-					"action": p.Action, "error": "execution failed",
-				})
-				continue
+			if p.Action == "anonymize" {
+				totalAnonymized += n
+			} else {
+				totalDeleted += n
 			}
 		}
 
@@ -187,4 +140,64 @@ func (s *HTTPServer) handleRetentionExecute(w http.ResponseWriter, r *http.Reque
 		"policy_details":    executedPolicies,
 		"executed_at":       now.Format(time.RFC3339),
 	})
+}
+
+// retentionBatchSize bounds each retention mutation transaction (#66 R32).
+const retentionBatchSize = 10000
+
+// runBatched applies the policy's delete/anonymize mutation in bounded ctid
+// batches, each batch in its own short transaction carrying a lock_timeout.
+// Returns the total number of affected rows across all batches.
+func (s *HTTPServer) runBatched(ctx context.Context, p *RetentionPolicy, cutoff time.Time, anonymize bool) (int, error) {
+	mut := fmt.Sprintf(`DELETE FROM audit_events WHERE ctid IN (
+			SELECT ctid FROM audit_events
+			WHERE created_at < $1 AND tenant_id = $2 AND ($3::text IS NULL OR event_type = $3)
+			LIMIT %d)`, retentionBatchSize)
+	if anonymize {
+		mut = fmt.Sprintf(`UPDATE audit_events SET actor_ip = NULL, user_agent = NULL, metadata = '{}'::jsonb WHERE ctid IN (
+			SELECT ctid FROM audit_events
+			WHERE created_at < $1 AND tenant_id = $2 AND ($3::text IS NULL OR event_type = $3)
+			LIMIT %d)`, retentionBatchSize)
+	}
+
+	total := 0
+	for {
+		n, done, err := s.execRetentionBatch(ctx, mut, p, cutoff)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if done {
+			return total, nil
+		}
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+	}
+}
+
+// execRetentionBatch runs one bounded mutation batch in its own transaction.
+func (s *HTTPServer) execRetentionBatch(ctx context.Context, mut string, p *RetentionPolicy, cutoff time.Time) (int, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(ctx)
+
+	// Two separate Execs: pgx extended protocol rejects multi-statement Exec.
+	if _, err = tx.Exec(ctx, `SET LOCAL app.allow_audit_mutation = 'on'`); err != nil {
+		return 0, false, err
+	}
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+		return 0, false, err
+	}
+	tag, err := tx.Exec(ctx, mut, cutoff, p.TenantID, nullIfEmpty(p.EventType))
+	if err != nil {
+		return 0, false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	n := int(tag.RowsAffected())
+	return n, n < retentionBatchSize, nil
 }

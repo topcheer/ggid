@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"context"
 	"time"
 
 	"github.com/ggid/ggid/services/gateway/internal/middleware"
@@ -206,7 +207,12 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	r.injectHeaders(app, req)
 
 	// --- Proxy to upstream ---
-	proxy.ServeHTTP(w, req)
+	// (#67 R32) Bound the upstream call: third-party app upstreams have no
+	// per-route timeout map, so apply a fixed guard instead of letting a
+	// hung upstream pin the client connection indefinitely.
+	proxyCtx, cancelProxy := context.WithTimeout(req.Context(), 30*time.Second)
+	defer cancelProxy()
+	proxy.ServeHTTP(w, req.WithContext(proxyCtx))
 
 	r.logAccess(app, req, http.StatusOK, time.Since(start), "allow", "")
 	return true

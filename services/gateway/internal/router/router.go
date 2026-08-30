@@ -586,10 +586,13 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tenant list/create handled by identity service via proxy route /api/v1/tenants
 	if strings.HasPrefix(r.URL.Path, "/api/v1/tenants/") && !strings.HasPrefix(r.URL.Path, "/api/v1/tenants/resolve") && (r.Method == http.MethodGet || r.Method == http.MethodDelete) {
-		if proxy, _ := gw.matchBackend("/api/v1/identity/tenants/"); proxy != nil {
+		// (#67 R32) Hand-routed rewrites previously invoked the proxy with
+		// the raw request context, bypassing the per-route timeout and the
+		// circuit breaker that the canonical proxy path applies.
+		if proxy, prefix := gw.matchBackend("/api/v1/identity/tenants/"); proxy != nil {
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = r.URL.Path
-			proxy.ServeHTTP(w, r2)
+			gw.serveProxiedWithGuards(w, r2, prefix, proxy)
 			return
 		}
 		gw.handleTenantDetail(w, r)
@@ -728,6 +731,18 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h = middleware.APIKeyCacheInvalidator(gw.apiKeyValidator)(h)
 	}
 	h.ServeHTTP(w, r)
+}
+
+// serveProxiedWithGuards applies the per-route timeout and the circuit
+// breaker to a hand-routed proxy invocation (#67 R32), mirroring the
+// canonical proxy path's guards (see the matchBackend dispatch above).
+func (gw *Gateway) serveProxiedWithGuards(w http.ResponseWriter, r *http.Request, prefix string, backend http.Handler) {
+	if to, ok := gw.timeouts[prefix]; ok && to > 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), to)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
+	middleware.CircuitMiddleware(prefix, gw.circuitRegistry, backend).ServeHTTP(w, r)
 }
 
 // matchBackend returns the proxy and its prefix for the given path.
@@ -1459,11 +1474,13 @@ func serveOpenAPISpec(w http.ResponseWriter, _ *http.Request) {
 // Proxies to identity service for real data.
 func (gw *Gateway) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	// Use identity proxy for real stats
+	// (#67 R32) Same timeout + circuit guards as the canonical proxy path
+	// (previously a raw-context direct invocation that could hang forever
+	// on a stuck upstream and never fed circuit telemetry).
 	if proxy, prefix := gw.matchBackend("/api/v1/identity/dashboard/stats"); proxy != nil {
-		_ = prefix
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/api/v1/identity/dashboard/stats"
-		proxy.ServeHTTP(w, r2)
+		gw.serveProxiedWithGuards(w, r2, prefix, proxy)
 		return
 	}
 	// Fallback

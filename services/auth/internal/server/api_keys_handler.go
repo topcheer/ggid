@@ -202,9 +202,16 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 			if err := repo.Rotate(r.Context(), tc.TenantID, keyID, secret); err != nil {
 				slog.Error("api_keys: rotate failed", "error", err)
-				writeError(w, http.StatusInternalServerError, "failed to rotate api key")
+				// (#68 R32) Not-found (unknown/tenant-mismatch/revoked) must
+				// not read as a generic 500 - and the secret was generated
+				// for nothing; report 404.
+				writeError(w, http.StatusNotFound, "API key not found or not rotatable")
 				return
 			}
+
+			// (#68 R32) Audit: rotation replaces the credential - without
+			// this event a rotate was invisible to the audit trail.
+			h.publishAuditEvent("api_key.rotate", "success", tc.TenantID, uuid.Nil)
 
 			// Fetch the updated record for the response.
 			rec, err := repo.GetByID(r.Context(), tc.TenantID, keyID)

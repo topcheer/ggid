@@ -2,11 +2,14 @@ package httpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // RetentionPolicy defines a data retention rule for audit events.
@@ -92,11 +95,17 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 			Description: req.Description, Enabled: enabled, CreatedAt: now, UpdatedAt: now,
 		}
 		if s.memMapRepo2 != nil {
-			s.memMapRepo2.StoreJSON(r.Context(), "audit_retention_policies", p.ID, map[string]any{
+			// (#66 R32) Fail-closed on persistence errors: previously a failed
+			// store still returned 201 Created (phantom success).
+			if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_retention_policies", p.ID, map[string]any{
 				"tenant_id": p.TenantID, "event_type": p.EventType,
 				"retention_days": p.RetentionDays, "action": p.Action,
 				"description": p.Description, "enabled": p.Enabled,
-			})
+			}); err != nil {
+				slog.Error("retention policy create: store failed", "error", err)
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist policy")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, p)
 
@@ -123,7 +132,18 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 		}
 		if s.memMapRepo2 != nil {
 			// Ownership check before overwrite (BOLA); preserve tenant_id.
-			if existing, _ := s.memMapRepo2.GetJSON(r.Context(), "audit_retention_policies", req.ID); existing != nil {
+			// (#66 R32) The GetJSON error is no longer swallowed: on a real DB
+			// error the ownership comparison below was skipped entirely and the
+			// overwrite proceeded with the CALLER's tenant_id embedded - a
+			// silent cross-tenant hijack under degraded conditions. Missing key
+			// (ErrNoRows) stays upsert-legal.
+			existing, gerr := s.memMapRepo2.GetJSON(r.Context(), "audit_retention_policies", req.ID)
+			if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
+				slog.Error("retention policy update: load failed", "error", gerr)
+				writeJSONError(w, http.StatusInternalServerError, "failed to load policy")
+				return
+			}
+			if existing != nil {
 				if et, _ := existing["tenant_id"].(string); et != "" && et != callerTenant {
 					writeJSONError(w, http.StatusNotFound, "policy not found")
 					return
@@ -134,7 +154,11 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 			if req.Enabled != nil {
 				update["enabled"] = *req.Enabled
 			}
-			s.memMapRepo2.StoreJSON(r.Context(), "audit_retention_policies", req.ID, update)
+			if serr := s.memMapRepo2.StoreJSON(r.Context(), "audit_retention_policies", req.ID, update); serr != nil {
+				slog.Error("retention policy update: store failed", "error", serr)
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist policy")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "id": req.ID})
 
@@ -146,13 +170,25 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 		}
 		if s.memMapRepo2 != nil {
 			// Ownership check before delete (BOLA).
-			if existing, _ := s.memMapRepo2.GetJSON(r.Context(), "audit_retention_policies", id); existing != nil {
+			// (#66 R32) Same fail-closed treatment as PUT: a swallowed GetJSON
+			// error skipped the ownership check on the delete path too.
+			existing, gerr := s.memMapRepo2.GetJSON(r.Context(), "audit_retention_policies", id)
+			if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
+				slog.Error("retention policy delete: load failed", "error", gerr)
+				writeJSONError(w, http.StatusInternalServerError, "failed to load policy")
+				return
+			}
+			if existing != nil {
 				if et, _ := existing["tenant_id"].(string); et != "" && et != callerTenant {
 					writeJSONError(w, http.StatusNotFound, "policy not found")
 					return
 				}
 			}
-			s.memMapRepo2.DeleteJSON(r.Context(), "audit_retention_policies", id)
+			if derr := s.memMapRepo2.DeleteJSON(r.Context(), "audit_retention_policies", id); derr != nil {
+				slog.Error("retention policy delete: delete failed", "error", derr)
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete policy")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 
