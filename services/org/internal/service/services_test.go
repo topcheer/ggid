@@ -13,8 +13,8 @@ import (
 // --- Mock implementations ---
 
 type mockTenantRepo struct {
-	tenants  map[uuid.UUID]*domain.Tenant
-	bySlug   map[string]*domain.Tenant
+	tenants   map[uuid.UUID]*domain.Tenant
+	bySlug    map[string]*domain.Tenant
 	createErr error
 	getErr    error
 	updateErr error
@@ -159,8 +159,8 @@ func (m *mockOrgRepo) Delete(_ context.Context, id uuid.UUID) error {
 }
 
 type mockDeptRepo struct {
-	depts    map[uuid.UUID]*domain.Department
-	err      error
+	depts     map[uuid.UUID]*domain.Department
+	err       error
 	updateErr error
 }
 
@@ -264,8 +264,8 @@ func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team) error {
 }
 
 type mockMemberRepo struct {
-	members   map[uuid.UUID]*domain.Membership
-	createErr error
+	members     map[uuid.UUID]*domain.Membership
+	createErr   error
 	activateErr error
 }
 
@@ -308,6 +308,18 @@ func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membe
 		return mem, nil
 	}
 	return nil, errors.New("not found")
+}
+
+// (#64 R31) Invite dedup: mirror the SQL semantics over the in-memory map.
+func (m *mockMemberRepo) ExistsForScope(_ context.Context, want *domain.Membership) (bool, error) {
+	for _, mem := range m.members {
+		if mem.UserID == want.UserID && mem.TenantID == want.TenantID &&
+			mem.OrgID == want.OrgID && mem.DeptID == want.DeptID && mem.TeamID == want.TeamID &&
+			(mem.Status == domain.MembershipInvited || mem.Status == domain.MembershipActive) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *mockMemberRepo) List(_ context.Context, _ repository.ListMembersFilter, _, _ int) ([]*domain.Membership, error) {
@@ -787,14 +799,18 @@ func TestMembershipService_Lifecycle_InviteAcceptRemove(t *testing.T) {
 func TestDeptService_Update(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
 	_, err := svc.Update(context.Background(), &domain.Department{Name: "Updated"})
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestOrgService_Get(t *testing.T) {
 	id := uuid.New()
 	svc := NewOrgService(&mockOrgRepo{orgs: map[uuid.UUID]*domain.Organization{id: {ID: id, Name: "Test"}}})
 	_, err := svc.Get(context.Background(), id)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestOrgService_Update(t *testing.T) {
@@ -802,25 +818,33 @@ func TestOrgService_Update(t *testing.T) {
 	repo := &mockOrgRepo{orgs: map[uuid.UUID]*domain.Organization{id: {ID: id, Name: "Old"}}}
 	svc := NewOrgService(repo)
 	_, err := svc.Update(context.Background(), &domain.Organization{ID: id, Name: "New"})
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_Update(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	_, err := svc.Update(context.Background(), &domain.Team{Name: "Updated"})
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_Create(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	_, err := svc.Create(context.Background(), &domain.Team{OrgID: uuid.New(), Name: "NewTeam"})
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestMemberService_List(t *testing.T) {
 	svc := NewMembershipService(&mockMemberRepo{members: map[uuid.UUID]*domain.Membership{}})
 	_, err := svc.List(context.Background(), repository.ListMembersFilter{}, 1, 50)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestMemberService_Invite(t *testing.T) {
@@ -832,7 +856,9 @@ func TestMembershipService_List_PaginationEdge(t *testing.T) {
 	svc := NewMembershipService(&mockMemberRepo{members: map[uuid.UUID]*domain.Membership{}})
 	// page=0 should get normalized to page 1
 	_, err := svc.List(context.Background(), repository.ListMembersFilter{}, 0, 0)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestDeptService_Get(t *testing.T) {
@@ -840,7 +866,9 @@ func TestDeptService_Get(t *testing.T) {
 	repo := &mockDeptRepo{depts: map[uuid.UUID]*domain.Department{id: {ID: id, Name: "Eng"}}}
 	svc := NewDeptService(repo)
 	_, err := svc.Get(context.Background(), id)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_Get(t *testing.T) {
@@ -848,61 +876,81 @@ func TestTeamService_Get(t *testing.T) {
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{id: {ID: id, Name: "Alpha"}}}
 	svc := NewTeamService(repo)
 	_, err := svc.Get(context.Background(), id)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestDeptService_Create_EmptyName(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{})
 	_, err := svc.Create(context.Background(), &domain.Department{Name: ""})
-	if err == nil { t.Fatal("expected error for empty name") }
+	if err == nil {
+		t.Fatal("expected error for empty name")
+	}
 }
 
 func TestTeamService_Create_EmptyName(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{})
 	_, err := svc.Create(context.Background(), &domain.Team{Name: ""})
-	if err == nil { t.Fatal("expected error for empty name") }
+	if err == nil {
+		t.Fatal("expected error for empty name")
+	}
 }
 
 func TestOrgService_Create_EmptyName(t *testing.T) {
 	svc := NewOrgService(&mockOrgRepo{})
 	_, err := svc.Create(context.Background(), &domain.Organization{Name: ""})
-	if err == nil { t.Fatal("expected error for empty name") }
+	if err == nil {
+		t.Fatal("expected error for empty name")
+	}
 }
 
 func TestDeptService_List(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
 	_, err := svc.ListByOrg(context.Background(), uuid.New())
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_List(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	_, err := svc.List(context.Background(), uuid.New(), 1, 50)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestDeptService_Delete(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
 	err := svc.Delete(context.Background(), uuid.New())
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_Delete(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	err := svc.Delete(context.Background(), uuid.New())
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestOrgService_List(t *testing.T) {
 	svc := NewOrgService(&mockOrgRepo{orgs: map[uuid.UUID]*domain.Organization{}})
 	_, err := svc.List(context.Background(), uuid.New(), 1, 50)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestOrgService_Update_NilID(t *testing.T) {
 	svc := NewOrgService(&mockOrgRepo{orgs: map[uuid.UUID]*domain.Organization{}})
 	_, err := svc.Update(context.Background(), &domain.Organization{Name: "X"})
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTeamService_Get_WithResult(t *testing.T) {
@@ -910,21 +958,29 @@ func TestTeamService_Get_WithResult(t *testing.T) {
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{id: {ID: id, Name: "T"}}}
 	svc := NewTeamService(repo)
 	result, err := svc.Get(context.Background(), id)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
-	if result == nil { t.Fatal("expected result") }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
+	if result == nil {
+		t.Fatal("expected result")
+	}
 }
 
 func TestTeamService_Delete2(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	err := svc.Delete(context.Background(), uuid.New())
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 func TestTenantService_Delete(t *testing.T) {
 	id := uuid.New()
 	svc := NewTenantService(&mockTenantRepo{tenants: map[uuid.UUID]*domain.Tenant{id: {ID: id, Name: "T"}}})
 	err := svc.Delete(context.Background(), id)
-	if err != nil { t.Fatalf("unexpected: %v", err) }
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
 }
 
 // ===== Coverage boost tests =====

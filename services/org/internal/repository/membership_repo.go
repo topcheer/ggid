@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,22 +37,49 @@ func (r *MembershipRepository) Create(ctx context.Context, m *domain.Membership)
 	).Scan(&m.ID, &m.JoinedAt)
 }
 
+// ExistsForScope reports whether the user already holds an invited or
+// active membership for the same scope (#64 R31 invite dedup).
+func (r *MembershipRepository) ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM memberships
+		  WHERE user_id = $1 AND tenant_id = $2
+		    AND org_id IS NOT DISTINCT FROM $3
+		    AND dept_id IS NOT DISTINCT FROM $4
+		    AND team_id IS NOT DISTINCT FROM $5
+		    AND status IN ('invited','active'))`,
+		m.UserID, m.TenantID, m.OrgID, m.DeptID, m.TeamID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check membership exists: %w", err)
+	}
+	return exists, nil
+}
+
 // Activate sets a membership status to active and records join time.
 func (r *MembershipRepository) Activate(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx,
+	// (#64 R31) Previously RowsAffected was discarded: activating an
+	// already-removed/unknown membership silently "succeeded".
+	cmd, err := r.db.Exec(ctx,
 		`UPDATE memberships SET status = 'active', joined_at = $2 WHERE id = $1 AND status = 'invited' AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`,
 		id, time.Now())
 	if err != nil {
 		return fmt.Errorf("activate membership: %w", err)
+	}
+	if cmd.RowsAffected() == 0 {
+		return errors.NotFound("membership", id.String())
 	}
 	return nil
 }
 
 // Remove sets a membership status to removed.
 func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE memberships SET status = 'removed' WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`, id)
+	// (#64 R31) Same RowsAffected honesty as Activate.
+	cmd, err := r.db.Exec(ctx, `UPDATE memberships SET status = 'removed' WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`, id)
 	if err != nil {
 		return fmt.Errorf("remove membership: %w", err)
+	}
+	if cmd.RowsAffected() == 0 {
+		return errors.NotFound("membership", id.String())
 	}
 	return nil
 }

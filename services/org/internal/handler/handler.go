@@ -29,6 +29,18 @@ func tenantFromMetadata(ctx context.Context) string {
 	return ""
 }
 
+// userFromMetadata extracts X-User-ID from gRPC incoming metadata.
+// (#64 R31) Caller identity for invitee checks; injected by the gateway
+// on proxied calls.
+func userFromMetadata(ctx context.Context) string {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if v := md.Get("x-user-id"); len(v) > 0 {
+			return v[0]
+		}
+	}
+	return ""
+}
+
 // validateTenantFromMetadata cross-checks the body-supplied tenant_id against
 // the gRPC metadata tenant. Fail-closed on mismatch; passthrough if metadata
 // is absent (backward compatibility).
@@ -717,6 +729,14 @@ func (h *MembershipHandler) AcceptInvitation(ctx context.Context, req *pb.Accept
 	}
 	if err := validateObjectTenant(ctx, existing.TenantID); err != nil {
 		return nil, err
+	}
+	// (#64 R31) Only the invitee may accept their own invitation. Any
+	// same-tenant caller could previously activate arbitrary pending
+	// memberships by enumerating UUIDs. Fail-closed when the caller
+	// identity is not propagated.
+	caller := userFromMetadata(ctx)
+	if caller == "" || caller != existing.UserID.String() {
+		return nil, status.Error(codes.PermissionDenied, "only the invited user may accept this invitation")
 	}
 	if err := h.svc.AcceptInvitation(ctx, id); err != nil {
 		return nil, toGRPCError(err)

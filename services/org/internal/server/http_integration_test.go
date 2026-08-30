@@ -163,6 +163,18 @@ func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membe
 	}
 	return nil, errTestNotFound
 }
+
+// (#64 R31) Invite dedup mirror for the in-memory map.
+func (m *mockMemberRepo) ExistsForScope(_ context.Context, want *domain.Membership) (bool, error) {
+	for _, mem := range m.members {
+		if mem.UserID == want.UserID && mem.TenantID == want.TenantID &&
+			mem.OrgID == want.OrgID && mem.DeptID == want.DeptID && mem.TeamID == want.TeamID &&
+			(mem.Status == domain.MembershipInvited || mem.Status == domain.MembershipActive) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (m *mockMemberRepo) List(_ context.Context, _ repository.ListMembersFilter, _, _ int) ([]*domain.Membership, error) {
 	var result []*domain.Membership
 	for _, m := range m.members {

@@ -58,6 +58,8 @@ type MemberRepo interface {
 	Remove(ctx context.Context, id uuid.UUID) error
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error)
 	List(ctx context.Context, filter repository.ListMembersFilter, limit, offset int) ([]*domain.Membership, error)
+	// ExistsForScope (#64 R31) invite dedup check.
+	ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error)
 }
 
 // --- TenantService ---
@@ -297,6 +299,13 @@ func NewMembershipService(repo MemberRepo) *MembershipService {
 func (s *MembershipService) Invite(ctx context.Context, m *domain.Membership) (*domain.Membership, error) {
 	if m.Status == "" {
 		m.Status = domain.MembershipInvited
+	}
+	// (#64 R31) Duplicate invites created parallel membership rows that
+	// could both activate (no unique constraint on the table yet).
+	if exists, err := s.repo.ExistsForScope(ctx, m); err != nil {
+		return nil, errors.Wrap(errors.ErrInternal, "invite member", err)
+	} else if exists {
+		return nil, errors.AlreadyExists("membership", m.UserID.String())
 	}
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, errors.Wrap(errors.ErrInternal, "invite member", err)

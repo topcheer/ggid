@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -321,7 +322,7 @@ func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -475,6 +476,47 @@ func (s *HTTPServer) handleSetRoleParent(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, roleToJSON(role))
 }
 
+// checkSODForAssignment (#65 R31) evaluates separation-of-duties rules
+// before a role is granted: the user's current role keys plus the new key
+// are checked against the process-default rules and the tenant's DB-backed
+// rules (sodRepo). Returns (reason, true) when the assignment must be
+// denied. Lookup failures log loudly and allow the assignment (the control
+// is new wiring; a broken join query must not brick all role management).
+func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool) {
+	if s.pool == nil || newRoleKey == "" || userID == uuid.Nil || tenantID == uuid.Nil {
+		return "", false
+	}
+	current := []string{}
+	rows, err := s.pool.Query(ctx,
+		`SELECT r.key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		 WHERE ur.user_id = $1 AND r.tenant_id = $2`,
+		userID, tenantID)
+	if err != nil {
+		slog.Warn("sod: failed to load current roles; skipping SoD check", "error", err)
+		return "", false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			current = append(current, k)
+		}
+	}
+
+	test := append(current, newRoleKey)
+	if v := service.CheckSoD(ctx, userID, test); len(v) > 0 {
+		return v[0].Reason, true
+	}
+	if s.sodRepo != nil {
+		if vs, err := s.sodRepo.CheckSoD(ctx, tenantID, userID, test); err == nil && len(vs) > 0 {
+			return vs[0].Reason, true
+		} else if err != nil {
+			slog.Warn("sod: DB rule check failed; skipping", "error", err)
+		}
+	}
+	return "", false
+}
+
 // POST /api/v1/roles/{id}/bulk-assign — assign a role to multiple users at once.
 // Body: {"user_ids": ["uuid1", "uuid2", ...]}
 // handleAssignRole assigns a role to a single user.
@@ -564,6 +606,13 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 		// Fail closed (R14 P2): Nil scope skips the service-layer
 		// tenant-consistency check.
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	// (#65 R31) Separation-of-duties enforcement: reject assignments that
+	// would put conflicting roles on one user (previously zero wiring -
+	// CanAssignRole had no callers and tenant DB rules were never read).
+	if reason, blocked := s.checkSODForAssignment(r.Context(), scopeID, userID, role.Key); blocked {
+		writeJSONError(w, http.StatusForbidden, "SoD violation: "+reason)
 		return
 	}
 	if err := s.roleSvc.AssignRole(r.Context(), userID, roleID, "tenant", scopeID, grantedBy, nil); err != nil {
@@ -962,7 +1011,7 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1294,7 +1343,7 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1337,7 +1386,7 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1666,7 +1715,7 @@ func (s *HTTPServer) handleAttributeMapping(w http.ResponseWriter, r *http.Reque
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1947,7 +1996,7 @@ func (s *HTTPServer) handleDefaultAction(w http.ResponseWriter, r *http.Request)
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -2020,7 +2069,7 @@ func (s *HTTPServer) handleTimeConditions(w http.ResponseWriter, r *http.Request
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}

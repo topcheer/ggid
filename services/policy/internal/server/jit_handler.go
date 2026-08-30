@@ -237,6 +237,13 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 			writeJSONError(w, http.StatusForbidden, "cannot grant instance-level role via JIT")
 			return
 		}
+		// (#65 R31) SoD enforcement on the JIT path too - it grants a real
+		// role via AssignRole and must not bypass separation of duties.
+		// Checked BEFORE the DB approval commit, like the privilege gates.
+		if reason, blocked := s.checkSODForAssignment(r.Context(), tc.TenantID, jitReq.UserID, role.Key); blocked {
+			writeJSONError(w, http.StatusForbidden, "SoD violation: "+reason)
+			return
+		}
 	}
 
 	if err := s.jitRepo.Approve(r.Context(), reqID, approverID, expiresAt); err != nil {

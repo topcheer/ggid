@@ -199,50 +199,63 @@ func (s *Scheduler) syncTarget(ctx context.Context, sched *SyncSchedule) error {
 		return nil
 	}
 
-	rows, err := s.pool.Query(ctx,
-		`SELECT id, username, COALESCE(display_name, username), COALESCE(email, ''), active
-		 FROM users WHERE tenant_id = $1
-		 ORDER BY updated_at DESC
-		 LIMIT 500 OFFSET $2`,
-		sched.TenantID, s.lastOffset(sched))
-	if err != nil {
-		return fmt.Errorf("failed to query users: %w", err)
-	}
-	defer rows.Close()
-
+	// (#63 R31) Full-coverage keyset pagination. Previously a hardcoded
+	// OFFSET 0 meant only the 500 most-recently-updated users were ever
+	// pushed - everyone outside that window silently never synced, and the
+	// same 500 were re-pushed every cycle. Cursor on id (not updated_at)
+	// stays stable while rows mutate mid-sync.
+	const batch = 500
+	cursor := "00000000-0000-0000-0000-000000000000"
 	synced := 0
 	failed := 0
-	for rows.Next() {
-		var user GGIDUser
-		if err := rows.Scan(&user.ID, &user.UserName, &user.DisplayName, &user.Email, &user.Active); err != nil {
-			continue
+	for {
+		rows, err := s.pool.Query(ctx,
+			`SELECT id, username, COALESCE(display_name, username), COALESCE(email, ''), active
+			 FROM users WHERE tenant_id = $1 AND id > $2::uuid
+			 ORDER BY id ASC
+			 LIMIT $3`,
+			sched.TenantID, cursor, batch)
+		if err != nil {
+			return fmt.Errorf("failed to query users: %w", err)
 		}
 
-		// Determine operation: create or update.
-		// For simplicity, we try create first; if user exists (409), we update.
-		op := OpCreateUser
-		logEntry, err := s.client.Execute(ctx, sched.TargetName, op, user)
-		if err != nil && logEntry != nil && logEntry.Error != "" {
-			// Try update if create failed (user might already exist)
-			_, updateErr := s.client.Execute(ctx, sched.TargetName, OpUpdateUser, user)
-			if updateErr != nil {
-				failed++
+		got := 0
+		for rows.Next() {
+			var user GGIDUser
+			if err := rows.Scan(&user.ID, &user.UserName, &user.DisplayName, &user.Email, &user.Active); err != nil {
 				continue
 			}
+			got++
+			cursor = user.ID
+
+			// Determine operation: create or update.
+			// For simplicity, we try create first; if user exists (409), we update.
+			op := OpCreateUser
+			logEntry, err := s.client.Execute(ctx, sched.TargetName, op, user)
+			if err != nil && logEntry != nil && logEntry.Error != "" {
+				// Try update if create failed (user might already exist)
+				_, updateErr := s.client.Execute(ctx, sched.TargetName, OpUpdateUser, user)
+				if updateErr != nil {
+					failed++
+					continue
+				}
+			}
+			synced++
 		}
-		synced++
+		rows.Close()
+
+		if got < batch {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 
 	slog.Info("SCIM sync complete",
 		"target", sched.TargetName, "tenant_id", sched.TenantID,
 		"synced", synced, "failed", failed)
 	return nil
-}
-
-// lastOffset returns the pagination offset for incremental sync.
-// Returns 0 for simplicity (full re-sync each cycle).
-func (s *Scheduler) lastOffset(sched *SyncSchedule) int {
-	return 0
 }
 
 // updateScheduleStatus persists last_sync_at and next_sync_at.
