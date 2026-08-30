@@ -175,35 +175,35 @@ func TestGateway_MatchBackend_Found(t *testing.T) {
 func TestInjectTenantIntoBody_NilBody(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Body = nil
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	// Should not panic
 }
 
 func TestInjectTenantIntoBody_EmptyTenant(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "")
+	injectTenantIntoBody(req, "", 10<<20)
 	// Should not modify body
 }
 
 func TestInjectTenantIntoBody_GetRequest(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", strings.NewReader(`{"name":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	// GET should not be modified
 }
 
 func TestInjectTenantIntoBody_NonJSON(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`plain text`))
 	req.Header.Set("Content-Type", "text/plain")
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	// Non-JSON should not be modified
 }
 
 func TestInjectTenantIntoBody_InvalidJSON(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{invalid json`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	body, _ := io.ReadAll(req.Body)
 	if !bytes.Equal(body, []byte(`{invalid json`)) {
 		t.Error("invalid JSON body should be restored unchanged")
@@ -213,7 +213,7 @@ func TestInjectTenantIntoBody_InvalidJSON(t *testing.T) {
 func TestInjectTenantIntoBody_AlreadyHasTenant(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"test","tenant_id":"existing"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "new-tenant")
+	injectTenantIntoBody(req, "new-tenant", 10<<20)
 	body, _ := io.ReadAll(req.Body)
 	var result map[string]any
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -228,7 +228,7 @@ func TestInjectTenantIntoBody_AlreadyHasTenant(t *testing.T) {
 func TestInjectTenantIntoBody_Success(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	body, _ := io.ReadAll(req.Body)
 	var result map[string]any
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -311,7 +311,7 @@ func TestGateway_ContextTimeoutCancelled(t *testing.T) {
 func TestInjectTenantIntoBody_PutMethod(t *testing.T) {
 	req := httptest.NewRequest("PUT", "/", strings.NewReader(`{"name":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "tenant-put")
+	injectTenantIntoBody(req, "tenant-put", 10<<20)
 	body, _ := io.ReadAll(req.Body)
 	var result map[string]any
 	json.Unmarshal(body, &result)
@@ -323,7 +323,7 @@ func TestInjectTenantIntoBody_PutMethod(t *testing.T) {
 func TestInjectTenantIntoBody_PatchMethod(t *testing.T) {
 	req := httptest.NewRequest("PATCH", "/", strings.NewReader(`{"name":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	injectTenantIntoBody(req, "tenant-patch")
+	injectTenantIntoBody(req, "tenant-patch", 10<<20)
 	body, _ := io.ReadAll(req.Body)
 	var result map[string]any
 	json.Unmarshal(body, &result)
@@ -336,6 +336,6 @@ func TestInjectTenantIntoBody_EmptyBody(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(``))
 	req.Header.Set("Content-Type", "application/json")
 	req.Body = io.NopCloser(strings.NewReader(``))
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 	// Should not panic with empty body
 }

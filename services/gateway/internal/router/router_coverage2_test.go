@@ -99,7 +99,7 @@ func TestInjectTenant_AlreadyHasTenant_RestoresBody(t *testing.T) {
 		stringBody(`{"name":"test","tenant_id":"existing-tenant"}`))
 	r.Header.Set("Content-Type", "application/json")
 
-	injectTenantIntoBody(r, "new-tenant")
+	injectTenantIntoBody(r, "new-tenant", 10<<20)
 
 	// SECURITY: Should ALWAYS override client-provided tenant_id with JWT-validated value
 	var body map[string]string
@@ -115,7 +115,7 @@ func TestInjectTenant_DeleteMethod(t *testing.T) {
 		stringBody(`{"name":"test"}`))
 	r.Header.Set("Content-Type", "application/json")
 
-	injectTenantIntoBody(r, "tenant-1")
+	injectTenantIntoBody(r, "tenant-1", 10<<20)
 
 	// Should not modify DELETE body
 	var body map[string]string

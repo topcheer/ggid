@@ -174,7 +174,7 @@ func TestInjectTenantIntoBody_LargeBody(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/test", strings.NewReader(largeBody))
 	req.Header.Set("Content-Type", "application/json")
 
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 
 	body, _ := io.ReadAll(req.Body)
 	if !bytes.Contains(body, []byte("tenant-123")) {
@@ -187,7 +187,7 @@ func TestInjectTenantIntoBody_NonJSONContentType(t *testing.T) {
 	req.Header.Set("Content-Type", "text/plain")
 
 	originalBody := `{"key":"value"}`
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 
 	body, _ := io.ReadAll(req.Body)
 	if string(body) != originalBody {

@@ -340,7 +340,7 @@ func TestInjectTenantIntoBody_BodyReadError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/test", errReader{})
 	req.Header.Set("Content-Type", "application/json")
 
-	injectTenantIntoBody(req, "tenant-123")
+	injectTenantIntoBody(req, "tenant-123", 10<<20)
 
 	// Should not panic, body should be left as-is
 	if req.Body == nil {
@@ -364,7 +364,7 @@ func TestInjectTenantIntoBody_MarshalError(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	// This should succeed (normal JSON can be re-marshaled)
-	injectTenantIntoBody(req, "tenant-xyz")
+	injectTenantIntoBody(req, "tenant-xyz", 10<<20)
 
 	// Verify tenant_id was injected
 	var body map[string]any

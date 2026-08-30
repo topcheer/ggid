@@ -294,7 +294,7 @@ func (gw *Gateway) buildProxies() {
 				q.Set("tenant_id", tenantID)
 				req.URL.RawQuery = q.Encode()
 				// Inject into JSON body for POST/PUT/PATCH requests
-				injectTenantIntoBody(req, tenantID)
+				injectTenantIntoBody(req, tenantID, gw.maxBodySize())
 			}
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -983,7 +983,7 @@ func (gw *Gateway) hostValidationConfig() middleware.HostValidationConfig {
 // or already contains a tenant_id field.
 // Defense-in-depth (#11): caps its own buffering at 10MB on top of the
 // server-wide MaxBytesReader wired in Handler().
-func injectTenantIntoBody(req *http.Request, tenantID string) {
+func injectTenantIntoBody(req *http.Request, tenantID string, limit int64) {
 	if req.Body == nil || tenantID == "" {
 		return
 	}
@@ -1000,13 +1000,20 @@ func injectTenantIntoBody(req *http.Request, tenantID string) {
 	// client streaming a multi-GB JSON body to any proxied write endpoint
 	// exhausts gateway memory (server deliberately omits ReadTimeout for
 	// HTTP/2, and BodyLimit middleware was never wired anywhere).
-	const maxProxyBody = 10 << 20 // 10MB, consistent with oauth's server-wide cap
+	// (#47 R20) The cap is the CALLER's configured gw.maxBodySize() - a
+	// hardcoded 10<<20 silently destroyed (closed without restore) any
+	// proxied write body in (10MB, configured limit] the moment an operator
+	// raised GATEWAY_MAX_BODY_SIZE_BYTES, deadening the knob for proxied
+	// writes. With the cap tied to the same knob the server-wide
+	// MaxBytesReader enforces, the overflow branch below is genuinely
+	// unreachable in-chain (kept as defense-in-depth for out-of-chain use).
+	maxProxyBody := limit
 	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, maxProxyBody+1))
 	req.Body.Close()
 	if err != nil {
 		return // unreadable body: let downstream surface the error
 	}
-	if len(bodyBytes) > maxProxyBody {
+	if int64(len(bodyBytes)) > maxProxyBody {
 		// Unreachable when the server-wide MaxBytesReader is wired; kept as
 		// defense-in-depth so this helper can never buffer unbounded memory
 		// even if called outside the gateway chain.
@@ -1383,7 +1390,7 @@ func (gw *Gateway) buildProxiesLocked() {
 				q := req.URL.Query()
 				q.Set("tenant_id", tenantID)
 				req.URL.RawQuery = q.Encode()
-				injectTenantIntoBody(req, tenantID)
+				injectTenantIntoBody(req, tenantID, gw.maxBodySize())
 			}
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
