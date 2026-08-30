@@ -63,9 +63,9 @@ However, critical pieces are missing:
 
 | Component | File:Line | Status | Issue |
 |-----------|-----------|--------|-------|
-| Token exchange delegation | `oauth/server/token_exchange_delegation.go:18` | **Works** ✅ | RFC 8693 with DelegationEntry chain |
-| DelegationEntry | `token_exchange_delegation.go:14` | **Works** ✅ | Actor + Subject + Scope + Reason |
-| PG delegation store | `oauth/server/delegation_pg.go:13` | **DB-backed** ✅ | delegation_chains table |
+| Token exchange delegation | `oauth/server/token_exchange_delegation.go:18` | **501 not implemented** (#51) | real path: /oauth/token RFC 8693 |
+| DelegationEntry | `token_exchange_delegation.go:14` | unused post-#51 (deletion pending in-flight rework) | — |
+| PG delegation store | `oauth/server/delegation_pg.go:13` | dead post-#51, EnsureSchema only (deletion pending in-flight rework) | delegation_chains table |
 | Agent consent handler | `oauth/server/agent_consent_handler.go:18` | **In-memory** ❌ | `sync.RWMutex` + map |
 | Scope delegation | `oauth/server/scope_delegation_handler.go` | **Implemented** | Scope narrowing |
 | DPoP store | `oauth/server/dpop_pg.go` | **DB-backed** ✅ | Token binding |
