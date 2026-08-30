@@ -53,26 +53,43 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 
 	// SECURITY: Require explicit tenant scope. Only platform:admin can query
 	// across tenants; non-admin callers without a tenant_id are rejected.
-	var tenantIDs []uuid.UUID
-	if ts := r.URL.Query().Get("tenant_id"); ts != "" {
-		if id, err := uuid.Parse(ts); err == nil {
-			tenantIDs = append(tenantIDs, id)
-		}
-	} else if ts := r.Header.Get("X-Tenant-ID"); ts != "" {
-		if id, err := uuid.Parse(ts); err == nil {
-			tenantIDs = append(tenantIDs, id)
+	scopes := r.Header.Get("X-Scopes")
+	isPlatformAdmin := false
+	for _, sc := range strings.Split(scopes, ",") {
+		if strings.TrimSpace(sc) == "platform:admin" {
+			isPlatformAdmin = true
+			break
 		}
 	}
-	if len(tenantIDs) == 0 {
-		// Check if caller has platform:admin scope for cross-tenant query.
-		scopes := r.Header.Get("X-Scopes")
-		isPlatformAdmin := false
-		for _, sc := range strings.Split(scopes, ",") {
-			if strings.TrimSpace(sc) == "platform:admin" {
-				isPlatformAdmin = true
-				break
-			}
+	// (#61 R30) Caller's own tenant per the gateway-injected X-Tenant-ID
+	// (client-supplied copies are stripped and re-derived from the JWT).
+	var callerTenant uuid.UUID
+	hasCallerTenant := false
+	if ts := r.Header.Get("X-Tenant-ID"); ts != "" {
+		if id, err := uuid.Parse(ts); err == nil {
+			callerTenant = id
+			hasCallerTenant = true
 		}
+	}
+	var tenantIDs []uuid.UUID
+	if ts := r.URL.Query().Get("tenant_id"); ts != "" {
+		id, err := uuid.Parse(ts)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
+			return
+		}
+		// (#61 R30) An attacker-supplied tenant_id used to take precedence
+		// over the caller's tenant unchecked - cross-tenant chain reads.
+		if !isPlatformAdmin && (!hasCallerTenant || id != callerTenant) {
+			writeJSONError(w, http.StatusForbidden, "tenant_id does not match caller tenant")
+			return
+		}
+		tenantIDs = append(tenantIDs, id)
+	} else if hasCallerTenant {
+		tenantIDs = append(tenantIDs, callerTenant)
+	}
+	if len(tenantIDs) == 0 {
+		// isPlatformAdmin computed above (#61 R30).
 		if !isPlatformAdmin {
 			writeJSONError(w, http.StatusForbidden, "tenant_id is required for non-platform-admin users")
 			return

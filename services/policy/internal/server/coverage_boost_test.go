@@ -248,6 +248,11 @@ func (m *testPolicyRepo) DetachPolicy(_ context.Context, _ uuid.UUID, _ domain.P
 	return nil
 }
 
+// (#62 R30) Default tenant-local principal for service-level tests.
+func (m *testPolicyRepo) PrincipalExistsInTenant(_ context.Context, _ uuid.UUID, _ domain.PrincipalType, _ uuid.UUID) (bool, error) {
+	return true, nil
+}
+
 // testUserRoleReader implements service.UserRoleReader for the evaluator.
 type testUserRoleReader struct {
 	userRoles map[uuid.UUID][]uuid.UUID

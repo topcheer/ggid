@@ -54,9 +54,37 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#60 R30) Caller entitlements from the gateway-injected X-Scopes
+	// header (client-supplied copies are stripped by the gateway and
+	// re-derived from the JWT). Previously any tenant user could mint a
+	// key with scopes their own roles never had - and API-key requests
+	// bypass dynamic RBAC at the gateway, so the minted scope list WAS
+	// the authorization.
+	callerScopes := parseCallerScopes(r)
+	isAdmin := false
+	hasAPIKeyScope := false
+	for _, sc := range callerScopes {
+		if sc == "platform:admin" || sc == "tenant:admin" {
+			isAdmin = true
+		}
+		if strings.HasPrefix(sc, "api-keys:") {
+			hasAPIKeyScope = true
+		}
+	}
+	// Management gate for tenant-wide operations (list/rotate/revoke):
+	// admin or explicit api-keys management scope required.
+	canManage := isAdmin || hasAPIKeyScope
+
 	switch {
 	// --- List ---
 	case r.URL.Path == "/api/v1/auth/api-keys" && r.Method == http.MethodGet:
+		// (#60 R30) Full-tenant key inventory (names + scopes) is admin /
+		// api-keys-manager territory; previously any tenant user could
+		// enumerate every key in the tenant.
+		if !canManage {
+			writeError(w, http.StatusForbidden, "api-keys management scope required to list tenant keys")
+			return
+		}
 		records, err := repo.ListByTenant(r.Context(), tc.TenantID)
 		if err != nil {
 			slog.Error("api_keys: list failed", "error", err)
@@ -105,6 +133,12 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid scope: %s", sc))
 				return
 			}
+			// (#60 R30) Non-admin callers may only mint scopes they already
+			// hold (fail-closed when no scope context is present).
+			if !isAdmin && !callerHasScope(callerScopes, sc) {
+				writeError(w, http.StatusForbidden, fmt.Sprintf("caller is not entitled to scope: %s", sc))
+				return
+			}
 		}
 
 		// Generate the key ID first so we can embed it in the secret.
@@ -145,6 +179,12 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 	// --- Rotate: POST /api/v1/auth/api-keys/{id}/rotate ---
 	case strings.HasPrefix(r.URL.Path, "/api/v1/auth/api-keys/") && r.Method == http.MethodPost:
+		// (#60 R30) Same management gate: rotating another user's key
+		// replaces the credential that caller was never entitled to.
+		if !canManage {
+			writeError(w, http.StatusForbidden, "api-keys management scope required")
+			return
+		}
 		parts := splitPath(r.URL.Path)
 		if len(parts) >= 6 && parts[5] == "rotate" {
 			keyID, perr := uuid.Parse(parts[4])
@@ -181,6 +221,12 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 	// --- Delete (revoke): DELETE /api/v1/auth/api-keys/{id} ---
 	case strings.HasPrefix(r.URL.Path, "/api/v1/auth/api-keys/") && r.Method == http.MethodDelete:
+		// (#60 R30) Same management gate: revoking another user's key is
+		// a tenant-wide denial-of-service in the wrong hands.
+		if !canManage {
+			writeError(w, http.StatusForbidden, "api-keys management scope required")
+			return
+		}
 		parts := splitPath(r.URL.Path)
 		if len(parts) < 5 {
 			writeError(w, http.StatusBadRequest, "api key id is required")
@@ -217,4 +263,34 @@ func splitPath(path string) []string {
 		}
 	}
 	return parts
+}
+
+// parseCallerScopes reads the gateway-injected X-Scopes header.
+func parseCallerScopes(r *http.Request) []string {
+	raw := r.Header.Get("X-Scopes")
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	scopes := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			scopes = append(scopes, p)
+		}
+	}
+	return scopes
+}
+
+// callerHasScope reports whether the caller's own scopes cover the
+// requested scope (exact match, namespace wildcard, or global wildcard).
+func callerHasScope(callerScopes []string, want string) bool {
+	for _, sc := range callerScopes {
+		if sc == want || sc == "*" {
+			return true
+		}
+		if strings.HasSuffix(sc, ":*") && strings.HasPrefix(want, strings.TrimSuffix(sc, "*")) {
+			return true
+		}
+	}
+	return false
 }

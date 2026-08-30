@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/ggid/ggid/services/policy/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -221,6 +223,36 @@ func (r *PolicyRepository) DetachPolicy(ctx context.Context, policyID uuid.UUID,
 		`DELETE FROM policy_attachments WHERE policy_id = $1 AND principal_type = $2 AND principal_id = $3`,
 		policyID, principalType, principalID)
 	return err
+}
+
+// PrincipalExistsInTenant (#62 R30) verifies the attachment target belongs
+// to the caller's tenant before a binding is written or removed.
+func (r *PolicyRepository) PrincipalExistsInTenant(ctx context.Context, tenantID uuid.UUID, pt domain.PrincipalType, principalID uuid.UUID) (bool, error) {
+	var table string
+	var args []any
+	switch pt {
+	case domain.PrincipalRole:
+		table = `SELECT 1 FROM roles WHERE id = $1 AND tenant_id = $2`
+		args = []any{principalID, tenantID}
+	case domain.PrincipalUser:
+		table = `SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2`
+		args = []any{principalID, tenantID}
+	case domain.PrincipalGroup:
+		// policy_abac_groups uses a TEXT id column.
+		table = `SELECT 1 FROM policy_abac_groups WHERE id = $1::text AND tenant_id = $2`
+		args = []any{principalID.String(), tenantID}
+	default:
+		return false, fmt.Errorf("unknown principal type: %s", pt)
+	}
+	var one int
+	err := r.db.QueryRow(ctx, table, args...).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check principal tenant: %w", err)
+	}
+	return true, nil
 }
 
 // GetPoliciesForPrincipal returns all policies attached to a principal (user or role).

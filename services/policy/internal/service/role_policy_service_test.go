@@ -163,13 +163,14 @@ func (m *mockUserRoleRepo) ListByUser(_ context.Context, uid uuid.UUID) ([]*doma
 }
 
 type mockPolicyRepo struct {
-	policies  map[uuid.UUID]*domain.Policy
-	createErr error
-	getErr    error
-	deleteErr error
-	attachErr error
-	detachErr error
-	listErr   error
+	policies         map[uuid.UUID]*domain.Policy
+	createErr        error
+	getErr           error
+	deleteErr        error
+	attachErr        error
+	detachErr        error
+	listErr          error
+	principalMissing bool
 }
 
 func (m *mockPolicyRepo) Create(_ context.Context, p *domain.Policy) error {
@@ -220,6 +221,12 @@ func (m *mockPolicyRepo) AttachPolicy(_ context.Context, _ *domain.PolicyAttachm
 }
 func (m *mockPolicyRepo) DetachPolicy(_ context.Context, _ uuid.UUID, _ domain.PrincipalType, _ uuid.UUID) error {
 	return m.detachErr
+}
+
+// (#62 R30) Default: principal is assumed tenant-local so existing
+// attach/detach service tests keep exercising their original paths.
+func (m *mockPolicyRepo) PrincipalExistsInTenant(_ context.Context, _ uuid.UUID, _ domain.PrincipalType, _ uuid.UUID) (bool, error) {
+	return !m.principalMissing, nil
 }
 
 // ===== RoleService tests =====

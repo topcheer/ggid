@@ -17,6 +17,9 @@ type PolicyRepo interface {
 	Delete(ctx context.Context, tenantID, id uuid.UUID) error
 	AttachPolicy(ctx context.Context, att *domain.PolicyAttachment) error
 	DetachPolicy(ctx context.Context, policyID uuid.UUID, pt domain.PrincipalType, principalID uuid.UUID) error
+	// (#62 R30) PrincipalExistsInTenant verifies the attachment target
+	// belongs to the caller's tenant before a binding is written.
+	PrincipalExistsInTenant(ctx context.Context, tenantID uuid.UUID, pt domain.PrincipalType, principalID uuid.UUID) (bool, error)
 }
 
 // PolicyService handles ABAC policy CRUD and attachment.
@@ -85,6 +88,17 @@ func (s *PolicyService) AttachPolicy(ctx context.Context, policyID uuid.UUID, pr
 	if _, err := s.policyRepo.GetByID(ctx, tc.TenantID, policyID); err != nil {
 		return err
 	}
+	// (#62 R30) Validate the PRINCIPAL's tenant too - previously only the
+	// policy side was checked and a cross-tenant role/user/group UUID could
+	// be bound (latent, since no consumer reads attachments yet, but a
+	// poisoned binding waiting for one).
+	ok, err := s.policyRepo.PrincipalExistsInTenant(ctx, tc.TenantID, principalType, principalID)
+	if err != nil {
+		return errors.Wrap(errors.ErrInternal, "validate principal", err)
+	}
+	if !ok {
+		return errors.InvalidArgument("principal not found in caller tenant")
+	}
 	return s.policyRepo.AttachPolicy(ctx, &domain.PolicyAttachment{
 		PolicyID:      policyID,
 		PrincipalType: principalType,
@@ -103,6 +117,14 @@ func (s *PolicyService) DetachPolicy(ctx context.Context, policyID uuid.UUID, pr
 	}
 	if _, err := s.policyRepo.GetByID(ctx, tc.TenantID, policyID); err != nil {
 		return err
+	}
+	// (#62 R30) Principal-side tenant validation, same rationale as Attach.
+	ok, err := s.policyRepo.PrincipalExistsInTenant(ctx, tc.TenantID, principalType, principalID)
+	if err != nil {
+		return errors.Wrap(errors.ErrInternal, "validate principal", err)
+	}
+	if !ok {
+		return errors.InvalidArgument("principal not found in caller tenant")
 	}
 	return s.policyRepo.DetachPolicy(ctx, policyID, principalType, principalID)
 }
