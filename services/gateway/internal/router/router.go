@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -298,6 +299,19 @@ func (gw *Gateway) buildProxies() {
 			}
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			// (#48 R21) An oversized body aborted by MaxBytesReader surfaces
+			// here as *http.MaxBytesError (raw - net/http unwraps the
+			// requestBodyReadError before the handler). Mapping it to 413
+			// instead of the generic 502 keeps client retry logic from
+			// mistaking a rejected body for a backend outage.
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
+				return
+			}
 			slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
@@ -1394,6 +1408,19 @@ func (gw *Gateway) buildProxiesLocked() {
 			}
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			// (#48 R21) An oversized body aborted by MaxBytesReader surfaces
+			// here as *http.MaxBytesError (raw - net/http unwraps the
+			// requestBodyReadError before the handler). Mapping it to 413
+			// instead of the generic 502 keeps client retry logic from
+			// mistaking a rejected body for a backend outage.
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
+				return
+			}
 			slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
