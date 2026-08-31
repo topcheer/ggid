@@ -922,6 +922,11 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 	if filter.Search == "" && filter.Status == nil && filter.CreatedAfter == nil &&
 		filter.CreatedBefore == nil && filter.LastLoginAfter == nil &&
 		filter.OrgID == nil && filter.RoleID == nil &&
+		// (#133 follow-up, sa-134) exact-match lookups must NOT share the
+		// default-list cache key: different GetUser identifiers collided
+		// on users:default:<tenant> and returned the wrong user within
+		// the 30s TTL while poisoning the console's default list.
+		filter.UsernameExact == "" && filter.EmailExact == "" &&
 		filter.PageSize == 50 && filter.Offset == 0 {
 		if tc, e := ggidtenant.FromContext(ctx); e == nil {
 			cacheKey = "users:default:" + tc.TenantID.String()
