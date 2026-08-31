@@ -171,13 +171,32 @@ func (h *HTTPHandler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 	tc, _ := ggidtenant.FromContext(r.Context())
 	path := r.URL.Path
 
+	// (#97 R42) SECURITY: mutating tenant rate-limit rules is admin-only -
+	// previously any authenticated user could write/delete rules, and with
+	// no tenant context the client-supplied body tenant_id persisted
+	// verbatim (cross-tenant rule injection once CheckRateLimit is wired).
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required to manage rate-limit rules")
+			return
+		}
+	}
+
 	// DELETE /api/v1/identity/tenants/{id}/rate-limits/{rule_id}
 	if r.Method == http.MethodDelete {
+		if tc == nil {
+			// (#97 R42) No tenant context: previously a silent no-op 204.
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
 		parts := strings.Split(path, "/")
 		if len(parts) >= 2 {
 			ruleID, err := uuid.Parse(parts[len(parts)-1])
-			if err == nil && h.rateLimitRepo != nil && tc != nil {
-				h.rateLimitRepo.Delete(r.Context(), ruleID, tc.TenantID)
+			if err == nil && h.rateLimitRepo != nil {
+				if derr := h.rateLimitRepo.Delete(r.Context(), ruleID, tc.TenantID); derr != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to delete rule")
+					return
+				}
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -192,9 +211,13 @@ func (h *HTTPHandler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
-		if tc != nil {
-			rl.TenantID = tc.TenantID
+		if tc == nil {
+			// (#97 R42) Never persist the body's tenant_id - without a
+			// validated tenant context the request is cross-tenant injection.
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
 		}
+		rl.TenantID = tc.TenantID
 		if rl.EndpointPattern == "" {
 			writeJSONError(w, http.StatusBadRequest, "endpoint_pattern required")
 			return

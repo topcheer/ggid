@@ -3,11 +3,23 @@ package httpserver
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/services/audit/internal/domain"
 	"github.com/google/uuid"
 )
+
+// platformAdminScope reports whether the gateway-injected X-Scopes header
+// carries platform:admin - cross-tenant erasure is a platform operation.
+func platformAdminScope(scopes string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		if strings.TrimSpace(sc) == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
 
 // POST /api/v1/audit/gdpr/forget?user_id=X
 // Anonymizes PII in audit_events for the given user while preserving the
@@ -16,6 +28,15 @@ import (
 // and tamper-check skips content recompute for them (linkage still verified).
 // The UPDATE runs inside a transaction with the WORM bypass GUC.
 func (s *HTTPServer) handleGDPRForget(w http.ResponseWriter, r *http.Request) {
+	// (#96 R42) SECURITY: irreversible cross-tenant forensic erasure (WORM
+	// bypass + UPDATE without a tenant predicate). The gateway /api/v1/audit/
+	// admin prefix admits tenant:admin - previously ANY tenant admin could
+	// anonymize another tenant's audit trail by supplying a foreign user_id.
+	// Platform-admin only.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -84,9 +105,9 @@ func (s *HTTPServer) handleGDPRForget(w http.ResponseWriter, r *http.Request) {
 			Action:    "gdpr.erasure",
 			Result:    domain.ResultSuccess,
 			Metadata: map[string]any{
-				"target_user_id":   userID,
+				"target_user_id":    userID,
 				"events_anonymized": affected,
-				"legal_basis":      "GDPR Article 17",
+				"legal_basis":       "GDPR Article 17",
 			},
 		}
 		if err := s.svc.InsertEvent(r.Context(), erasureEvent); err != nil {
@@ -96,9 +117,9 @@ func (s *HTTPServer) handleGDPRForget(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("gdpr forget completed", "user", userID, "events_anonymized", affected)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":               "completed",
-		"user_id":              userID,
-		"events_anonymized":    affected,
+		"status":            "completed",
+		"user_id":           userID,
+		"events_anonymized": affected,
 		"actions_taken": []map[string]any{
 			{"action": "anonymize_audit_events", "affected": affected},
 			{"action": "redact_ip_addresses", "affected": affected},

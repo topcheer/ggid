@@ -31,6 +31,11 @@ var (
 // GET /api/v1/audit/gdpr-forget/search?q=X — search users
 // POST /api/v1/audit/gdpr-forget/execute — execute forget request
 func (s *HTTPServer) handleGDPRForgetV2(w http.ResponseWriter, r *http.Request) {
+	// (#96 R42) Same platform:admin gate as V1 (GDPR erasure surface).
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch {
 	case r.URL.Path == "/api/v1/audit/gdpr-forget" && r.Method == http.MethodGet:
 		forgetRecordsMu.RLock()

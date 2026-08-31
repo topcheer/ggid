@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 type DeprovisioningWorkflowStep string
@@ -42,7 +43,27 @@ var globalDeprovisioningConfig = &DeprovisioningConfig{
 	DryRun: false,
 }
 
+// platformAdminScope reports whether the gateway-injected X-Scopes header
+// carries platform:admin (cross-tenant operations, e.g. global config).
+func platformAdminScope(scopes string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		if strings.TrimSpace(sc) == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *HTTPHandler) handleDeprovisioningConfig(w http.ResponseWriter, r *http.Request) {
+	// (#95 R42) SECURITY: global cross-tenant singleton - previously ANY
+	// authenticated user could PUT (tamper state + data race) and GET
+	// (leak retention policy / template names). Platform-admin only; a
+	// per-tenant redesign (map[tenantID]*Config + RWMutex) is logged in
+	// the issue for when this config gains a reader.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
