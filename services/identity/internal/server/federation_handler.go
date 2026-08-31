@@ -28,6 +28,21 @@ func (h *HTTPHandler) handleFederation(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 	tc, _ := ggidtenant.FromContext(r.Context())
+	// (#113 R48) SECURITY: federation trust (entity trust-level/direction,
+	// enable/disable) is an org-level security control - mutation is
+	// admin-only (same family as the R44-R46 gates), and the tenant MUST
+	// come from verified context (nil tc previously fell through with the
+	// body's tenant_id trusted).
+	if r.Method != http.MethodGet {
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var e FederationEntity
@@ -36,9 +51,7 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
-		if tc != nil {
-			e.TenantID = tc.TenantID
-		}
+		e.TenantID = tc.TenantID
 		if e.EntityID == "" || e.EntityName == "" {
 			writeJSONError(w, http.StatusBadRequest, "entity_id and entity_name required")
 			return
@@ -77,6 +90,19 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) {
 	tc, _ := ggidtenant.FromContext(r.Context())
+	// (#113 R48) SECURITY: transform rules rewrite inbound federated
+	// attributes - mutation is admin-only and tenant comes from verified
+	// context (nil tc previously fell through with the body tenant).
+	if r.Method != http.MethodGet {
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var t TransformRule
@@ -85,12 +111,14 @@ func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
-		if tc != nil {
-			t.TenantID = tc.TenantID
-		}
+		t.TenantID = tc.TenantID
 		t.Enabled = true
 		if h.fedRepo != nil {
-			h.fedRepo.CreateTransformRule(r.Context(), &t)
+			if err := h.fedRepo.CreateTransformRule(r.Context(), &t); err != nil {
+				// (#113 R48) error no longer swallowed into a fabricated 201.
+				writeJSONError(w, http.StatusInternalServerError, "failed")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, t)
 	case http.MethodGet:

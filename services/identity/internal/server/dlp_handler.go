@@ -267,6 +267,14 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// CRUD on policies
+	// (#113 R48) SECURITY: policy mutation is admin-only - DLP
+	// block/allow rules are org-wide security controls; previously any
+	// authenticated tenant user could rewrite them (same family as the
+	// R44-R46 gates: anomaly/DID/JIT).
+	if r.Method != http.MethodGet && !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var p DLPPolicy
@@ -320,11 +328,18 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.ID = id
-		if tc != nil {
-			p.TenantID = tc.TenantID
+		// (#113 R48) symmetric with POST: nil tenant context must 403,
+		// not silently trust the body's tenant_id.
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
 		}
+		p.TenantID = tc.TenantID
 		if h.dlpPolicyRepo != nil {
-			h.dlpPolicyRepo.Update(r.Context(), &p)
+			if err := h.dlpPolicyRepo.Update(r.Context(), &p); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, p)
 	case http.MethodDelete:
@@ -334,7 +349,11 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid id")
 			return
 		}
-		if h.dlpPolicyRepo != nil && tc != nil {
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
+		if h.dlpPolicyRepo != nil {
 			h.dlpPolicyRepo.Delete(r.Context(), id, tc.TenantID)
 		}
 		w.WriteHeader(http.StatusNoContent)
