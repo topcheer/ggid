@@ -83,6 +83,34 @@ func (b *JTIBlocklist) RevokeAll(ctx context.Context, jtis []string, jwtExp time
 	return nil
 }
 
+// SetRevokedBefore records a revocation watermark for a user: any token
+// issued at or before t is considered revoked even if its JTI was never
+// enumerated (the RevokeUser TOCTOU - a login minting a token between the
+// JTI enumeration and the blanket DB revoke escaped the ZSET blocklist).
+func (b *JTIBlocklist) SetRevokedBefore(ctx context.Context, tenantID, userID string, t time.Time, ttl time.Duration) error {
+	if b.rdb == nil {
+		return nil // dev mode - no-op
+	}
+	key := fmt.Sprintf("ggid:revoked_before:%s:%s", tenantID, userID)
+	if err := b.rdb.Set(ctx, key, t.Unix(), ttl).Err(); err != nil {
+		return fmt.Errorf("revoked-before watermark set: %w", err)
+	}
+	return nil
+}
+
+// RevokedBefore returns the recorded watermark, if any.
+func (b *JTIBlocklist) RevokedBefore(ctx context.Context, tenantID, userID string) (time.Time, bool) {
+	if b.rdb == nil {
+		return time.Time{}, false
+	}
+	key := fmt.Sprintf("ggid:revoked_before:%s:%s", tenantID, userID)
+	v, err := b.rdb.Get(ctx, key).Int64()
+	if err != nil {
+		return time.Time{}, false // missing key or Redis error: no watermark
+	}
+	return time.Unix(v, 0).UTC(), true
+}
+
 // IsRevoked checks if a jti is in the blocklist. O(1), ~0.3ms.
 // SECURITY: fail-closed on Redis errors - if we can't check the blocklist,
 // we assume the token is revoked rather than allowing a potentially

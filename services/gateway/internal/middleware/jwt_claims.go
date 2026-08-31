@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"context"
 	"net/http"
 	"strings"
@@ -23,6 +24,7 @@ type JWTCClaims struct {
 	Email       string   `json:"email"`
 	Issuer      string   `json:"iss"`
 	Imp         bool     `json:"imp"` // impersonation marker
+	IssuedAt    int64    `json:"iat"` // issued-at (unix seconds), for revocation watermarks
 }
 
 // ExtractJWTClaims retrieves JWT claims for routing decisions.
@@ -57,6 +59,14 @@ func buildVerifiedClaims(claims jwt.MapClaims) JWTCClaims {
 	}
 	if v, ok := claims["iss"].(string); ok {
 		c.Issuer = v
+	}
+	switch v := claims["iat"].(type) {
+	case float64:
+		c.IssuedAt = int64(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			c.IssuedAt = n
+		}
 	}
 	switch v := claims["scope"].(type) {
 	case string:

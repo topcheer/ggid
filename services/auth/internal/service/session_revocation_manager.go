@@ -100,6 +100,16 @@ func (m *SessionRevocationManager) RevokeUser(ctx context.Context, tenantID, use
 	}
 	result.SessionsRevoked = len(jtis)
 
+	// 3b. (#120 R50) Watermark: tokens minted between step 1's enumeration
+	// and step 3's blanket DB revoke were DB-revoked but never ZSET-listed
+	// - they escaped the blocklist for their full TTL. Record an issued-at
+	// watermark so the gateway rejects any token with iat <= now.
+	wmTTL := 24 * time.Hour
+	if err := m.jtiBlocklist.SetRevokedBefore(ctx, tenantID.String(), userID.String(), time.Now().UTC(), wmTTL); err != nil {
+		slog.Warn("SessionRevocationManager: failed to set revoked-before watermark",
+			"tenant_id", tenantID, "user_id", userID, "error", err)
+	}
+
 	// 4. Revoke all refresh tokens in DB.
 	if err := m.refreshRepo.RevokeAllForUser(ctx, tenantID, userID); err != nil {
 		slog.Error("SessionRevocationManager: failed to revoke refresh tokens",

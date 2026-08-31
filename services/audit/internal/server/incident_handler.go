@@ -27,7 +27,7 @@ type SecurityIncident struct {
 }
 
 func incidentToMap(inc *SecurityIncident) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"id":               inc.ID,
 		"tenant_id":        inc.TenantID,
 		"severity":         inc.Severity,
@@ -38,7 +38,14 @@ func incidentToMap(inc *SecurityIncident) map[string]any {
 		"status":           inc.Status,
 		"resolution_notes": inc.ResolutionNotes,
 		"assigned_to":      inc.AssignedTo,
+		// (#119 R50) resolved_at/created_at were omitted here, so ResolvedAt
+		// (and even CreatedAt) were silently dropped on every persistence.
+		"created_at":       inc.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
+	if inc.ResolvedAt != nil {
+		m["resolved_at"] = inc.ResolvedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return m
 }
 
 func mapToIncident(row map[string]any) *SecurityIncident {
@@ -52,6 +59,17 @@ func mapToIncident(row map[string]any) *SecurityIncident {
 	inc.Status = amGetString(row, "status")
 	inc.ResolutionNotes = amGetString(row, "resolution_notes")
 	inc.AssignedTo = amGetString(row, "assigned_to")
+	// (#119 R50) read the persisted timestamps back (were one-way drops).
+	if v := amGetString(row, "created_at"); v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			inc.CreatedAt = t
+		}
+	}
+	if v := amGetString(row, "resolved_at"); v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			inc.ResolvedAt = &t
+		}
+	}
 	if raw, ok := row["affected_users"].([]any); ok {
 		for _, a := range raw {
 			if s, ok := a.(string); ok {
@@ -117,6 +135,22 @@ func (s *HTTPServer) incidentGetFromDB(r *http.Request, id string) *SecurityInci
 	return mapToIncident(m)
 }
 
+// incidentResolveDB persists a resolution with a compare-and-set on the
+// current status: the upsert only fires when the stored row is still open,
+// so a concurrent resolve loses cleanly instead of overwriting the winner.
+func (s *HTTPServer) incidentResolveDB(r *http.Request, inc *SecurityIncident) bool {
+	if s.pool == nil {
+		return false
+	}
+	dataBytes, _ := json.Marshal(incidentToMap(inc))
+	ct, err := s.pool.Exec(r.Context(),
+		`INSERT INTO audit_incidents (id, data) VALUES ($1, $2)
+		 ON CONFLICT (id) DO UPDATE SET data = $2
+		 WHERE audit_incidents.data->>'status' = 'open'`,
+		inc.ID, dataBytes)
+	return err == nil && ct.RowsAffected() == 1
+}
+
 // incidentSaveDB writes an incident to the audit_incidents table.
 func (s *HTTPServer) incidentSaveDB(r *http.Request, inc *SecurityIncident) bool {
 	if s.pool == nil {
@@ -163,8 +197,39 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusBadRequest, "title is required")
 				return
 			}
+			// (#119 R50) field caps: unbounded rows (multi-MB affected_users
+			// or description) were amplified by the list endpoint decoding
+			// every row whole - 200 x ~1MB per request.
+			if len(req.Title) > 255 {
+				writeJSONError(w, http.StatusBadRequest, "title too long (max 255)")
+				return
+			}
+			if len(req.Description) > 10<<10 {
+				writeJSONError(w, http.StatusBadRequest, "description too long (max 10KB)")
+				return
+			}
+			if len(req.AssignedTo) > 255 {
+				writeJSONError(w, http.StatusBadRequest, "assigned_to too long (max 255)")
+				return
+			}
+			if len(req.AffectedUsers) > 100 {
+				writeJSONError(w, http.StatusBadRequest, "affected_users too many (max 100)")
+				return
+			}
+			for _, u := range req.AffectedUsers {
+				if len(u) > 255 {
+					writeJSONError(w, http.StatusBadRequest, "affected user entry too long (max 255)")
+					return
+				}
+			}
 			if req.Severity == "" {
 				req.Severity = "medium"
+			}
+			switch req.Severity {
+			case "low", "medium", "high", "critical":
+			default:
+				writeJSONError(w, http.StatusBadRequest, "severity must be low/medium/high/critical")
+				return
 			}
 			if req.Type == "" {
 				req.Type = "anomaly"
@@ -175,8 +240,13 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 				Description: req.Description, AffectedUsers: req.AffectedUsers,
 				Status: "open", AssignedTo: req.AssignedTo, CreatedAt: time.Now().UTC(),
 			}
-			// Save to DB (primary) + memMapRepo (fallback cache)
-			s.incidentSaveDB(r, inc)
+			// Save to DB (primary) + memMapRepo (fallback cache).
+			// (#119 R50) the DB result was ignored - a failed write still
+			// left a memory-only row that GET's fallback served as durable.
+			if s.pool != nil && !s.incidentSaveDB(r, inc) {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist incident")
+				return
+			}
 			if s.memMapRepo2 != nil {
 				s.memMapRepo2.StoreJSON(r.Context(), "audit_incidents", inc.ID, incidentToMap(inc))
 			}
@@ -239,11 +309,21 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusForbidden, "cross-tenant incident access denied")
 			return
 		}
+		// (#119 R50) CAS guard: the resolve was an unguarded read-modify-
+		// write with a blind whole-row upsert - two concurrent resolves
+		// silently lost the first one's notes (last-writer-wins).
+		if inc.Status != "open" {
+			writeJSONError(w, http.StatusConflict, "incident already resolved")
+			return
+		}
 		now := time.Now().UTC()
 		inc.Status = "resolved"
 		inc.ResolutionNotes = req.ResolutionNotes
 		inc.ResolvedAt = &now
-		s.incidentSaveDB(r, inc)
+		if s.pool != nil && !s.incidentResolveDB(r, inc) {
+			writeJSONError(w, http.StatusConflict, "incident state changed, retry")
+			return
+		}
 		if s.memMapRepo2 != nil {
 			s.memMapRepo2.StoreJSON(r.Context(), "audit_incidents", inc.ID, incidentToMap(inc))
 		}

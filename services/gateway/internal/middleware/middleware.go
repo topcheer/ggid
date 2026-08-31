@@ -917,6 +917,38 @@ func CAECheck(isRevoked func(ctx context.Context, jti string) bool) func(http.Ha
 	}
 }
 
+// CAECheckWatermark extends CAECheck with the issued-at revocation
+// watermark (#120 R50): a RevokeUser racing a fresh login revoked the new
+// session in the DB but never enumerated its JTI into the ZSET, so the
+// minted token escaped the blocklist for its full TTL. Tokens with
+// iat <= the user's watermark are rejected regardless of JTI.
+func CAECheckWatermark(isRevoked func(ctx context.Context, jti string) bool,
+	revokedBefore func(ctx context.Context, tenantID, userID string) (time.Time, bool)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := ClaimsFromContext(r.Context())
+			if claims.Subject != "" && claims.IssuedAt > 0 {
+				if wm, ok := revokedBefore(r.Context(), claims.TenantID, claims.Subject); ok {
+					if time.Unix(claims.IssuedAt, 0).UTC().Compare(wm) <= 0 {
+						writeUnauthorized(w, "session revoked (CAE)")
+						return
+					}
+				}
+			}
+			jti, ok := JTIFromRequest(r)
+			if !ok || jti == "" {
+				next.ServeHTTP(w, r) // no jti in token, allow
+				return
+			}
+			if isRevoked(r.Context(), jti) {
+				writeUnauthorized(w, "session revoked (CAE)")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // UserIDFromRequest extracts the user ID from the request context.
 func UserIDFromRequest(r *http.Request) (uuid.UUID, bool) {
 	idStr, ok := r.Context().Value(UserIDKey).(string)

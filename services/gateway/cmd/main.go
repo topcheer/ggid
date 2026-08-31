@@ -134,9 +134,14 @@ func main() {
 
 	// CAE: wire jti blocklist for continuous access evaluation
 	jtiBL := auth.NewJTIBlocklist(rdb)
-	gw.SetCAECheck(middleware.CAECheck(func(ctx context.Context, jti string) bool {
-		return jtiBL.IsRevoked(ctx, jti)
-	}))
+	gw.SetCAECheck(middleware.CAECheckWatermark(
+		func(ctx context.Context, jti string) bool {
+			return jtiBL.IsRevoked(ctx, jti)
+		},
+		func(ctx context.Context, tenantID, userID string) (time.Time, bool) {
+			return jtiBL.RevokedBefore(ctx, tenantID, userID)
+		},
+	))
 	log.Println("Gateway: CAE jti blocklist enabled")
 
 	// Dynamic RBAC (ADR-dynamic-rbac): role_route_permissions-driven access
