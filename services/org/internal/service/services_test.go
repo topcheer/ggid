@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"errors"
 	"testing"
 
@@ -203,6 +204,20 @@ func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department) error 
 		m.depts = map[uuid.UUID]*domain.Department{}
 	}
 	m.depts[dept.ID] = dept
+	return nil
+}
+
+// UpdatePathPrefix emulates the atomic single-statement cascade (#83 R37):
+// rewrites the prefix of every stored path in one logical step.
+func (m *mockDeptRepo) UpdatePathPrefix(_ context.Context, oldPrefix, newPrefix string) error {
+	if m.depts == nil {
+		return nil
+	}
+	for _, d := range m.depts {
+		if strings.HasPrefix(d.Path, oldPrefix+".") {
+			d.Path = newPrefix + strings.TrimPrefix(d.Path, oldPrefix)
+		}
+	}
 	return nil
 }
 

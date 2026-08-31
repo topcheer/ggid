@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // --- Mock MFA Repository ---
 
 type mockMFARepo struct {
+	mu      sync.Mutex // guards devices map + fields for concurrent-test use (#81 R37)
 	devices map[uuid.UUID]*domain.MFADevice
 }
 
@@ -47,9 +49,15 @@ func (m *mockMFARepo) ListDevicesByUser(_ context.Context, _ uuid.UUID, userID u
 }
 
 func (m *mockMFARepo) GetEnabledDevice(_ context.Context, _ uuid.UUID, userID uuid.UUID) (*domain.MFADevice, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, d := range m.devices {
 		if d.UserID == userID && d.Enabled {
-			return d, nil
+			// Return a COPY: the real repo materializes a fresh struct per
+			// call, so concurrent VerifyUserCode goroutines never share
+			// device memory (#81 R37 race test).
+			cp := *d
+			return &cp, nil
 		}
 	}
 	return nil, nil
@@ -63,6 +71,22 @@ func (m *mockMFARepo) UpdateDevice(_ context.Context, device *domain.MFADevice) 
 		return nil
 	}
 	return errNotFound("mfa device not found")
+}
+
+// ConsumeTOTPCode emulates the SQL conditional UPDATE
+// (last_used_code IS DISTINCT FROM $code): first caller wins, second gets false.
+func (m *mockMFARepo) ConsumeTOTPCode(_ context.Context, _ uuid.UUID, deviceID uuid.UUID, code string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[deviceID]
+	if !ok {
+		return false, errNotFound("mfa device not found")
+	}
+	if d.LastUsedCode == code {
+		return false, nil
+	}
+	d.LastUsedCode = code
+	return true, nil
 }
 
 func (m *mockMFARepo) DeleteDevice(_ context.Context, _ uuid.UUID, id uuid.UUID) error {
@@ -136,11 +160,11 @@ func TestMFAService_Setup_AlreadyEnabled(t *testing.T) {
 	// Pre-create an enabled device.
 	existingID := uuid.New()
 	repo.devices[existingID] = &domain.MFADevice{
-		ID:        existingID,
-		TenantID:  mfaTestTenantID,
-		UserID:    userID,
-		Secret:    "EXISTINGSECRET",
-		Enabled:   true,
+		ID:         existingID,
+		TenantID:   mfaTestTenantID,
+		UserID:     userID,
+		Secret:     "EXISTINGSECRET",
+		Enabled:    true,
 		VerifiedAt: &now,
 	}
 

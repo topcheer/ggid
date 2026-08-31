@@ -21,6 +21,10 @@ type MFADeviceRepository interface {
 	ListDevicesByUser(ctx context.Context, tenantID, userID uuid.UUID) ([]*domain.MFADevice, error)
 	GetEnabledDevice(ctx context.Context, tenantID, userID uuid.UUID) (*domain.MFADevice, error)
 	UpdateDevice(ctx context.Context, device *domain.MFADevice) error
+	// ConsumeTOTPCode atomically records a used TOTP code and reports whether
+	// this call was the one to consume it (#81 R37). Conditional UPDATE keeps
+	// concurrent verifications of the same code from both succeeding.
+	ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string) (bool, error)
 	DeleteDevice(ctx context.Context, tenantID, id uuid.UUID) error
 }
 
@@ -83,17 +87,17 @@ func (r *pgMFADeviceRepo) CreateDevice(ctx context.Context, device *domain.MFADe
 		return err
 	}
 
-		// Encrypt the TOTP secret before storing in DB.
-		encryptedSecret, encErr := ggidcrypto.EncryptTOTPSecret(device.Secret)
-		if encErr != nil {
-			return fmt.Errorf("encrypt totp secret: %w", encErr)
-		}
+	// Encrypt the TOTP secret before storing in DB.
+	encryptedSecret, encErr := ggidcrypto.EncryptTOTPSecret(device.Secret)
+	if encErr != nil {
+		return fmt.Errorf("encrypt totp secret: %w", encErr)
+	}
 
-		err = tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO mfa_devices (id, tenant_id, user_id, name, secret, algorithm, digits, period, enabled)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING created_at, updated_at`,
-			device.ID, device.TenantID, device.UserID, device.Name, encryptedSecret,
+		device.ID, device.TenantID, device.UserID, device.Name, encryptedSecret,
 		device.Algorithm, device.Digits, device.Period, device.Enabled,
 	).Scan(&device.CreatedAt, &device.UpdatedAt)
 
@@ -199,6 +203,33 @@ func (r *pgMFADeviceRepo) UpdateDevice(ctx context.Context, device *domain.MFADe
 		return fmt.Errorf("update mfa device: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+// ConsumeTOTPCode (#81 R37): atomic compare-and-set. RowsAffected==1 means
+// this call consumed the code (last_used_code was different or NULL);
+// 0 means it was already used - replay, fail closed.
+func (r *pgMFADeviceRepo) ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string) (bool, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if err := mfaSetTenant(ctx, tx, tenantID); err != nil {
+		return false, err
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE mfa_devices SET last_used_code = $3, updated_at = NOW()
+		WHERE id = $2 AND tenant_id = $1 AND (last_used_code IS DISTINCT FROM $3)`,
+		tenantID, deviceID, code)
+	if err != nil {
+		return false, fmt.Errorf("consume totp code: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r *pgMFADeviceRepo) DeleteDevice(ctx context.Context, tenantID, id uuid.UUID) error {

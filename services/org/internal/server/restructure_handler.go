@@ -97,7 +97,10 @@ func (s *HTTPServer) handleOrgRestructure(w http.ResponseWriter, r *http.Request
 
 	// Update the department's parent and path
 	dept.ParentID = &newParentID
-	newPath := newParent.Path + "." + deptID.String()
+	// (#83 R37) ltree labels cannot contain dashes - Create() sanitizes the
+	// UUID (underscores); the move path must do the same or every restructure
+	// 500s on the cast.
+	newPath := newParent.Path + "." + strings.ReplaceAll(deptID.String(), "-", "_")
 	dept.Path = newPath
 
 	if _, err := s.deptSvc.Update(r.Context(), dept); err != nil {

@@ -101,6 +101,22 @@ func (r *DeptRepository) Update(ctx context.Context, dept *domain.Department) er
 	return nil
 }
 
+// UpdatePathPrefix atomically rewrites the path prefix of a subtree (#83 R37).
+// replace() on path::text is collision-safe because labels are fixed-length
+// sanitized UUIDs - a >=32-char prefix cannot occur inside another label.
+// text2ltree re-validates labels; ” is impossible since oldPrefix is non-empty.
+// NOTE (#56 family): no caller-tenant bind here; handler-layer
+// validateObjectTenant is the effective guard.
+func (r *DeptRepository) UpdatePathPrefix(ctx context.Context, oldPrefix, newPrefix string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE departments SET path = text2ltree(replace(path::text, $1, $2))
+		WHERE path <@ $1::ltree`, oldPrefix, newPrefix)
+	if err != nil {
+		return fmt.Errorf("update path prefix: %w", err)
+	}
+	return nil
+}
+
 // ListByPathPrefix returns all departments whose path starts with the given prefix.
 // SECURITY: tenant_id subquery limits results to the same tenant.
 func (r *DeptRepository) ListByPathPrefix(ctx context.Context, prefix string) ([]*domain.Department, error) {

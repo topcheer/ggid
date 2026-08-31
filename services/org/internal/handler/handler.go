@@ -485,7 +485,11 @@ func (h *DeptHandler) UpdateDepartment(ctx context.Context, req *pb.UpdateDeptRe
 	if err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID); err != nil {
 		return nil, err
 	}
-	dept := &domain.Department{ID: id, OrgID: existing.OrgID}
+	// (#83 R37) Build from a COPY of existing: repo.Update writes every
+	// column unconditionally, and a fresh partial struct (empty Path, nil
+	// ParentID) made every rename 500 on the ''::ltree cast - or would
+	// clobber the hierarchy if the cast ever passed.
+	dept := *existing
 	if req.Name != nil {
 		dept.Name = *req.Name
 	}
@@ -496,7 +500,7 @@ func (h *DeptHandler) UpdateDepartment(ctx context.Context, req *pb.UpdateDeptRe
 		}
 		dept.ManagerID = &mid
 	}
-	updated, err := h.svc.Update(ctx, dept)
+	updated, err := h.svc.Update(ctx, &dept)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}

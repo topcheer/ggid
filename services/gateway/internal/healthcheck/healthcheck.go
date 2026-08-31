@@ -3,8 +3,8 @@ package healthcheck
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -97,14 +97,18 @@ func (c *Checker) ReadyHandler() http.HandlerFunc {
 // configurable timeout (default 5s). Returns 503 if any backend is down.
 // Unlike ReadyHandler, this includes per-service latency and error detail.
 func (c *Checker) DeepHandler() http.HandlerFunc {
-	deepClient := &http.Client{Timeout: 5 * time.Second}
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Temporarily swap client for deeper checks
-		orig := c.client
-		c.client = deepClient
-		defer func() { c.client = orig }()
-
-		status := c.CheckAll(r.Context())
+		// (#82 R37) Never mutate the shared c.client: the old swap/restore
+		// raced with concurrent CheckAll readers, and two overlapping deep
+		// requests could permanently leave the slow 5s client as the shared
+		// one (readiness probes then tolerated 2.5x slower backends). A
+		// per-request shallow copy keeps the shared checker immutable;
+		// services is read-only after construction.
+		deep := &Checker{
+			services: c.services,
+			client:   &http.Client{Timeout: 5 * time.Second},
+		}
+		status := deep.CheckAll(r.Context())
 		code := http.StatusOK
 		if status.Unhealthy > 0 {
 			code = http.StatusServiceUnavailable

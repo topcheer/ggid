@@ -93,6 +93,11 @@ func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department) error 
 	m.depts[dept.ID] = dept
 	return nil
 }
+// UpdatePathPrefix satisfies service.DeptRepo (#83 R37 atomic cascade).
+func (m *mockDeptRepo) UpdatePathPrefix(_ context.Context, oldPrefix, newPrefix string) error {
+	return nil
+}
+
 func (m *mockDeptRepo) Delete(_ context.Context, id uuid.UUID) error {
 	delete(m.depts, id)
 	return nil

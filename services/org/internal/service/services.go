@@ -3,7 +3,6 @@ package service
 
 import (
 	"context"
-	"strings"
 
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
@@ -39,6 +38,9 @@ type DeptRepo interface {
 	ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*domain.Department, error)
 	ListByPathPrefix(ctx context.Context, prefix string) ([]*domain.Department, error)
 	Update(ctx context.Context, dept *domain.Department) error
+	// UpdatePathPrefix atomically rewrites a path prefix across a subtree
+	// (#83 R37) - single SQL statement, no snapshot-then-loop tearing.
+	UpdatePathPrefix(ctx context.Context, oldPrefix, newPrefix string) error
 	Delete(ctx context.Context, id uuid.UUID) error
 }
 
@@ -222,18 +224,14 @@ func (s *DeptService) Update(ctx context.Context, dept *domain.Department) (*dom
 }
 
 // UpdateChildPaths cascades path prefix changes to all descendant departments.
+// (#83 R37) Single atomic statement instead of snapshot-then-loop: the old
+// per-row UPDATEs were individual autocommits - a crash mid-loop or a
+// concurrent grandchild move left torn path trees. (The moved row itself is
+// already rewritten by Update before this runs, so <@ oldPrefix only hits
+// descendants.) Crash-between-Update-and-cascade remains possible until the
+// move is wrapped in one transaction - tracked in #83.
 func (s *DeptService) UpdateChildPaths(ctx context.Context, oldPrefix, newPrefix string) error {
-	children, err := s.repo.ListByPathPrefix(ctx, oldPrefix+".")
-	if err != nil {
-		return err
-	}
-	for _, child := range children {
-		child.Path = strings.Replace(child.Path, oldPrefix, newPrefix, 1)
-		if err := s.repo.Update(ctx, child); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.repo.UpdatePathPrefix(ctx, oldPrefix, newPrefix)
 }
 
 func (s *DeptService) Delete(ctx context.Context, id uuid.UUID) error {

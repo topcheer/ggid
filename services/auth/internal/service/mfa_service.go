@@ -183,9 +183,18 @@ func (s *MFAService) VerifyUserCode(ctx context.Context, tenantID, userID uuid.U
 		return ErrInvalidMFACode
 	}
 
-	// Persist the used code to prevent replay within the same TOTP window.
-	device.LastUsedCode = code
-	_ = s.repo.UpdateDevice(ctx, device)
+	// Persist the used code atomically (#81 R37): the conditional UPDATE
+	// (last_used_code IS DISTINCT FROM) makes the SECOND verification of the
+	// same code fail even under concurrency, and actually persists the value
+	// (the previous write went through a repo method that never wrote the
+	// column, so the in-memory check above was dead in production).
+	consumed, err := s.repo.ConsumeTOTPCode(ctx, tenantID, device.ID, code)
+	if err != nil {
+		return fmt.Errorf("record used mfa code: %w", err)
+	}
+	if !consumed {
+		return ErrInvalidMFACode
+	}
 
 	return nil
 }
