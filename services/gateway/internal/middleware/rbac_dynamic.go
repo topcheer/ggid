@@ -33,10 +33,12 @@ type routePermRow struct {
 	RoleKey  string `json:"role_key"`
 	Prefix   string `json:"route_prefix"`
 	Level    string `json:"permission_level"`
-	// TenantID scopes the rule to the tenant that owns the role. Grant
-	// decisions only match rows of the caller's own tenant — otherwise a
-	// role named "Administrator" created in tenant B would inherit the
-	// platform tenant's Administrator grants (privilege escalation).
+	// TenantID is provenance only - which tenant's system role seeded the
+	// row) — matching is deliberately tenant-agnostic (#80 R36) - every
+	// row here is a system_role row and all per-tenant seeds grant the
+	// identical 042 prefix set. Cross-tenant name-collision laundering
+	// ("Administrator" minted in tenant B) is prevented at the source by
+	// the reserved-name blocklist (#78), not by row filtering.
 	TenantID string `json:"tenant_id"`
 }
 

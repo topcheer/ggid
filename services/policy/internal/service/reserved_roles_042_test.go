@@ -30,14 +30,18 @@ func TestRoleService_ReservedNames042Sync(t *testing.T) {
 		}
 	}
 
-	// Rename path must enforce the same list.
+	// Rename path must enforce the same list (sa-45: all 042 names, not one).
 	role, err := svc.CreateRole(context.Background(), uuid.Nil, "helpdesk", "Helpdesk", "d", nil)
 	if err != nil {
 		t.Fatalf("baseline create: %v", err)
 	}
-	badName := "Tenant Administrator"
-	if _, err := svc.UpdateRole(context.Background(), role.ID, &badName, nil, nil); err == nil {
-		t.Errorf("reserved name %q accepted by UpdateRole rename path", badName)
+	for _, badName := range []string{
+		"Administrator", "Platform Administrator", "Tenant Administrator",
+		"platform admin", "super admin", "system admin",
+	} {
+		if _, err := svc.UpdateRole(context.Background(), role.ID, &badName, nil, nil); err == nil {
+			t.Errorf("reserved name %q accepted by UpdateRole rename path", badName)
+		}
 	}
 
 	// Non-reserved names/keys still work.
