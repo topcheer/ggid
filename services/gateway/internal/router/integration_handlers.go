@@ -648,7 +648,11 @@ func writeGatewayJSON(w http.ResponseWriter, code int, data any) {
 // writeGatewayJSONError writes an error in the standard API format
 // {"error": {"code": "...", "message": "..."}} matching backend services.
 func writeGatewayJSONError(w http.ResponseWriter, statusCode int, message string) {
-	code := "internal_error"
+	// (sa-135 residual, landed R57) codes aligned with the pkg/errors
+	// vocabulary (429=resource_exhausted, 500=internal) - the previous
+	// rate_limit_exceeded/internal_error set diverged from every backend
+	// service while this comment claimed to match them.
+	code := "internal"
 	switch statusCode {
 	case http.StatusBadRequest:
 		code = "invalid_argument"
@@ -661,7 +665,7 @@ func writeGatewayJSONError(w http.ResponseWriter, statusCode int, message string
 	case http.StatusConflict:
 		code = "already_exists"
 	case http.StatusTooManyRequests:
-		code = "rate_limit_exceeded"
+		code = "resource_exhausted"
 	case http.StatusMethodNotAllowed:
 		code = "method_not_allowed"
 	}

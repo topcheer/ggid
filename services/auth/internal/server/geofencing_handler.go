@@ -5,11 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// (#140 R57) ISO-3166 alpha-2 country codes and conservative region
+// codes, applied case-normalized at rule create.
+var (
+	countryRE = regexp.MustCompile(`^[A-Z]{2}$`)
+	regionRE  = regexp.MustCompile(`^[A-Z0-9-]{2,10}$`)
 )
 
 // geofenceRule defines geographic access restrictions for a tenant.
@@ -71,7 +81,9 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Ensure DB table exists on first call (lazy init, once per process).
-	ensureGeofenceTable(r.Context())
+	// (#140 R57) pass the pool so the one-time load can actually read
+	// geofence_rules (was a no-op - rules never survived restarts).
+	ensureGeofenceTable(r.Context(), h.pool)
 
 	switch r.Method {
 	case http.MethodGet:
@@ -139,6 +151,45 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 		if req.Name == "" {
 			req.Name = "unnamed-rule"
 		}
+		// (#140 R57) rule fields were stored verbatim: case-sensitive
+		// matching made a 'us' rule never fire against login country
+		// 'US' (silent deny/require_mfa), and arrays had no caps.
+		if req.Priority < 0 || req.Priority > 1000 {
+			writeError(w, http.StatusBadRequest, "priority must be 0-1000")
+			return
+		}
+		if len(req.AllowedCountries) > 50 || len(req.DeniedRegions) > 50 {
+			writeError(w, http.StatusBadRequest, "too many entries (max 50 per list)")
+			return
+		}
+		norm := func(in []string, kind string) ([]string, bool) {
+			out := make([]string, 0, len(in))
+			for _, e := range in {
+				e = strings.ToUpper(strings.TrimSpace(e))
+				if kind == "country" {
+					if !countryRE.MatchString(e) {
+						return nil, false
+					}
+				} else if !regionRE.MatchString(e) {
+					return nil, false
+				}
+				out = append(out, e)
+			}
+			return out, true
+		}
+		var ok bool
+		if rule := req.AllowedCountries; rule != nil {
+			if req.AllowedCountries, ok = norm(rule, "country"); !ok {
+				writeError(w, http.StatusBadRequest, "allowed_countries must be ISO-3166 alpha-2 codes")
+				return
+			}
+		}
+		if rule := req.DeniedRegions; rule != nil {
+			if req.DeniedRegions, ok = norm(rule, "region"); !ok {
+				writeError(w, http.StatusBadRequest, "denied_regions entries must be 2-10 chars (A-Z, 0-9, -)")
+				return
+			}
+		}
 
 		validActions := map[string]bool{"allow": true, "deny": true, "mfa": true}
 		if !validActions[req.Action] {
@@ -167,8 +218,11 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 				req.AllowedCountries, req.DeniedRegions,
 				rule.Action, rule.Priority, rule.Enabled, time.Now().UTC())
 			if err != nil {
-				// DB write failed — still keep in memory for resilience.
-				_ = err
+				// (#140 R57) a rule that failed to persist used to be
+				// added to memory anyway and 201'd - it silently
+				// vanished on the next restart (or DB blip). Fail loud.
+				writeError(w, http.StatusInternalServerError, "failed to persist rule")
+				return
 			}
 		}
 
@@ -266,10 +320,39 @@ done:
 
 var geofenceTableOnce sync.Once
 
-func ensureGeofenceTable(ctx context.Context) {
+// (#140 R57) the in-memory store was NEVER loaded from geofence_rules -
+// every rule vanished on restart regardless of INSERT success; the DB
+// write was decorative. Load once per process on first use.
+func ensureGeofenceTable(ctx context.Context, pool *pgxpool.Pool) {
+	if pool == nil {
+		return
+	}
 	geofenceTableOnce.Do(func() {
-		// Best-effort — the handler may not have a DB pool.
-		// The table is also created via migration 049.
+		rows, err := pool.Query(ctx, `
+			SELECT id, tenant_id, name, allowed_countries, denied_regions, action, priority, enabled, created_at
+			FROM geofence_rules`)
+		if err != nil {
+			return // best-effort; migration 049 owns DDL
+		}
+		defer rows.Close()
+		loaded := map[string]*geofenceRule{}
+		for rows.Next() {
+			var r geofenceRule
+			var createdAt time.Time
+			if err := rows.Scan(&r.ID, &r.TenantID, &r.Name, &r.AllowedCountries,
+				&r.DeniedRegions, &r.Action, &r.Priority, &r.Enabled, &createdAt); err != nil {
+				continue
+			}
+			r.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+			loaded[r.ID] = &r
+		}
+		geofenceStore.Lock()
+		for id, r := range loaded {
+			if _, exists := geofenceStore.rules[id]; !exists {
+				geofenceStore.rules[id] = r
+			}
+		}
+		geofenceStore.Unlock()
 	})
 }
 

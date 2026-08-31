@@ -168,7 +168,13 @@ func ValidateImpersonationToken(id uuid.UUID) (*ImpersonationToken, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t.Revoked {
+	// (#141 R57) t.Revoked is written under impersonationMu in
+	// RevokeImpersonationToken while GetImpersonationToken returned the
+	// shared pointer unlocked - take the lock for the read.
+	impersonationMu.RLock()
+	revoked := t.Revoked
+	impersonationMu.RUnlock()
+	if revoked {
 		return nil, fmt.Errorf("token revoked")
 	}
 	if time.Now().UTC().After(t.ExpiresAt) {

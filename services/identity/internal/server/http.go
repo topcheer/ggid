@@ -2,6 +2,7 @@
 package server
 
 import (
+	"net/url"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -657,6 +658,28 @@ func (h *HTTPHandler) handleMe(ctx context.Context, w http.ResponseWriter, r *ht
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#139 R57) self-update carried zero validation (createUser was
+		// hardened in R327 but the UPDATE paths never got the treatment):
+		// over-length phone/display_name surfaced as opaque 500s from the
+		// VARCHAR overflow, and avatar_url accepted any scheme.
+		if body.DisplayName != nil && len(*body.DisplayName) > 200 {
+			writeJSONError(w, http.StatusBadRequest, "display_name too long (max 200)")
+			return
+		}
+		if body.Phone != nil && len(*body.Phone) > 20 {
+			writeJSONError(w, http.StatusBadRequest, "phone too long (max 20)")
+			return
+		}
+		if body.AvatarURL != nil {
+			if len(*body.AvatarURL) > 500 {
+				writeJSONError(w, http.StatusBadRequest, "avatar_url too long (max 500)")
+				return
+			}
+			if u, err := url.Parse(*body.AvatarURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				writeJSONError(w, http.StatusBadRequest, "avatar_url must be an http(s) URL")
+				return
+			}
+		}
 		user, err := h.svc.UpdateUser(ctx, userID, &domain.UpdateUserInput{
 			DisplayName: body.DisplayName,
 			Phone:       body.Phone,
@@ -1006,6 +1029,16 @@ func (h *HTTPHandler) updateUser(ctx context.Context, userID uuid.UUID, w http.R
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB limit
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	// (#139 R57) admin update shared the length gap (avatar scheme is
+	// /me-only; this path has no avatar_url field). DB ceiling is 20/200.
+	if req.Phone != nil && len(*req.Phone) > 20 {
+		writeJSONError(w, http.StatusBadRequest, "phone too long (max 20)")
+		return
+	}
+	if req.DisplayName != nil && len(*req.DisplayName) > 200 {
+		writeJSONError(w, http.StatusBadRequest, "display_name too long (max 200)")
 		return
 	}
 
