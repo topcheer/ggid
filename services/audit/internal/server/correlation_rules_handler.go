@@ -10,6 +10,7 @@ import (
 )
 
 type CorrelationRule struct {
+	TenantID     string    `json:"tenant_id,omitempty"` // "" = seeded global rule
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	EventPattern string    `json:"event_pattern"`
@@ -30,6 +31,18 @@ var (
 // POST /api/v1/audit/correlation/rules — create correlation rule
 // GET /api/v1/audit/correlation/rules — list rules
 func (s *HTTPServer) handleCorrelationRules(w http.ResponseWriter, r *http.Request) {
+	// (#107 R46) SECURITY: rules were a tenant-less global list - any
+	// tenant:admin's rules (including alert_action values like block_ip)
+	// were visible to every other tenant (the unfixed twin of #103
+	// anomaly rules). Mirror the retention-policy pattern: mandatory
+	// caller tenant (platform:admin bypass), stamped on write, filtered
+	// on read. The seeded legacy rule (no tenant) stays platform-only.
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
+	if callerTenant == "" && !isPlatform {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
@@ -48,8 +61,25 @@ func (s *HTTPServer) handleCorrelationRules(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "event_pattern and threshold required")
 			return
 		}
+		// (#107 R46) threshold must be positive; time window a bounded
+		// Go duration string.
+		if req.Threshold < 0 {
+			writeJSONError(w, http.StatusBadRequest, "threshold must be >= 0")
+			return
+		}
+		if req.TimeWindow == "" {
+			req.TimeWindow = "5m"
+		}
+		if _, err := time.ParseDuration(req.TimeWindow); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "time_window must be a duration like 5m")
+			return
+		}
+		if callerTenant == "" {
+			writeJSONError(w, http.StatusForbidden, "tenant context required to create rules")
+			return
+		}
 		rule := CorrelationRule{
-			ID: "cr-" + uuid.New().String()[:8], Name: req.Name, EventPattern: req.EventPattern,
+			ID: "cr-" + uuid.New().String()[:8], TenantID: callerTenant, Name: req.Name, EventPattern: req.EventPattern,
 			TimeWindow: req.TimeWindow, Threshold: req.Threshold, AlertAction: req.AlertAction,
 			Enabled: true, CreatedAt: time.Now().UTC(),
 		}
@@ -59,8 +89,12 @@ func (s *HTTPServer) handleCorrelationRules(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusCreated, rule)
 	case http.MethodGet:
 		corrRuleMu.RLock()
-		result := make([]CorrelationRule, len(corrRules))
-		copy(result, corrRules)
+		result := make([]CorrelationRule, 0, len(corrRules))
+		for _, rl := range corrRules {
+			if rl.TenantID == callerTenant || (isPlatform && callerTenant == "") {
+				result = append(result, rl)
+			}
+		}
 		corrRuleMu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"rules": result, "count": len(result)})
 	default:

@@ -1787,16 +1787,21 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		alertCfg.mu.Lock()
-		if req.Enabled != nil {
-			alertCfg.enabled = *req.Enabled
-		}
+		// (#108 R46) CONCURRENCY: validate BEFORE taking the lock (pure
+		// function) - the old code returned 400 with the mutex held,
+		// permanently deadlocking dispatchAlert and every config read.
 		if req.WebhookURL != "" {
 			// SECURITY: SSRF prevention
 			if err := validateWebhookURL(req.WebhookURL); err != nil {
 				writeJSONError(w, http.StatusBadRequest, "invalid request")
 				return
 			}
+		}
+		alertCfg.mu.Lock()
+		if req.Enabled != nil {
+			alertCfg.enabled = *req.Enabled
+		}
+		if req.WebhookURL != "" {
 			alertCfg.webhookURL = req.WebhookURL
 		}
 		if req.EmailTo != "" {
@@ -1807,13 +1812,21 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 				alertCfg.minSeverity = req.MinSeverity
 			}
 		}
-		alertCfg.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":       "updated",
+		// (#108 R46) snapshot under the lock; the response previously read
+		// the fields after Unlock (race with a concurrent POST).
+		snap := map[string]any{
 			"enabled":      alertCfg.enabled,
 			"webhook_url":  alertCfg.webhookURL,
 			"email_to":     alertCfg.emailTo,
 			"min_severity": alertCfg.minSeverity,
+		}
+		alertCfg.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "updated",
+			"enabled":      snap["enabled"],
+			"webhook_url":  snap["webhook_url"],
+			"email_to":     snap["email_to"],
+			"min_severity": snap["min_severity"],
 		})
 
 	default:

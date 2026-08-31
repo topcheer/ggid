@@ -84,6 +84,29 @@ var (
 )
 
 // handleITDRComposite handles composite detection rules CRUD.
+// validateCompositeRule enforces the shared POST/PUT invariants (#109 R46).
+func validateCompositeRule(rule *CompositeRule) string {
+	if rule.MinSignals < 1 || rule.MinSignals > len(rule.Signals) {
+		return "min_signals must be between 1 and the number of signals"
+	}
+	if rule.WindowMin < 1 || rule.WindowMin > 1440 {
+		return "window_minutes must be between 1 and 1440"
+	}
+	switch rule.Severity {
+	case "info", "low", "medium", "high", "critical":
+	default:
+		return "severity must be one of info, low, medium, high, critical"
+	}
+	for _, a := range rule.Actions {
+		switch a {
+		case "alert", "isolate", "block":
+		default:
+			return "actions must be one of alert, isolate, block"
+		}
+	}
+	return ""
+}
+
 func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -123,6 +146,11 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		if rule.Severity == "" {
 			rule.Severity = "critical"
 		}
+		// (#109 R46) range/enum validation shared with PUT.
+		if msg := validateCompositeRule(&rule); msg != "" {
+			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": msg})
+			return
+		}
 		rule.Enabled = true
 		rule.CreatedAt = time.Now()
 		if s.compositeRepo != nil {
@@ -146,18 +174,41 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		update.ID = id
+		// (#109 R46) PUT previously had NO validation: 0/negative
+		// MinSignals/WindowMin bypassed the POST defaults and Signals
+		// could be emptied. Merge with defaults, validate, 404 unknown.
+		if update.MinSignals == 0 {
+			update.MinSignals = len(update.Signals)
+		}
+		if update.WindowMin == 0 {
+			update.WindowMin = 30
+		}
+		if update.Severity == "" {
+			update.Severity = "critical"
+		}
+		if msg := validateCompositeRule(&update); msg != "" {
+			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": msg})
+			return
+		}
 		if s.compositeRepo != nil {
-			s.compositeRepo.Update(r.Context(), &update)
+			if err := s.compositeRepo.Update(r.Context(), &update); err != nil {
+				writeJSON2(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+				return
+			}
 		} else {
 			compositeRulesMu.Lock()
-			if rule, ok := compositeRules[id]; ok {
-				if update.Name != "" {
-					rule.Name = update.Name
-				}
-				rule.Signals = update.Signals
-				rule.MinSignals = update.MinSignals
-				rule.Enabled = update.Enabled
+			rule, ok := compositeRules[id]
+			if !ok {
+				compositeRulesMu.Unlock()
+				writeJSON2(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+				return
 			}
+			rule.Name = update.Name
+			rule.Signals = update.Signals
+			rule.MinSignals = update.MinSignals
+			rule.WindowMin = update.WindowMin
+			rule.Severity = update.Severity
+			rule.Enabled = update.Enabled
 			compositeRulesMu.Unlock()
 		}
 		writeJSON2(w, http.StatusOK, update)

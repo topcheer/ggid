@@ -291,9 +291,21 @@ func (s *HTTPServer) handleEventCorrelationRules(w http.ResponseWriter, r *http.
 		return
 	}
 	// Reuse the existing correlation rule store
+	// (#107 R46) same tenant scoping as handleCorrelationRules - this
+	// second listing path was equally cross-tenant.
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
+	if callerTenant == "" && !isPlatform {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	corrRuleMu.RLock()
-	result := make([]CorrelationRule, len(corrRules))
-	copy(result, corrRules)
+	result := make([]CorrelationRule, 0, len(corrRules))
+	for _, rl := range corrRules {
+		if rl.TenantID == callerTenant || (isPlatform && callerTenant == "") {
+			result = append(result, rl)
+		}
+	}
 	corrRuleMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"rules": result,

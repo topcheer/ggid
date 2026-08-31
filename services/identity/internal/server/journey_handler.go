@@ -217,9 +217,13 @@ func (h *HTTPHandler) journeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j.ID = uuid.New().String()
-	if tc != nil {
-		j.TenantID = tc.TenantID.String()
+	// (#105 R46) symmetric with Get/Update/Delete: never trust the body's
+	// tenant - require the verified context and stamp from it.
+	if tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
 	}
+	j.TenantID = tc.TenantID.String()
 	if j.Status == "" {
 		j.Status = "draft"
 	}
