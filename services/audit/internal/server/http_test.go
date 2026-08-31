@@ -1120,9 +1120,11 @@ func TestHandleWebhooks_Create_InvalidJSON(t *testing.T) {
 func TestHandleWebhooks_MissingTenantID(t *testing.T) {
 	srv := newTestServer(nil, nil)
 	w := doRequestNoTenant(srv, "GET", "/api/v1/audit/webhooks", "")
-	// Some implementations return 200 with empty list when tenant_id is missing
-	if w.Code != http.StatusBadRequest && w.Code != http.StatusOK {
-		t.Fatalf("expected 400 or 200, got %d", w.Code)
+	// (#84 follow-up R38) fail-closed: no tenant context at all is a 403 -
+	// the memory fallback used to enumerate all tenants' configs on an
+	// empty query param.
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without tenant context, got %d (#84)", w.Code)
 	}
 }
 

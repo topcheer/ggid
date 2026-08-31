@@ -994,7 +994,13 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		}
 		// Memory fallback — mask secrets before returning (DB path above
 		// already does; raw secrets must never leave the API, R147 P1-5).
-		tenantID := r.URL.Query().Get("tenant_id")
+		// (#84 follow-up R38) header-authoritative - an empty client query
+		// used to enumerate ALL tenants' webhook configs here.
+		tenantID := r.Header.Get("X-Tenant-ID")
+		if tenantID == "" {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
 		auditWebhooks.RLock()
 		result := []map[string]any{}
 		for _, cfg := range auditWebhooks.configs {

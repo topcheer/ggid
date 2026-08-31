@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	emailRegex  = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
-	phoneRegex  = regexp.MustCompile(`\b\d{3}[-.]?\d{3}[-.]?\d{4}\b`)
-	ssnRegex    = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	emailRegex = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
+	phoneRegex = regexp.MustCompile(`\b\d{3}[-.]?\d{3}[-.]?\d{4}\b`)
+	ssnRegex   = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 )
 
 type piiFinding struct {
@@ -29,14 +29,16 @@ func (s *HTTPServer) handlePIIScan(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	tenantIDStr := r.URL.Query().Get("tenant_id")
+	// (#84 follow-up R38) fail-closed tenant from gateway header - the scan
+	// walks up to 1000 tenant events and the query param was client-set.
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
 	if tenantIDStr == "" {
-		writeJSONError(w, http.StatusBadRequest, "tenant_id is required")
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
 		return
 	}
 

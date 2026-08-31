@@ -25,11 +25,15 @@ type SSEThreatEvent struct {
 }
 
 // handleThreatFeedStream is the SSE endpoint for real-time threat feed.
-// GET /api/v1/audit/threat-feed/stream?token=X&tenant_id=Y
+// GET /api/v1/audit/threat-feed/stream
 //
-// EventSource (browser API) cannot set Authorization headers, so the JWT
-// token is passed as a query parameter. The gateway validates it before
-// proxying. The handler polls for new suspicious audit events and pushes
+// (#84 follow-up R38) NOTE: an earlier comment claimed the JWT was passed
+// as a ?token= query param validated by the gateway - that is FALSE (the
+// gateway's JWTAuth reads only the Authorization header and this path is
+// not in publicPaths), so browser EventSource requests 401 at the gateway
+// unless the caller adds credentials some other way (e.g. fetch-based
+// streaming or a token cookie). The tenant now comes exclusively from the
+// gateway-injected X-Tenant-ID header. The handler polls for new suspicious audit events and pushes
 // them as SSE messages in the format:
 //
 //	data: {"id":"...","severity":"high","type":"brute_force",...}

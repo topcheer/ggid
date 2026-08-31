@@ -3,6 +3,8 @@ package httpserver
 import (
 	"net/http"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // GET /api/v1/audit/compliance/widget-data?widget=coverage_trend&tenant_id=X&period=30d
@@ -20,7 +22,17 @@ func (s *HTTPServer) handleComplianceWidgetData(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	tenantID := r.URL.Query().Get("tenant_id")
+	// (#84 follow-up R38) fail-closed tenant from gateway header - the query
+	// param was the only (client-controlled) source.
+	tenantID := r.Header.Get("X-Tenant-ID")
+	if tenantID == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
+		return
+	}
 	period := r.URL.Query().Get("period")
 	if period == "" {
 		period = "30d"
@@ -53,16 +65,16 @@ func (s *HTTPServer) handleComplianceWidgetData(w http.ResponseWriter, r *http.R
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"widget":     "coverage_trend",
-			"tenant_id":  tenantID,
-			"period":     period,
-			"data":       dataPoints,
+			"widget":    "coverage_trend",
+			"tenant_id": tenantID,
+			"period":    period,
+			"data":      dataPoints,
 			"summary": map[string]any{
-				"current_coverage":  dataPoints[len(dataPoints)-1]["coverage_percent"],
-				"trend":             "improving",
-				"avg_coverage":      82,
-				"best_coverage":     90,
-				"worst_coverage":    75,
+				"current_coverage": dataPoints[len(dataPoints)-1]["coverage_percent"],
+				"trend":            "improving",
+				"avg_coverage":     82,
+				"best_coverage":    90,
+				"worst_coverage":   75,
 			},
 		})
 
@@ -77,15 +89,15 @@ func (s *HTTPServer) handleComplianceWidgetData(w http.ResponseWriter, r *http.R
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"widget":     "gap_breakdown",
-			"tenant_id":  tenantID,
-			"data":       gaps,
+			"widget":    "gap_breakdown",
+			"tenant_id": tenantID,
+			"data":      gaps,
 			"summary": map[string]any{
-				"total_frameworks":  len(gaps),
-				"total_gaps":        40,
-				"avg_coverage_pct":  89.2,
-				"worst_framework":   "HIPAA",
-				"best_framework":    "GDPR",
+				"total_frameworks": len(gaps),
+				"total_gaps":       40,
+				"avg_coverage_pct": 89.2,
+				"worst_framework":  "HIPAA",
+				"best_framework":   "GDPR",
 			},
 		})
 

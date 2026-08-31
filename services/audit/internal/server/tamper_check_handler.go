@@ -336,9 +336,13 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenantIDStr := r.URL.Query().Get("tenant_id")
+	// (#84 follow-up R38) header-authoritative on a DESTRUCTIVE operation:
+	// the old query-first order let a mismatched client query silently win
+	// over the JWT-derived header and repair another tenant's chain.
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
 	if tenantIDStr == "" {
-		tenantIDStr = r.Header.Get("X-Tenant-ID")
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant_id is required"})
+		return
 	}
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {

@@ -13,10 +13,18 @@ func (s *HTTPServer) handleComplianceDashboard(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	tenantIDStr := r.URL.Query().Get("tenant_id")
+	// (#84 follow-up R38) fail-closed tenant from gateway header - the old
+	// query+uuid.Nil fallback could read GLOBAL (cross-tenant) stats on a
+	// bogus/absent param.
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
+	if tenantIDStr == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {
-		tenantID = uuid.Nil
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
+		return
 	}
 
 	// Query real stats from the audit service.
@@ -49,10 +57,10 @@ func (s *HTTPServer) handleComplianceDashboard(w http.ResponseWriter, r *http.Re
 	// Enrich with real audit stats if available.
 	if err == nil && stats != nil {
 		response["audit_stats"] = map[string]any{
-			"total_events_24h":   stats.TotalEvents24h,
-			"failed_logins_24h":  stats.FailedLogins24h,
-			"top_actors_count":   len(stats.TopActors),
-			"events_by_action":   stats.EventsByAction,
+			"total_events_24h":  stats.TotalEvents24h,
+			"failed_logins_24h": stats.FailedLogins24h,
+			"top_actors_count":  len(stats.TopActors),
+			"events_by_action":  stats.EventsByAction,
 		}
 	}
 
