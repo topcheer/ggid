@@ -17,15 +17,9 @@ func (h *HTTPHandler) handleOrgChart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := parts[3]
-	nodes := []map[string]any{
-		{"user_id": "u-001", "name": "Alice Chen", "title": "CTO", "manager_id": nil, "department": "Engineering"},
-		{"user_id": "u-002", "name": "Bob Wang", "title": "VP Engineering", "manager_id": "u-001", "department": "Engineering"},
-		{"user_id": "u-003", "name": "Carol Liu", "title": "Engineering Manager", "manager_id": "u-002", "department": "Backend"},
-		{"user_id": "u-004", "name": "Dave Zhang", "title": "Senior Engineer", "manager_id": "u-003", "department": "Backend"},
-		{"user_id": "u-005", "name": "Eve Sun", "title": "Engineering Manager", "manager_id": "u-002", "department": "Frontend"},
-		{"user_id": "u-006", "name": "Frank Wu", "title": "Senior Engineer", "manager_id": "u-005", "department": "Frontend"},
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"org_id": orgID, "nodes": nodes, "total": len(nodes),
-	})
+	_ = orgID
+	// (#53 cluster, sa-125 landed R55) previously returned hardcoded
+	// fake employees as 200 with no stub marker - unmarked fabricated
+	// org data. Fail honestly until a real org source exists.
+	writeJSONError(w, http.StatusNotImplemented, "org-chart is not implemented")
 }

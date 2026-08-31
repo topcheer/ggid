@@ -137,7 +137,32 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	headerTenantID := effectiveTenantID
-	if req.TenantID != "" && headerTenantID != req.TenantID {
+	// (#135 R55) an empty tenant_id in the body previously skipped the
+	// cross-tenant gate entirely and minted a tenant-less RS256
+	// credential. Reject it - callers must state the target tenant.
+	if req.TenantID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant_id is required"})
+		return
+	}
+	// (#135 R55) ownership check: the target user must belong to the
+	// stated tenant BEFORE any token is minted - previously a tenant:admin
+	// could obtain a validly-signed token with sub=<foreign-tenant user>
+	// (permission intersection was empty and downstream predicates 404,
+	// but sub-only consumers got cross-tenant identity confusion).
+	if h.pool != nil {
+		var exists bool
+		if err := h.pool.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL)`,
+			req.TargetUserID, req.TenantID).Scan(&exists); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ownership check failed"})
+			return
+		}
+		if !exists {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "target user not found in tenant"})
+			return
+		}
+	}
+	if headerTenantID != req.TenantID {
 		// Cross-tenant impersonation requires platform:admin scope.
 		// X-Scopes is the gateway-derived (stripped + re-set) header;
 		// X-User-Scopes/X-User-Role are no longer consulted (R9 P0).
@@ -301,9 +326,19 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
+	// (#135 R55) caller identity from JWT context first (trustworthy),
+	// headers only as fallback - mirrors the handleImpersonate pattern;
+	// the old header-only read was forgeable on direct in-cluster access.
 	callerID := r.Header.Get("X-User-ID")
+	if uid, ok := r.Context().Value(ctxUserIDKey{}).(uuid.UUID); ok {
+		callerID = uid.String()
+	}
+	scopes := strings.Split(r.Header.Get("X-Scopes"), ",")
+	if ctxScopes, ok := r.Context().Value(ctxScopesKey{}).([]string); ok && len(ctxScopes) > 0 {
+		scopes = ctxScopes
+	}
 	isPlatformAdmin := false
-	for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+	for _, sc := range scopes {
 		if strings.TrimSpace(sc) == "platform:admin" {
 			isPlatformAdmin = true
 			break

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -29,8 +30,29 @@ func NewHTTPIdentityClient(baseURL string) *HTTPIdentityClient {
 }
 
 func (c *HTTPIdentityClient) GetUser(ctx context.Context, tenantID uuid.UUID, identifier string) (*UserInfo, error) {
-	// First try username search
-	url := fmt.Sprintf("%s/api/v1/users?username=%s", c.baseURL, identifier)
+	// (#133) previously sent ?username= which identity silently ignored,
+	// so the FIRST call decoded a list envelope into a single-object
+	// struct (zero values, always missing) and every lookup fell to an
+	// unfiltered first-50 linear fallback - silently not-found for
+	// tenants with >50 users (ForgotPassword / magic-link broke).
+	// identity now supports exact-match username/email params backed by
+	// unique-index point queries; the identifier is URL-encoded since it
+	// is user-supplied (the old code interpolated it raw).
+	if _, err := uuid.Parse(identifier); err == nil {
+		return c.GetUserByID(ctx, tenantID, uuid.MustParse(identifier))
+	}
+	// try email exact-match, then username exact-match
+	for _, param := range []string{"email", "username"} {
+		u, err := c.getUserByExactParam(ctx, tenantID, param, identifier)
+		if err != nil || u != nil {
+			return u, err
+		}
+	}
+	return nil, nil
+}
+
+func (c *HTTPIdentityClient) getUserByExactParam(ctx context.Context, tenantID uuid.UUID, param, value string) (*UserInfo, error) {
+	url := fmt.Sprintf("%s/api/v1/users?%s=%s", c.baseURL, param, url.QueryEscape(value))
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.Header.Set("X-Tenant-ID", tenantID.String())
 	resp, err := c.client.Do(req)
@@ -38,37 +60,7 @@ func (c *HTTPIdentityClient) GetUser(ctx context.Context, tenantID uuid.UUID, id
 		return nil, fmt.Errorf("identity service unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		var u struct {
-			ID            string `json:"id"`
-			Username      string `json:"username"`
-			Email         string `json:"email"`
-			Status        string `json:"status"`
-			DisplayName   string `json:"display_name"`
-			EmailVerified bool   `json:"email_verified"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&u); err == nil && u.ID != "" {
-			uid, err := uuid.Parse(u.ID)
-			if err == nil {
-				return &UserInfo{
-					ID: uid, TenantID: tenantID, Username: u.Username,
-					Email: u.Email, Status: u.Status, DisplayName: u.DisplayName,
-					EmailVerified: u.EmailVerified,
-				}, nil
-			}
-		}
-	}
-
-	// Fallback: list all users and search by email or username
-	listURL := fmt.Sprintf("%s/api/v1/users", c.baseURL)
-	req2, _ := http.NewRequestWithContext(ctx, "GET", listURL, nil)
-	req2.Header.Set("X-Tenant-ID", tenantID.String())
-	resp2, err := c.client.Do(req2)
-	if err != nil {
-		return nil, fmt.Errorf("identity service unreachable: %w", err)
-	}
-	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
 	var list struct {
@@ -81,21 +73,19 @@ func (c *HTTPIdentityClient) GetUser(ctx context.Context, tenantID uuid.UUID, id
 			EmailVerified bool   `json:"email_verified"`
 		} `json:"users"`
 	}
-	if err := json.NewDecoder(resp2.Body).Decode(&list); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return nil, nil
 	}
 	for _, u := range list.Users {
-		if u.Email == identifier || u.Username == identifier {
-			uid, err := uuid.Parse(u.ID)
-			if err != nil {
-				continue
-			}
-			return &UserInfo{
-				ID: uid, TenantID: tenantID, Username: u.Username,
-				Email: u.Email, Status: u.Status, DisplayName: u.DisplayName,
-				EmailVerified: u.EmailVerified,
-			}, nil
+		uid, err := uuid.Parse(u.ID)
+		if err != nil {
+			continue
 		}
+		return &UserInfo{
+			ID: uid, TenantID: tenantID, Username: u.Username,
+			Email: u.Email, Status: u.Status, DisplayName: u.DisplayName,
+			EmailVerified: u.EmailVerified,
+		}, nil
 	}
 	return nil, nil
 }

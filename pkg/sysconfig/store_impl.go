@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"log"
 	"log/slog"
 	"strconv"
@@ -35,16 +36,37 @@ type Store interface {
 
 // pgStore is the production Store backed by PostgreSQL + Redis Pub/Sub.
 type pgStore struct {
-	pool  *pgxpool.Pool
-	rdb   *redis.Client
-	cache sync.Map // tenantID → *SystemConfig
+	pool    *pgxpool.Pool
+	rdb     *redis.Client
+	cache   sync.Map // tenantID → *cacheEntry
+	sfGroup singleflightGroup
+	negTTL  time.Duration // how long a failed load suppresses re-queries
 }
+
+// singleflightGroup collapses concurrent loads per tenant (#134).
+type singleflightGroup struct{ g singleflight.Group }
+
+func (sg *singleflightGroup) Do(key string, fn func() (any, error)) (any, error, bool) {
+	return sg.g.Do(key, fn)
+}
+
+// cacheEntry pairs a config with an optional load-failure timestamp for
+// short negative caching (#134): during the window the default config is
+// served WITHOUT re-querying, so a DB outage cannot stampede the pool or
+// block every caller for the 3s query timeout; after the window the next
+// Get retries, preserving #128's no-pin-forever property.
+type cacheEntry struct {
+	cfg      SystemConfig
+	failedAt time.Time // zero on success entries
+}
+
+func (e *cacheEntry) failed() bool { return !e.failedAt.IsZero() }
 
 // NewStore creates a new config store.
 // pool: PostgreSQL connection for persistence.
 // rdb: Redis client for caching + Pub/Sub. May be nil (degrades to DB-only).
 func NewStore(pool *pgxpool.Pool, rdb *redis.Client) Store {
-	s := &pgStore{pool: pool, rdb: rdb}
+	s := &pgStore{pool: pool, rdb: rdb, negTTL: 3 * time.Second}
 	if rdb != nil {
 		go s.subscribe()
 	}
@@ -54,23 +76,38 @@ func NewStore(pool *pgxpool.Pool, rdb *redis.Client) Store {
 // Get returns the cached config, loading from DB if needed.
 func (s *pgStore) Get(tenantID string) SystemConfig {
 	if v, ok := s.cache.Load(tenantID); ok {
-		return *v.(*SystemConfig)
+		if e, ok2 := v.(*cacheEntry); ok2 {
+			if e.failed() && time.Since(e.failedAt) < s.negTTL {
+				// (#134) within the negative window: serve defaults
+				// without re-querying (bounded, unlike #128's pin).
+				return e.cfg
+			}
+			if !e.failed() {
+				return e.cfg
+			}
+			// stale failure entry past the window: fall through to reload.
+		}
 	}
-	// Load from DB. (#128 R53) a failed load must NOT be cached: the
-	// previous unconditional Store pinned DefaultSystemConfig as
-	// authoritative for process lifetime (no TTL, no eviction, Close is
-	// a no-op, and with rdb==nil there is no invalidation path at all) -
-	// a 3-second DB blip silently reverted auth.max_attempts, session
-	// timeouts and gateway rate limits to defaults forever.
+	// Load from DB. (#128 R53) a failed load must not be pinned as
+	// authoritative forever. (#134 R55) but a failed load must also not
+	// be retried per request: session_timeout middleware calls Get on
+	// every session-authenticated request, so a DB outage would block
+	// each request up to the 3s timeout and stampede the pool. Negative
+	// cache + singleflight: serve defaults within the negTTL window and
+	// collapse concurrent misses into one load.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cfg, err := s.loadFromDB(ctx, tenantID)
+	v, err, _ := s.sfGroup.Do(tenantID, func() (any, error) {
+		return s.loadFromDB(ctx, tenantID)
+	})
+	cfg, _ := v.(SystemConfig)
 	if err != nil {
-		// Serve the default per-request until the DB recovers; the next
-		// Get retries the load.
+		// refresh the negative entry so concurrent/serial callers share
+		// the suppression window instead of each re-querying.
+		s.cache.Store(tenantID, &cacheEntry{cfg: cfg, failedAt: time.Now()})
 		return cfg
 	}
-	s.cache.Store(tenantID, &cfg)
+	s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
 	return cfg
 }
 
@@ -216,7 +253,7 @@ func (s *pgStore) Set(ctx context.Context, tenantID, key, value string) error {
 	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
 		s.cache.Delete(tenantID)
 	} else {
-		s.cache.Store(tenantID, &cfg)
+		s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
 	}
 	// Broadcast change
 	s.broadcast(ctx, tenantID, canonical)
@@ -242,7 +279,7 @@ func (s *pgStore) Reset(ctx context.Context, tenantID, key string) error {
 	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
 		s.cache.Delete(tenantID)
 	} else {
-		s.cache.Store(tenantID, &cfg)
+		s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
 	}
 	s.broadcast(ctx, tenantID, key)
 	return nil
@@ -278,7 +315,7 @@ func (s *pgStore) subscribe() {
 		if cfg, err := s.loadFromDB(ctx, payload.TenantID); err != nil {
 			s.cache.Delete(payload.TenantID)
 		} else {
-			s.cache.Store(payload.TenantID, &cfg)
+			s.cache.Store(payload.TenantID, &cacheEntry{cfg: cfg})
 		}
 		cancel()
 		log.Printf("sysconfig: hot-reloaded config for tenant %s (key=%s)", payload.TenantID, payload.Key)

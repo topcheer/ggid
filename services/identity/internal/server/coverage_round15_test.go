@@ -47,20 +47,16 @@ func TestHandleManagementChain(t *testing.T) {
 	h := NewHTTPHandler(nil)
 	userID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
-	t.Run("GET returns chain", func(t *testing.T) {
+	t.Run("GET returns honest 501", func(t *testing.T) {
+		// (#53 cluster, R55) the fabricated chain (next_approver u-mgr +
+		// escalation_path routing semantics) was replaced by an honest
+		// not-implemented response.
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users/"+userID.String()+"/management-chain", nil)
 		req.Header.Set("X-Tenant-ID", "00000000-0000-0000-0000-000000000001")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var body map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("invalid JSON: %v", err)
-		}
-		if depth, ok := body["depth"].(float64); !ok || depth != 4 {
-			t.Fatalf("expected depth 4, got %v", body["depth"])
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("expected 501, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 

@@ -319,6 +319,19 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		args = append(args, "%"+escapeLikeWildcards(filter.Search)+"%")
 		argIdx++
 	}
+	// (#133) exact-match point predicates for machine callers
+	// (HTTPIdentityClient.GetUser): unique-index equality instead of the
+	// ILIKE pattern + linear fallback that missed users beyond page 1.
+	if filter.UsernameExact != "" {
+		where = append(where, fmt.Sprintf("username = $%d", argIdx))
+		args = append(args, filter.UsernameExact)
+		argIdx++
+	}
+	if filter.EmailExact != "" {
+		where = append(where, fmt.Sprintf("email = $%d", argIdx))
+		args = append(args, filter.EmailExact)
+		argIdx++
+	}
 	if filter.Status != nil {
 		where = append(where, fmt.Sprintf("status = $%d", argIdx))
 		args = append(args, string(*filter.Status))

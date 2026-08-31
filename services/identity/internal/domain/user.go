@@ -86,6 +86,8 @@ type UpdateUserInput struct {
 type ListUsersFilter struct {
 	TenantID        uuid.UUID
 	Search          string     // matches username or email (ILIKE)
+	UsernameExact   string     // (#133) exact username match (unique index point query)
+	EmailExact      string     // (#133) exact email match (unique index point query)
 	Status          *UserStatus
 	CreatedAfter    *time.Time // filter: users created after this time
 	CreatedBefore   *time.Time // filter: users created before this time

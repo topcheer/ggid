@@ -829,6 +829,15 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 	if s := q.Get("q"); s != "" && filter.Search == "" {
 		filter.Search = s
 	}
+	// (#133) exact-match params for machine callers: unique-index point
+	// predicates instead of the ILIKE pattern that missed users beyond
+	// page 1 in HTTPIdentityClient.GetUser fallback.
+	if s := q.Get("username"); s != "" {
+		filter.UsernameExact = s
+	}
+	if s := q.Get("email"); s != "" {
+		filter.EmailExact = s
+	}
 	if ps := q.Get("page_size"); ps != "" {
 		var n int
 		fmt.Sscanf(ps, "%d", &n)
