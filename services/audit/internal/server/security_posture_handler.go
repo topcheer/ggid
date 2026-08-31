@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"log"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -63,7 +64,9 @@ func (s *HTTPServer) handleSecurityPostureHistory(w http.ResponseWriter, r *http
 		WHERE tenant_id = $1 OR $1 = '00000000-0000-0000-0000-000000000000'
 		ORDER BY evaluated_at DESC LIMIT $2`, tenantID, limit)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"history": []any{}})
+		// (#132 R54) a DB failure previously masqueraded as an empty
+		// history - the posture dashboard went blind instead of erroring.
+		writeJSONError(w, http.StatusInternalServerError, "failed to load posture history")
 		return
 	}
 	defer rows.Close()
@@ -79,10 +82,19 @@ func (s *HTTPServer) handleSecurityPostureHistory(w http.ResponseWriter, r *http
 		Evaluated time.Time `json:"evaluated_at"`
 	}
 	var history []entry
+	scanSkipped := 0
 	for rows.Next() {
 		var e entry
-		rows.Scan(&e.Overall, &e.Identity, &e.Device, &e.Network, &e.Data, &e.Workload, &e.Grade, &e.Evaluated)
+		// (#132 R54) the Scan result was discarded - corrupt rows appended
+		// zero-value entries to the history. Skip and count instead.
+		if err := rows.Scan(&e.Overall, &e.Identity, &e.Device, &e.Network, &e.Data, &e.Workload, &e.Grade, &e.Evaluated); err != nil {
+			scanSkipped++
+			continue
+		}
 		history = append(history, e)
+	}
+	if scanSkipped > 0 {
+		log.Printf("security-posture: skipped %d corrupt history rows for tenant %s", scanSkipped, tenantID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": history})
 }

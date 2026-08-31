@@ -74,7 +74,14 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 		args = append(args, offset)
 
 		rows, err := s.pool.Query(r.Context(), query, args...)
-		if err == nil {
+		if err != nil {
+			// (#132 R54) the whole query was gated on if err == nil - a DB
+			// outage fell through to a calm zero-event 200 on the global
+			// audit dashboard (the surface meant to detect the outage).
+			writeJSONError(w, http.StatusInternalServerError, "failed to load audit events")
+			return
+		}
+		{
 			defer rows.Close()
 			for rows.Next() {
 				var (

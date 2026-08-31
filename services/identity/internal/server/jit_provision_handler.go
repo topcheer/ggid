@@ -1,13 +1,14 @@
 package server
 
 import (
-	"net/mail"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"time"
 
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/google/uuid"
 )
@@ -97,6 +98,23 @@ func (h *HTTPHandler) handleJITProvision(ctx context.Context, w http.ResponseWri
 
 	user, err := h.svc.CreateUser(ctx, input)
 	if err != nil {
+		// (sa-121 residual, landed R54) concurrent first-logins with the
+		// same email: the loser's CreateUser maps the unique violation to
+		// AlreadyExists - degrade to the existing-user branch instead of
+		// a misleading 500 (retry would hit the point query anyway).
+		if gerr, ok := ggiderrors.AsGGIDError(err); ok && gerr.Code == ggiderrors.ErrAlreadyExists {
+			if existing, _ := h.svc.GetUserByEmail(ctx, tenantID, req.Email); existing != nil {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"status":   "existing",
+					"user_id":  existing.ID.String(),
+					"username": existing.Username,
+					"email":    existing.Email,
+					"provider": req.Provider,
+					"linked":   true,
+				})
+				return
+			}
+		}
 		slog.Error("jit provision error", "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to provision user")
 		return

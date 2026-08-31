@@ -402,16 +402,20 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Parse page number (1-based) or offset
+	// Parse page number (1-based) or offset.
+	// (sa-120 residual, landed R54) page is capped: an unbounded page
+	// made (page-1)*pageSize overflow int64 arithmetic in offset math on
+	// huge values and forced deep OFFSET scans near MaxInt64.
+	maxPage := 1_000_000
 	page := 1
 	if pg := r.URL.Query().Get("page"); pg != "" {
-		if n, err := strconv.Atoi(pg); err == nil && n > 0 {
+		if n, err := strconv.Atoi(pg); err == nil && n > 0 && n <= maxPage {
 			page = n
 		}
 	}
 	// "offset" as direct row offset (alternative to page)
 	if off := r.URL.Query().Get("offset"); off != "" {
-		if n, err := strconv.Atoi(off); err == nil && n >= 0 {
+		if n, err := strconv.Atoi(off); err == nil && n >= 0 && n <= maxPage*pageSize {
 			page = (n / pageSize) + 1
 		}
 	}

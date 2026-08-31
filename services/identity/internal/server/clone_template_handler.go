@@ -62,20 +62,9 @@ func (h *HTTPHandler) handleCreateFromTemplate(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadRequest, "template_id and email required")
 		return
 	}
-	if h.identityPolicyMap != nil {
-		tpl, _ := h.identityPolicyMap.Get(r.Context(), "identity_templates", req.TemplateID)
-		if tpl == nil {
-			writeJSONError(w, http.StatusNotFound, "template not found")
-			return
-		}
-		tempPwd := uuid.New().String()[:12]
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"status": "created", "username": req.Username, "email": req.Email,
-			"roles": tpl["roles"], "groups": tpl["groups"], "permissions": tpl["permissions"],
-			"temp_password": tempPwd, "created_from_template": req.TemplateID,
-			"created_at": time.Now().UTC().Format(time.RFC3339),
-		})
-		return
-	}
-	writeJSONError(w, http.StatusNotFound, "template not found")
+	// (#53 batch, sa-120 P2-7 landed R54) this endpoint previously
+	// fabricated 201 {status:created, temp_password} with ZERO
+	// user-creation calls - the #121 JIT-MFA honesty class. Until a real
+	// CreateUser path exists behind templates, fail honestly with 501.
+	writeJSONError(w, http.StatusNotImplemented, "create-from-template is not implemented")
 }

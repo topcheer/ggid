@@ -63,7 +63,6 @@ var publicPaths = []string{
 	"/api/v1/system/bootstrap",
 	"/api/v1/system/status",
 	"/api/v1/tenants/resolve",
-	"/api/v1/dashboard",
 	"/api/v1/health",
 	"/api/v1/oauth/jwks",
 	"/api/v1/oauth/.well-known/",
@@ -885,6 +884,10 @@ var AdminOnlyPaths = []string{
 	"/api/v1/access-reviews", // → /api/v1/audit/access-reviews
 	"/api/v1/activity",       // → /api/v1/audit/activity
 	"/api/v1/exports",        // → /api/v1/audit/exports
+	// (#131 R54) dashboard-stats original path: publicPaths exemption +
+	// post-rewrite admin classification left ANY authenticated user able
+	// to read tenant-wide admin aggregates.
+	"/api/v1/dashboard", // → /api/v1/identity/dashboard/stats
 	// Bare OAuth management endpoints (no /api/v1 prefix in proxy route)
 	"/oauth/clients",
 }

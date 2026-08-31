@@ -166,7 +166,14 @@ func (sm *SessionManager) SessionRevokeHandler(next http.Handler) http.Handler {
 		// Verify the session belongs to this user
 		userKey := "sessions:user:" + userID.String()
 		isMember, err := sm.rdb.SIsMember(ctx, userKey, sessionID).Result()
-		if err != nil || !isMember {
+		if err != nil {
+			// (#132 R54) a runtime Redis error shared the not-found branch:
+			// a blip during revocation told the client "already gone" while
+			// the session stayed live. Store faults are 503, not 404.
+			writeJSONError(w, http.StatusServiceUnavailable, "session store unavailable")
+			return
+		}
+		if !isMember {
 			writeJSONError(w, http.StatusNotFound, "session not found")
 			return
 		}
