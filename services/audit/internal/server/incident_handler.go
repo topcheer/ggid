@@ -138,9 +138,9 @@ func (s *HTTPServer) incidentGetFromDB(r *http.Request, id string) *SecurityInci
 // incidentResolveDB persists a resolution with a compare-and-set on the
 // current status: the upsert only fires when the stored row is still open,
 // so a concurrent resolve loses cleanly instead of overwriting the winner.
-func (s *HTTPServer) incidentResolveDB(r *http.Request, inc *SecurityIncident) bool {
+func (s *HTTPServer) incidentResolveDB(r *http.Request, inc *SecurityIncident) (bool, error) {
 	if s.pool == nil {
-		return false
+		return false, nil
 	}
 	dataBytes, _ := json.Marshal(incidentToMap(inc))
 	ct, err := s.pool.Exec(r.Context(),
@@ -148,7 +148,10 @@ func (s *HTTPServer) incidentResolveDB(r *http.Request, inc *SecurityIncident) b
 		 ON CONFLICT (id) DO UPDATE SET data = $2
 		 WHERE audit_incidents.data->>'status' = 'open'`,
 		inc.ID, dataBytes)
-	return err == nil && ct.RowsAffected() == 1
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() == 1, nil
 }
 
 // incidentSaveDB writes an incident to the audit_incidents table.
@@ -320,9 +323,18 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 		inc.Status = "resolved"
 		inc.ResolutionNotes = req.ResolutionNotes
 		inc.ResolvedAt = &now
-		if s.pool != nil && !s.incidentResolveDB(r, inc) {
-			writeJSONError(w, http.StatusConflict, "incident state changed, retry")
-			return
+		if s.pool != nil {
+			// (#119 R50) distinguish a lost CAS race (409) from a real DB
+			// error (500) - both were conflated into 409 before.
+			ok, err := s.incidentResolveDB(r, inc)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist resolution")
+				return
+			}
+			if !ok {
+				writeJSONError(w, http.StatusConflict, "incident state changed, retry")
+				return
+			}
 		}
 		if s.memMapRepo2 != nil {
 			s.memMapRepo2.StoreJSON(r.Context(), "audit_incidents", inc.ID, incidentToMap(inc))
