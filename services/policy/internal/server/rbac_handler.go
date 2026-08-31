@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -129,78 +128,6 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusForbidden,
 			"route permissions for custom roles are not enforced by the gateway; use role permissions instead")
 		return
-
-		var req struct {
-			Permissions []struct {
-				RoutePrefix     string `json:"route_prefix"`
-				PermissionLevel string `json:"permission_level"`
-			} `json:"permissions"`
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-
-		// Validate permission levels
-		validLevels := map[string]bool{"read": true, "write": true, "admin": true}
-		for _, p := range req.Permissions {
-			if !validLevels[p.PermissionLevel] {
-				writeJSONError(w, http.StatusBadRequest, "invalid permission_level: "+p.PermissionLevel)
-				return
-			}
-			if p.RoutePrefix == "" {
-				writeJSONError(w, http.StatusBadRequest, "route_prefix is required")
-				return
-			}
-			// P1-3: Tenant admins cannot set permissions for platform-level routes.
-			platformPrefixes := []string{"/api/v1/system/", "/api/v1/tenants/", "/api/v1/admin/", "/api/v1/oauth/jwks"}
-			for _, blocked := range platformPrefixes {
-				if strings.HasPrefix(p.RoutePrefix, blocked) {
-					roles := r.Header.Get("X-User-Role")
-					if roles == "" {
-						roles = r.Header.Get("X-User-Roles")
-					}
-					if !isPlatformAdmin(roles) {
-						writeJSONError(w, http.StatusForbidden, "cannot set permissions for platform-level routes: "+p.RoutePrefix)
-						return
-					}
-				}
-			}
-		}
-
-		// Overwrite: delete existing, insert new
-		tx, err := s.pool.Begin(r.Context())
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to begin transaction")
-			return
-		}
-		defer tx.Rollback(r.Context())
-
-		_, _ = tx.Exec(r.Context(), `DELETE FROM role_route_permissions WHERE role_id = $1`, roleID)
-		for _, p := range req.Permissions {
-			_, err := tx.Exec(r.Context(), `
-				INSERT INTO role_route_permissions (role_id, route_prefix, permission_level)
-				VALUES ($1, $2, $3)
-				ON CONFLICT (role_id, route_prefix) DO UPDATE SET permission_level = $3
-			`, roleID, p.RoutePrefix, p.PermissionLevel)
-			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to set permission")
-				return
-			}
-		}
-
-		if err := tx.Commit(r.Context()); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to commit")
-			return
-		}
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":      "updated",
-			"role_id":     roleID,
-			"permissions": req.Permissions,
-		})
 
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
