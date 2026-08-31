@@ -149,7 +149,7 @@ func (r *pgMFADeviceRepository) GetEnabledDevice(ctx context.Context, tenantID, 
 
 	device := &domain.MFADevice{}
 	err = tx.QueryRow(ctx, `
-		SELECT id, tenant_id, user_id, name, secret, algorithm, digits, period, enabled, verified_at, created_at, updated_at, last_used_code
+		SELECT id, tenant_id, user_id, name, secret, algorithm, digits, period, enabled, verified_at, created_at, updated_at, COALESCE(last_used_code, '')
 		FROM mfa_devices WHERE user_id = $1 AND enabled = true LIMIT 1`, userID,
 	).Scan(&device.ID, &device.TenantID, &device.UserID, &device.Name, &device.Secret,
 		&device.Algorithm, &device.Digits, &device.Period, &device.Enabled, &device.VerifiedAt,
