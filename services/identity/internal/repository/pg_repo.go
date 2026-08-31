@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -494,13 +493,32 @@ func (r *pgRepo) UpdatePassword(ctx context.Context, tenantID, id uuid.UUID, pas
 	// the new password. Without this, users.password_hash and
 	// credentials.secret diverge, breaking login after a password change
 	// performed through the identity service.
-	if _, err := tx.Exec(ctx, `
+	tag, err = tx.Exec(ctx, `
 		UPDATE credentials SET secret = $3, failed_attempts = 0, locked_until = NULL, updated_at = NOW()
 		WHERE identifier = (SELECT username FROM users WHERE id = $2 AND tenant_id = $1)
 		  AND type = 'password' AND tenant_id = $1`,
-		tenantID, id, passwordHash); err != nil {
-		// Non-fatal: users table is already updated. Log but don't fail.
-		slog.Warn("UpdatePassword: failed to sync credentials.secret", "user_id", id, "error", err)
+		tenantID, id, passwordHash)
+	if err != nil {
+		// (#122 R51) SECURITY: a sync failure was previously swallowed
+		// (slog.Warn + commit + success). But production login verifies
+		// against credentials.secret (auth local_provider), so an admin
+		// rotating a compromised account's password got a 200 while the
+		// OLD stolen password kept working. Fail honestly: no commit, the
+		// deferred rollback undoes the users update, password unchanged.
+		return ggiderrors.Wrap(ggiderrors.ErrInternal, "sync credentials.secret", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// (#122 R51) a missing credentials row was also silently skipped
+		// (pgx Exec returns no error on 0 rows). Insert one in the same tx
+		// (mirrors registration_handler) so the dual-table invariant holds
+		// and the user can actually log in locally.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
+			VALUES ($1, $2, 'password', (SELECT username FROM users WHERE id = $2 AND tenant_id = $1), $3, true)
+			ON CONFLICT DO NOTHING`,
+			tenantID, id, passwordHash); err != nil {
+			return ggiderrors.Wrap(ggiderrors.ErrInternal, "insert credentials row", err)
+		}
 	}
 
 	return tx.Commit(ctx)

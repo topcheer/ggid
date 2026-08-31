@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/mail"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -38,6 +39,17 @@ func (h *HTTPHandler) handleJITProvision(ctx context.Context, w http.ResponseWri
 	}
 	if req.Email == "" {
 		writeJSONError(w, http.StatusBadRequest, "email is required")
+		return
+	}
+	// (#R50 backlog, landed R51) email format+length: this path bypassed the
+	// createUser HTTP validation - arbitrary 1MB strings could be persisted
+	// as email/username and flowed into ILIKE search (wildcard full-scan).
+	if _, err := mail.ParseAddress(req.Email); err != nil || len(req.Email) > 320 {
+		writeJSONError(w, http.StatusBadRequest, "invalid email address")
+		return
+	}
+	if req.Username != "" && len(req.Username) > 255 {
+		writeJSONError(w, http.StatusBadRequest, "username too long (max 255)")
 		return
 	}
 

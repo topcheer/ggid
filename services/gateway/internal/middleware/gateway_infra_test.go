@@ -548,21 +548,36 @@ func TestTenantBucketLimiter_Cleanup(t *testing.T) {
 }
 
 func TestClientIP_XForwardedFor(t *testing.T) {
+	// (#123 R51) headers are honored only when the TCP peer is a trusted
+	// proxy; use RIGHTMOST entry (added by the trusted proxy), not the
+	// client-controlled leftmost.
 	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.5:443" // trusted private-range proxy
 	req.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
-	ip := ClientIP(req)
-	// Security: use RIGHTMOST entry (added by trusted proxy), not client-controlled leftmost
-	if ip != "5.6.7.8" {
-		t.Errorf("ClientIP: want '5.6.7.8' (rightmost), got '%s'", ip)
+	if ip := ClientIP(req); ip != "5.6.7.8" {
+		t.Errorf("ClientIP: want '5.6.7.8' (rightmost via trusted proxy), got '%s'", ip)
+	}
+	// Untrusted peer: header must be IGNORED (spoof resistance).
+	req2 := httptest.NewRequest("GET", "/", nil)
+	req2.RemoteAddr = "203.0.113.9:8080" // public TEST-NET-3, not a proxy
+	req2.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
+	if ip := ClientIP(req2); ip != "203.0.113.9" {
+		t.Errorf("ClientIP: untrusted peer must fall back to RemoteAddr, got '%s'", ip)
 	}
 }
 
 func TestClientIP_XRealIP(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.5:443" // trusted proxy
 	req.Header.Set("X-Real-IP", "9.9.9.9")
-	ip := ClientIP(req)
-	if ip != "9.9.9.9" {
-		t.Errorf("ClientIP: want '9.9.9.9', got '%s'", ip)
+	if ip := ClientIP(req); ip != "9.9.9.9" {
+		t.Errorf("ClientIP: want '9.9.9.9' (via trusted proxy), got '%s'", ip)
+	}
+	req2 := httptest.NewRequest("GET", "/", nil)
+	req2.RemoteAddr = "198.51.100.7:8080" // public TEST-NET-2
+	req2.Header.Set("X-Real-IP", "9.9.9.9")
+	if ip := ClientIP(req2); ip != "198.51.100.7" {
+		t.Errorf("ClientIP: untrusted peer must ignore X-Real-IP, got '%s'", ip)
 	}
 }
 

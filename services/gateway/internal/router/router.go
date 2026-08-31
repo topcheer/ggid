@@ -846,6 +846,10 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 		h = gw.caeCheck(h)
 	}
 	h = jwtMW(h)
+	// (#123 R51) stage-2 rate limiting: keyed by VERIFIED tenant+user
+	// claims (set by JWTAuth/APIKeyAuth just above) - per-tenant sysconfig
+	// limits apply here; the pre-auth stage remains a pure IP limiter.
+	h = gw.rateLimiter.TenantMiddleware(h)
 	if gw.apiKeyValidator != nil {
 		h = middleware.WithDBAPIKeyAuth(gw.apiKeyValidator)(h)
 	}

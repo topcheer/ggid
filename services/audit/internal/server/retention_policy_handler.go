@@ -84,6 +84,19 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 		if req.Action == "" {
 			req.Action = "delete"
 		}
+		// (#R50 backlog, landed R51) bounds: retention_days=1 + action=delete
+		// would purge the tenant's audit events older than one day on the
+		// next executor run - require a sane minimum (30d) and cap (10y).
+		if req.RetentionDays < 30 || req.RetentionDays > 3650 {
+			writeJSONError(w, http.StatusBadRequest, "retention_days must be between 30 and 3650")
+			return
+		}
+		switch req.Action {
+		case "delete", "anonymize": // executor implements exactly these two
+		default:
+			writeJSONError(w, http.StatusBadRequest, "action must be delete or anonymize")
+			return
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled

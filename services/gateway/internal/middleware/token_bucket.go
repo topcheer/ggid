@@ -174,16 +174,17 @@ func (tbl *TenantBucketLimiter) getBucket(key string, tier string, r *http.Reque
 	}
 
 	if tbl.store != nil && r != nil {
-		tenantID, _ := TenantIDFromRequest(r)
-		if tenantID == "" {
-			tenantID = "default"
-		}
-		sc := tbl.store.Get(tenantID)
-		if sc.GatewayRateLimitTokens > 0 {
-			maxTokens = sc.GatewayRateLimitTokens
-		}
-		if sc.GatewayRateLimitRefillPerSec > 0 {
-			refill = sc.GatewayRateLimitRefillPerSec
+		// (#123 R51) consult sysconfig ONLY when a verified tenant is in the
+		// context (stage-2, post-auth). The pre-auth stage previously fell
+		// back to the literal "default" - tenant-custom limits never applied.
+		if tenantID, _ := TenantIDFromRequest(r); tenantID != "" {
+			sc := tbl.store.Get(tenantID)
+			if sc.GatewayRateLimitTokens > 0 {
+				maxTokens = sc.GatewayRateLimitTokens
+			}
+			if sc.GatewayRateLimitRefillPerSec > 0 {
+				refill = sc.GatewayRateLimitRefillPerSec
+			}
 		}
 	}
 
@@ -246,28 +247,67 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// TenantMiddleware is the stage-2, POST-AUTH rate limiter (#123 R51): it
+// runs inside the auth chain after JWTAuth/APIKeyAuth, so the tenant and
+// user keys come from VERIFIED claims, not from the spoofable X-Tenant-ID
+// header that TenantResolver falls back to. Per-tenant sysconfig limits
+// apply here. Anonymous requests (no verified tenant) pass through - the
+// pre-auth IP limiter covers them.
+func (tbl *TenantBucketLimiter) TenantMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenantID, _ := TenantIDFromRequest(r)
+		if tenantID == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		userKey := ClientIP(r)
+		if uid, ok := UserIDFromRequest(r); ok {
+			userKey = uid.String()
+		}
+		tier := string(TierFromContext(r.Context()))
+		if tier == "" {
+			tier = "free"
+		}
+		key := bucketKey("t:"+tenantID, userKey)
+		bucket := tbl.getBucket(key, tier, r)
+		if !bucket.Allow() {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ClientIP extracts the real client IP from common proxy headers.
+//
+// (#123 R51) SECURITY: proxy headers are only honored when the TCP peer
+// (RemoteAddr) is a trusted proxy. Previously X-Real-IP (and the rightmost
+// XFF entry) were read raw - a client rotating X-Real-IP minted a fresh
+// rate-limit bucket per request, making the token bucket a no-op for
+// login brute-force and SCIM spam.
 func ClientIP(r *http.Request) string {
-	// Check X-Forwarded-For: use the RIGHTMOST entry (added by the last trusted proxy).
-	// The leftmost entry is client-controlled and can be spoofed to bypass rate limiting.
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			ip := strings.TrimSpace(parts[i])
-			if ip != "" {
-				return ip
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	if isTrustedProxy(host) {
+		// Check X-Forwarded-For: use the RIGHTMOST entry (added by the last trusted proxy).
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if ip != "" {
+					return ip
+				}
 			}
 		}
+		// Check X-Real-IP
+		if xri := r.Header.Get("X-Real-IP"); xri != "" {
+			return xri
+		}
 	}
-	// Check X-Real-IP
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
-	}
-	// Fall back to RemoteAddr (strip port)
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return host
 }
 
 // Cleanup removes expired idle buckets (called periodically).

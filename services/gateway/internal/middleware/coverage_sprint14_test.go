@@ -321,6 +321,7 @@ func TestRequestLogging_IPRecorded(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	req := httptest.NewRequest("GET", "/api/v1/data", nil)
+	req.RemoteAddr = "10.0.0.5:443" // (#123 R51) trusted proxy: header honored
 	req.Header.Set("X-Forwarded-For", "203.0.113.50")
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
