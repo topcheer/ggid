@@ -108,6 +108,13 @@ func (h *HTTPHandler) handleSDJWTIssue(w http.ResponseWriter, r *http.Request) {
 	if req.TTLSeconds == 0 {
 		req.TTLSeconds = 3600
 	}
+	// (#90 R40) SECURITY: bound the TTL - negative values produced
+	// already-expired tokens silently, and huge values overflow
+	// time.Duration (int64 ns wraps near 292 years) corrupting exp.
+	if req.TTLSeconds < 1 || req.TTLSeconds > 86400 {
+		writeJSONError(w, http.StatusBadRequest, "ttl_seconds must be between 1 and 86400")
+		return
+	}
 
 	now := time.Now()
 	expiresAt := now.Add(time.Duration(req.TTLSeconds) * time.Second)
@@ -140,7 +147,23 @@ func (h *HTTPHandler) handleSDJWTIssue(w http.ResponseWriter, r *http.Request) {
 		alwaysSet[a] = true
 	}
 
+	// (#90 R40) SECURITY: reserved JWT claim names are computed by the
+	// server - caller-supplied claims with these keys previously
+	// OVERWROTE exp/sub/iss (e.g. {"claims":{"exp":4102444800,
+	// "sub":"victim"}}), and the verify path trusts payload exp/sub.
+	sdjwtReservedClaims := map[string]bool{
+		"iss": true, "sub": true, "iat": true, "exp": true,
+		"jti": true, "aud": true, "nbf": true,
+	}
 	for key, val := range req.Claims {
+		if sdjwtReservedClaims[key] {
+			writeJSONError(w, http.StatusBadRequest, "claims must not override reserved JWT claims (iss,sub,iat,exp,jti,aud,nbf)")
+			return
+		}
+		if strings.HasPrefix(key, "_sd_") {
+			writeJSONError(w, http.StatusBadRequest, "claims must not use the reserved _sd_ prefix")
+			return
+		}
 		if disclosableSet[key] && !alwaysSet[key] {
 			// Create disclosure: SHA-256 hash of key+value.
 			disclosureData := key + ":" + fmt.Sprintf("%v", val)

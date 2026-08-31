@@ -35,6 +35,31 @@ func (s *HTTPServer) handleEventSubscription(w http.ResponseWriter, r *http.Requ
 		if req.Delivery == "" {
 			req.Delivery = "sse"
 		}
+		// (#91 R40) SECURITY: delivery is a closed enum - free text used to
+		// be stored verbatim.
+		if req.Delivery != "sse" && req.Delivery != "callback" {
+			writeJSONError(w, http.StatusBadRequest, "delivery must be sse or callback")
+			return
+		}
+		// (#91 R40) SECURITY: callback delivery requires a validated URL -
+		// the value is persisted and any future dispatcher would fetch it
+		// (SSRF). Reuse the sibling alert-webhook validator (http/https
+		// only, loopback/private/link-local blocked, DNS re-checked).
+		if req.Delivery == "callback" {
+			if req.CallbackURL == "" {
+				writeJSONError(w, http.StatusBadRequest, "callback_url required for callback delivery")
+				return
+			}
+			if err := validateWebhookURL(req.CallbackURL); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid callback_url: "+err.Error())
+				return
+			}
+		}
+		// (#91 R40) filter is persisted JSONB - cap its size.
+		if len(req.Filter) > 32 {
+			writeJSONError(w, http.StatusBadRequest, "filter exceeds 32 keys")
+			return
+		}
 		sub := &EventSubscription{ID: uuid.New().String(), Filter: req.Filter, CallbackURL: req.CallbackURL, Delivery: req.Delivery, Active: true, CreatedAt: time.Now().UTC()}
 		if s.memMapRepo2 != nil {
 			s.memMapRepo2.StoreJSON(r.Context(), "audit_event_subscriptions", sub.ID, map[string]any{
