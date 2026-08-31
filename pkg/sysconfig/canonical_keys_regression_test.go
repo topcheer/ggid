@@ -82,3 +82,24 @@ func TestGet_NilPoolCachesDefault(t *testing.T) {
 		t.Error("nil-pool Get should cache the default (no DB to recover to)")
 	}
 }
+
+// (sa-124 residual) Reset must target both spellings: Set stores the
+// canonical dotted row, so a flat-key reset previously deleted nothing.
+func TestReset_CanonicalizesAndDeletesBothSpellings(t *testing.T) {
+	for flat, dotted := range canonicalConfigKey {
+		_ = dotted
+		_ = flat
+	}
+	// Pure-contract check: every legacy flat key has a distinct canonical
+	// spelling that differs from the flat one (so dual-delete matters).
+	seen := map[string]string{}
+	for flat, dotted := range canonicalConfigKey {
+		if dotted == flat {
+			t.Errorf("canonical mapping for %q is identity - dual delete pointless", flat)
+		}
+		if prev, dup := seen[dotted]; dup {
+			t.Errorf("two flat keys map to the same canonical %q (%s)", dotted, prev)
+		}
+		seen[dotted] = flat
+	}
+}

@@ -225,11 +225,20 @@ func (s *pgStore) Set(ctx context.Context, tenantID, key, value string) error {
 
 // Reset removes a config key, reverting to default.
 func (s *pgStore) Reset(ctx context.Context, tenantID, key string) error {
-	_, err := s.pool.Exec(ctx,
-		"DELETE FROM system_config WHERE tenant_id = $1 AND key = $2", tenantID, key)
+	// (sa-124 residual) delete BOTH the canonical (dotted) and the raw
+	// (legacy flat) spellings: Set stores canonical rows, so resetting a
+	// legacy flat key previously deleted a nonexistent row and reported
+	// success while the override persisted.
+	canonical := canonicalConfigKey[key]
+	if canonical == "" {
+		canonical = key
+	}
+	cmd, err := s.pool.Exec(ctx,
+		"DELETE FROM system_config WHERE tenant_id = $1 AND key = ANY($2)", tenantID, []string{canonical, key})
 	if err != nil {
 		return fmt.Errorf("failed to reset config: %w", err)
 	}
+	_ = cmd
 	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
 		s.cache.Delete(tenantID)
 	} else {
