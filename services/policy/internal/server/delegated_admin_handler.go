@@ -23,6 +23,24 @@ type DelegatedAdmin struct {
 func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#88 R39) SECURITY: mirror the sibling handleDelegate's admin gate
+		// (delegation_handler.go:19-24) - delegated-admin creation grants
+		// permissions and previously trusted the body verbatim with no
+		// in-service scope check (the gateway /api/v1/policies admin prefix
+		// was the only gate; direct cluster access had none).
+		scopes := r.Header.Get("X-Scopes")
+		if !hasRole(scopes, "platform:admin") && !hasRole(scopes, "tenant:admin") {
+			writeJSONError(w, http.StatusForbidden, "admin scope required for delegated-admin creation")
+			return
+		}
+		// (#88 R39) The delegator is the CALLER, never a body field - the
+		// old code let anyone fabricate a delegation attributed to a
+		// platform-admin UUID.
+		delegator := r.Header.Get("X-User-ID")
+		if delegator == "" {
+			writeJSONError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
 		var req struct {
 			TenantID    string   `json:"tenant_id"`
 			Delegator   string   `json:"delegator"`
@@ -33,22 +51,26 @@ func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request
 			ExpiryHours int      `json:"expiry_hours"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if req.Delegator == "" || req.Delegate == "" || req.ScopeType == "" {
-			writeJSONError(w, http.StatusBadRequest, "delegator, delegate, scope_type required")
+		if req.Delegate == "" || req.ScopeType == "" {
+			writeJSONError(w, http.StatusBadRequest, "delegate, scope_type required")
 			return
 		}
 		if req.ExpiryHours <= 0 {
 			req.ExpiryHours = 72
 		}
+		// (#88 R39) Cap the lifetime - the old code accepted 876000 (100y).
+		if req.ExpiryHours > 720 {
+			writeJSONError(w, http.StatusBadRequest, "expiry_hours exceeds maximum of 720 (30 days)")
+			return
+		}
 		now := time.Now().UTC()
 		da := &DelegatedAdmin{
 			ID: uuid.New().String(), TenantID: callerTenant(r),
-			Delegator: req.Delegator, Delegate: req.Delegate,
+			Delegator: delegator, Delegate: req.Delegate,
 			ScopeType: req.ScopeType, ScopeID: req.ScopeID,
 			Permissions: req.Permissions,
 			ExpiresAt:   now.Add(time.Duration(req.ExpiryHours) * time.Hour),

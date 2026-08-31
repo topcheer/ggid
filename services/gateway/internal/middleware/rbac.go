@@ -50,6 +50,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/auth/registration/config",  // Registration config management (R42 P1-3)
 	"/api/v1/mdm/devices",               // MDM device management
 	"/api/v1/identity/devices/",         // Device posture management
+	"/api/v1/identity/secret-broker/",   // #87 R39: ztb_ credential minting + grant listing is admin-only
 	// Paths rewritten to /api/v1/audit/* before proxying — must be
 	// listed here because RBAC check runs BEFORE the URL rewrite.
 	"/api/v1/access-reviews",   // → /api/v1/audit/access-reviews

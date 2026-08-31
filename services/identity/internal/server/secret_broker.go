@@ -255,8 +255,31 @@ func getBrokerSecret() string {
 
 // --- API Handlers ---
 
+// sbHasAdminScope reports whether the (gateway-injected) scope list carries
+// a tenant or platform admin scope (#87 R39).
+func sbHasAdminScope(scopes string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		switch strings.TrimSpace(sc) {
+		case "platform:admin", "tenant:admin":
+			return true
+		}
+	}
+	return false
+}
+
 func (h *HTTPHandler) handleSecretBroker(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	// (#87 R39) SECURITY: the secret broker mints HMAC-signed ztb_
+	// credentials and exposes all tenant grant credentials - it is an
+	// admin-only surface. The path is absent from the gateway's
+	// defaultAdminPrefixes, so JWTAuth alone let ANY authenticated tenant
+	// user through. Fail closed in-service: require an admin scope from the
+	// gateway-injected X-Scopes header (set from JWT claims, stripped from
+	// client input at the gateway).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required for secret broker")
+		return
+	}
 	tc, _ := ggidtenant.FromContext(r.Context())
 
 	switch {

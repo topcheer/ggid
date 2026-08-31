@@ -73,16 +73,22 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	// tenantID comes from the URL path, so without this check any authenticated
 	// user could grant consent for an arbitrary tenant.
 	callerTenant := r.Header.Get("X-Tenant-ID")
-	if callerTenant != tenantID {
-		isPlatformAdmin := false
-		for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
-			if strings.TrimSpace(sc) == "platform:admin" {
-				isPlatformAdmin = true
-				break
-			}
+	isPlatformAdmin := false
+	isTenantAdmin := false
+	for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+		switch strings.TrimSpace(sc) {
+		case "platform:admin":
+			isPlatformAdmin = true
+		case "tenant:admin":
+			isTenantAdmin = true
 		}
-		if !isPlatformAdmin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cannot grant consent for another tenant"})
+	}
+	// (#87 R39) Granting impersonation consent is an admin action: the old
+	// check let ANY same-tenant member grant permanent full-scope consent.
+	// Now the caller must be a tenant admin (matching tenant) or platform admin.
+	if !isPlatformAdmin {
+		if callerTenant != tenantID || !isTenantAdmin {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to grant consent"})
 			return
 		}
 	}
@@ -101,6 +107,20 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	if req.GrantedTo == "" {
 		req.GrantedTo = "platform_admin"
 	}
+	// (#87 R39) granted_to must be a valid UUID (a user) or the legacy
+	// "platform_admin" enum - arbitrary free text created unmatchable or
+	// spoofable consent principals.
+	if req.GrantedTo != "platform_admin" {
+		if _, err := uuid.Parse(req.GrantedTo); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "granted_to must be a valid user UUID or platform_admin"})
+			return
+		}
+	}
+	// (#87 R39) Reason is persisted and shown in consent audits - cap it.
+	if len(req.Reason) > 512 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reason too long (max 512 chars)"})
+		return
+	}
 	if req.Scope == "" {
 		req.Scope = "support"
 	}
@@ -109,12 +129,29 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 		return
 	}
 
-	// Parse optional expiry
+	// Parse expiry - REQUIRED and bounded (#87 R39): the old code accepted
+	// arbitrary far-future RFC3339 (9999-12-31 = permanent full-scope
+	// impersonation consent) and treated a MISSING expiry as never-expiring.
+	// Consents are high-risk: cap the lifetime at 24h and require one.
+	const maxConsentLifetime = 24 * time.Hour
+	if req.ExpiresAt == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at is required (max lifetime 24h)"})
+		return
+	}
 	var expiresAt *time.Time
-	if req.ExpiresAt != "" {
+	{
 		t, err := time.Parse(time.RFC3339, req.ExpiresAt)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid expires_at format"})
+			return
+		}
+		now := time.Now().UTC()
+		if !t.After(now) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at must be in the future"})
+			return
+		}
+		if t.After(now.Add(maxConsentLifetime)) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at exceeds maximum consent lifetime of 24h"})
 			return
 		}
 		expiresAt = &t
@@ -129,17 +166,10 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	}
 
 	var consentID string
-	if expiresAt != nil {
-		err = pool_QueryRow(h, r, `
-			INSERT INTO tenant_access_consents (tenant_id, granted_to, granted_by, scope, expires_at, reason)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id::text`, tid, req.GrantedTo, grantedBy, req.Scope, *expiresAt, req.Reason).Scan(&consentID)
-	} else {
-		err = pool_QueryRow(h, r, `
-			INSERT INTO tenant_access_consents (tenant_id, granted_to, granted_by, scope, reason)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id::text`, tid, req.GrantedTo, grantedBy, req.Scope, req.Reason).Scan(&consentID)
-	}
+	err = pool_QueryRow(h, r, `
+		INSERT INTO tenant_access_consents (tenant_id, granted_to, granted_by, scope, expires_at, reason)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id::text`, tid, req.GrantedTo, grantedBy, req.Scope, *expiresAt, req.Reason).Scan(&consentID)
 	if err != nil {
 		slog.Error("consent grant: DB error", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create consent"})
@@ -157,6 +187,24 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 }
 
 func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tenantID, consentID string) {
+	// (#87 R39) IDOR guard: the old code matched only (consent_id, tenant_id)
+	// both taken from the URL - any authenticated user who learned a consent
+	// UUID could revoke another tenant's consent. Same admin rule as grant.
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	isPlatformAdmin := false
+	isTenantAdmin := false
+	for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+		switch strings.TrimSpace(sc) {
+		case "platform:admin":
+			isPlatformAdmin = true
+		case "tenant:admin":
+			isTenantAdmin = true
+		}
+	}
+	if !isPlatformAdmin && (callerTenant != tenantID || !isTenantAdmin) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to revoke consent"})
+		return
+	}
 	tag, err := h.svc.Pool().Exec(r.Context(), `
 		UPDATE tenant_access_consents SET revoked_at = NOW()
 		WHERE id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
