@@ -383,11 +383,16 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 	grant := 0
 	adminProtected := false // true if any role has "admin" level on the best-match prefix
 	for _, row := range rows {
-		// Tenant isolation: rules only apply to the caller's own tenant.
-		// System roles (tenant_id = default UUID) are global and apply to all tenants.
-		if row.TenantID != claims.TenantID && row.TenantID != "00000000-0000-0000-0000-000000000000" {
-			continue
-		}
+		// Tenant isolation: every row in the snapshot is a SYSTEM role
+		// (loadFromDB filters WHERE r.system_role = true), and system
+		// roles are global - they apply to all tenants. The previous
+		// per-tenant equality check silently dropped these rows for every
+		// tenant whose id differed from the seeding tenant (post-042
+		// tenants provisioned by seedDefaultRoles get no route rows of
+		// their own), leaving the dynamic subsystem inert for them
+		// (#80 R36). Rows are keyed by (RoleName/RoleKey, Prefix) and all
+		// per-tenant system-role seeds grant the identical 042 prefix set,
+		// so global matching is the documented intent and is safe here.
 		// Ignore non-API prefixes (console navigation routes like /dashboard)
 		// and empty prefixes — they must never gate API traffic.
 		if row.Prefix == "" || !strings.HasPrefix(row.Prefix, "/api/") {

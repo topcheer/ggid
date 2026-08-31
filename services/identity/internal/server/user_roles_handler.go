@@ -8,6 +8,7 @@ import (
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // UserRoleAssignment represents a role assigned to a user.
@@ -25,7 +26,12 @@ type UserRoleAssignment struct {
 // DELETE /api/v1/users/{id}/roles/{roleId} — revoke a role (deletes from DB)
 func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w http.ResponseWriter, r *http.Request) {
 	parts := splitUserPath(r.URL.Path)
-	pool := h.svc.Pool()
+	// (#79 R36) nil-safe: tests and degraded startup construct handlers
+	// without a service; the branches below already handle pool == nil.
+	var pool *pgxpool.Pool
+	if h.svc != nil {
+		pool = h.svc.Pool()
+	}
 
 	// SECURITY: extract caller's tenant from JWT-verified context only.
 	// Never fall back to forgeable X-Tenant-ID header.
@@ -46,40 +52,16 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			return
 		}
 		// SECURITY: filter by caller's tenant to prevent cross-tenant role access.
-		var rows interface {
-			Next() bool
-			Scan(...any) error
-			Close()
-		}
-		var err error
-		if callerTenantID != "" {
-			rows, err = pool.Query(ctx, `
-				SELECT ur.user_id::text, ur.role_id::text, COALESCE(r.name, r.key, ur.role_id::text), ur.created_at, COALESCE(ur.granted_by::text, '')
-				FROM user_roles ur
-				LEFT JOIN roles r ON r.id = ur.role_id
-				WHERE ur.user_id = $1 AND r.tenant_id = $2
-				ORDER BY ur.created_at DESC
-			`, userID, callerTenantID)
-		} else {
-			// Use JWT context tenant as fallback (same pattern as list_cache fix)
-			fallbackTenant := callerTenantID
-			if tc, err := ggidtenant.FromContext(r.Context()); err == nil && tc.TenantID != uuid.Nil {
-				fallbackTenant = tc.TenantID.String()
-			}
-			if fallbackTenant != "" {
-				rows, err = pool.Query(ctx, `
-					SELECT ur.user_id::text, ur.role_id::text, COALESCE(r.name, r.key, ur.role_id::text), ur.created_at, COALESCE(ur.granted_by::text, '')
-					FROM user_roles ur
-					LEFT JOIN roles r ON r.id = ur.role_id
-					WHERE ur.user_id = $1 AND r.tenant_id = $2
-					ORDER BY ur.created_at DESC
-				`, userID, fallbackTenant)
-			} else {
-				// No tenant context at all - return empty (fail-closed)
-				writeJSON(w, http.StatusOK, map[string]any{"roles": []UserRoleAssignment{}})
-				return
-			}
-		}
+		// (#79 R36) The fail-closed tenant check above guarantees
+		// callerTenantID != "" - the former else-branch (re-deriving the
+		// same value from the same context) was unreachable dead code.
+		rows, err := pool.Query(ctx, `
+			SELECT ur.user_id::text, ur.role_id::text, COALESCE(r.name, r.key, ur.role_id::text), ur.created_at, COALESCE(ur.granted_by::text, '')
+			FROM user_roles ur
+			LEFT JOIN roles r ON r.id = ur.role_id
+			WHERE ur.user_id = $1 AND r.tenant_id = $2
+			ORDER BY ur.created_at DESC
+		`, userID, callerTenantID)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"roles": []UserRoleAssignment{}})
 			return
@@ -117,6 +99,27 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			return
 		}
 
+		// Get authenticated user ID from gateway header.
+		// (#79 R36) Fail closed: the deployed path is safe because the gateway
+		// director rewrites X-User-ID from the JWT (router.go), but identity
+		// performs no JWT verification of its own - a missing/unparseable actor
+		// previously degraded silently to uuid.Nil, voiding both the
+		// self-assignment guard and the audit trail on any non-gateway path.
+		// Validated before the pool check so the input contract is enforced
+		// even when the database is unavailable.
+		grantedByStr := r.Header.Get("X-User-ID")
+		grantedBy, err := uuid.Parse(grantedByStr)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "authenticated caller (X-User-ID) required")
+			return
+		}
+
+		// SECURITY: Prevent self-role-assignment - users cannot elevate their own privileges.
+		if grantedBy == userID && userID != uuid.Nil {
+			writeJSONError(w, http.StatusForbidden, "cannot assign roles to yourself")
+			return
+		}
+
 		if pool == nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "database not available")
 			return
@@ -140,19 +143,6 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 		// backward compat: default tenant if still nil
 		if roleTenant == uuid.Nil {
 			roleTenant = defaultTenantID()
-		}
-
-		// Get authenticated user ID from gateway header
-		grantedByStr := r.Header.Get("X-User-ID")
-		grantedBy, err := uuid.Parse(grantedByStr)
-		if err != nil {
-			grantedBy = uuid.Nil
-		}
-
-		// SECURITY: Prevent self-role-assignment — users cannot elevate their own privileges.
-		if grantedByStr == userID.String() && userID != uuid.Nil {
-			writeJSONError(w, http.StatusForbidden, "cannot assign roles to yourself")
-			return
 		}
 
 		// SECURITY: Verify target user belongs to caller's tenant (BOLA protection).
@@ -184,6 +174,10 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			writeJSONError(w, http.StatusInternalServerError, "failed to assign role")
 			return
 		}
+		// (#79 R36) Privilege changes are the highest-sensitivity operations -
+		// publish an audit event (best-effort, like every other handler here).
+		callerTID, _ := uuid.Parse(callerTenantID)
+		h.publishAuditEvent("role.grant", "success", "user_role", roleUUID, callerTID, grantedBy)
 		writeJSON(w, http.StatusCreated, assignment)
 
 	case http.MethodDelete:
@@ -204,22 +198,22 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 		}
 
 		// SECURITY: only delete roles within the caller's tenant.
-		var cmd interface{ RowsAffected() int64 }
-		var err2 error
-		if callerTenantID != "" {
-			cmd, err2 = pool.Exec(ctx, `
-				DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2
-				AND role_id IN (SELECT id FROM roles WHERE tenant_id = $3)
-			`, userID, roleUUID, callerTenantID)
-		} else {
-			cmd, err2 = pool.Exec(ctx, `
-				DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2
-			`, userID, roleUUID)
-		}
+		// (#79 R36) The fail-closed tenant check guarantees callerTenantID != "".
+		cmd, err2 := pool.Exec(ctx, `
+			DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2
+			AND role_id IN (SELECT id FROM roles WHERE tenant_id = $3)
+		`, userID, roleUUID, callerTenantID)
 		if err2 != nil || cmd.RowsAffected() == 0 {
 			writeJSONError(w, http.StatusNotFound, "role assignment not found")
 			return
 		}
+		// (#79 R36) Audit the revocation; actor from the gateway-verified header.
+		revokedBy, err := uuid.Parse(r.Header.Get("X-User-ID"))
+		if err != nil {
+			revokedBy = uuid.Nil // revocation already committed; audit actor unknown
+		}
+		callerTID, _ := uuid.Parse(callerTenantID)
+		h.publishAuditEvent("role.revoke", "success", "user_role", roleUUID, callerTID, revokedBy)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 
 	default:

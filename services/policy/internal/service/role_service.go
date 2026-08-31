@@ -80,6 +80,9 @@ func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, n
 		"tenant:admin":   true,
 		"tenant:auditor": true,
 		"user:self":      true,
+		// (#78 R36) key "admin" is in 042 admin_rows' key IN set — a
+		// custom role with this key would match dynamic RBAC rows.
+		"admin": true,
 	}
 	if reservedSystemRoles[strings.ToLower(strings.TrimSpace(key))] {
 		return nil, errors.New(errors.ErrInvalidArgument, "role key is reserved for system roles")
@@ -88,14 +91,22 @@ func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, n
 	// Also block role NAMES that impersonate system roles (P1-10).
 	// Prevents privilege escalation where a custom role named "platform:admin"
 	// gets into the JWT roles claim and the static RBAC fallback trusts it.
+	// (#78 R36) MUST stay in sync with the names/keys that confer admin_rows
+	// in deploy/migrations/042_dynamic_rbac_seeds.sql — the gateway matches
+	// the JWT roles claim on name OR key and a dynamic allow short-circuits
+	// the static admin-scope gate, so any admin-conferring name not listed
+	// here is a laundering vector (e.g. "Tenant Administrator" with a
+	// harmless key granted full admin CRUD on 11 prefixes with zero scopes).
 	reservedSystemNames := map[string]bool{
-		"platform:admin": true,
-		"tenant:admin":   true,
-		"tenant:auditor": true,
-		"administrator":  true,
-		"platform admin": true,
-		"super admin":    true,
-		"system admin":   true,
+		"platform:admin":         true,
+		"tenant:admin":           true,
+		"tenant:auditor":         true,
+		"administrator":          true,
+		"platform admin":         true,
+		"super admin":            true,
+		"system admin":           true,
+		"tenant administrator":   true, // 042 admin_rows name
+		"platform administrator": true, // 042 admin_rows name
 	}
 	normalizedName := strings.ToLower(strings.TrimSpace(name))
 	if reservedSystemNames[normalizedName] {
@@ -149,14 +160,17 @@ func (s *RoleService) UpdateRole(ctx context.Context, id uuid.UUID, name, descri
 	if name != nil {
 		// SECURITY (P1-10): block renaming to system role names — prevents
 		// privilege escalation via JWT roles claim (same check as CreateRole).
+		// (#78 R36) same 042-synced list as CreateRole.
 		reservedSystemNames := map[string]bool{
-			"platform:admin": true,
-			"tenant:admin":   true,
-			"tenant:auditor": true,
-			"administrator":  true,
-			"platform admin": true,
-			"super admin":    true,
-			"system admin":   true,
+			"platform:admin":         true,
+			"tenant:admin":           true,
+			"tenant:auditor":         true,
+			"administrator":          true,
+			"platform admin":         true,
+			"super admin":            true,
+			"system admin":           true,
+			"tenant administrator":   true, // 042 admin_rows name
+			"platform administrator": true, // 042 admin_rows name
 		}
 		normalizedName := strings.ToLower(strings.TrimSpace(*name))
 		if reservedSystemNames[normalizedName] {

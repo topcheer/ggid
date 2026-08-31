@@ -246,7 +246,9 @@ func (m *mockPolicyRepo) PrincipalExistsInTenant(_ context.Context, _ uuid.UUID,
 func TestRoleService_CreateRole(t *testing.T) {
 	svc := NewRoleService(&mockRoleRepo{}, &mockPermRepo{}, &mockUserRoleRepo{})
 	pid := uuid.New()
-	r, err := svc.CreateRole(context.Background(), uuid.Nil, "admin", "Admin", "desc", &pid)
+	// (#78 R36) "admin" is now a reserved key (042 admin_rows match); use a
+	// non-reserved key. Reserved-key rejection is covered separately below.
+	r, err := svc.CreateRole(context.Background(), uuid.Nil, "helpdesk", "Helpdesk", "desc", &pid)
 	if err != nil {
 		t.Fatal(err)
 	}
