@@ -66,8 +66,23 @@ func (r *AuditRepository) Insert(ctx context.Context, e *domain.AuditEvent) erro
 	defer tx.Rollback(ctx)
 
 	if domain.IsHashChainEnabled() {
+		// (#127 R53) Per-tenant transaction-scoped advisory lock FIRST.
+		// The previous FOR UPDATE on the tip row does NOT serialize under
+		// READ COMMITTED: (a) genesis race - an empty tenant has no row to
+		// lock, so two concurrent first events both got prev_hash='' and
+		// forked parallel chains; (b) same-tip fork - a waiter whose
+		// snapshot predates the winner's commit re-checks only the locked
+		// row (EvalPlanQual) and never sees the new child, so both children
+		// share the stale tip's prev_hash. The advisory lock serializes the
+		// whole read-tip-then-insert sequence per tenant and also covers
+		// the empty-table case; it is released at commit/rollback.
+		if _, err := tx.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, e.TenantID); err != nil {
+			return fmt.Errorf("acquire chain lock: %w", err)
+		}
 		var ph string
-		// FOR UPDATE locks the row, serializing chain appends per tenant.
+		// FOR UPDATE is retained as belt-and-braces for any writer that
+		// bypasses the advisory lock.
 		err := tx.QueryRow(ctx,
 			`SELECT COALESCE(hash, '') FROM audit_events
 			 WHERE tenant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,

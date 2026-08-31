@@ -63,6 +63,7 @@ func TestValidateMapping(t *testing.T) {
 		{
 			name: "valid with role",
 			mapping: AttributeMapping{
+				SourceType:      "ldap",
 				SourceAttribute: "memberOf",
 				SourceValue:     "CN=Admins",
 				GGIDRole:        "admin",
@@ -72,11 +73,75 @@ func TestValidateMapping(t *testing.T) {
 		{
 			name: "valid with only attribute",
 			mapping: AttributeMapping{
+				SourceType:      "scim",
 				SourceAttribute: "department",
 				SourceValue:     "Engineering",
 				GGIDAttribute:   "team",
 			},
 			wantErr: false,
+		},
+		// (#129 R53) enum / wildcard / bounds contract
+		{
+			name: "source_type not in enum",
+			mapping: AttributeMapping{
+				SourceType:      "carrier-pigeon",
+				SourceAttribute: "memberOf",
+				SourceValue:     "x",
+				GGIDRole:        "admin",
+			},
+			wantErr: true,
+		},
+		{
+			name: "wildcard ggid_role rejected",
+			mapping: AttributeMapping{
+				SourceType:      "ldap",
+				SourceAttribute: "memberOf",
+				SourceValue:     "admins",
+				GGIDRole:        "*",
+			},
+			wantErr: true,
+		},
+		{
+			name: "pattern ggid_role rejected",
+			mapping: AttributeMapping{
+				SourceType:      "ldap",
+				SourceAttribute: "memberOf",
+				SourceValue:     "admins",
+				GGIDRole:        "admin-*",
+			},
+			wantErr: true,
+		},
+		{
+			name: "negative priority rejected",
+			mapping: AttributeMapping{
+				SourceType:      "ldap",
+				SourceAttribute: "memberOf",
+				SourceValue:     "x",
+				GGIDRole:        "admin",
+				Priority:        -1,
+			},
+			wantErr: true,
+		},
+		{
+			name: "priority above 1000 rejected",
+			mapping: AttributeMapping{
+				SourceType:      "ldap",
+				SourceAttribute: "memberOf",
+				SourceValue:     "x",
+				GGIDRole:        "admin",
+				Priority:        1001,
+			},
+			wantErr: true,
+		},
+		{
+			name: "oversized source_value rejected",
+			mapping: AttributeMapping{
+				SourceType:      "ldap",
+				SourceAttribute: "memberOf",
+				SourceValue:     strings.Repeat("x", 513),
+				GGIDRole:        "admin",
+			},
+			wantErr: true,
 		},
 		{
 			name: "missing source_attribute",

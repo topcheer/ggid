@@ -214,7 +214,21 @@ func (r *attributeMappingRepo) TestMapping(ctx context.Context, tenantID uuid.UU
 }
 
 // ValidateMapping checks that a mapping has required fields.
+// validSourceTypes is the closed enum for mapping sources (struct comment
+// contract; previously any free TEXT was accepted).
+var validSourceTypes = map[string]bool{
+	"ldap": true, "scim": true, "custom_db": true, "csv": true,
+}
+
+// ValidateMapping gates create/update (#129 R53). Previously it only
+// checked non-emptiness: no enum, no per-field caps (the handler's
+// MaxBytesReader is body-level only), unbounded priority, and ggid_role
+// accepted '*' - demonstrable end-to-end via /mappings/test which echoes
+// resolved_roles:["*"] while the config surface is live.
 func ValidateMapping(m *AttributeMapping) error {
+	if !validSourceTypes[m.SourceType] {
+		return fmt.Errorf("source_type must be one of ldap, scim, custom_db, csv")
+	}
 	if m.SourceAttribute == "" {
 		return fmt.Errorf("source_attribute is required")
 	}
@@ -223,6 +237,28 @@ func ValidateMapping(m *AttributeMapping) error {
 	}
 	if m.GGIDRole == "" && m.GGIDAttribute == "" {
 		return fmt.Errorf("at least one of ggid_role or ggid_attribute is required")
+	}
+	if len(m.SourceAttribute) > 255 {
+		return fmt.Errorf("source_attribute exceeds 255 characters")
+	}
+	if len(m.SourceValue) > 512 {
+		return fmt.Errorf("source_value exceeds 512 characters")
+	}
+	if len(m.GGIDAttribute) > 255 {
+		return fmt.Errorf("ggid_attribute exceeds 255 characters")
+	}
+	if m.Priority < 0 || m.Priority > 1000 {
+		return fmt.Errorf("priority must be within 0..1000")
+	}
+	// Roles are names, not patterns: a '*' role is a wildcard grant that
+	// ResolveMappings would emit verbatim the moment it gains a
+	// provisioning consumer (source_value wildcards are fine - that is
+	// matchValue's design purpose).
+	if strings.Contains(m.GGIDRole, "*") {
+		return fmt.Errorf("ggid_role must be a role name, not a pattern")
+	}
+	if len(m.GGIDRole) > 255 {
+		return fmt.Errorf("ggid_role exceeds 255 characters")
 	}
 	return nil
 }

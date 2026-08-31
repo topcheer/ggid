@@ -7,11 +7,12 @@ import (
 	"log"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 // PubSubChannel is the Redis channel name for config change notifications.
@@ -55,40 +56,90 @@ func (s *pgStore) Get(tenantID string) SystemConfig {
 	if v, ok := s.cache.Load(tenantID); ok {
 		return *v.(*SystemConfig)
 	}
-	// Load from DB
+	// Load from DB. (#128 R53) a failed load must NOT be cached: the
+	// previous unconditional Store pinned DefaultSystemConfig as
+	// authoritative for process lifetime (no TTL, no eviction, Close is
+	// a no-op, and with rdb==nil there is no invalidation path at all) -
+	// a 3-second DB blip silently reverted auth.max_attempts, session
+	// timeouts and gateway rate limits to defaults forever.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cfg := s.loadFromDB(ctx, tenantID)
+	cfg, err := s.loadFromDB(ctx, tenantID)
+	if err != nil {
+		// Serve the default per-request until the DB recovers; the next
+		// Get retries the load.
+		return cfg
+	}
 	s.cache.Store(tenantID, &cfg)
 	return cfg
 }
 
 // loadFromDB reads all overrides for a tenant from the DB and applies them
 // on top of the default config.
-func (s *pgStore) loadFromDB(ctx context.Context, tenantID string) SystemConfig {
+func (s *pgStore) loadFromDB(ctx context.Context, tenantID string) (SystemConfig, error) {
 	cfg := DefaultSystemConfig()
 	if s.pool == nil {
-		return cfg
+		return cfg, nil
 	}
 	rows, err := s.pool.Query(ctx,
 		"SELECT key, value, value_type FROM system_config WHERE tenant_id = $1", tenantID)
 	if err != nil {
-		log.Printf("sysconfig: failed to load from DB for tenant %s: %v (using defaults)", tenantID, err)
-		return cfg
+		log.Printf("sysconfig: failed to load from DB for tenant %s: %v (not caching defaults)", tenantID, err)
+		return cfg, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key, value, valueType string
 		if err := rows.Scan(&key, &value, &valueType); err != nil {
+			// (#128 R53) a corrupt row previously skipped silently; keep
+			// skipping (partial data beats no data) but surface it.
+			log.Printf("sysconfig: corrupt row skipped for tenant %s: %v", tenantID, err)
 			continue
 		}
 		applyValue(&cfg, key, value, valueType)
 	}
-	return cfg
+	if err := rows.Err(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
 }
 
-// allowedConfigKeys is the whitelist of keys that can be set via Set().
-// Prevents arbitrary key injection that could overwrite security-critical settings.
+// canonicalConfigKey maps the legacy flat key names (still sent by the
+// console) to the canonical dotted names that applyValue() - the read
+// side - understands. (#128 R53) previously the Set whitelist accepted
+// only flat names while applyValue read only dotted names: NO key was
+// both settable and applicable, so every admin override was stored but
+// silently never applied (every Get returned defaults regardless of DB).
+var canonicalConfigKey = map[string]string{
+	"password_min_length":        "auth.password_min_length",
+	"password_require_uppercase": "auth.password_require_upper",
+	"password_require_lowercase": "auth.password_require_lower",
+	"password_require_digit":     "auth.password_require_digit",
+	"password_require_special":   "auth.password_require_special",
+	"password_max_age_days":      "auth.password_max_age_days",
+	"session_timeout_minutes":    "auth.session_idle_timeout",
+	"max_login_attempts":         "auth.max_attempts",
+	"lockout_duration_minutes":   "auth.lock_duration",
+	"rate_limit_per_minute":      "auth.rate_limit_per_minute",
+}
+
+// minutesToDuration converts a legacy bare-minutes value ("30") to a
+// duration string ("30m") for the two keys whose canonical form is a
+// duration. Dotted keys are expected to already carry units ("30m").
+func minutesToDuration(key, value string) string {
+	switch key {
+	case "session_timeout_minutes", "lockout_duration_minutes":
+		if value != "" && !strings.ContainsAny(value, "smhd") {
+			return value + "m"
+		}
+	}
+	return value
+}
+
+// allowedConfigKeys is the whitelist of keys that can be set via Set():
+// the canonical dotted names plus the legacy flat aliases (canonicalized
+// on write). Prevents arbitrary key injection that could overwrite
+// security-critical settings.
 var allowedConfigKeys = map[string]bool{
 	"password_min_length":          true,
 	"password_require_uppercase":   true,
@@ -115,6 +166,25 @@ var allowedConfigKeys = map[string]bool{
 	"email_verification_required":  true,
 	"registration_disabled":        true,
 	"tenant_name":                  true,
+	"rate_limit_per_minute":        true,
+	// canonical dotted names (read-side schema)
+	"auth.max_attempts":                 true,
+	"auth.lock_duration":                true,
+	"auth.rate_limit_per_minute":        true,
+	"auth.session_idle_timeout":         true,
+	"auth.session_absolute_timeout":     true,
+	"auth.session_max_concurrent":       true,
+	"auth.password_min_length":          true,
+	"auth.password_require_upper":       true,
+	"auth.password_require_lower":       true,
+	"auth.password_require_digit":       true,
+	"auth.password_require_special":     true,
+	"auth.password_max_age_days":        true,
+	"auth.password_history_count":       true,
+	"gateway.rate_limit_tokens":         true,
+	"gateway.rate_limit_refill_per_sec": true,
+	"gateway.upstream_timeout":          true,
+	"gateway.body_size_limit":           true,
 }
 
 // Set updates a config key in the DB, refreshes the cache, and broadcasts via Pub/Sub.
@@ -123,22 +193,33 @@ func (s *pgStore) Set(ctx context.Context, tenantID, key, value string) error {
 	if !allowedConfigKeys[key] {
 		return fmt.Errorf("unknown config key: %s", key)
 	}
-	valueType := inferType(key, value)
+	// (#128 R53) canonicalize: legacy flat names are stored under their
+	// dotted names so the read side (applyValue) actually applies them.
+	canonical := key
+	if c, ok := canonicalConfigKey[key]; ok {
+		canonical = c
+	}
+	value = minutesToDuration(key, value)
+	valueType := inferType(canonical, value)
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO system_config (tenant_id, key, value, value_type, updated_at)
 		 VALUES ($1, $2, $3, $4, NOW())
 		 ON CONFLICT (tenant_id, key) DO UPDATE SET value = $3, value_type = $4, updated_at = NOW()`,
-		tenantID, key, value, valueType)
+		tenantID, canonical, value, valueType)
 	if err != nil {
 		return fmt.Errorf("failed to update config: %w", err)
 	}
 	// SECURITY: log config changes for audit trail.
-	slog.Info("sysconfig updated", "tenant_id", tenantID, "key", key, "value_type", valueType)
-	// Refresh cache
-	cfg := s.loadFromDB(ctx, tenantID)
-	s.cache.Store(tenantID, &cfg)
+	slog.Info("sysconfig updated", "tenant_id", tenantID, "key", canonical, "value_type", valueType)
+	// Refresh cache; on a failed reload drop the entry so the next Get
+	// retries instead of pinning a possibly-stale copy.
+	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
+		s.cache.Delete(tenantID)
+	} else {
+		s.cache.Store(tenantID, &cfg)
+	}
 	// Broadcast change
-	s.broadcast(ctx, tenantID, key)
+	s.broadcast(ctx, tenantID, canonical)
 	return nil
 }
 
@@ -149,8 +230,11 @@ func (s *pgStore) Reset(ctx context.Context, tenantID, key string) error {
 	if err != nil {
 		return fmt.Errorf("failed to reset config: %w", err)
 	}
-	cfg := s.loadFromDB(ctx, tenantID)
-	s.cache.Store(tenantID, &cfg)
+	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
+		s.cache.Delete(tenantID)
+	} else {
+		s.cache.Store(tenantID, &cfg)
+	}
 	s.broadcast(ctx, tenantID, key)
 	return nil
 }
@@ -179,10 +263,14 @@ func (s *pgStore) subscribe() {
 		if err := json.Unmarshal([]byte(msg.Payload), &payload); err != nil {
 			continue
 		}
-		// Reload this tenant's config from DB
+		// Reload this tenant's config from DB; on failure drop the cache
+		// entry so the next Get retries rather than pinning anything.
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cfg := s.loadFromDB(ctx, payload.TenantID)
-		s.cache.Store(payload.TenantID, &cfg)
+		if cfg, err := s.loadFromDB(ctx, payload.TenantID); err != nil {
+			s.cache.Delete(payload.TenantID)
+		} else {
+			s.cache.Store(payload.TenantID, &cfg)
+		}
 		cancel()
 		log.Printf("sysconfig: hot-reloaded config for tenant %s (key=%s)", payload.TenantID, payload.Key)
 	}

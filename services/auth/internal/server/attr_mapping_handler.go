@@ -123,7 +123,13 @@ func (h *Handler) attrMappingGet(w http.ResponseWriter, r *http.Request, id stri
 	// tenant:admin fetch another tenant's mapping.
 	m, err := h.attrMapRepo.Get(r.Context(), tc.TenantID, id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "mapping not found")
+		// (sa-119 residual, landed R53) DB failures previously masqueraded
+		// as 404; only a true miss is Not Found.
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "mapping not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to load mapping")
 		return
 	}
 	writeJSON(w, http.StatusOK, m)

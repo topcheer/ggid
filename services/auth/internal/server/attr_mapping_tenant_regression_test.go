@@ -25,7 +25,7 @@ func TestAttrMapping_GetRequiresTenantContext(t *testing.T) {
 func TestAttrMapping_UpdateRequiresTenantContext(t *testing.T) {
 	h := &Handler{attrMapRepo: newAttributeMappingRepo(nil)}
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/migration/mappings/map-12345678",
-		strings.NewReader(`{"source_type":"group","source_attribute":"memberOf","source_value":"admins","ggid_role":"admin","priority":1,"enabled":true}`))
+		strings.NewReader(`{"source_type":"ldap","source_attribute":"memberOf","source_value":"admins","ggid_role":"admin","priority":1,"enabled":true}`))
 	w := httptest.NewRecorder()
 	h.attrMappingUpdate(w, req, "map-12345678")
 	if w.Code != http.StatusForbidden {
