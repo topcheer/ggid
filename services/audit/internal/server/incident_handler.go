@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,7 +67,21 @@ func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) []*Sec
 	if s.pool == nil {
 		return nil
 	}
-	rows, err := s.pool.Query(r.Context(), `SELECT data::text FROM audit_incidents WHERE data->>'tenant_id' = $1 ORDER BY created_at DESC`, tenantID)
+	// (#116 R49) bound the result set: the old unbounded query loaded EVERY
+	// incident the tenant ever created per request (O(table) rows, each with
+	// a full json.Unmarshal - trivially DoS-able by a tenant creating
+	// incidents). Default 200, max 1000, ?limit=/?offset= paging.
+	limit := 200
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 1000 {
+		limit = v
+	}
+	offset := 0
+	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
+		offset = v
+	}
+	rows, err := s.pool.Query(r.Context(),
+		`SELECT data::text FROM audit_incidents WHERE data->>'tenant_id' = $1
+		 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, tenantID, limit, offset)
 	if err != nil {
 		return nil
 	}

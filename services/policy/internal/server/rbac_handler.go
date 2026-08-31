@@ -119,6 +119,16 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 			writeJSONError(w, http.StatusForbidden, "cannot modify system role permissions")
 			return
 		}
+		// (#118 R49) INTEGRITY: route permissions for custom (non-system)
+		// roles were persisted and echoed back here, but the gateway's RBAC
+		// snapshot only loads system roles (rbac_dynamic.go WHERE
+		// r.system_role = true) - nothing ever enforced these rows, giving
+		// admins a false sense of security. Honest rejection until the
+		// gateway supports tenant-role snapshots; use role_permissions
+		// (fine-grained permission keys) for custom-role authorization.
+		writeJSONError(w, http.StatusForbidden,
+			"route permissions for custom roles are not enforced by the gateway; use role permissions instead")
+		return
 
 		var req struct {
 			Permissions []struct {

@@ -54,6 +54,11 @@ func (r *auditMemoryMapRepo2) EnsureSchema(ctx context.Context) error {
 		CREATE TABLE IF NOT EXISTS audit_incidents (
 			id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now()
 		);
+		-- (#116 R49) incident list filters on data->>'tenant_id' and sorts on
+		-- created_at; without these expression indexes every list request was
+		-- a full seq scan + sort of the whole table.
+		CREATE INDEX IF NOT EXISTS idx_audit_incidents_tenant_created
+			ON audit_incidents ((data->>'tenant_id'), created_at DESC);
 		CREATE TABLE IF NOT EXISTS audit_event_subscriptions (
 			id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now()
 		);
