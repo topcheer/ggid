@@ -341,7 +341,7 @@ func (s *AuthService) Register(ctx context.Context, tenantID uuid.UUID, userID u
 
 	if existing != nil {
 		// Credential exists (created by CreateUserFromSocial with random password) — update it with real password
-		if err := s.credentialRepo.UpdateSecret(ctx, existing.ID, hash); err != nil {
+		if err := s.credentialRepo.UpdateSecret(ctx, tenantID, existing.ID, hash); err != nil {
 			return fmt.Errorf("update credential secret: %w", err)
 		}
 		return nil
@@ -622,7 +622,7 @@ func (s *AuthService) UpdateCredentialSecret(ctx context.Context, tenantID, user
 	if cred == nil {
 		return fmt.Errorf("credential not found for user %s", userID)
 	}
-	return s.credentialRepo.UpdateSecret(ctx, cred.ID, newHash)
+	return s.credentialRepo.UpdateSecret(ctx, tenantID, cred.ID, newHash)
 }
 
 // --- Email Verification ---

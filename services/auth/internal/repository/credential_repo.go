@@ -67,7 +67,10 @@ func (r *CredentialRepository) Create(ctx context.Context, c *domain.Credential)
 	// Also update users.password_hash — the LocalProvider reads from users table,
 	// not credentials table. This keeps both in sync.
 	if c.Type == "password" || c.Type == "" {
-		if _, err := r.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, c.UserID, c.Secret); err != nil {
+		// (#137 R56) tenant predicate added: identity owns the users
+		// table and every sibling write carries it - this was the only
+		// unscoped UPDATE.
+		if _, err := r.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1 AND tenant_id = $3`, c.UserID, c.Secret, c.TenantID); err != nil {
 			// Non-fatal: credential is already saved. Log but don't fail.
 			_ = err
 		}
@@ -94,7 +97,7 @@ func (r *CredentialRepository) UpdateFailedAttempts(ctx context.Context, id uuid
 }
 
 // UpdateSecret updates the password hash and resets failed attempts.
-func (r *CredentialRepository) UpdateSecret(ctx context.Context, id uuid.UUID, secret string) error {
+func (r *CredentialRepository) UpdateSecret(ctx context.Context, tenantID, id uuid.UUID, secret string) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE credentials
 		SET secret = $2, failed_attempts = 0, locked_until = NULL, updated_at = NOW(), last_used_at = NOW()
@@ -105,7 +108,7 @@ func (r *CredentialRepository) UpdateSecret(ctx context.Context, id uuid.UUID, s
 		return err
 	}
 	// Also sync users.password_hash for LocalProvider login
-	if _, err := r.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = (SELECT user_id FROM credentials WHERE id = $1)`, id, secret); err != nil {
+	if _, err := r.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = (SELECT user_id FROM credentials WHERE id = $1 AND tenant_id = $3) AND tenant_id = $3`, id, secret, tenantID); err != nil {
 		return fmt.Errorf("sync password_hash to users table: %w", err)
 	}
 	return nil

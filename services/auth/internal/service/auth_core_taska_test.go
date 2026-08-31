@@ -70,7 +70,7 @@ func (m *taCredRepo) UpdateFailedAttempts(_ context.Context, id uuid.UUID, attem
 	return nil
 }
 
-func (m *taCredRepo) UpdateSecret(_ context.Context, id uuid.UUID, secret string) error {
+func (m *taCredRepo) UpdateSecret(_ context.Context, tenantID, id uuid.UUID, secret string) error {
 	for _, c := range m.byIdentifier {
 		if c.ID == id {
 			c.Secret = secret

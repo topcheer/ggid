@@ -30,17 +30,33 @@ var geofenceStore = struct {
 	rules map[string]*geofenceRule
 }{rules: make(map[string]*geofenceRule)}
 
-// tenantFromRequest extracts tenant ID from request context or header.
+// tenantFromRequest extracts the tenant ID with the claims-first order
+// (#136 R56). It previously resolved HEADER-FIRST - the only resolver in
+// the codebase that let a client-supplied X-Tenant-Id override the
+// authenticated context tenant. The gateway strips and re-sets that
+// header from verified claims on both proxy directors, so context-first
+// is authoritative; the header remains only as a fallback for non-gateway
+// callers, and a header that MISMATCHES the verified context tenant is
+// rejected rather than silently preferred.
 func tenantFromRequest(r *http.Request) string {
-	if tid := r.Header.Get("X-Tenant-Id"); tid != "" {
-		return tid
-	}
+	ctxTenant := ""
 	if v := r.Context().Value("tenant_id"); v != nil {
 		if s, ok := v.(string); ok && s != "" {
-			return s
+			ctxTenant = s
 		}
 	}
-	return ""
+	hdrTenant := r.Header.Get("X-Tenant-Id")
+	if ctxTenant != "" {
+		if hdrTenant != "" && hdrTenant != ctxTenant {
+			// mismatch: refuse to guess which is authoritative
+			return ""
+		}
+		return ctxTenant
+	}
+	if _, err := uuid.Parse(hdrTenant); err != nil {
+		return ""
+	}
+	return hdrTenant
 }
 
 // POST /api/v1/auth/geofencing — create a geofence rule (tenant-bound)
@@ -50,7 +66,7 @@ func tenantFromRequest(r *http.Request) string {
 func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantFromRequest(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "missing X-Tenant-Id header")
+		writeError(w, http.StatusBadRequest, "tenant context required")
 		return
 	}
 
@@ -166,6 +182,12 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) checkGeofence(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantFromRequest(r)
+	if tenantID == "" {
+		// (#136) empty/mismatched tenant must not fall through to an
+		// empty ruleset lookup - that evaluated as "no rules = allow".
+		writeError(w, http.StatusBadRequest, "tenant context required")
+		return
+	}
 
 	var req struct {
 		Country string `json:"country"`

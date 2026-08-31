@@ -298,7 +298,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue JWT.
-	token, err := h.issueSocialJWT(st.TenantID, userID, provider)
+	token, err := h.issueSocialJWT(r.Context(), st.TenantID, userID, provider)
 	if err != nil {
 		slog.Error("social callback: issue JWT", "provider", provider, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to issue token"})
@@ -393,7 +393,7 @@ func (h *Handler) linkExternalIdentity(ctx context.Context, tenantID, userID uui
 }
 
 // issueSocialJWT signs a JWT for the social-login user.
-func (h *Handler) issueSocialJWT(tenantID, userID uuid.UUID, provider string) (string, error) {
+func (h *Handler) issueSocialJWT(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error) {
 	kp := h.authSvc.KeyProvider()
 	if kp == nil {
 		return "", fmt.Errorf("key provider not available")
@@ -401,7 +401,12 @@ func (h *Handler) issueSocialJWT(tenantID, userID uuid.UUID, provider string) (s
 
 	meta := kp.Metadata()
 	now := time.Now()
-	roles, permissions := h.authSvc.GetUserScopesAndPermissions(context.Background(), tenantID, userID)
+	// (sa-130 residual, landed R56) was context.Background() - no
+	// deadline: if identity hung, this goroutine waited forever inside
+	// the social-login request. Bounded to 10s via the request context.
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	roles, permissions := h.authSvc.GetUserScopesAndPermissions(sctx, tenantID, userID)
 
 	claims := jwt.MapClaims{
 		"iss":         h.authSvc.JWTIssuer(),

@@ -139,7 +139,7 @@ func (ps *PasswordService) SetPassword(ctx context.Context, cred *domain.Credent
 	}
 
 	// Primary operation: update the password hash.
-	if err := ps.credentialRepo.UpdateSecret(ctx, cred.ID, hash); err != nil {
+	if err := ps.credentialRepo.UpdateSecret(ctx, cred.TenantID, cred.ID, hash); err != nil {
 		return err
 	}
 

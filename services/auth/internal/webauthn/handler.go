@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -443,7 +444,26 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	// (#138 R56) the entire platform returns {error:{code,message}} via
+	// pkg/errors; this flat {error:"<string>"} shape made the error field
+	// polymorphic across /api/v1. Console verified safe to unify (it only
+	// checks res.ok / optional-chains both shapes).
+	code := "WEBAUTHN_ERROR"
+	switch status {
+	case http.StatusBadRequest:
+		code = "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		code = "UNAUTHENTICATED"
+	case http.StatusForbidden:
+		code = "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		code = "NOT_FOUND"
+	case http.StatusConflict:
+		code = "ALREADY_EXISTS"
+	case http.StatusGone:
+		code = "FAILED_PRECONDITION"
+	}
+	ggiderrors.WriteSimpleAPIError(w, status, code, msg)
 }
 
 // classifyError maps a WebAuthn library error to a structured error code.
