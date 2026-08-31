@@ -118,7 +118,18 @@ func runMigrateUp(_ []string) {
 func runMigrateDown(args []string) {
 	steps := 1
 	if len(args) > 0 {
-		fmt.Sscanf(args[0], "%d", &steps)
+		// (sa-140 residual, landed R58) the Sscanf error was discarded:
+		// 'ggid-migrate down abc' silently rolled back exactly 1
+		// migration instead of aborting a destructive command, and
+		// negative values passed straight through to MigrateDown.
+		if n, err := fmt.Sscanf(args[0], "%d", &steps); err != nil || n != 1 {
+			fmt.Fprintf(os.Stderr, "invalid step count %q (expected a positive integer)\n", args[0])
+			os.Exit(2)
+		}
+		if steps <= 0 {
+			fmt.Fprintf(os.Stderr, "step count must be >= 1, got %d\n", steps)
+			os.Exit(2)
+		}
 	}
 
 	p := getPool()

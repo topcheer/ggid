@@ -242,10 +242,13 @@ func main() {
 	}
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	protectedMux := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	icfg := middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})(mux)
+	}
+	protectedMux := middleware.InternalAuthPaths(icfg,
+		"/api/v1/audit/usage", // (#142 R58) ingest+query write billing data and are reachable on the service port
+	)(middleware.InternalAuthPathOnly(icfg)(mux))
 
 	httpServer := &http.Server{
 		Addr:           cfg.HTTPAddr,

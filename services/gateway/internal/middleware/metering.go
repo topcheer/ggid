@@ -4,6 +4,7 @@
 package middleware
 
 import (
+	ggmw "github.com/ggid/ggid/pkg/middleware"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -219,6 +220,11 @@ func (a *usageAggregator) flush() {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Internal-Service", "gateway")
+	// (#142 R58) audit requires an HMAC on the usage ingest; the bare
+	// service header was forgeable by any network peer with the port.
+	if secret, _ := ggmw.LoadInternalSecrets(); len(secret) > 0 {
+		ggmw.SignInternalRequest(req, "gateway", secret)
+	}
 
 	resp, err := a.client.Do(req)
 	if err != nil {

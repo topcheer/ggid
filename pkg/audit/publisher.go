@@ -140,6 +140,10 @@ func (p *Publisher) PublishAsync(event Event) {
 
 	select {
 	case p.ch <- data:
+	case <-p.done:
+		// Shutting down: publisher worker is draining; a late send would
+		// be lost silently after Close() returns (#143 R58).
+		slog.Warn("audit: event published during shutdown, dropped")
 	default:
 		// Channel full — drop event (best-effort audit, don't block).
 		slog.Warn("audit: event buffer full, dropping event")
@@ -168,19 +172,64 @@ func (p *Publisher) startWorkerNoRestart() {
 	p.workerLoop()
 }
 
+// publishWithRetry publishes one event with a bounded backoff (#143 R58).
+// A single transient NATS blip used to permanently drop the event
+// (warn-and-forget); the SIEM forwarder's retry pattern is mirrored here.
+func (p *Publisher) publishWithRetry(data []byte, fastFail bool) {
+	if fastFail {
+		// Shutdown drain: the NATS conn is already closing - one attempt,
+		// no backoff, so draining 1024 buffered events stays fast.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err := p.js.Publish(ctx, p.subject, data)
+		cancel()
+		if err != nil {
+			slog.Warn("audit: publish during shutdown drain failed", "error", err)
+		}
+		return
+	}
+	backoffs := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	var err error
+	for attempt := 0; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err = p.js.Publish(ctx, p.subject, data)
+		cancel()
+		if err == nil {
+			return
+		}
+		if attempt >= len(backoffs) {
+			slog.Error("audit: publish failed after retries, event lost",
+				"error", err, "attempts", attempt+1)
+			return
+		}
+		select {
+		case <-time.After(backoffs[attempt]):
+		case <-p.done:
+			slog.Warn("audit: publish retry interrupted by shutdown, event lost", "error", err)
+			return
+		}
+	}
+}
+
 // workerLoop is the core publish loop shared by startWorker and startWorkerNoRestart.
+// On shutdown it drains the remaining buffered events (#143 R58) - Close
+// used to abandon up to 1024 queued events on the channel.
 func (p *Publisher) workerLoop() {
 	for {
 		select {
 		case data := <-p.ch:
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, err := p.js.Publish(ctx, p.subject, data)
-			cancel()
-			if err != nil {
-				slog.Warn("audit: publish failed", "error", err)
-			}
+			p.publishWithRetry(data, false)
 		case <-p.done:
-			return
+			// Drain whatever is already buffered (bounded by channel
+			// capacity) before exiting; fresh sends stop because Publish
+			// selects on done below.
+			for {
+				select {
+				case data := <-p.ch:
+					p.publishWithRetry(data, true)
+				default:
+					return
+				}
+			}
 		}
 	}
 }

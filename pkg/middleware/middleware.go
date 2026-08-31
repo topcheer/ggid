@@ -7,7 +7,9 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"log"
+	"log/slog"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -26,16 +28,52 @@ func (w *responseWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// PanicRecovery recovers from panics and returns 500.
+// panicWriter tracks whether any bytes or headers were already sent so
+// PanicRecovery can decide if writing a 500 is still possible (#144).
+type panicWriter struct {
+	*responseWriter
+	headersSent bool
+}
+
+func (w *panicWriter) WriteHeader(code int) {
+	w.headersSent = true
+	w.responseWriter.WriteHeader(code)
+}
+
+func (w *panicWriter) Write(b []byte) (int, error) {
+	w.headersSent = true
+	return w.responseWriter.Write(b)
+}
+
+// PanicRecovery recovers from panics and returns 500 (#144 R58): the old
+// http.Error shipped a JSON body under Content-Type text/plain, double-
+// wrote headers on partially-streamed responses (SSE endpoints flush
+// before the panic), and logged without the request ID.
 func PanicRecovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &panicWriter{responseWriter: &responseWriter{ResponseWriter: w}}
 		defer func() {
 			if rec := recover(); rec != nil {
-				log.Printf("panic recovered: %v\n%s", rec, debug.Stack())
-				http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
+				slog.Error("panic recovered",
+					"panic", rec,
+					"request_id", FromContext(r.Context()),
+					"method", r.Method,
+					"path", r.URL.Path,
+					"stack", string(debug.Stack()))
+				if rw.headersSent {
+					// Headers/body already on the wire (e.g. SSE): the
+					// response is unrecoverable - log only.
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error":      "internal server error",
+					"request_id": FromContext(r.Context()),
+				})
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(rw, r)
 	})
 }
 
