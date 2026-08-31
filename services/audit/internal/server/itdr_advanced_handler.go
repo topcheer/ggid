@@ -208,6 +208,7 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 			rule.MinSignals = update.MinSignals
 			rule.WindowMin = update.WindowMin
 			rule.Severity = update.Severity
+			rule.Actions = update.Actions // (#109 sa-90: was missed - GET kept stale actions
 			rule.Enabled = update.Enabled
 			compositeRulesMu.Unlock()
 		}
