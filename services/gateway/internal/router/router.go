@@ -532,7 +532,26 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/gateway/routes/reload" && r.Method == http.MethodPost {
-		gw.handleReloadRoutes(w, r)
+		// (#110 R47) SECURITY: this dispatch ran before buildAuthChain with
+		// no gate (unlike the admin block above) - any unauthenticated
+		// caller could force a live route-table reload. Same JWTAuth +
+		// platform:admin posture as sibling admin endpoints.
+		if gw.jwks == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+			return
+		}
+		jwtMW := middleware.JWTAuth(gw.jwks, false, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gw.hasPlatformAdminScope(r) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+				return
+			}
+			gw.handleReloadRoutes(w, r)
+		})).ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet {

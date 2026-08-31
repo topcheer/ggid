@@ -100,7 +100,8 @@ func NewCA(pool *pgxpool.Pool) (*CA, error) {
 	}, nil
 }
 
-// EnsureSchema creates the device_certificates table.
+// EnsureSchema creates the device_certificates table and reloads the
+// revocation set (call at boot) (#110 R47).
 func (ca *CA) EnsureSchema(ctx context.Context) error {
 	if ca.pool == nil {
 		return nil
@@ -121,7 +122,11 @@ func (ca *CA) EnsureSchema(ctx context.Context) error {
 		CREATE INDEX IF NOT EXISTS idx_device_certs_serial ON device_certificates(serial);
 		CREATE INDEX IF NOT EXISTS idx_device_certs_status ON device_certificates(status, expires_at);
 	`)
-	return err
+	if err != nil {
+		return fmt.Errorf("ensure schema: %w", err)
+	}
+	// (#110 R47) reload the revocation set now that the table exists.
+	return ca.loadRevoked(ctx)
 }
 
 // CACertPEM returns the CA certificate in PEM format.
@@ -235,17 +240,46 @@ func (ca *CA) signWithPublicKey(ctx context.Context, deviceID, userID, cn string
 
 // Revoke marks a certificate as revoked.
 func (ca *CA) Revoke(ctx context.Context, serial string) error {
+	// (#110 R47) DB is the source of truth: write it first and only then
+	// mark the in-memory set. The previous order marked memory even when
+	// the DB write failed, and the map alone was lost on process restart -
+	// a revoked device certificate silently validated again afterwards.
+	if ca.pool != nil {
+		if _, err := ca.pool.Exec(ctx,
+			`UPDATE device_certificates SET status = 'revoked', revoked_at = now() WHERE serial = $1`,
+			serial); err != nil {
+			return err
+		}
+	}
 	ca.crlMu.Lock()
 	ca.revoked[serial] = true
 	ca.crlMu.Unlock()
-
-	if ca.pool != nil {
-		_, err := ca.pool.Exec(ctx,
-			`UPDATE device_certificates SET status = 'revoked', revoked_at = now() WHERE serial = $1`,
-			serial)
-		return err
-	}
 	return nil
+}
+
+// loadRevoked populates the in-memory revocation set from the DB so the
+// set survives process restarts (#110 R47).
+func (ca *CA) loadRevoked(ctx context.Context) error {
+	if ca.pool == nil {
+		return nil
+	}
+	rows, err := ca.pool.Query(ctx,
+		`SELECT serial FROM device_certificates WHERE status = 'revoked'`)
+	if err != nil {
+		return fmt.Errorf("load revoked serials: %w", err)
+	}
+	defer rows.Close()
+	ca.crlMu.Lock()
+	for rows.Next() {
+		var serial string
+		if err := rows.Scan(&serial); err != nil {
+			ca.crlMu.Unlock()
+			return fmt.Errorf("scan revoked serial: %w", err)
+		}
+		ca.revoked[serial] = true
+	}
+	ca.crlMu.Unlock()
+	return rows.Err()
 }
 
 // IsRevoked checks if a serial number is revoked.
@@ -329,9 +363,22 @@ func (ca *CA) ValidateDeviceCert(certPEM string) error {
 		return fmt.Errorf("verify cert: %w", err)
 	}
 
-	// Check revocation.
-	if ca.IsRevoked(cert.SerialNumber.String()) {
+	// Check revocation: in-memory set first, then the DB on a miss so a
+	// revocation recorded by another instance (or before this process
+	// started) is still enforced (#110 R47).
+	serial := cert.SerialNumber.String()
+	if ca.IsRevoked(serial) {
 		return fmt.Errorf("certificate %s is revoked", cert.SerialNumber)
+	}
+	if ca.pool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var status string
+		err := ca.pool.QueryRow(ctx,
+			`SELECT status FROM device_certificates WHERE serial = $1`, serial).Scan(&status)
+		if err == nil && status == string(StatusRevoked) {
+			return fmt.Errorf("certificate %s is revoked", cert.SerialNumber)
+		}
 	}
 
 	return nil

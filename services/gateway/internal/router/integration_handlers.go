@@ -171,8 +171,14 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Security: block bootstrap if system is already initialized
-	// Check both in-memory flag (fast path) and DB (survives restart)
+	// Security: block bootstrap if system is already initialized.
+	// Check both in-memory flag (fast path) and DB (survives restart).
+	// (#111 R47) serialize the WHOLE flow: the flag was read without the
+	// mutex (data race) and two concurrent POSTs both passed the DB
+	// check, creating duplicate tenants/admins. Holding quickstartMu
+	// across check->create->flag-set makes bootstrap single-flight.
+	quickstartMu.Lock()
+	defer quickstartMu.Unlock()
 	if quickstartInitialized {
 		writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
 		return

@@ -48,9 +48,11 @@ func TestGateway_GetRoutes_NotFound(t *testing.T) {
 }
 
 func TestGateway_ReloadRoutes_NoReloadFunc(t *testing.T) {
-	gw := testGatewayNoJWKS(t)
+	// (#110 R47) reload requires platform:admin; with a signed admin
+	// token and no reload func wired it still 503s.
+	gw := newTestGateway(t)
 
-	req := httptest.NewRequest("POST", "/api/v1/gateway/routes/reload", nil)
+	req := adminRequest("POST", "/api/v1/gateway/routes/reload")
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 
@@ -62,7 +64,8 @@ func TestGateway_ReloadRoutes_NoReloadFunc(t *testing.T) {
 func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 	cfg := config.Default()
 	cfg.Routes = map[string]string{"/api/v1/test": "http://localhost:9999"}
-	gw := New(cfg, nil)
+	gw := newTestGateway(t) // (#110 R47) JWKS-wired so the admin gate verifies
+	gw.cfg.Routes = cfg.Routes
 
 	callCount := 0
 	gw.SetReloadFunc(func() (*config.Config, error) {
@@ -86,7 +89,7 @@ func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 	}
 
 	// Reload
-	req2 := httptest.NewRequest("POST", "/api/v1/gateway/routes/reload", nil)
+	req2 := adminRequest("POST", "/api/v1/gateway/routes/reload") // (#110 R47) admin-gated
 	w2 := httptest.NewRecorder()
 	gw.ServeHTTP(w2, req2)
 	if w2.Code != 200 {
@@ -108,12 +111,12 @@ func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 }
 
 func TestGateway_ReloadRoutes_ReloadFuncError(t *testing.T) {
-	gw := testGatewayNoJWKS(t)
+	gw := newTestGateway(t)
 	gw.SetReloadFunc(func() (*config.Config, error) {
 		return nil, fmt.Errorf("config file not found")
 	})
 
-	req := httptest.NewRequest("POST", "/api/v1/gateway/routes/reload", nil)
+	req := adminRequest("POST", "/api/v1/gateway/routes/reload")
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 
@@ -134,7 +137,8 @@ func TestGateway_SetReloadFunc(t *testing.T) {
 func TestGateway_RouteVersionIncrements(t *testing.T) {
 	cfg := config.Default()
 	cfg.Routes = map[string]string{"/api/v1/test": "http://localhost:9999"}
-	gw := New(cfg, nil)
+	gw := newTestGateway(t) // (#110 R47) JWKS-wired so the admin gate verifies
+	gw.cfg.Routes = cfg.Routes
 	gw.SetReloadFunc(func() (*config.Config, error) {
 		return cfg, nil
 	})
@@ -148,7 +152,7 @@ func TestGateway_RouteVersionIncrements(t *testing.T) {
 	v1 := resp1.Version
 
 	// Reload
-	req2 := httptest.NewRequest("POST", "/api/v1/gateway/routes/reload", nil)
+	req2 := adminRequest("POST", "/api/v1/gateway/routes/reload") // (#110 R47) admin-gated
 	w2 := httptest.NewRecorder()
 	gw.ServeHTTP(w2, req2)
 

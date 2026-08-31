@@ -36,6 +36,9 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 					_ = rows.Scan(&id, &dataStr, &createdAt)
 					var m map[string]any
 					_ = json.Unmarshal([]byte(dataStr), &m)
+					if m == nil {
+						m = map[string]any{}
+					}
 					m["id"] = id
 					schedules = append(schedules, m)
 				}
@@ -92,7 +95,18 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
 		if s.pool != nil {
-			_, _ = s.pool.Exec(r.Context(), `DELETE FROM compliance_schedules WHERE id = $1`, id)
+			// (#112 R47) propagate the error and 404 on zero rows - the old
+			// code returned 204 unconditionally (DB failure kept the schedule
+			// firing; unknown ids were "deleted").
+			ct, err := s.pool.Exec(r.Context(), `DELETE FROM compliance_schedules WHERE id = $1`, id)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete schedule")
+				return
+			}
+			if ct.RowsAffected() == 0 {
+				writeJSONError(w, http.StatusNotFound, "schedule not found")
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

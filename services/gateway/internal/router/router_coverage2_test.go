@@ -172,7 +172,7 @@ func TestReloadRoutes_Success(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/api/v1/gateway/routes/reload", nil)
+	r := adminRequest("POST", "/api/v1/gateway/routes/reload") // (#110 R47) admin-gated
 	gw.ServeHTTP(w, r)
 
 	if w.Code != http.StatusOK {

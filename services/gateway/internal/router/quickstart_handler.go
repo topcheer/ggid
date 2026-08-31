@@ -96,46 +96,14 @@ func (gw *Gateway) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		req.TenantName = "Default Organization"
 	}
 
-	// Generate all required IDs/credentials.
-	tenantID := uuid.New()
-	userID := uuid.New()
-	oauthClientID := "cli_" + uuid.New().String()[:12]
-	oauthClientSecret := "sec_" + uuid.New().String()
-
-	quickstartInitialized = true
-
-	baseURL := "http://localhost:8080"
-	sampleCurl := []string{
-		"# 1. Login as admin",
-		"curl -X POST " + baseURL + "/api/v1/auth/verify \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Tenant-ID: " + tenantID.String() + "' \\\n  -d '{\"username\":\"" + req.AdminUsername + "\",\"password\":\"" + req.AdminPassword + "\"}'",
-		"",
-		"# 2. List users",
-		"curl " + baseURL + "/api/v1/users \\\n  -H 'Authorization: Bearer <TOKEN>' \\\n  -H 'X-Tenant-ID: " + tenantID.String() + "'",
-		"",
-		"# 3. OAuth token exchange",
-		"curl -X POST " + baseURL + "/oauth/token \\\n  -d 'grant_type=client_credentials' \\\n  -d 'client_id=" + oauthClientID + "' \\\n  -d 'client_secret=" + oauthClientSecret + "'",
-		"",
-		"# 4. Check system health",
-		"curl " + baseURL + "/api/v1/system/health",
-	}
-
-	resp := QuickstartResponse{
-		Status:            "initialized",
-		TenantID:          tenantID.String(),
-		AdminUserID:       userID.String(),
-		AdminUsername:     req.AdminUsername,
-		OAuthClientID:     oauthClientID,
-		OAuthClientSecret: oauthClientSecret,
-		SampleCurl:        sampleCurl,
-		NextSteps: []string{
-			"Save the OAuth client secret — it won't be shown again",
-			"Login at POST /api/v1/auth/verify",
-			"Explore webhook events at GET /api/v1/webhooks/events/catalog",
-			"Read docs at GET /api/v1/system/status",
-		},
-	}
-
-	writeGatewayJSON(w, http.StatusCreated, resp)
+	// (#111 R47) SECURITY/INTEGRITY: this handler previously fabricated
+	// credentials (random UUIDs + a sec_ secret registered nowhere) and
+	// permanently set quickstartInitialized BEFORE any work, 409-locking
+	// the real bootstrap while creating nothing. Honest failure until a
+	// real implementation exists (#53 fabricated-stub family); the flag
+	// is never set here. Use POST /api/v1/system/bootstrap instead.
+	writeGatewayJSONError(w, http.StatusNotImplemented,
+		"quickstart is not implemented; use POST /api/v1/system/bootstrap")
 }
 
 // SystemStatus represents the overall system state.

@@ -9,7 +9,8 @@ import (
 )
 
 func TestQuickstart_Default(t *testing.T) {
-	// Reset state for this test.
+	// (#111 R47) the fabricated-credentials contract is gone: quickstart
+	// now fails honestly with 501 and never poisons the init flag.
 	quickstartInitialized = false
 	gw := &Gateway{}
 
@@ -17,22 +18,11 @@ func TestQuickstart_Default(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.handleQuickstart(w, req)
 
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", w.Code, w.Body.String())
 	}
-	var resp QuickstartResponse
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp.Status != "initialized" {
-		t.Errorf("expected initialized, got %s", resp.Status)
-	}
-	if resp.TenantID == "" {
-		t.Error("expected tenant_id")
-	}
-	if resp.OAuthClientSecret == "" {
-		t.Error("expected oauth_client_secret")
-	}
-	if len(resp.SampleCurl) < 3 {
-		t.Error("expected sample curl commands")
+	if quickstartInitialized {
+		t.Error("quickstart must not set the initialized flag (#111)")
 	}
 }
 
@@ -77,13 +67,12 @@ func TestQuickstart_CustomFields(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.handleQuickstart(w, req)
 
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d", w.Code)
+	// (#111 R47) even a fully valid body gets the honest 501 now.
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d", w.Code)
 	}
-	var resp QuickstartResponse
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp.AdminUsername != "root" {
-		t.Errorf("expected root, got %s", resp.AdminUsername)
+	if quickstartInitialized {
+		t.Error("quickstart must not set the initialized flag (#111)")
 	}
 }
 

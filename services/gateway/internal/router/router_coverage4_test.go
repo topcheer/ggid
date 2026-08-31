@@ -212,7 +212,7 @@ func TestBuildProxiesLocked_DirectorExercised(t *testing.T) {
 	})
 
 	// Trigger reload — this calls buildProxiesLocked
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/routes/reload", nil)
+	req := adminRequest("POST", "/api/v1/gateway/routes/reload") // (#110 R47) admin-gated
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 
@@ -256,7 +256,7 @@ func TestBuildProxiesLocked_ErrorHandlerExercised(t *testing.T) {
 		return cfg, nil
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/routes/reload", nil)
+	req := adminRequest("POST", "/api/v1/gateway/routes/reload") // (#110 R47) admin-gated
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 
