@@ -6,9 +6,12 @@ import (
 	"strings"
 	"time"
 
+	stderrors "errors"
+
 	"github.com/ggid/ggid/pkg/audit"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // handleDelegations is the full CRUD handler for delegations.
@@ -133,6 +136,35 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
+	// (#125 R52) SCOPE SUBSET: every requested scope must be held by the
+	// delegator (gateway-injected X-Scopes). Previously ValidateDelegation
+	// blacklisted only 4 literal words, so '*','tenant:admin','platform:*'
+	// were mintable - and CheckDelegation honors '*' as a universal key.
+	// Mirrors the api_keys_handler entitlements pattern (#60 R30).
+	callerScopes := parseCallerScopes(r)
+	isDelegAdmin := false
+	held := make(map[string]bool, len(callerScopes))
+	for _, sc := range callerScopes {
+		held[sc] = true
+		if sc == "platform:admin" || sc == "tenant:admin" {
+			isDelegAdmin = true
+		}
+	}
+	if len(callerScopes) == 0 && !isDelegAdmin {
+		// fail-closed on absent entitlement evidence (same stance as #60)
+		writeError(w, http.StatusForbidden, "no verifiable caller scopes")
+		return
+	}
+	for _, want := range d.Scopes {
+		if want == "*" {
+			writeError(w, http.StatusBadRequest, "wildcard scope '*' cannot be delegated")
+			return
+		}
+		if !isDelegAdmin && !held[want] {
+			writeError(w, http.StatusForbidden, "scope not held by delegator: "+want)
+			return
+		}
+	}
 
 	if err := h.delRepo.Create(r.Context(), d); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create delegation")
@@ -150,7 +182,30 @@ func (h *Handler) delegationRevoke(w http.ResponseWriter, r *http.Request, id st
 		writeJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
-	if err := h.delRepo.Revoke(r.Context(), id); err != nil {
+	// (#125 R52) revocation is now tenant- and ownership-scoped (delegator
+	// or delegatee, or admin) - it was reachable globally by id.
+	tc, err := ggidtenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "X-Tenant-ID header required")
+		return
+	}
+	callerIDRaw := r.Header.Get("X-User-ID")
+	callerID, err := uuid.Parse(callerIDRaw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "X-User-ID header required")
+		return
+	}
+	isAdmin := false
+	for _, sc := range parseCallerScopes(r) {
+		if sc == "platform:admin" || sc == "tenant:admin" {
+			isAdmin = true
+		}
+	}
+	if err := h.delRepo.Revoke(r.Context(), tc.TenantID, callerID, id, isAdmin); err != nil {
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "delegation not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to revoke delegation")
 		return
 	}
@@ -197,16 +252,18 @@ func (h *Handler) delegationCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	valid, del := h.delRepo.CheckDelegation(r.Context(), tc.TenantID, degID, deeID, scope)
-	if valid && del != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"valid":      true,
-			"delegation": del,
-		})
+	// (#125 R52) ownership: only the delegator or the delegatee may query a
+	// delegation pair; the response is {valid} only - the full object
+	// (scopes/resource/expiry/id) was reconnaissance for revocation.
+	callerIDRaw := r.Header.Get("X-User-ID")
+	callerID, cErr := uuid.Parse(callerIDRaw)
+	if cErr != nil || (callerID != degID && callerID != deeID) {
+		writeError(w, http.StatusForbidden, "only the delegator or delegatee may check a delegation")
 		return
 	}
+	valid, _ := h.delRepo.CheckDelegation(r.Context(), tc.TenantID, degID, deeID, scope)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"valid": false,
+		"valid": valid,
 	})
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/jackc/pgx/v5"
 	"context"
 	"fmt"
 	"log/slog"
@@ -87,7 +88,10 @@ func ValidateDelegation(d *UserDelegation) error {
 
 func (r *delegationRepo) Create(ctx context.Context, d *UserDelegation) error {
 	if d.ID == "" {
-		d.ID = "dlg-" + uuid.New().String()[:8]
+		// (#125 R52) full UUID: the previous 8-hex prefix was a 32-bit
+		// enumerable space (and a PK-collision hazard) backing a globally
+		// reachable revocation endpoint.
+		d.ID = "dlg-" + uuid.New().String()
 	}
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = time.Now().UTC()
@@ -124,11 +128,35 @@ func (r *delegationRepo) ListByUser(ctx context.Context, tenantID, userID uuid.U
 	return result, nil
 }
 
-func (r *delegationRepo) Revoke(ctx context.Context, id string) error {
+func (r *delegationRepo) Revoke(ctx context.Context, tenantID, callerID uuid.UUID, id string, isAdmin bool) error {
+	// (#125 R52) was a global WHERE id=$1 UPDATE - any authenticated user of
+	// ANY tenant could revoke any delegation by enumerating the 32-bit id
+	// space. Now: tenant + ownership (delegator or delegatee) or admin.
 	now := time.Now().UTC()
-	_, err := r.pool.Exec(ctx,
-		`UPDATE user_delegations SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, id, now)
-	return err
+	var rowsAffected int64
+	if isAdmin {
+		if tag, err := r.pool.Exec(ctx,
+			`UPDATE user_delegations SET revoked_at = $2 WHERE id = $1 AND tenant_id = $3 AND revoked_at IS NULL`,
+			id, now, tenantID); err != nil {
+			return err
+		} else {
+			rowsAffected = tag.RowsAffected()
+		}
+	} else {
+		if tag, err := r.pool.Exec(ctx,
+			`UPDATE user_delegations SET revoked_at = $2
+			 WHERE id = $1 AND tenant_id = $3 AND revoked_at IS NULL
+			   AND (delegator_id = $4 OR delegatee_id = $4)`,
+			id, now, tenantID, callerID); err != nil {
+			return err
+		} else {
+			rowsAffected = tag.RowsAffected()
+		}
+	}
+	if rowsAffected == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 // CheckDelegation verifies whether a delegatee has a valid delegation for the given scopes.

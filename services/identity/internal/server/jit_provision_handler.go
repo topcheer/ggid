@@ -70,23 +70,21 @@ func (h *HTTPHandler) handleJITProvision(ctx context.Context, w http.ResponseWri
 		req.Username = req.Email
 	}
 
-	// Check existing by email
-	searchFilter := &domain.ListUsersFilter{Search: req.Email}
-	result, err := h.svc.ListUsers(ctx, searchFilter)
-	if err == nil {
-		for _, u := range result.Users {
-			if u.Email == req.Email {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"status":   "existing",
-					"user_id":  u.ID.String(),
-					"username": u.Username,
-					"email":    u.Email,
-					"provider": req.Provider,
-					"linked":   true,
-				})
-				return
-			}
-		}
+	// Check existing by email.
+	// (#126 R52) this is the hottest path in the service (every external
+	// IdP login) - it previously ran ListUsers({Search}) = BEGIN + COUNT
+	// + SELECT with TWO trigram ILIKE scans + COMMIT, then linear matching,
+	// where a unique-index point query exists (GetUserByEmail).
+	if existing, _ := h.svc.GetUserByEmail(ctx, tenantID, req.Email); existing != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "existing",
+			"user_id":  existing.ID.String(),
+			"username": existing.Username,
+			"email":    existing.Email,
+			"provider": req.Provider,
+			"linked":   true,
+		})
+		return
 	}
 
 	// Create new user

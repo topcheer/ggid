@@ -5,6 +5,10 @@ import (
 	"net/http"
 	"strings"
 
+	stderrors "errors"
+
+	"github.com/jackc/pgx/v5"
+
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
@@ -110,7 +114,14 @@ func (h *Handler) attrMappingGet(w http.ResponseWriter, r *http.Request, id stri
 		writeJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
-	m, err := h.attrMapRepo.Get(r.Context(), id)
+	tc, err := ggidtenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	// (#124 R52) tenant-scoped lookup: a global-id read previously let any
+	// tenant:admin fetch another tenant's mapping.
+	m, err := h.attrMapRepo.Get(r.Context(), tc.TenantID, id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "mapping not found")
 		return
@@ -134,7 +145,18 @@ func (h *Handler) attrMappingUpdate(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	if err := h.attrMapRepo.Update(r.Context(), &m); err != nil {
+	tc, err := ggidtenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	// (#124 R52) tenant-scoped update: 0 rows (not found OR another
+	// tenant's row) is an honest 404, not a silent cross-tenant write.
+	if err := h.attrMapRepo.Update(r.Context(), tc.TenantID, &m); err != nil {
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "mapping not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to update mapping")
 		return
 	}
@@ -146,7 +168,16 @@ func (h *Handler) attrMappingDelete(w http.ResponseWriter, r *http.Request, id s
 		writeJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
-	if err := h.attrMapRepo.Delete(r.Context(), id); err != nil {
+	tc, err := ggidtenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	if err := h.attrMapRepo.Delete(r.Context(), tc.TenantID, id); err != nil {
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "mapping not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to delete mapping")
 		return
 	}

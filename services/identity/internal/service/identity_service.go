@@ -33,6 +33,12 @@ func (s *IdentityService) Pool() *pgxpool.Pool { return s.repo.Pool() }
 // --- User CRUD ---
 
 // CreateUser creates a new user with a hashed password.
+// GetUserByEmail is a tenant-scoped unique-index point lookup used by the
+// JIT external-login hot path (#126 R52).
+func (s *IdentityService) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*domain.User, error) {
+	return s.repo.GetUserByEmail(ctx, tenantID, email)
+}
+
 func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUserInput) (*domain.User, error) {
 	tc, err := tenant.FromContext(ctx)
 	if err != nil {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/jackc/pgx/v5"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -81,11 +82,13 @@ func (r *attributeMappingRepo) List(ctx context.Context, tenantID uuid.UUID) ([]
 	return result, nil
 }
 
-func (r *attributeMappingRepo) Get(ctx context.Context, id string) (*AttributeMapping, error) {
+func (r *attributeMappingRepo) Get(ctx context.Context, tenantID uuid.UUID, id string) (*AttributeMapping, error) {
+	// (#124 R52) tenant-scoped: previously WHERE id=$1 only - any tenant:admin
+	// could read another tenant's mapping by guessable id (map-+8hex).
 	row := r.pool.QueryRow(ctx,
 		`SELECT id, tenant_id::text, source_type, source_attribute, source_value,
 		        ggid_role, ggid_attribute, priority, enabled
-		 FROM attribute_mappings WHERE id = $1`, id)
+		 FROM attribute_mappings WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 
 	var m AttributeMapping
 	err := row.Scan(&m.ID, &m.TenantID, &m.SourceType, &m.SourceAttribute,
@@ -108,20 +111,36 @@ func (r *attributeMappingRepo) Create(ctx context.Context, m *AttributeMapping) 
 	return err
 }
 
-func (r *attributeMappingRepo) Update(ctx context.Context, m *AttributeMapping) error {
-	_, err := r.pool.Exec(ctx,
+func (r *attributeMappingRepo) Update(ctx context.Context, tenantID uuid.UUID, m *AttributeMapping) error {
+	// (#124 R52) tenant-scoped + ownership via RowsAffected (0 = not found
+	// OR another tenant's row). tenant_id stays out of the SET list.
+	tag, err := r.pool.Exec(ctx,
 		`UPDATE attribute_mappings SET
-		   source_type = $2, source_attribute = $3, source_value = $4,
-		   ggid_role = $5, ggid_attribute = $6, priority = $7, enabled = $8
-		 WHERE id = $1`,
-		m.ID, m.SourceType, m.SourceAttribute, m.SourceValue,
+		   source_type = $3, source_attribute = $4, source_value = $5,
+		   ggid_role = $6, ggid_attribute = $7, priority = $8, enabled = $9
+		 WHERE id = $1 AND tenant_id = $2`,
+		m.ID, tenantID, m.SourceType, m.SourceAttribute, m.SourceValue,
 		m.GGIDRole, m.GGIDAttribute, m.Priority, m.Enabled)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
-func (r *attributeMappingRepo) Delete(ctx context.Context, id string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM attribute_mappings WHERE id = $1`, id)
-	return err
+func (r *attributeMappingRepo) Delete(ctx context.Context, tenantID uuid.UUID, id string) error {
+	// (#124 R52) tenant-scoped; RowsAffected==0 -> ErrNoRows for an honest 404.
+	tag, err := r.pool.Exec(ctx,
+		`DELETE FROM attribute_mappings WHERE id = $1 AND tenant_id = $2`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 // ResolveMappings applies attribute mappings to a set of legacy attributes
