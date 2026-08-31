@@ -670,7 +670,9 @@ func (h *HTTPHandler) handleMe(ctx context.Context, w http.ResponseWriter, r *ht
 			writeJSONError(w, http.StatusBadRequest, "phone too long (max 20)")
 			return
 		}
-		if body.AvatarURL != nil {
+		if body.AvatarURL != nil && *body.AvatarURL != "" {
+			// (sa-144) empty string is the documented clear-avatar form and
+			// stays allowed; any non-empty value must be an http(s) URL.
 			if len(*body.AvatarURL) > 500 {
 				writeJSONError(w, http.StatusBadRequest, "avatar_url too long (max 500)")
 				return
