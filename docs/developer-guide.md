@@ -380,7 +380,7 @@ org CRUD, audit query, error handling.
 // Define the interface in the service package
 type CredentialRepo interface {
     GetByUserID(ctx context.Context, tenantID, userID uuid.UUID) (*domain.Credential, error)
-    UpdateSecret(ctx context.Context, credID uuid.UUID, secret string) error
+    UpdateSecret(ctx context.Context, tenantID, credID uuid.UUID, secret string) error
 }
 
 // Service depends on the interface, not the concrete repo
