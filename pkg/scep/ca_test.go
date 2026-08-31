@@ -2,8 +2,13 @@ package scep
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCA_GenerateAndCACert(t *testing.T) {
@@ -137,5 +142,62 @@ func TestCA_MultipleCertsUniqueSerials(t *testing.T) {
 
 	if cert1.Serial.String() == cert2.Serial.String() {
 		t.Fatal("serials should be unique")
+	}
+}
+
+// TestCA_RevocationPersistence verifies the DB-backed revocation contract
+// (#110 R47 round, ca.go changes): Revoke writes the DB first, EnsureSchema
+// reloads the revoked set at boot (revocations survive restarts), and
+// ValidateDeviceCert consults the DB on a cache miss. Requires a live
+// Postgres via SCEP_TEST_PG; skips otherwise (nil-pool semantics are covered
+// by TestCA_RevokeAndValidate above).
+func TestCA_RevocationPersistence(t *testing.T) {
+	dsn := os.Getenv("SCEP_TEST_PG")
+	if dsn == "" {
+		t.Skip("SCEP_TEST_PG not set; live-DB revocation persistence not verified")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	ca, err := NewCA(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ca.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.Issue(ctx, "dev-verify-"+t.Name()+"-"+fmt.Sprint(time.Now().UnixNano()), "user-verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// DB-first: the row is revoked after Revoke returns.
+	if err := ca.Revoke(ctx, cert.Serial.String()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(ctx,
+		`SELECT status FROM device_certificates WHERE serial = $1`,
+		cert.Serial.String()).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(StatusRevoked) {
+		t.Fatalf("DB status = %q, want revoked", status)
+	}
+
+	// Restart simulation: a fresh CA reloads the revoked set via EnsureSchema.
+	ca2, err := NewCA(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ca2.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ca2.ValidateDeviceCert(cert.CertPEM); err == nil {
+		t.Fatal("revocation must survive a restart (EnsureSchema reload)")
 	}
 }
