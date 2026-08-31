@@ -431,6 +431,11 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/v1/identity/vc", h.handleVCList)
 	h.mux.HandleFunc("/api/v1/identity/vc/", h.handleVCRevoke)
 	h.mux.HandleFunc("/api/v1/identity/did", func(w http.ResponseWriter, r *http.Request) {
+		// (#106 R45) register/list on the registry are admin-only.
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		if r.Method == http.MethodPost {
 			h.handleDIDRegister(w, r)
 		} else {

@@ -95,12 +95,12 @@ func (r *journeyRepo) Create(ctx context.Context, j *JourneyDefinition) error {
 	return err
 }
 
-func (r *journeyRepo) Get(ctx context.Context, id string) (*JourneyDefinition, error) {
+func (r *journeyRepo) Get(ctx context.Context, id, tenantID string) (*JourneyDefinition, error) {
 	if r.pool == nil {
 		return nil, fmt.Errorf("not found")
 	}
 	row := r.pool.QueryRow(ctx,
-		`SELECT id, tenant_id::text, name, description, definition, status, created_at, updated_at FROM journeys WHERE id = $1`, id)
+		`SELECT id, tenant_id::text, name, description, definition, status, created_at, updated_at FROM journeys WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	var j JourneyDefinition
 	if err := row.Scan(&j.ID, &j.TenantID, &j.Name, &j.Description, &j.Definition, &j.Status, &j.CreatedAt, &j.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("not found")
@@ -140,17 +140,27 @@ func (r *journeyRepo) Update(ctx context.Context, j *JourneyDefinition) error {
 		return nil
 	}
 	_, err := r.pool.Exec(ctx,
-		`UPDATE journeys SET name=$2, description=$3, definition=$4, status=$5, updated_at=now() WHERE id=$1`,
-		j.ID, j.Name, j.Description, j.Definition, j.Status)
+		`UPDATE journeys SET name=$3, description=$4, definition=$5, status=$6, updated_at=now() WHERE id=$1 AND tenant_id=$2`,
+		j.ID, j.TenantID, j.Name, j.Description, j.Definition, j.Status)
 	return err
 }
 
-func (r *journeyRepo) Delete(ctx context.Context, id string) error {
+func (r *journeyRepo) Delete(ctx context.Context, id, tenantID string) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `DELETE FROM journeys WHERE id=$1`, id)
+	_, err := r.pool.Exec(ctx, `DELETE FROM journeys WHERE id=$1 AND tenant_id=$2`, id, tenantID)
 	return err
+}
+
+// callerTenantID returns the verified caller's tenant ("" when absent).
+// (#105 R45) all journey record access is scoped by this value.
+func (h *HTTPHandler) callerTenantID(r *http.Request) string {
+	tc, _ := ggidtenant.FromContext(r.Context())
+	if tc == nil {
+		return ""
+	}
+	return tc.TenantID.String()
 }
 
 // handleJourneys routes Journey Definition CRUD + dry-run.
@@ -243,10 +253,16 @@ func (h *HTTPHandler) journeyList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) journeyGet(w http.ResponseWriter, r *http.Request, id string) {
+	// (#105 R45) IDOR fix: all record access is tenant-scoped.
+	tenantID := h.callerTenantID(r)
+	if tenantID == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	var j *JourneyDefinition
 	if h.journeyRepo != nil {
 		var err error
-		j, err = h.journeyRepo.Get(r.Context(), id)
+		j, err = h.journeyRepo.Get(r.Context(), id, tenantID)
 		if err != nil {
 			writeJSONError(w, http.StatusNotFound, "journey not found")
 			return
@@ -267,6 +283,14 @@ func (h *HTTPHandler) journeyUpdate(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	update.ID = id
+	// (#105 R45) IDOR fix: update is tenant-scoped; body TenantID is never
+	// trusted (rows outside the caller's tenant are simply not matched).
+	tenantID := h.callerTenantID(r)
+	if tenantID == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	update.TenantID = tenantID
 	if h.journeyRepo != nil {
 		if err := h.journeyRepo.Update(r.Context(), &update); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to update")
@@ -277,8 +301,18 @@ func (h *HTTPHandler) journeyUpdate(w http.ResponseWriter, r *http.Request, id s
 }
 
 func (h *HTTPHandler) journeyDelete(w http.ResponseWriter, r *http.Request, id string) {
+	// (#105 R45) IDOR fix: delete is tenant-scoped (and its error is
+	// propagated instead of a silent 204 - R44 sa-78 backlog).
+	tenantID := h.callerTenantID(r)
+	if tenantID == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	if h.journeyRepo != nil {
-		h.journeyRepo.Delete(r.Context(), id)
+		if err := h.journeyRepo.Delete(r.Context(), id, tenantID); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -288,7 +322,7 @@ func (h *HTTPHandler) journeyDryRun(w http.ResponseWriter, r *http.Request, id s
 	var j *JourneyDefinition
 	if h.journeyRepo != nil {
 		var err error
-		j, err = h.journeyRepo.Get(r.Context(), id)
+		j, err = h.journeyRepo.Get(r.Context(), id, h.callerTenantID(r))
 		if err != nil || j == nil {
 			writeJSONError(w, http.StatusNotFound, "journey not found")
 			return

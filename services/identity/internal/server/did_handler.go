@@ -16,6 +16,14 @@ var didResolver = service.NewDIDResolver(30 * time.Minute)
 var didActiveCache sync.Map
 
 func (h *HTTPHandler) handleDIDRoute(w http.ResponseWriter, r *http.Request) {
+	// (#106 R45) SECURITY: register/deactivate mutate a GLOBAL registry and
+	// list dumps every tenant's DIDs - they were reachable by any
+	// authenticated user (no gateway admin prefix, no in-service gate).
+	// Mutation + listing are admin-only; unauthenticated resolve stays open.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) && (r.Method == http.MethodPost || r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/dids")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method == http.MethodPost {
 		h.handleDIDRegister(w, r)
 		return

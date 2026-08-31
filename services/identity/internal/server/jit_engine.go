@@ -226,6 +226,16 @@ func runJITPipelineInternal(h *HTTPHandler, mapping *JITMapping, externalAttrs m
 func (h *HTTPHandler) handleJIT(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
+	// (#104 R45) SECURITY: the whole /jit/ family was reachable with no
+	// in-service authz - InternalAuthPathOnly only gates /internal/ paths,
+	// so any caller reaching the identity port could create mappings (and
+	// dry-run the role pipeline). Admin scope required (tenant:admin
+	// manages its own tenant's mappings; platform:admin for the rest).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	if strings.HasSuffix(path, "/dry-run") {
 		h.jitDryRun(w, r)
 		return
@@ -249,12 +259,39 @@ func (h *HTTPHandler) jitCreateMapping(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if tc != nil {
-		m.TenantID = tc.TenantID
+	// (#104 R45) Never persist a client-supplied or zero tenant - a missing
+	// tenant context previously stored uuid.Nil mappings.
+	if tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
 	}
+	m.TenantID = tc.TenantID
 	if m.Protocol == "" || m.IdpEntityID == "" {
 		writeJSONError(w, http.StatusBadRequest, "protocol and idp_entity_id required")
 		return
+	}
+	// (#104 R45) protocol is a closed enum (see struct comment).
+	switch m.Protocol {
+	case "saml", "oidc", "ldap", "scim":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "protocol must be one of saml, oidc, ldap, scim")
+		return
+	}
+	// (#104 R45) group_map keys and default_role_id are GGID role IDs -
+	// they flow verbatim into AssignedRoles, so they must be well-formed
+	// UUIDs (existence/tenant-scope check is a follow-up once the pipeline
+	// has a live consumer).
+	for k := range m.GroupMap {
+		if _, err := uuid.Parse(k); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "group_map keys must be GGID role UUIDs")
+			return
+		}
+	}
+	if m.DefaultRoleID != "" {
+		if _, err := uuid.Parse(m.DefaultRoleID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "default_role_id must be a GGID role UUID")
+			return
+		}
 	}
 	m.Enabled = true
 	if h.jitRepo != nil {
