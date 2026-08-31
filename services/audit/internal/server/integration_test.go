@@ -156,6 +156,7 @@ func TestServer_AlertConfigGet(t *testing.T) {
 	mux := newIntegrationTestMux()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/alerts/config", nil)
+	req.Header.Set("X-Scopes", "platform:admin") // #101 R44
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -169,6 +170,7 @@ func TestServer_AlertConfigUpdate(t *testing.T) {
 
 	body := `{"enabled": true, "webhook_url": "https://example.com/webhook"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/alerts/config", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "platform:admin") // #101 R44
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -181,6 +183,7 @@ func TestServer_AlertTest(t *testing.T) {
 	mux := newIntegrationTestMux()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/alerts/test", nil)
+	req.Header.Set("X-Scopes", "platform:admin") // #101 R44
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 

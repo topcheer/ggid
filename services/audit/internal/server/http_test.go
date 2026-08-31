@@ -513,7 +513,8 @@ func TestHandleAnomalyRules_Create_InvalidJSON(t *testing.T) {
 func TestHandleAnomalyRules_Delete(t *testing.T) {
 	ruleID := uuid.New().String()
 	anomalyRules = []map[string]any{
-		{"id": ruleID, "name": "Test Rule", "action": "user.login", "threshold": 5, "window_minutes": 5, "severity": "warning"},
+		// (#103 R44) rules are tenant-owned now: stamp the caller's tenant
+		{"id": ruleID, "tenant_id": testTenantID.String(), "name": "Test Rule", "action": "user.login", "threshold": 5, "window_minutes": 5, "severity": "warning"},
 	}
 	srv := newTestServer(nil, nil)
 
@@ -869,10 +870,12 @@ func TestDetectAnomalies_MissingTenantID(t *testing.T) {
 			"threshold": 5, "window_minutes": 60, "severity": "warning"},
 	}
 	srv := newTestServer(nil, nil)
-	// Without tenant_id, detectAnomalies should skip (no alerts)
+	// (#103 R44) without a tenant header the rules handler now rejects
+	// (403) before detectAnomalies can run - fail-closed instead of a
+	// silent tenant-less skip.
 	w := doRequestNoTenant(srv, "GET", "/api/v1/audit/rules?check=true", "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 (tenant gate), got %d", w.Code)
 	}
 	anomalyRules = []map[string]any{}
 }
@@ -1794,10 +1797,11 @@ func TestDetectAnomalies_InvalidTenantID(t *testing.T) {
 	defer func() { anomalyRules = []map[string]any{} }()
 
 	srv := newTestServer(nil, nil)
-	// Invalid tenant_id → detectAnomalies should skip (uuid.Parse fails)
+	// (#103 R44) no tenant header -> 403 fail-closed before the invalid
+	// tenant_id query param is even consulted.
 	w := doRequestNoTenant(srv, "GET", "/api/v1/audit/rules?check=true&tenant_id=not-a-uuid", "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 (tenant gate), got %d", w.Code)
 	}
 }
 

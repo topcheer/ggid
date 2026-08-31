@@ -168,9 +168,23 @@ func TestHandleComplianceReport_WithRichEvents(t *testing.T) {
 
 // --- Alert Config Handler Coverage ---
 
+// doRequestAdmin sends a request with platform:admin scopes (#101 R44:
+// the alert config singleton now requires it in-service).
+func doRequestAdmin(srv *HTTPServer, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", testTenantID.String())
+	req.Header.Set("X-Scopes", "platform:admin")
+	w := httptest.NewRecorder()
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+	mux.ServeHTTP(w, req)
+	return w
+}
+
 func TestHandleAlertConfig_Get(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	w := doRequest(srv, "GET", "/api/v1/audit/alerts/config", "")
+	w := doRequestAdmin(srv, "GET", "/api/v1/audit/alerts/config", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
@@ -186,7 +200,7 @@ func TestHandleAlertConfig_Post(t *testing.T) {
 
 	srv := newTestServer(nil, nil)
 	body := `{"enabled":true,"webhook_url":"https://hooks.example.com","email_to":"admin@example.com","min_severity":"critical"}`
-	w := doRequest(srv, "POST", "/api/v1/audit/alerts/config", body)
+	w := doRequestAdmin(srv, "POST", "/api/v1/audit/alerts/config", body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -203,7 +217,7 @@ func TestHandleAlertConfig_Post(t *testing.T) {
 
 func TestHandleAlertConfig_Post_InvalidJSON(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	w := doRequest(srv, "POST", "/api/v1/audit/alerts/config", "bad json")
+	w := doRequestAdmin(srv, "POST", "/api/v1/audit/alerts/config", "bad json")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", w.Code)
 	}
@@ -212,7 +226,7 @@ func TestHandleAlertConfig_Post_InvalidJSON(t *testing.T) {
 func TestHandleAlertConfig_Post_InvalidSeverity(t *testing.T) {
 	srv := newTestServer(nil, nil)
 	body := `{"min_severity":"bogus"}`
-	w := doRequest(srv, "POST", "/api/v1/audit/alerts/config", body)
+	w := doRequestAdmin(srv, "POST", "/api/v1/audit/alerts/config", body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 (invalid severity ignored), got %d", w.Code)
 	}
@@ -220,9 +234,11 @@ func TestHandleAlertConfig_Post_InvalidSeverity(t *testing.T) {
 
 func TestHandleAlertConfig_MethodNotAllowed(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	w := doRequest(srv, "DELETE", "/api/v1/audit/alerts/config", "")
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d", w.Code)
+	// (#101 R44) the platform gate runs before the method switch: an
+	// unscoped DELETE now gets 403; a scoped one reaches 405.
+	w := doRequestNoTenant(srv, "DELETE", "/api/v1/audit/alerts/config", "")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 (gate precedes method check), got %d", w.Code)
 	}
 }
 
@@ -230,7 +246,7 @@ func TestHandleAlertConfig_MethodNotAllowed(t *testing.T) {
 
 func TestHandleAlertTest_Post(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	w := doRequest(srv, "POST", "/api/v1/audit/alerts/test", "")
+	w := doRequestAdmin(srv, "POST", "/api/v1/audit/alerts/test", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -243,9 +259,9 @@ func TestHandleAlertTest_Post(t *testing.T) {
 
 func TestHandleAlertTest_MethodNotAllowed(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	w := doRequest(srv, "GET", "/api/v1/audit/alerts/test", "")
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d", w.Code)
+	w := doRequestNoTenant(srv, "GET", "/api/v1/audit/alerts/test", "")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 (gate precedes method check), got %d", w.Code)
 	}
 }
 

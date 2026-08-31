@@ -1459,6 +1459,18 @@ func (s *HTTPServer) getAnomalyRules(ctx context.Context) []map[string]any {
 
 // GET/POST/DELETE /api/v1/audit/rules
 func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) {
+	// (#103 R44) SECURITY: rules previously had NO tenant dimension - any
+	// tenant:admin could inject detection rules that execute against other
+	// tenants' events, or delete another tenant's rules. Mirror the
+	// retention_policy_handler pattern: mandatory caller tenant, stamped on
+	// write, filtered on read, ownership-checked on delete. platform:admin
+	// bypasses (legacy/global rules carry no tenant_id).
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
+	if callerTenant == "" && !isPlatform {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		// Optionally check for triggered rules
@@ -1468,10 +1480,14 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		rules := s.getAnomalyRules(r.Context())
-		if rules == nil {
-			rules = []map[string]any{}
+		filtered := make([]map[string]any, 0, len(rules))
+		for _, rule := range rules {
+			rt, _ := rule["tenant_id"].(string)
+			if rt == callerTenant || (isPlatform && callerTenant == "") {
+				filtered = append(filtered, rule)
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+		writeJSON(w, http.StatusOK, map[string]any{"rules": filtered})
 
 	case http.MethodPost:
 		var req struct {
@@ -1499,8 +1515,14 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		if req.Severity == "" {
 			req.Severity = "warning"
 		}
+		if callerTenant == "" {
+			// platform:admin without a tenant header cannot own a rule
+			writeJSONError(w, http.StatusForbidden, "tenant context required to create rules")
+			return
+		}
 		rule := map[string]any{
 			"id":             uuid.New().String(),
+			"tenant_id":      callerTenant,
 			"name":           req.Name,
 			"action":         req.Action,
 			"threshold":      req.Threshold,
@@ -1523,6 +1545,20 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		idStr := r.URL.Query().Get("id")
 		if idStr == "" {
 			writeJSONError(w, http.StatusBadRequest, "id is required")
+			return
+		}
+		// (#103 R44) Ownership check: only the owning tenant (or
+		// platform:admin) may delete a rule.
+		owned := false
+		for _, rule := range s.getAnomalyRules(r.Context()) {
+			if rule["id"] == idStr {
+				rt, _ := rule["tenant_id"].(string)
+				owned = rt != "" && (rt == callerTenant || isPlatform)
+				break
+			}
+		}
+		if !owned {
+			writeJSONError(w, http.StatusNotFound, "rule not found")
 			return
 		}
 		if s.memMapRepo2 != nil {
@@ -1720,6 +1756,14 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 
 // GET/POST /api/v1/audit/alerts/config
 func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
+	// (#101 R44) SECURITY: alertCfg is a global cross-tenant singleton -
+	// previously any tenant:admin (via the /api/v1/audit/ gateway prefix)
+	// could disable alerting for ALL tenants or point webhook_url at an
+	// attacker host. Platform-admin only (sibling of R42 #95).
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		alertCfg.mu.RLock()
@@ -1779,6 +1823,13 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/audit/alerts/test — triggers a test alert to verify config
 func (s *HTTPServer) handleAlertTest(w http.ResponseWriter, r *http.Request) {
+	// (#101 R44) Test dispatch confirms delivery to the configured webhook -
+	// same platform gate as the config itself.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

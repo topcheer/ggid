@@ -2389,6 +2389,16 @@ func (h *Handler) stepUpChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#102 R44) SECURITY: challenges are single-use (GetDel) but InitStepUp
+	// was callable unlimited times for ANY user - a single-guess oracle for
+	// password/TOTP that bypasses login-path lockout. Bind the challenge to
+	// the caller: only the authenticated user may step up themselves.
+	caller := r.Header.Get("X-User-ID")
+	if caller == "" || caller != userID.String() {
+		writeError(w, http.StatusForbidden, "step-up challenges can only be initiated for the calling user")
+		return
+	}
+
 	if body.Method == "" {
 		body.Method = "password"
 	}
