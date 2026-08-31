@@ -361,13 +361,27 @@ func (h *HTTPHandler) sbTargetByID(w http.ResponseWriter, r *http.Request, tc *g
 		if tc != nil {
 			t.TenantID = tc.TenantID
 		}
-		if h.secretBrokerRepo != nil {
-			h.secretBrokerRepo.UpdateTarget(r.Context(), &t)
+		if h.secretBrokerRepo == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "secret broker store unavailable")
+			return
+		}
+		if err := h.secretBrokerRepo.UpdateTarget(r.Context(), &t); err != nil {
+			// (#93 R41) Update failure previously reported 200 - silent loss.
+			slog.Error("secret-broker: update target failed", "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to update target")
+			return
 		}
 		writeJSON(w, http.StatusOK, t)
 	case http.MethodDelete:
-		if h.secretBrokerRepo != nil && tc != nil {
-			h.secretBrokerRepo.DeleteTarget(r.Context(), id, tc.TenantID)
+		if h.secretBrokerRepo == nil || tc == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "secret broker store unavailable")
+			return
+		}
+		if err := h.secretBrokerRepo.DeleteTarget(r.Context(), id, tc.TenantID); err != nil {
+			// (#93 R41) Delete failure previously reported 204.
+			slog.Error("secret-broker: delete target failed", "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete target")
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodGet:
@@ -438,7 +452,15 @@ func (h *HTTPHandler) sbBroker(w http.ResponseWriter, r *http.Request, tc *ggidt
 			grant.JITRequestID = &jitID
 		}
 	}
-	h.secretBrokerRepo.CreateGrant(r.Context(), grant)
+	// (#93 R41) Persist BEFORE returning the credential: the old code
+	// ignored CreateGrant's error and returned 201 with the live ztb_
+	// credential even when the grant insert failed - an unrevokeable,
+	// un-audited secret with no DB row.
+	if err := h.secretBrokerRepo.CreateGrant(r.Context(), grant); err != nil {
+		slog.Error("secret-broker: create grant failed - credential NOT issued", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to create grant")
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"grant_id": grant.ID, "target_id": targetID, "user_id": req.UserID,
 		"role": role, "credential": cred, "expires_at": expiresAt,
@@ -450,7 +472,13 @@ func (h *HTTPHandler) sbActive(w http.ResponseWriter, r *http.Request, tc *ggidt
 		writeJSON(w, http.StatusOK, map[string]any{"grants": []any{}, "total": 0})
 		return
 	}
-	grants, _ := h.secretBrokerRepo.ListActiveGrants(r.Context(), tc.TenantID)
+	grants, err := h.secretBrokerRepo.ListActiveGrants(r.Context(), tc.TenantID)
+	if err != nil {
+		// (#93 R41) DB outage previously masqueraded as an empty list.
+		slog.Error("secret-broker: list active grants failed", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to list grants")
+		return
+	}
 	if grants == nil {
 		grants = []*SecretGrant{}
 	}
@@ -479,7 +507,13 @@ func (h *HTTPHandler) sbRevoke(w http.ResponseWriter, r *http.Request, tc *ggidt
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
 		return
 	}
-	h.secretBrokerRepo.RevokeGrant(r.Context(), grantID, tc.TenantID)
+	if err := h.secretBrokerRepo.RevokeGrant(r.Context(), grantID, tc.TenantID); err != nil {
+		// (#93 R41) A failed revoke previously reported {"revoked":true} -
+		// fail-open exactly when revoking a compromised credential.
+		slog.Error("secret-broker: revoke grant failed", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to revoke grant")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }
 

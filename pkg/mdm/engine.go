@@ -177,9 +177,17 @@ func (e *Engine) SyncDevices(ctx context.Context, connectorName string) ([]Devic
 		}
 	}
 
-	// Update last sync time.
+	// Update last sync time (#92 R41): write under the engine lock -
+	// GetConnector/ListConnectors hand the same *Connector to other
+	// goroutines (json.Marshal reads last_sync), so the previous bare
+	// write after RUnlock was a data race. Re-lookup under Lock in case
+	// the connector was replaced between RUnlock and here.
 	now := time.Now()
-	conn.LastSync = &now
+	e.mu.Lock()
+	if c, ok := e.connectors[connectorName]; ok {
+		c.LastSync = &now
+	}
+	e.mu.Unlock()
 
 	return devices, nil
 }

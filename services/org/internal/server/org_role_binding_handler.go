@@ -47,7 +47,11 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 	pathAfter := strings.TrimPrefix(r.URL.Path, "/api/v1/organizations/")
 	parts := strings.SplitN(pathAfter, "/", 2)
 	if len(parts) >= 1 && parts[0] != "" {
-		if _, err := uuid.Parse(parts[0]); err == nil {
+		// (#94 R41) role-bindings is handled HERE (ownership + admin gate
+		// below), not by handleOrgByID - delegating it made the documented
+		// POST/GET /organizations/{id}/role-bindings surface dead
+		// ("unknown sub-path" 404).
+		if _, err := uuid.Parse(parts[0]); err == nil && !strings.HasSuffix(pathAfter, "/role-bindings") {
 			// It's a UUID — route to org CRUD handler (handles sub-paths too)
 			r.URL.Path = "/api/v1/orgs/" + pathAfter
 			s.handleOrgByID(w, r)
@@ -82,6 +86,18 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 	}
 	if !s.checkOrgOwnership(w, r, orgUUID) {
 		return
+	}
+
+	// (#94 R41) SECURITY: writing org role bindings is a privileged action.
+	// Ownership alone let ANY tenant member POST/DELETE role assignments
+	// (the gateway RBAC tables cover neither the /api/v1/organizations
+	// alias nor this path). Mirror tenant_action_handler.go's hasScope gate.
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+		scopes := r.Header.Get("X-Scopes")
+		if !hasScope(scopes, "platform:admin") && !hasScope(scopes, "tenant:admin") {
+			writeJSONError(w, http.StatusForbidden, "admin scope required to manage role bindings")
+			return
+		}
 	}
 
 	switch r.Method {
