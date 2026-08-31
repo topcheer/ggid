@@ -26,6 +26,13 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// (#115 R48) SECURITY: import-async/create is the same ungated alias
+	// family as bulk-import - admin scope required in-service. Checked
+	// before the repo-nil early return so the gate always applies.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if h.importJobRepo == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"jobs": []any{}, "count": 0})
 		return

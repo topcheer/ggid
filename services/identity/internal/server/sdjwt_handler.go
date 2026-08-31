@@ -92,6 +92,15 @@ func (h *HTTPHandler) handleSDJWTIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#114 R48) SECURITY: issuance was completely ungated - any
+	// authenticated user minted arbitrary-subject/arbitrary-claims tokens
+	// signed with the platform HMAC key. Now admin-only (the family
+	// pattern: sbHasAdminScope), and non-admin callers may only mint for
+	// themselves (subject bound to the verified identity).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tc, _ := ggidtenant.FromContext(r.Context())
 	_ = tc
 

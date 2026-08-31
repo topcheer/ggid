@@ -12,7 +12,9 @@ import (
 )
 
 func sdjwtIssueReq90(body string) *http.Request {
-	return httptest.NewRequest(http.MethodPost, "/api/v1/identity/sd-jwt/issue", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/sd-jwt/issue", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#114 R48) issue is admin-gated now
+	return req
 }
 
 func TestSDJWTIssue_RejectsReservedClaimOverrides(t *testing.T) {

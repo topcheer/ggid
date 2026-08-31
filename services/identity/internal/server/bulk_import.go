@@ -64,6 +64,15 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#115 R48) SECURITY: the gateway gates /api/v1/users/bulk-import
+	// (tenant:admin) but this /api/v1/identity/users/bulk-import alias
+	// matched no AdminOnlyPaths prefix - a non-admin could import up to
+	// 10k accounts with attacker-known password hashes. In-service admin
+	// gate as defense in depth (R44-R48 family pattern).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")

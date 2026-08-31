@@ -21,6 +21,7 @@ func TestImportAsync_CreateAndGetStatus(t *testing.T) {
 	// Without repo configured, should return 503.
 	req := httptest.NewRequest("POST", "/api/v1/identity/users/import-async/create",
 		strings.NewReader(`[]`))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#115 R48) create is admin-gated now
 	w := httptest.NewRecorder()
 	h.handleImportAsync(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -35,6 +36,7 @@ func TestImportAsync_MissingTenant(t *testing.T) {
 	// We test the handler logic directly.
 	req := httptest.NewRequest("POST", "/api/v1/identity/users/import-async/create",
 		strings.NewReader(`[{"username":"u","email":"u@e.com","password":"longpw123"}]`))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#115 R48) create is admin-gated now
 	w := httptest.NewRecorder()
 
 	// Simulate repo being non-nil but no tenant context.
