@@ -62,7 +62,12 @@ var defaultAdminPrefixes = []string{
 	// Additional admin paths (merged from former isAdminOnlyPath list — R139 fix)
 	"/api/v1/api-keys",                   // API key management
 	"/api/v1/access-keys",                // Access key management
-	"/api/v1/identity/dashboard",         // Identity dashboard (admin metrics)
+	"/api/v1/identity/dashboard",
+	// (#131 follow-up) original form too: the checkRouteScope bypass
+	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
+	// the pre-rewrite path; without this entry the gate relied solely on
+	// no route_permissions row mapping the original path.
+	"/api/v1/dashboard",         // Identity dashboard (admin metrics)
 	"/api/v1/auth/sessions/force-logout", // Admin-only: force logout any user
 	"/api/v1/auth/sessions/limit",        // Admin-only: enforce session limits
 }

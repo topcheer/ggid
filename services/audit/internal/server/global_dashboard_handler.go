@@ -49,9 +49,15 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 	actionFilter := r.URL.Query().Get("action")
 	severityFilter := r.URL.Query().Get("severity")
 
-	// Query audit events across all tenants from DB
+	// Query audit events across all tenants from DB.
+	// (sa-129 residual) pool==nil previously fell through to a calm
+	// zero-event 200 - same masking class as the fixed err==nil gate.
 	events := make([]map[string]any, 0)
-	if s.pool != nil {
+	if s.pool == nil {
+		writeJSONError(w, http.StatusInternalServerError, "database not configured")
+		return
+	}
+	{
 		query := `SELECT id, tenant_id, actor_type, actor_id, action, result, resource_type, resource_id,
 			detail, created_at
 			FROM audit_events WHERE 1=1`
