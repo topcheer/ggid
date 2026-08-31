@@ -362,7 +362,7 @@ func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, or
 			Title  string `json:"title"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1024,7 +1024,7 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 			RoleID string `json:"role_id"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -1052,13 +1052,14 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 		})
 
 	case http.MethodGet:
+		// (#100 R43) Copy INSIDE the RLock: the previous capture-unlock-copy
+		// read the backing array with no lock held while DELETE shifts it
+		// in place under the write lock.
 		orgRoles.RLock()
 		roleIDs := orgRoles.data[orgID]
-		orgRoles.RUnlock()
-
-		// Return a copy
 		result := make([]string, len(roleIDs))
 		copy(result, roleIDs)
+		orgRoles.RUnlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"org_id": orgID.String(),
@@ -1350,13 +1351,22 @@ func (s *HTTPServer) handleOrgInherit(w http.ResponseWriter, r *http.Request, or
 			return
 		}
 
-		// Check for cycles: walk up the chain
-		orgInheritance.RLock()
+		// Set inheritance — both orgs must belong to the caller's tenant
+		// (R13: cross-tenant role grafting via unverified parentID)
+		if !s.checkOrgOwnership(w, r, orgID) || !s.checkOrgOwnership(w, r, parentID) {
+			return
+		}
+		// (#100 R43) Cycle check + write in ONE critical section: the
+		// previous RLock check -> I/O -> separate Lock write was a TOCTOU -
+		// two concurrent opposite-direction posts (X->Y, Y->X) both passed
+		// and created a 2-node cycle. The ownership I/O above does not read
+		// this map, so it stays outside the lock.
+		orgInheritance.Lock()
 		visited := map[uuid.UUID]bool{orgID: true}
 		cur := parentID
 		for i := 0; i < 100; i++ {
 			if visited[cur] {
-				orgInheritance.RUnlock()
+				orgInheritance.Unlock()
 				writeJSONError(w, http.StatusBadRequest, "inheritance cycle detected")
 				return
 			}
@@ -1367,14 +1377,6 @@ func (s *HTTPServer) handleOrgInherit(w http.ResponseWriter, r *http.Request, or
 			}
 			cur = next
 		}
-		orgInheritance.RUnlock()
-
-		// Set inheritance — both orgs must belong to the caller's tenant
-		// (R13: cross-tenant role grafting via unverified parentID)
-		if !s.checkOrgOwnership(w, r, orgID) || !s.checkOrgOwnership(w, r, parentID) {
-			return
-		}
-		orgInheritance.Lock()
 		orgInheritance.data[orgID] = parentID
 		orgInheritance.Unlock()
 

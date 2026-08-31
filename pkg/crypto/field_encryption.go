@@ -48,7 +48,12 @@ func (s *FieldEncryptionService) ListFields(tenantID string) []FieldEncryptionCo
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if cfgs, ok := s.configs[tenantID]; ok {
-		return cfgs
+		// (#99 R43) Copy under the lock: returning the internal alias let
+		// callers iterate unsynchronized while RemoveField/RegisterField
+		// shift or append the same backing array in place.
+		out := make([]FieldEncryptionConfig, len(cfgs))
+		copy(out, cfgs)
+		return out
 	}
 	return []FieldEncryptionConfig{}
 }
