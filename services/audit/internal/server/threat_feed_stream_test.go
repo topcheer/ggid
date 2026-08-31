@@ -24,6 +24,8 @@ func TestThreatFeedStream_SSEHeaders(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/v1/audit/threat-feed/stream?tenant_id="+testTenantID.String(), nil)
 	req = req.WithContext(ctx)
+	// (#84 R38) tenant now comes from the gateway-injected header, not the query.
+	req.Header.Set("X-Tenant-ID", testTenantID.String())
 	w := httptest.NewRecorder()
 
 	done := make(chan struct{})
@@ -64,56 +66,28 @@ func TestThreatFeedStream_MethodNotAllowed(t *testing.T) {
 
 func TestThreatFeedStream_InvalidTenantID_NoPanic(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	req := httptest.NewRequest("GET", "/api/v1/audit/threat-feed/stream?tenant_id=invalid-uuid", nil)
-	req = req.WithContext(ctx)
+	// (#84 R38) fail-closed: an invalid X-Tenant-ID header is a 403 before
+	// any SSE output (the old behavior kept the stream alive silently).
+	req := httptest.NewRequest("GET", "/api/v1/audit/threat-feed/stream?tenant_id=whatever", nil)
+	req.Header.Set("X-Tenant-ID", "invalid-uuid")
 	w := httptest.NewRecorder()
-
-	done := make(chan struct{})
-	go func() {
-		mux.ServeHTTP(w, req)
-		close(done)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	cancel()
-	<-done
-
-	if ct := w.Header().Get("Content-Type"); ct != "text/event-stream" {
-		t.Errorf("expected text/event-stream even with invalid tenant, got %s", ct)
-	}
-	if !strings.Contains(w.Body.String(), "event: connected") {
-		t.Error("expected connected event even with invalid tenant")
+	srv.handleThreatFeedStream(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for invalid tenant header, got %d", w.Code)
 	}
 }
 
 func TestThreatFeedStream_NoTenantID_DoesNotCrash(t *testing.T) {
 	srv := newTestServer(nil, nil)
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	// (#84 R38) fail-closed: no tenant header at all is a 403 (the old
+	// behavior opened a silent no-data stream).
 	req := httptest.NewRequest("GET", "/api/v1/audit/threat-feed/stream", nil)
-	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
-
-	done := make(chan struct{})
-	go func() {
-		mux.ServeHTTP(w, req)
-		close(done)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	cancel()
-	<-done
-
-	if w.Header().Get("Content-Type") != "text/event-stream" {
-		t.Error("expected SSE Content-Type")
+	srv.handleThreatFeedStream(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 without tenant header, got %d", w.Code)
 	}
 }
 

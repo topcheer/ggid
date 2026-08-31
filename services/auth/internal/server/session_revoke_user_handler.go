@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -106,16 +108,19 @@ func (h *Handler) handleInternalRevokeUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Verify internal auth HMAC if configured.
-	if h.internalSecret != "" {
-		if !h.verifyInternalSignature(r) {
-			writeError(w, http.StatusUnauthorized, "invalid internal auth signature")
-			return
-		}
+	// (#85 R38) SECURITY: fail-closed - an existing internal endpoint must not
+	// silently skip HMAC verification when the secret is unconfigured (the old
+	// `if h.internalSecret != ""` made an unset secret an open door).
+	if h.internalSecret == "" {
+		writeError(w, http.StatusServiceUnavailable, "internal auth not configured")
+		return
+	}
+	if !h.verifyInternalSignature(r) {
+		writeError(w, http.StatusUnauthorized, "invalid internal auth signature")
+		return
 	}
 
 	var req SessionRevokeUserRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -159,23 +164,47 @@ func (h *Handler) handleInternalRevokeUser(w http.ResponseWriter, r *http.Reques
 
 // verifyInternalSignature checks the HMAC-SHA256 signature on an internal request.
 // Uses current secret, with fallback to previous secret for key rotation.
-// Replay protection: rejects timestamps older than 120 seconds.
+// Replay protection: rejects timestamps whose |now - ts| exceeds 120 seconds in
+// EITHER direction (#85 R38 - a future timestamp used to pass forever because
+// time.Since went negative).
+// Body binding (#85 R38): the signed message includes the CLIENT-CLAIMED body
+// hash, so verification now (a) requires a non-empty X-Internal-Body-Hash,
+// (b) computes sha256 over the ACTUAL request body and constant-time-compares
+// it against the claim, and (c) restores the body for the handler to decode.
+// NOTE: the gateway Director signer (gateway internal_auth.go) signs a
+// different payload (serviceName|ts|reqID|method|path, no body hash) for a
+// different verifier (pkg/middleware.InternalAuthPathOnly); THIS endpoint's
+// scheme is its own - callers must sign POST:|path|ts|sha256(body) hex.
 func (h *Handler) verifyInternalSignature(r *http.Request) bool {
 	sig := r.Header.Get("X-Internal-Signature")
 	ts := r.Header.Get("X-Internal-Timestamp")
 	bodyHash := r.Header.Get("X-Internal-Body-Hash")
-	if sig == "" || ts == "" {
+	if sig == "" || ts == "" || bodyHash == "" {
 		return false
 	}
 
-	// Replay protection: reject timestamps > 120s old.
+	// Replay protection: symmetric window - reject stale AND future timestamps.
 	tsInt, err := strconv.ParseInt(ts, 10, 64)
 	if err != nil {
 		return false
 	}
-	if time.Since(time.Unix(tsInt, 0)) > 120*time.Second {
+	if drift := time.Since(time.Unix(tsInt, 0)); drift > 120*time.Second || drift < -120*time.Second {
 		return false
 	}
+
+	// Bind the actual body: read it fully, hash it, compare to the claim.
+	const maxBody = 1 << 20 // 1MB
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || len(body) > maxBody {
+		return false
+	}
+	sum := sha256.Sum256(body)
+	computedHash := hex.EncodeToString(sum[:])
+	if !hmac.Equal([]byte(computedHash), []byte(bodyHash)) {
+		return false
+	}
+	// Restore the body so the handler can decode it after verification.
+	r.Body = io.NopCloser(bytes.NewReader(body))
 
 	// Verify against current secret.
 	if matchHMAC(r.URL.Path, ts, bodyHash, h.internalSecret, sig) {

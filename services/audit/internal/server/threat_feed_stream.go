@@ -45,6 +45,25 @@ func (s *HTTPServer) handleThreatFeedStream(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// (#84 R38) SECURITY: fail-closed tenant check - derive the tenant from
+	// the gateway-injected X-Tenant-ID header (JWT-validated, client value
+	// stripped at the gateway), exactly like the R11 P0 fix on the sibling
+	// handleThreatFeed. The query param is IGNORED: the gateway's rewrite
+	// only fires for tenant-bearing JWTs (no-tenant JWTs passed the client
+	// value verbatim) and direct :8072 access bypassed it entirely - both
+	// let a caller stream another tenant's events. MUST run before the SSE
+	// headers/body are written, otherwise the 403 can no longer be sent.
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
+	if tenantIDStr == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
+		return
+	}
+
 	// SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -60,14 +79,6 @@ func (s *HTTPServer) handleThreatFeedStream(w http.ResponseWriter, r *http.Reque
 	// Send initial connection confirmation so the frontend knows we're live.
 	fmt.Fprintf(w, "event: connected\ndata: {\"status\":\"ok\"}\n\n")
 	flusher.Flush()
-
-	// Parse tenant ID from query (EventSource can't send headers)
-	tenantIDStr := r.URL.Query().Get("tenant_id")
-	tenantID, err := uuid.Parse(tenantIDStr)
-	if err != nil {
-		// Without a valid tenant, just keep the connection alive with no data.
-		tenantID = uuid.Nil
-	}
 
 	// Track the last poll time so we only push new events.
 	lastCheck := time.Now().UTC()

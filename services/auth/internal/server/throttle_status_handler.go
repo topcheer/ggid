@@ -24,6 +24,29 @@ var throttleTracker = struct {
 	states map[string]*throttleState
 }{states: make(map[string]*throttleState)}
 
+// throttleStateMaxEntries caps the in-memory tracker (#86 R38): the POST
+// body's user_id is caller-chosen, so without an eviction pass the map is
+// attacker-bounded. When the cap is exceeded, expired/idle entries are swept.
+const throttleStateMaxEntries = 10000
+
+// evictExpiredThrottleLocked drops entries whose throttle window has reset or
+// that have been idle for 24h. Caller must hold the write lock.
+func evictExpiredThrottleLocked(now time.Time) {
+	for k, st := range throttleTracker.states {
+		if st.ResetAt != "" {
+			if t, err := time.Parse(time.RFC3339, st.ResetAt); err == nil && now.After(t) {
+				delete(throttleTracker.states, k)
+				continue
+			}
+		}
+		if st.LastAttempt != "" {
+			if t, err := time.Parse(time.RFC3339, st.LastAttempt); err == nil && now.Sub(t) > 24*time.Hour {
+				delete(throttleTracker.states, k)
+			}
+		}
+	}
+}
+
 // GET /api/v1/auth/throttle-status?user_id=X
 // POST /api/v1/auth/throttle-status — record a failed attempt (for testing)
 func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
@@ -35,11 +58,14 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		throttleTracker.RLock()
+		// (#86 R38) All reads AND expiry-resets happen under the WRITE lock on a
+		// COPY - the old code wrote the shared state fields after RUnlock,
+		// racing POST's FailedAttempts++ and letting a concurrent GET zero a
+		// just-incremented brute-force counter. PG IO runs outside the lock.
+		throttleTracker.Lock()
 		state, exists := throttleTracker.states[userID]
-		throttleTracker.RUnlock()
-
 		if !exists {
+			throttleTracker.Unlock()
 			// Try PG first
 			if h.memMapRepo != nil {
 				if row, _ := h.memMapRepo.GetJSON(r.Context(), "auth_throttle_states_json", userID); row != nil {
@@ -58,27 +84,31 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Check if throttle has expired
+		reset := false
 		if state.ResetAt != "" {
-			resetTime, _ := time.Parse(time.RFC3339, state.ResetAt)
-			if time.Now().UTC().After(resetTime) {
+			resetTime, err := time.Parse(time.RFC3339, state.ResetAt)
+			if err == nil && time.Now().UTC().After(resetTime) {
 				state.IsThrottled = false
 				state.FailedAttempts = 0
 				state.DelaySeconds = 0
 				state.ResetAt = ""
-				// PG write-through (reset)
-				if h.memMapRepo != nil {
-					h.memMapRepo.StoreJSON(r.Context(), "auth_throttle_states_json", userID, map[string]any{
-						"user_id": state.UserID, "is_throttled": false,
-						"failed_attempts": 0, "max_attempts": state.MaxAttempts,
-						"delay_seconds": 0, "reset_at": "",
-						"last_attempt": state.LastAttempt,
-					})
-				}
+				reset = true
 			}
 		}
+		cp := *state
+		throttleTracker.Unlock()
 
-		writeJSON(w, http.StatusOK, state)
+		if reset && h.memMapRepo != nil {
+			// PG write-through (reset)
+			h.memMapRepo.StoreJSON(r.Context(), "auth_throttle_states_json", userID, map[string]any{
+				"user_id": cp.UserID, "is_throttled": false,
+				"failed_attempts": 0, "max_attempts": cp.MaxAttempts,
+				"delay_seconds": 0, "reset_at": "",
+				"last_attempt": cp.LastAttempt,
+			})
+		}
+
+		writeJSON(w, http.StatusOK, cp)
 
 	case http.MethodPost:
 		var req struct {
@@ -89,8 +119,17 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#86 R38) user_id must be a valid UUID - the old uuid.New() fallback
+		// for missing IDs leaked an unbounded stream of random-keyed entries
+		// (each with a PG write-through), and free-text IDs made the map
+		// attacker-keyed.
 		if req.UserID == "" {
-			req.UserID = uuid.New().String()
+			writeError(w, http.StatusBadRequest, "user_id is required")
+			return
+		}
+		if _, err := uuid.Parse(req.UserID); err != nil {
+			writeError(w, http.StatusBadRequest, "valid user_id is required")
+			return
 		}
 
 		throttleTracker.Lock()
@@ -125,6 +164,12 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 				state.DelaySeconds = delay
 				state.ResetAt = time.Now().UTC().Add(time.Duration(delay) * time.Second).Format(time.RFC3339)
 			}
+		}
+
+		// (#86 R38) sweep expired/idle entries once the cap is exceeded so the
+		// map cannot grow without bound on attacker-chosen keys.
+		if len(throttleTracker.states) > throttleStateMaxEntries {
+			evictExpiredThrottleLocked(time.Now().UTC())
 		}
 
 		// PG write-through

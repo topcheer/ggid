@@ -16,14 +16,19 @@ func (s *HTTPServer) handleAggregations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	tenantIDStr := r.URL.Query().Get("tenant_id")
+	// (#84 R38) SECURITY: fail-closed tenant from the gateway-injected
+	// X-Tenant-ID header (same family as the R11 P0 fix and the stream
+	// sibling) - the client-supplied query param let any authenticated
+	// caller aggregate another tenant's events when the gateway rewrite
+	// was skipped.
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
 	if tenantIDStr == "" {
-		writeJSONError(w, http.StatusBadRequest, "tenant_id is required")
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
 		return
 	}
 
