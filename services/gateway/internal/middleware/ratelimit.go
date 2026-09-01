@@ -1,3 +1,14 @@
+// rate limiters.
+//
+// NOTE (R63 sa-17 verdict, R64 annotation): NewRateLimiter in this file
+// has ZERO production callers - the gateway router wires
+// TenantBucketLimiter instead (router.go: NewTenantBucketLimiter ->
+// rateLimiter.Middleware). This file is retained only for its test
+// coverage and as a reference implementation; any rate-limit concern
+// (e.g. R310's 'default=0 on /scim /saml') must be assessed against
+// TenantBucketLimiter, NOT this type. Do not wire it into the router
+// without revisiting the global-mutex design documented in R63.
+
 package middleware
 
 import (
