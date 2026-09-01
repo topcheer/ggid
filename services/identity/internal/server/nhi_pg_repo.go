@@ -117,11 +117,19 @@ func (r *NHIRiskPGRepo) ListHighRisk(ctx context.Context, threshold int) ([]*NHI
 				}
 			}
 		}
+		// (#176 R70) bound the result like the SQL LIMIT below (mem fallback parity).
+		if len(result) > 500 {
+			result = result[:500]
+		}
 		return result, nil
 	}
+	// (#176 R70) 90-day window + LIMIT 500: the table is append-only (one row per
+	// scan via EvaluateRisk) and the query previously returned one row per NHI
+	// over the ENTIRE history, growing linearly with zero retention.
 	rows, err := r.pool.Query(ctx,
 		`SELECT DISTINCT ON (nhi_id) nhi_id, score, level, signals, evaluated_at
-		 FROM nhi_risk_scores WHERE score >= $1 ORDER BY nhi_id, evaluated_at DESC`, threshold)
+		 FROM nhi_risk_scores WHERE score >= $1 AND evaluated_at > now() - interval '90 days'
+		 ORDER BY nhi_id, evaluated_at DESC LIMIT 500`, threshold)
 	if err != nil {
 		return nil, err
 	}

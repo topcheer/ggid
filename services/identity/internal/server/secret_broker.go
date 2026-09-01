@@ -174,12 +174,28 @@ func (r *secretBrokerRepo) ListActiveGrants(ctx context.Context, tenantID uuid.U
 	if r.pool == nil {
 		return []*SecretGrant{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id,tenant_id,target_id,user_id,role,credential,jit_request_id,expires_at,revoked,revoked_at,created_at FROM secret_grants WHERE tenant_id=$1 AND revoked=FALSE AND expires_at > now() ORDER BY created_at DESC`, tenantID)
+	// (#176 R70) credential blob dropped from the list SELECT (it was shipped
+	// to tenant admins on a LIST path) + LIMIT 500 bound. ListGrantsByTarget
+	// keeps the full-column scan (its scanGrants still fills Credential).
+	rows, err := r.pool.Query(ctx, `SELECT id,tenant_id,target_id,user_id,role,jit_request_id,expires_at,revoked,revoked_at,created_at FROM secret_grants WHERE tenant_id=$1 AND revoked=FALSE AND expires_at > now() ORDER BY created_at DESC LIMIT 500`, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanGrants(rows)
+	return scanGrantsNoCred(rows)
+}
+
+// scanGrantsNoCred scans grant rows whose SELECT omits the credential column. // (#176 R70)
+func scanGrantsNoCred(rows pgx.Rows) ([]*SecretGrant, error) {
+	var result []*SecretGrant
+	for rows.Next() {
+		var g SecretGrant
+		if err := rows.Scan(&g.ID, &g.TenantID, &g.TargetID, &g.UserID, &g.Role, &g.JITRequestID, &g.ExpiresAt, &g.Revoked, &g.RevokedAt, &g.CreatedAt); err != nil {
+			continue
+		}
+		result = append(result, &g)
+	}
+	return result, nil
 }
 
 func (r *secretBrokerRepo) ListGrantsByTarget(ctx context.Context, targetID, tenantID uuid.UUID) ([]*SecretGrant, error) {
@@ -471,6 +487,13 @@ func (h *HTTPHandler) sbActive(w http.ResponseWriter, r *http.Request, tc *ggidt
 	if tc == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"grants": []any{}, "total": 0})
 		return
+	}
+	// (#176 R70) opportunistic retention: CleanupExpired previously had ZERO
+	// callers, so secret_grants grew unboundedly. Best-effort, log-only.
+	if n, err := h.secretBrokerRepo.CleanupExpired(r.Context(), tc.TenantID); err != nil {
+		slog.Warn("secret-broker: opportunistic cleanup failed", "error", err)
+	} else if n > 0 {
+		slog.Info("secret-broker: cleaned expired/revoked grants", "count", n)
 	}
 	grants, err := h.secretBrokerRepo.ListActiveGrants(r.Context(), tc.TenantID)
 	if err != nil {

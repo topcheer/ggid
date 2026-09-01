@@ -1384,17 +1384,17 @@ func (s *OAuthService) ValidateState(clientID, state string) bool {
 	}
 
 	// In-memory fallback.
-	val, ok := stateStore.Load(stateKey)
+	// (#175 R70) Load -> check -> Delete was a TOCTOU: two concurrent
+	// replays both Loaded before either Deleted, consuming the same state
+	// twice. LoadAndDelete is atomic and mirrors the Redis GetDel path.
+	val, ok := stateStore.LoadAndDelete(stateKey)
 	if !ok {
 		return false // state not found (unknown, expired, or replayed)
 	}
 	expiry, ok := val.(time.Time)
 	if !ok || time.Now().After(expiry) {
-		stateStore.Delete(stateKey)
-		return false // expired
+		return false // expired - already removed atomically
 	}
-	// Delete after use — one-time use per RFC 6749 §10.12.
-	stateStore.Delete(stateKey)
 	return true
 }
 

@@ -1055,8 +1055,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			}
 			// Bind the access token to the DPoP key thumbprint.
 			jkt := computeKeyThumbprint(proof.PublicKey)
-			if resp != nil && resp.AccessToken != "" {
-				BindTokenToDPoP(resp.AccessToken, jkt)
+			if resp != nil && resp.AccessToken != "" && TryBindTokenToDPoP(resp.AccessToken, jkt) { // (#175 R70) write-once: never silently rebind
 				resp.TokenType = "DPoP"
 			}
 		}
@@ -1975,6 +1974,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// Sub-path: migrate
 		if strings.HasSuffix(r.URL.Path, "/migrate") {
 			handleClientMigration(w, r)
+			return
+		}
+		// Sub-path: client lifecycle events (#176 R70) - /clients/{id}/events was
+		// previously never registered (only the mis-parsing flat /client-events
+		// route at the bottom of this file existed), leaving the feature dead.
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			handleClientEvents(w, r)
 			return
 		}
 

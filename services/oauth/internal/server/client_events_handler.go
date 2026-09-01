@@ -34,10 +34,11 @@ func recordClientEvent(clientID, eventType, actorID, detail string) {
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}
 	if mapRepoVar != nil {
-		b, _ := json.Marshal(evt)
-		var dataMap map[string]any
-		json.Unmarshal(b, &dataMap)
-		mapRepoVar.Store(context.Background(), "oauth_client_events", evt.ID, dataMap)
+		// (#176 R70) direct map construction — was marshal->Unmarshal round-trip.
+		mapRepoVar.Store(context.Background(), "oauth_client_events", evt.ID, map[string]any{
+			"id": evt.ID, "client_id": evt.ClientID, "event_type": evt.EventType,
+			"actor_id": evt.ActorID, "detail": evt.Detail, "timestamp": evt.Timestamp,
+		})
 	}
 }
 
@@ -48,7 +49,9 @@ func handleClientEvents(w http.ResponseWriter, r *http.Request) {
 	clientID := strings.TrimPrefix(r.URL.Path, "/api/v1/oauth/clients/")
 	clientID = strings.TrimSuffix(clientID, "/events")
 	clientID = strings.TrimSuffix(clientID, "/")
-	if clientID == "" {
+	// (#176 R70) reject garbage clientIDs: the old flat /client-events route
+	// reached this handler with the full literal path as clientID.
+	if clientID == "" || strings.Contains(clientID, "/") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id is required"})
 		return
 	}
@@ -57,12 +60,9 @@ func handleClientEvents(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var events []map[string]any
 		if mapRepoVar != nil {
-			rows, _ := mapRepoVar.List(r.Context(), "oauth_client_events")
-			for _, row := range rows {
-				if cid, ok := row["client_id"].(string); ok && cid == clientID {
-					events = append(events, row)
-				}
-			}
+			// (#176 R70) filtered + bounded query (SQL WHERE + LIMIT 200) instead
+			// of an unbounded full-table List with app-side filtering.
+			events, _ = mapRepoVar.ListByKey(r.Context(), "oauth_client_events", "client_id", clientID, 200)
 		}
 		if events == nil {
 			events = []map[string]any{}
@@ -120,10 +120,11 @@ func handleClientEvents(w http.ResponseWriter, r *http.Request) {
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
 		}
 		if mapRepoVar != nil {
-			b, _ := json.Marshal(evt)
-			var dataMap map[string]any
-			json.Unmarshal(b, &dataMap)
-			mapRepoVar.Store(r.Context(), "oauth_client_events", evt.ID, dataMap)
+			// (#176 R70) direct map construction — was marshal->Unmarshal round-trip.
+			mapRepoVar.Store(r.Context(), "oauth_client_events", evt.ID, map[string]any{
+				"id": evt.ID, "client_id": clientID, "event_type": req.EventType,
+				"actor_id": req.ActorID, "detail": req.Detail, "timestamp": evt.Timestamp,
+			})
 		}
 
 		writeJSON(w, http.StatusCreated, evt)

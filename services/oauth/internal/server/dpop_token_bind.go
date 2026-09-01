@@ -16,11 +16,53 @@ var dpopCache sync.Map // token → jkt
 
 // BindTokenToDPoP associates an access token with a DPoP key thumbprint.
 // Persists to PG and caches in memory for fast lookups.
+// (#175 R70) Kept only for compatibility: bindings are now write-once -
+// use TryBindTokenToDPoP which refuses to re-bind a token already bound
+// to a DIFFERENT key (re-binding defeated RFC 9449 sender-constraining:
+// a thief could point a stolen token at their own key).
 func BindTokenToDPoP(token, jkt string) {
+	TryBindTokenToDPoP(token, jkt)
+}
+
+// dpopCacheCap mirrors the stateStore cap (grant_authorization_code.go):
+// each entry is small but an attacker-controlled token flood must not
+// grow the cache without bound.
+const dpopCacheCap = 100000
+
+func dpopCacheStoreIfRoomy(token, jkt string) bool {
+	n := 0
+	dpopCache.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
+	if n >= dpopCacheCap {
+		return false
+	}
 	dpopCache.Store(token, jkt)
+	return true
+}
+
+// TryBindTokenToDPoP binds token->jkt WRITE-ONCE. Returns false when the
+// token is already bound to a different key (re-bind attempt) or the
+// cache is full. Idempotent when jkt matches the existing binding.
+func TryBindTokenToDPoP(token, jkt string) bool {
+	// (#175 R70) consult the full read path first: a restart may have
+	// emptied dpopCache while PG still holds the binding.
+	if existing := CheckTokenDPoPBinding(token); existing != "" {
+		return existing == jkt
+	}
+	if !dpopCacheStoreIfRoomy(token, jkt) {
+		return false
+	}
+	// LoadOrStore closes the concurrent-race window: if another goroutine
+	// bound a different jkt in between, the loser sees it here and bails
+	// WITHOUT persisting - the cache winner owns the PG write too.
+	if actual, loaded := dpopCache.LoadOrStore(token, jkt); loaded && actual != jkt {
+		if s, ok := actual.(string); !ok || s != jkt {
+			return false
+		}
+	}
 	if mapRepoVar != nil {
 		mapRepoVar.Store(nil, "oauth_dpop_bindings", token, map[string]any{"jkt": jkt})
 	}
+	return true
 }
 
 // CheckTokenDPoPBinding returns the bound JKT for a token (empty = not bound).
@@ -86,7 +128,10 @@ func handleDPoPTokenBind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "dpop_jkt or dpop_proof is required"})
 		return
 	}
-	BindTokenToDPoP(req.AccessToken, jkt)
+	if !TryBindTokenToDPoP(req.AccessToken, jkt) { // (#175 R70) write-once: an already-bound token cannot be pointed at a different key
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "token already bound to a different DPoP key"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "bound", "token_prefix": req.AccessToken[:8] + "...",
 		"jkt": jkt, "bound_at": time.Now().UTC().Format(time.RFC3339),

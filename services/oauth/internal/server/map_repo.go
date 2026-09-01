@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -149,6 +150,72 @@ func (r *oauthMapRepo) List(ctx context.Context, table string) ([]map[string]any
 		return nil, fmt.Errorf("invalid table name")
 	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC`, table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var created time.Time
+		if err := rows.Scan(&id, &data, &created); err != nil {
+			continue
+		}
+		var m map[string]any
+		json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = created
+		result = append(result, m)
+	}
+	return result, nil
+}
+
+// ListByKey returns up to limit rows whose data->>key equals value, newest
+// first. (#176 R70) pushes append-only-table filters into SQL instead of the
+// unbounded full-table List + app-side linear scan.
+func (r *oauthMapRepo) ListByKey(ctx context.Context, table, key, value string, limit int) ([]map[string]any, error) {
+	if !isValidIdentifier(table) || !isValidIdentifier(key) {
+		return nil, fmt.Errorf("invalid identifier")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if r.pool == nil {
+		if r.fallback == nil {
+			return []map[string]any{}, nil
+		}
+		if !isValidIdentifier(table) {
+			return nil, fmt.Errorf("invalid table name")
+		}
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		var result []map[string]any
+		for _, data := range r.fallback[table] {
+			if v, ok := data[key].(string); ok && v == value {
+				cp := make(map[string]any, len(data))
+				for k2, v2 := range data {
+					cp[k2] = v2
+				}
+				result = append(result, cp)
+			}
+		}
+		// newest first (RFC3339 UTC timestamps sort lexicographically), then cap
+		sort.Slice(result, func(i, j int) bool {
+			ti, _ := result[i]["timestamp"].(string)
+			tj, _ := result[j]["timestamp"].(string)
+			return ti > tj
+		})
+		if len(result) > limit {
+			result = result[:limit]
+		}
+		if result == nil {
+			return []map[string]any{}, nil
+		}
+		return result, nil
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s WHERE data->>'%s' = $1 ORDER BY created_at DESC LIMIT $2`, table, key), value, limit)
 	if err != nil {
 		return nil, err
 	}

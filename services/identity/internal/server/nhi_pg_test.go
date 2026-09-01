@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -15,6 +17,30 @@ func TestNHIPGRepo_NilPool(t *testing.T) {
 	riskRepo := NewNHIRiskPGRepo(nil)
 	if riskRepo == nil {
 		t.Fatal("NewNHIRiskPGRepo returned nil")
+	}
+}
+
+// (#176 R70) ListHighRisk must be bounded at 500 - mirrors the SQL LIMIT 500
+// added to the PG path (mem fallback parity).
+func TestNHIRiskPGRepo_ListHighRiskBounded(t *testing.T) {
+	repo := NewNHIRiskPGRepo(nil)
+	ctx := context.Background()
+	for i := 0; i < 600; i++ {
+		if err := repo.SaveRiskScore(ctx, &NHIRiskScore{
+			NHIID:       uuid.New(),
+			Score:       80,
+			Level:       "critical",
+			EvaluatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("SaveRiskScore: %v", err)
+		}
+	}
+	got, err := repo.ListHighRisk(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListHighRisk: %v", err)
+	}
+	if len(got) != 500 {
+		t.Errorf("expected result capped at 500, got %d", len(got))
 	}
 }
 
