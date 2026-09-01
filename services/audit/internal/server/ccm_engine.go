@@ -170,7 +170,7 @@ func (e *CCMEngine) queryMfaCoverage(ctx context.Context) float64 {
 		) FROM user_credentials
 	`)
 	if v < 0 {
-		return 85.0 // fallback
+		return -1 // (#150 R60 follow-up) unavailable → no_data; the old 85.0 fallback fabricated a healthy-looking coverage number
 	}
 	return v
 }
@@ -223,7 +223,7 @@ func (e *CCMEngine) queryAuditChainIntegrity(ctx context.Context) int {
 		WHERE prev_hash != '' AND hash = ''
 	`)
 	if v < 0 {
-		return 0 // fallback: assume healthy
+		return -1 // (#150 R60 follow-up) unavailable → no_data; an integrity check must NEVER mask a failed measurement as healthy (old: return 0 → pass)
 	}
 	return int(v)
 }
