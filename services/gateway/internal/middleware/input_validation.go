@@ -59,6 +59,15 @@ func SetInputValidationConfig(cfg InputValidationConfig) {
 	defaultValidationConfig = cfg
 }
 
+// GetInputValidationConfig returns a copy of the global validation config.
+// (#162 R65) lets the router seed MaxBodySize from the configured gateway
+// limit instead of leaving the hardcoded 10MB default diverged.
+func GetInputValidationConfig() InputValidationConfig {
+	validationConfigMu.RLock()
+	defer validationConfigMu.RUnlock()
+	return defaultValidationConfig
+}
+
 // DetectMaliciousInput checks a string for SQLi/XSS patterns.
 // Returns (pattern type, matched pattern) if detected, ("", "") if clean.
 func DetectMaliciousInput(input string) (string, string) {

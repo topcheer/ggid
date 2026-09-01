@@ -800,12 +800,24 @@ func (gw *Gateway) Handler() http.Handler {
 		gw.buildAuthChain(jwtRequired).ServeHTTP(w, r)
 	})
 
-	// Apply outer middleware: PanicRecovery → RequestID → SecurityHeaders → CORS → RateLimit → StructuredLogging → BotDetect → TenantResolver → Timeout → MaxBodySize → Metering → inner
+	// Apply outer middleware: PanicRecovery → RequestID → SecurityHeaders → CORS → RateLimit → StructuredLogging → BotDetect → TenantResolver → Timeout → MaxBodySize → RouteBodySize → InputValidation → Metering → inner
 	// RequestID must be first (after recovery) so all downstream middleware have request_id in logs.
 	logger := middleware.NewStructuredLogger("ggid-gateway")
-	handler := middleware.MaxBodySize(gw.maxBodySize())(inner)
+	// (#162 R65) body-related middleware order: InputValidation used to be
+	// OUTERMOST, fully buffering up to 10MB pre-auth BEFORE RouteBodySize
+	// (1KB/2KB route limits) and MaxBodySize enforced - the configured tight
+	// limits only engaged after the amplification window. Now the limits
+	// wrap OUTSIDE so InputValidation reads a body already bounded by them.
+	handler := middleware.InputValidationMiddleware(inner)
 	handler = middleware.RouteBodySizeMiddleware(middleware.NewRouteBodySizeConfig())(handler)
-	handler = middleware.InputValidationMiddleware(handler)
+	handler = middleware.MaxBodySize(gw.maxBodySize())(handler)
+	// (#162 R65) keep the validator's internal read cap in sync with the
+	// configured global limit (it was hardcoded 10MB while everything else
+	// followed gw.maxBodySize() - SetInputValidationConfig had zero callers).
+	if vcfg := middleware.GetInputValidationConfig(); vcfg.MaxBodySize != gw.maxBodySize() {
+		vcfg.MaxBodySize = gw.maxBodySize()
+		middleware.SetInputValidationConfig(vcfg)
+	}
 	handler = middleware.TimeoutMiddleware(middleware.DefaultTimeoutConfig())(handler)
 	handler = middleware.TenantResolver(gw.cfg.DomainSuffix)(handler)
 	handler = middleware.BotDetect(handler)
