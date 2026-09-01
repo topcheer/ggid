@@ -245,8 +245,9 @@ func (a *usageAggregator) flush() {
 }
 
 // requeue puts an undelivered batch back at the front of the buffer,
-// bounded by MaxBufferSize (oldest records drop first under sustained
-// outage - a metering drop, never a block).
+// bounded by MaxBufferSize. On overflow the trim keeps the front (the
+// undelivered batch = oldest records) and drops the newest tail - a
+// bounded metering drop under sustained outage, never a block.
 func (a *usageAggregator) requeue(batch []usageRecord) {
 	a.mu.Lock()
 	merged := append(batch, a.buffer...)

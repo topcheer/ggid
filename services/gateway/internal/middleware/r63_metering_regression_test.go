@@ -45,8 +45,9 @@ func TestMeteringFlush_RequeuesOn503AndDrainsOn200(t *testing.T) {
 		t.Fatalf("503 must requeue the batch: buffer len=%d want 2 (#146 R63)", len(agg.buffer))
 	}
 
-	// Sustained outage with overflow: requeue drops the OLDEST records
-	// past MaxBufferSize instead of growing without bound.
+	// Sustained outage with overflow: requeue is capped at MaxBufferSize
+	// (trim keeps the undelivered batch at the front, drops the newest
+	// tail) instead of growing without bound.
 	small := &usageAggregator{
 		buffer: []usageRecord{{TenantID: "t1", Path: "/a"}},
 		config: MeteringConfig{AuditURL: srv.URL, MaxBufferSize: 2},
