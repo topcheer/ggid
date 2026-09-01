@@ -33,6 +33,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/audit/",           // Audit events
 	"/api/v1/policies",         // Policy management
 	"/api/v1/policy/",          // Policy service mounts singular paths (P1 gap)
+	"/api/v1/sod",              // (#181 R72) SoD bare alias - authoritative gate (AdminOnlyPaths copy landed in 5c5267678; this edit was lost to an atomic multi-edit rollback then)
 	"/api/v1/webhooks",         // Webhook CRUD
 	"/api/v1/oauth/clients",    // OAuth client management
 	"/api/v1/roles",            // Role management (listing is OK for all, but POST/DELETE need admin)
