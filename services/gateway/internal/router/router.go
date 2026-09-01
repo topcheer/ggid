@@ -1008,27 +1008,37 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 		return false
 	}
 
-	// Check tenant-admin paths (but allow self-service endpoints)
-	for _, prefix := range AdminOnlyPaths {
-		if strings.HasPrefix(path, prefix) && !hasTenant {
-			// Allow whitelisted self-service paths (exact match only)
-			if middleware.SelfServicePaths[path] {
-				continue
-			}
-			// Allow /api/v1/tenants/resolve (public lookup)
-			if strings.HasPrefix(path, "/api/v1/tenants/resolve") {
-				continue
-			}
-			// Permission-key bypass: a non-admin user with a fine-grained
-			// permission (e.g. "users:read") that maps to this route is
-			// allowed through ONLY for non-admin paths. Admin-only paths
-			// require admin scope regardless of permissions.
-			if !middleware.IsAdminEndpoint(path) && middleware.HasPermissionForRoute(path, r.Method, claims.Permissions) {
-				continue
-			}
-			writeGatewayJSONError(w, http.StatusForbidden, "admin access required")
-			return false
+	// (#171 R68) single-source the admin gate: this loop used to be a THIRD
+	// hand-kept copy (AdminOnlyPaths) with UNANCHORED HasPrefix - the same
+	// copy-drift class the R66 publicPaths fix closed. Anchored matching now
+	// comes from middleware.IsAdminEndpoint (defaultAdminPrefixes);
+	// AdminOnlyPaths above is retained only for the regression-membership
+	// tests.
+	if middleware.IsAdminEndpoint(path) && !hasTenant {
+		// Platform-ONLY paths are governed by the platform gate above; a
+		// platform:admin must not additionally hold tenant:admin for them
+		// (tenant-level admin paths below still require tenant:admin -
+		// platform does not auto-inherit tenant scope).
+		if hasPlatform && middleware.IsPlatformOnlyPath(path) {
+			return true
 		}
+		// Allow whitelisted self-service paths (exact match only)
+		if middleware.SelfServicePaths[path] {
+			return true
+		}
+		// Allow /api/v1/tenants/resolve (public lookup)
+		if strings.HasPrefix(path, "/api/v1/tenants/resolve") {
+			return true
+		}
+		// Permission-key bypass: a non-admin user with a fine-grained
+		// permission (e.g. "users:read") that maps to this route is
+		// allowed through ONLY for non-admin paths. Admin-only paths
+		// require admin scope regardless of permissions.
+		if !middleware.IsAdminEndpoint(path) && middleware.HasPermissionForRoute(path, r.Method, claims.Permissions) {
+			return true
+		}
+		writeGatewayJSONError(w, http.StatusForbidden, "admin access required")
+		return false
 	}
 
 	return true

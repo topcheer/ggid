@@ -60,16 +60,17 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/exports",          // → /api/v1/audit/exports
 	"/api/v1/providers/config", // Provider config CRUD (admin only; /status stays public)
 	// Additional admin paths (merged from former isAdminOnlyPath list — R139 fix)
-	"/api/v1/api-keys",                   // API key management
-	"/api/v1/access-keys",                // Access key management
+	"/api/v1/api-keys",    // API key management
+	"/api/v1/access-keys", // Access key management
 	"/api/v1/identity/dashboard",
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on
 	// no route_permissions row mapping the original path.
-	"/api/v1/dashboard",         // Identity dashboard (admin metrics)
+	"/api/v1/dashboard",                  // Identity dashboard (admin metrics)
 	"/api/v1/auth/sessions/force-logout", // Admin-only: force logout any user
 	"/api/v1/auth/sessions/limit",        // Admin-only: enforce session limits
+	"/oauth/clients",                     // (#171 R68) was only in router AdminOnlyPaths (legacy unprefixed form the gateway proxies); credentials/rotation NOT added here - already platform-only gated (platformOnlyPaths #35)
 }
 
 // SelfServicePaths are /users/me sub-paths exempt from admin checks.

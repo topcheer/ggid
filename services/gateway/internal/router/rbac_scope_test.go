@@ -137,3 +137,32 @@ func TestCheckRouteScope_TenantAdminRole(t *testing.T) {
 		t.Error("tenant:admin must NOT access platform-only paths")
 	}
 }
+
+// (#171 R68) Regression: the admin gate is single-sourced through
+// middleware.IsAdminEndpoint (anchored matching). Two properties:
+// (1) anchored: /api/v1/users must NOT catch /api/v1/users-external-style
+// sibling paths the old unanchored HasPrefix over-gated;
+// (2) the previously router-only entry /api/v1/auth/credentials/rotation
+// is gated through the shared list now.
+func TestCheckRouteScope_AnchoredAdminMatching(t *testing.T) {
+	plain := map[string]any{
+		"sub": "u10", "scope": "openid profile", "tenant_id": "00000000-0000-0000-0000-000000000001",
+	}
+	// Sibling path: not an admin endpoint - a plain user must pass the scope check.
+	if rec := checkScopeRequest(t, "/api/v1/users-external", plain); rec.Code == http.StatusForbidden {
+		t.Error("anchored matching must not gate /api/v1/users-external via the /api/v1/users prefix")
+	}
+	// Formerly router-only entry is gated through the shared list (it is
+	// additionally a platform-only path, so platform:admin passes and a
+	// plain user is denied by the platform gate).
+	platformAdmin := map[string]any{
+		"sub": "u11", "scope": "openid platform:admin",
+		"roles": []string{"platform:admin"}, "tenant_id": "00000000-0000-0000-0000-000000000001",
+	}
+	if rec := checkScopeRequest(t, "/api/v1/auth/credentials/rotation", plain); rec.Code != http.StatusForbidden {
+		t.Error("/api/v1/auth/credentials/rotation must be admin-gated (shared list)")
+	}
+	if rec := checkScopeRequest(t, "/api/v1/auth/credentials/rotation", platformAdmin); rec.Code == http.StatusForbidden {
+		t.Error("platform:admin must pass /api/v1/auth/credentials/rotation")
+	}
+}
