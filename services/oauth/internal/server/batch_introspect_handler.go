@@ -38,12 +38,28 @@ func handleBatchIntrospect(w http.ResponseWriter, r *http.Request, svc *service.
 		return
 	}
 
+	// SECURITY (#164 R66): the two SINGLE introspect endpoints enforce
+	// RFC 7662 client authentication (introspectRequestAuthenticated) and
+	// cross-tenant masking (maskIntrospectIfCrossTenant, #71 R33) - this
+	// batch variant enforced neither and was anonymously reachable via the
+	// unanchored publicPaths prefix: a token-status oracle.
+	if !introspectRequestAuthenticated(svc, r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_client"})
+		return
+	}
+
 	results := make([]BatchIntrospectionResult, len(req.TokenIDs))
 	activeCount := 0
 
 	if svc != nil {
 		for i, tokenStr := range req.TokenIDs {
 			resp := svc.IntrospectToken(tokenStr)
+			// (#164 R66) per-token cross-tenant masking, same as the single
+			// endpoint: another tenant's token introspects as inactive
+			// instead of disclosing scope/exp/user_id.
+			if resp != nil && resp.Active && maskIntrospectIfCrossTenant(svc, r, resp) {
+				resp = &service.IntrospectionResponse{Active: false}
+			}
 			result := BatchIntrospectionResult{
 				TokenID: tokenStr,
 				Active:  resp.Active,

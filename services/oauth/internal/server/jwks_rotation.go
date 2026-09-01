@@ -3,15 +3,41 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/services/oauth/internal/service"
 )
 
+// requireVerifiedAdmin reports whether the request carries a gateway-
+// verified admin identity (#164 R66). The gateway DELs client-supplied
+// X-Is-Admin/X-Scopes and re-sets them from the verified JWT, so on the
+// gateway path these headers are authoritative.
+func requireVerifiedAdmin(r *http.Request) bool {
+	if r.Header.Get("X-Is-Admin") == "true" {
+		return true
+	}
+	for _, s := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+		if strings.TrimSpace(s) == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
+
 // handleJWKSRotateWithKP handles POST /api/v1/oauth/jwks/rotate.
 func handleJWKSRotateWithKP(w http.ResponseWriter, r *http.Request, kp *service.RotatingKeyProvider) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+
+	// SECURITY (#164 R66): this endpoint used to be reachable WITHOUT auth
+	// via the unanchored publicPaths prefix match - anonymous forced rotation
+	// churned the active kid platform-wide and destabilized every cached-kid
+	// validator.
+	if !requireVerifiedAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin scope required"})
 		return
 	}
 

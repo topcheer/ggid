@@ -105,6 +105,23 @@ var publicPaths = []string{
 	"/device",
 }
 
+// publicExactPaths (#164 R66): publicPaths entries that do NOT end in '/'
+// are single-path public endpoints and must match EXACTLY - the old bare
+// prefix match let management subpaths of the RFC-defined oauth endpoints
+// (/api/v1/oauth/jwks/rotate, /introspect/batch, /token-events/stream,
+// /device/approve, /introspection/stats...) skip JWT auth. Derived from the
+// same list at init so the two can never drift; tree entries stay in the
+// slice and keep prefix semantics.
+var publicExactPaths = func() map[string]bool {
+	m := make(map[string]bool)
+	for _, pp := range publicPaths {
+		if !strings.HasSuffix(pp, "/") {
+			m[pp] = true
+		}
+	}
+	return m
+}()
+
 // Gateway is the API Gateway HTTP handler.
 type Gateway struct {
 	cfg             *config.Config
@@ -783,10 +800,24 @@ func (gw *Gateway) Handler() http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, gw.maxBodySize())
 		// Check if this is a public path
 		isPublic := false
-		for _, pp := range publicPaths {
-			if strings.HasPrefix(r.URL.Path, pp) {
-				isPublic = true
-				break
+		// (#164 R66) exact-or-tree matching: single-path public entries are
+		// matched EXACTLY and tree entries must end in '/'. The old bare
+		// strings.HasPrefix matched management subpaths of the RFC-defined
+		// oauth endpoints (/api/v1/oauth/jwks/rotate, /introspect/batch,
+		// /token-events/stream, /device/approve...) and skipped JWT auth for
+		// them - anonymous key rotation and a token oracle.
+		if publicExactPaths[r.URL.Path] {
+			isPublic = true
+		} else {
+			for _, pp := range publicPaths {
+				if !strings.HasSuffix(pp, "/") {
+					// defensive: single-path entries must live in the exact set
+					continue
+				}
+				if strings.HasPrefix(r.URL.Path, pp) {
+					isPublic = true
+					break
+				}
 			}
 		}
 		// Health check and JWKS are always public

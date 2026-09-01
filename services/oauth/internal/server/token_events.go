@@ -47,6 +47,14 @@ func handleTokenEventStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SECURITY (#164 R66): token events carry token_id/client_id/user_id/
+	// scope for ALL tenants - this stream used to be anonymously reachable
+	// via the unanchored publicPaths prefix match on /api/v1/oauth/token.
+	if !requireVerifiedAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin scope required"})
+		return
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "streaming not supported by this server"})
