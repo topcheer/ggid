@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -27,24 +28,35 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 		if s.pool != nil {
 			rows, err := s.pool.Query(r.Context(), `
 				SELECT id::text, data::text, created_at FROM compliance_schedules ORDER BY created_at DESC`)
-			if err == nil {
-				defer rows.Close()
-				schedules := []map[string]any{}
-				for rows.Next() {
-					var id, dataStr string
-					var createdAt interface{}
-					_ = rows.Scan(&id, &dataStr, &createdAt)
-					var m map[string]any
-					_ = json.Unmarshal([]byte(dataStr), &m)
-					if m == nil {
-						m = map[string]any{}
-					}
-					m["id"] = id
-					schedules = append(schedules, m)
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"schedules": schedules})
+			if err != nil {
+				// (#161 R65) a failed DB read used to silently fall through to
+				// the in-memory list (permanently stale in PG mode - POST only
+				// writes the DB) and serve it as 200. Fail honestly instead;
+				// the memory list is only the no-pool boot mode's source.
+				slog.Error("compliance schedule list failed", "error", err)
+				writeJSONError(w, http.StatusServiceUnavailable, "schedule store unavailable")
 				return
 			}
+			defer rows.Close()
+			schedules := []map[string]any{}
+			for rows.Next() {
+				var id, dataStr string
+				var createdAt interface{}
+				if err := rows.Scan(&id, &dataStr, &createdAt); err != nil {
+					// (#161 R65) failed rows used to serialize as near-empty maps.
+					slog.Warn("compliance schedule row scan failed", "id", id, "error", err)
+					continue
+				}
+				var m map[string]any
+				if err := json.Unmarshal([]byte(dataStr), &m); err != nil {
+					slog.Warn("compliance schedule row unmarshal failed", "id", id, "error", err)
+					continue
+				}
+				m["id"] = id
+				schedules = append(schedules, m)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"schedules": schedules})
+			return
 		}
 		globalSchedules.mu.RLock()
 		defer globalSchedules.mu.RUnlock()

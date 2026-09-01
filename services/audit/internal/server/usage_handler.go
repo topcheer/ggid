@@ -94,7 +94,10 @@ func (s *HTTPServer) handleUsageIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		// (#161 R65) envelope unification: this route used to mix
+		// http.Error text (here), a bare headerless 503 (below), and
+		// writeJSONError JSON on the dispatch path.
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
@@ -118,7 +121,7 @@ func (s *HTTPServer) handleUsageIngest(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
 			slog.Error("usage ingest batch failed", "error", err, "events", len(payload.Events))
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeJSONError(w, http.StatusServiceUnavailable, "usage persistence unavailable")
 			return
 		}
 	}
@@ -168,7 +171,14 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 				ORDER BY requests DESC
 				LIMIT 50`
 			rows, qErr := s.pool.Query(r.Context(), query, tenantID, cutoff)
-			if qErr == nil {
+			if qErr != nil {
+				// (#161 R65) a failed query used to fall through to the
+				// in-memory ring buffer (stale, single-replica) as 200.
+				slog.Error("usage tenant query failed", "error", qErr)
+				writeJSONError(w, http.StatusServiceUnavailable, "usage query unavailable")
+				return
+			}
+			{
 				defer rows.Close()
 				var endpoints []EndpointUsage
 				var totalReq, totalErr int64
@@ -177,6 +187,8 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 				for rows.Next() {
 					var eu EndpointUsage
 					if err := rows.Scan(&eu.Path, &eu.Method, &eu.Requests, &eu.Errors, &eu.AvgLatency); err != nil {
+						// (#161 R65) silently dropped rows undercounted the stats.
+						slog.Warn("usage endpoint row scan failed", "error", err)
 						continue
 					}
 					endpoints = append(endpoints, eu)
@@ -211,12 +223,19 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 				GROUP BY tenant_id
 				ORDER BY total DESC`
 			rows, qErr := s.pool.Query(r.Context(), query, cutoff)
-			if qErr == nil {
+			if qErr != nil {
+				slog.Error("usage all-tenants query failed", "error", qErr)
+				writeJSONError(w, http.StatusServiceUnavailable, "usage query unavailable")
+				return
+			}
+			{
 				defer rows.Close()
 				var summaries []UsageSummary
 				for rows.Next() {
 					var us UsageSummary
 					if err := rows.Scan(&us.TenantID, &us.TotalRequests, &us.TotalErrors, &us.AvgLatencyMs); err != nil {
+						// (#161 R65) silently dropped rows undercounted the stats.
+						slog.Warn("usage tenant summary row scan failed", "error", err)
 						continue
 					}
 					if us.TenantID == "" {

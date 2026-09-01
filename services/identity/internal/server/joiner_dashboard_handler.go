@@ -6,13 +6,13 @@ import (
 
 // OnboardingItem represents a single joiner's onboarding progress.
 type OnboardingItem struct {
-	ID              string                   `json:"id"`
-	Employee        string                   `json:"employee"`
-	StartDate       string                   `json:"start_date"`
-	StepsCompleted  int                      `json:"steps_completed"`
-	TotalSteps      int                      `json:"total_steps"`
-	BlockedItems    []string                 `json:"blocked_items"`
-	Provisioning    []ProvisioningStatus     `json:"provisioning"`
+	ID             string               `json:"id"`
+	Employee       string               `json:"employee"`
+	StartDate      string               `json:"start_date"`
+	StepsCompleted int                  `json:"steps_completed"`
+	TotalSteps     int                  `json:"total_steps"`
+	BlockedItems   []string             `json:"blocked_items"`
+	Provisioning   []ProvisioningStatus `json:"provisioning"`
 }
 
 // ProvisioningStatus tracks app provisioning for a joiner.
@@ -23,10 +23,10 @@ type ProvisioningStatus struct {
 
 // JoinerDashboardData is the response for GET /api/v1/identity/joiner-dashboard.
 type JoinerDashboardData struct {
-	Pending             []OnboardingItem      `json:"pending"`
-	CompletionRate      int                   `json:"completion_rate"`
-	AvgDaysToComplete   float64               `json:"avg_days_to_complete"`
-	UpcomingStarts      []UpcomingStart       `json:"upcoming_starts"`
+	Pending           []OnboardingItem `json:"pending"`
+	CompletionRate    int              `json:"completion_rate"`
+	AvgDaysToComplete float64          `json:"avg_days_to_complete"`
+	UpcomingStarts    []UpcomingStart  `json:"upcoming_starts"`
 }
 
 // UpcomingStart lists an employee with an upcoming start date.
@@ -53,6 +53,11 @@ func (h *HTTPHandler) handleJoinerDashboard(w http.ResponseWriter, r *http.Reque
 
 	if pool := h.svc.Pool(); pool != nil {
 		// Fetch pending onboarding items
+		// (#161 R65) all three fetches used to discard every error, so DB
+		// degradation rendered a zero-valued JML dashboard (0 pending, 0%
+		// completion) as 200 - the #150 sibling this file missed. Errors now
+		// chain into statErr and the handler 503s before the response.
+		var statErr error
 		rows, err := pool.Query(ctx, `
 			SELECT id, employee_name, start_date, steps_completed, total_steps
 			FROM joiner_onboarding
@@ -60,14 +65,19 @@ func (h *HTTPHandler) handleJoinerDashboard(w http.ResponseWriter, r *http.Reque
 			ORDER BY start_date ASC
 			LIMIT 20
 		`)
-		if err == nil {
+		if err != nil {
+			statErr = err
+		} else {
 			defer rows.Close()
 			for rows.Next() {
 				item := OnboardingItem{
 					BlockedItems: []string{},
 					Provisioning: []ProvisioningStatus{},
 				}
-				_ = rows.Scan(&item.ID, &item.Employee, &item.StartDate, &item.StepsCompleted, &item.TotalSteps)
+				if err := rows.Scan(&item.ID, &item.Employee, &item.StartDate, &item.StepsCompleted, &item.TotalSteps); err != nil {
+					statErr = err
+					break
+				}
 				data.Pending = append(data.Pending, item)
 			}
 		}
@@ -86,25 +96,41 @@ func (h *HTTPHandler) handleJoinerDashboard(w http.ResponseWriter, r *http.Reque
 		}
 
 		// Average days to complete
-		row := pool.QueryRow(ctx, `
-			SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - created_at)) / 86400), 0)
-			FROM joiner_onboarding WHERE status = 'completed'
-		`)
-		_ = row.Scan(&data.AvgDaysToComplete)
+		if statErr == nil {
+			row := pool.QueryRow(ctx, `
+				SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - created_at)) / 86400), 0)
+				FROM joiner_onboarding WHERE status = 'completed'
+			`)
+			if err := row.Scan(&data.AvgDaysToComplete); err != nil {
+				statErr = err
+			}
+		}
 
 		// Upcoming starts (next 7 days)
-		rows2, err := pool.Query(ctx, `
+		if statErr == nil {
+			rows2, err := pool.Query(ctx, `
 			SELECT employee_name, start_date FROM joiner_onboarding
 			WHERE start_date >= CURRENT_DATE AND start_date <= CURRENT_DATE + INTERVAL '7 days'
 			ORDER BY start_date ASC LIMIT 10
 		`)
-		if err == nil {
-			defer rows2.Close()
-			for rows2.Next() {
-				us := UpcomingStart{}
-				_ = rows2.Scan(&us.Employee, &us.StartDate)
-				data.UpcomingStarts = append(data.UpcomingStarts, us)
+			if err != nil {
+				statErr = err
+			} else {
+				defer rows2.Close()
+				for rows2.Next() {
+					us := UpcomingStart{}
+					if err := rows2.Scan(&us.Employee, &us.StartDate); err != nil {
+						statErr = err
+						break
+					}
+					data.UpcomingStarts = append(data.UpcomingStarts, us)
+				}
 			}
+		}
+
+		if statErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "joiner dashboard unavailable")
+			return
 		}
 	}
 
