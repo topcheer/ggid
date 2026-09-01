@@ -1398,7 +1398,7 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 			// round trips in one request).
 			queryTid := r.Header.Get("X-Tenant-ID")
 			rows, qerr := s.pool.Query(r.Context(),
-				`SELECT key, id FROM permissions WHERE key = ANY($1) AND (tenant_id = $2 OR system_perm = true)`,
+				`SELECT key, id FROM permissions WHERE key = ANY($1) AND (tenant_id = $2 OR (system_perm = true AND level = 'tenant'))`, // (#174 R69) instance-level keys unresolvable
 				req.Permissions, queryTid)
 			if qerr != nil {
 				writeJSONError(w, http.StatusBadRequest, "failed to resolve permissions")

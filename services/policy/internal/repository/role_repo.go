@@ -155,7 +155,11 @@ func (r *RoleRepository) GrantPermissions(ctx context.Context, roleID uuid.UUID,
 	}
 	condJSON, _ := json.Marshal(conditions)
 	// Batch insert using UNNEST - single round-trip instead of N loops.
-	// SECURITY: Subquery enforces tenant boundary (same-tenant or system_perm).
+	// SECURITY: Subquery enforces tenant boundary (same-tenant or
+	// system_perm). (#174 R69) instance-level system permissions
+	// (tenants:create:all, system:impersonate:tenant, system:admin...)
+	// are never grantable to a tenant role - only tenant-level system
+	// permissions cross the boundary.
 	tag, err := r.db.Exec(ctx, `
 		INSERT INTO role_permissions (role_id, permission_id, conditions)
 		SELECT $1, perm_id, $3
@@ -163,7 +167,7 @@ func (r *RoleRepository) GrantPermissions(ctx context.Context, roleID uuid.UUID,
 		WHERE EXISTS (
 			SELECT 1 FROM permissions p
 			WHERE p.id = perm_id
-			AND (p.tenant_id = (SELECT tenant_id FROM roles WHERE id = $1) OR p.system_perm = true)
+			AND (p.tenant_id = (SELECT tenant_id FROM roles WHERE id = $1) OR (p.system_perm = true AND p.level = 'tenant'))
 		)
 		ON CONFLICT (role_id, permission_id) DO NOTHING
 	`, roleID, permissionIDs, condJSON)
@@ -189,7 +193,7 @@ func (r *RoleRepository) GetRolePermissions(ctx context.Context, roleIDs []uuid.
 		SELECT p.id, p.tenant_id, p.key, p.name, p.resource_type, p.action, p.description, p.system_perm, p.level
 		FROM permissions p
 		JOIN role_permissions rp ON p.id = rp.permission_id
-		WHERE rp.role_id = ANY($1) AND (p.tenant_id = $2 OR p.system_perm = true)`
+		WHERE rp.role_id = ANY($1) AND (p.tenant_id = $2 OR (p.system_perm = true AND p.level = 'tenant'))` // (#174 R69) instance-level system perms never resolve into a tenant role's grants
 	rows, err := r.db.Query(ctx, query, roleIDs, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("get role permissions: %w", err)

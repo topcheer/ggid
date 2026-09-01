@@ -305,8 +305,16 @@ func validateRoleTenant(ctx context.Context, role *domain.Role) error {
 }
 
 // tenantIDFromHTTPRequest extracts tenantID from the request context.
-// The HTTP handler must inject it via WithTenantContext.
+// (#173 R69) The original reader used this package's private TenantCtxKey,
+// which NO production code ever writes (the one writer lives in the
+// handler package with a DIFFERENT Go key type; handlers actually inject
+// ggidtenant.WithContext at http.go:258/:689). The resolver now reads the
+// LIVE ggidtenant context first; the old key is kept as a fallback for
+// any test that writes it directly.
 func tenantIDFromHTTPRequest(ctx context.Context) uuid.UUID {
+	if ptc, err := ggidtenant.FromContext(ctx); err == nil && ptc != nil && ptc.TenantID != uuid.Nil {
+		return ptc.TenantID
+	}
 	if tc, ok := ctx.Value(TenantCtxKey).(*tenantCtx); ok && tc != nil {
 		return tc.tenantID
 	}
