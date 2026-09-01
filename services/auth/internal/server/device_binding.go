@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 type DeviceBinding struct {
 	SessionID   string    `json:"session_id"`
 	TokenJTI    string    `json:"token_jti"`
+	UserID      string    `json:"user_id"` // (#182 R72) owner, from X-User-ID at bind time
 	Fingerprint string    `json:"device_fingerprint"`
 	UserAgent   string    `json:"user_agent"`
 	IPAddress   string    `json:"ip_address"`
@@ -22,21 +24,47 @@ type DeviceBinding struct {
 // bindingCache is a read-through cache for hot-path binding checks.
 var bindingCache sync.Map // jti → *DeviceBinding
 
+// (#182 R72) cap mirror of #175 stateStore: JTIs are fresh UUIDs per
+// request, so the cache grows without bound under repeated binds.
+var bindingCacheLen atomic.Int64
+
+const bindingCacheMax = 100_000
+
+// bindingTTL bounds how long a cache entry is honored (lazy expiry).
+const bindingTTL = 7 * 24 * time.Hour
+
 // BindDevice persists a device binding to PG + cache.
-func BindDevice(jti, fingerprint, userAgent, ip string) *DeviceBinding {
+func BindDevice(jti, userID, fingerprint, userAgent, ip string) *DeviceBinding {
 	b := &DeviceBinding{
-		SessionID: uuid.New().String(), TokenJTI: jti,
+		SessionID: uuid.New().String(), TokenJTI: jti, UserID: userID,
 		Fingerprint: fingerprint, UserAgent: userAgent,
 		IPAddress: ip, BoundAt: time.Now().UTC(),
 	}
-	bindingCache.Store(jti, b)
+	if bindingCacheLen.Load() < bindingCacheMax {
+		bindingCache.Store(jti, b)
+		bindingCacheLen.Add(1)
+	}
 	return b
+}
+
+// loadBinding returns the live cache entry, lazily expiring stale ones.
+func loadBinding(jti string) (*DeviceBinding, bool) {
+	v, ok := bindingCache.Load(jti)
+	if !ok {
+		return nil, false
+	}
+	b := v.(*DeviceBinding)
+	if time.Since(b.BoundAt) > bindingTTL {
+		bindingCache.Delete(jti)
+		bindingCacheLen.Add(-1)
+		return nil, false
+	}
+	return b, true
 }
 
 // CheckBinding verifies that a token's JTI matches the bound fingerprint.
 func CheckBinding(jti, fingerprint string) (bool, *DeviceBinding) {
-	if v, ok := bindingCache.Load(jti); ok {
-		b := v.(*DeviceBinding)
+	if b, ok := loadBinding(jti); ok {
 		if b.Fingerprint == fingerprint {
 			return true, b
 		}
@@ -65,10 +93,18 @@ func (h *Handler) handleDeviceBind(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "token_jti and fingerprint are required")
 		return
 	}
-	binding := BindDevice(req.TokenJTI, req.Fingerprint, req.UserAgent, req.IPAddress)
+	// (#182 R72) bind in the caller's name: bindings were stored userless
+	// ("user_id": "") while trusted:true - any authenticated user could
+	// pollute the admin-visible table with garbage JTIs.
+	callerID := r.Header.Get("X-User-ID")
+	if callerID == "" {
+		writeError(w, http.StatusBadRequest, "caller identity required")
+		return
+	}
+	binding := BindDevice(req.TokenJTI, callerID, req.Fingerprint, req.UserAgent, req.IPAddress)
 	if h.memMapRepo != nil {
 		h.memMapRepo.StoreDeviceBinding(r.Context(), map[string]any{
-			"id": binding.SessionID, "user_id": "", "device_id": binding.Fingerprint,
+			"id": binding.SessionID, "user_id": callerID, "device_id": binding.Fingerprint,
 			"device_name": binding.UserAgent, "platform": "",
 			"trusted": true, "last_used": binding.BoundAt,
 		})
@@ -94,6 +130,15 @@ func (h *Handler) handleDeviceCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowed, binding := CheckBinding(req.TokenJTI, req.Fingerprint)
+	// (#182 R72) ownership: the check used to leak the binding details
+	// (fingerprint/IP/UA) for ANY JTI to any caller.
+	if binding != nil && binding.UserID != "" {
+		callerID := r.Header.Get("X-User-ID")
+		if callerID == "" || (callerID != binding.UserID && !hasAdminScope(r)) {
+			writeError(w, http.StatusForbidden, "binding belongs to another user")
+			return
+		}
+	}
 	resp := map[string]any{"allowed": allowed}
 	if binding != nil {
 		resp["binding"] = binding
@@ -117,6 +162,20 @@ func (h *Handler) handleDeviceUnbind(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	bindingCache.Delete(req.TokenJTI)
+	if req.TokenJTI == "" {
+		writeError(w, http.StatusBadRequest, "token_jti is required")
+		return
+	}
+	// (#182 R72) ownership: unbind used to delete ANY JTI's binding.
+	if b, ok := loadBinding(req.TokenJTI); ok && b.UserID != "" {
+		callerID := r.Header.Get("X-User-ID")
+		if callerID == "" || (callerID != b.UserID && !hasAdminScope(r)) {
+			writeError(w, http.StatusForbidden, "binding belongs to another user")
+			return
+		}
+	}
+	if _, loaded := bindingCache.LoadAndDelete(req.TokenJTI); loaded {
+		bindingCacheLen.Add(-1)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "unbound"})
 }
