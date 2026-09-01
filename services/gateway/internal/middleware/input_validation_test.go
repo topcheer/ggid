@@ -61,7 +61,9 @@ func TestInputValidationMiddleware_RejectsSQLi(t *testing.T) {
 	})
 	body := `{"username":"' OR 1=1--","password":"test"}`
 	// Use strings.NewReader directly so httptest.NewRequest can detect ContentLength.
-	// io.NopCloser wrapping hides the length, causing ContentLength=-1 which skips validation.
+	// (#154 R62) note: since the fix, ContentLength=-1 (chunked) no longer
+	// skips validation - the body is read through a MaxBytesReader cap and
+	// scanned regardless; the reader here just keeps the fixture explicit.
 	req := httptest.NewRequest("POST", "/api/v1/auth/verify", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
