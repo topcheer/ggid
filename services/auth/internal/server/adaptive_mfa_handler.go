@@ -83,15 +83,17 @@ func (h *Handler) handleAdaptiveMFA(w http.ResponseWriter, r *http.Request) {
 
 	adaptiveMFAMu.Lock()
 	adaptiveDecisions[req.UserID] = &result
+	adaptiveMFAMu.Unlock()
 
-	// PG write-through
+	// PG write-through (#167 R67): this DB write used to run INSIDE the
+	// global critical section - every user's MFA evaluation serialized
+	// behind DB latency (R65 CCM same shape).
 	if h.memMapRepo != nil {
 		data, _ := json.Marshal(result)
 		var m map[string]any
 		json.Unmarshal(data, &m)
 		h.memMapRepo.StoreJSON(r.Context(), "auth_adaptive_mfa_decisions", req.UserID, m)
 	}
-	adaptiveMFAMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"required":     result.Required,

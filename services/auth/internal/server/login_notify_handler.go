@@ -25,6 +25,10 @@ func (h *Handler) handleLoginNotify(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/auth/login-notify/config" && r.Method == http.MethodGet {
 		userID := r.URL.Query().Get("user_id")
 		loginNotifyMu.RLock()
+		// (#167 R67) defer: the PG-hit path used to return between RLock
+		// and the only RUnlock - a true read-lock leak (latent while the
+		// in-memory map had no writers).
+		defer loginNotifyMu.RUnlock()
 		// PG-first lookup
 		if h.memMapRepo != nil {
 			row, _ := h.memMapRepo.GetJSON(r.Context(), "auth_login_notify_configs", userID)
@@ -35,7 +39,6 @@ func (h *Handler) handleLoginNotify(w http.ResponseWriter, r *http.Request) {
 		}
 
 		cfg, ok := loginNotifyConfigs[userID]
-		loginNotifyMu.RUnlock()
 		if !ok {
 			cfg = &LoginNotifyConfig{UserID: userID, Channel: "email", Enabled: true, NewDeviceOnly: false}
 		}

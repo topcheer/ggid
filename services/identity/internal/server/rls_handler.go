@@ -59,21 +59,37 @@ func (r *rlsRepo) GetRLSStatus(ctx context.Context) ([]map[string]any, error) {
 	}
 	tables := RLSTables()
 	var result []map[string]any
-	for _, table := range tables {
-		var relrowsecurity, relforcerowsecurity bool
-		err := r.pool.QueryRow(ctx,
-			`SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
-			 JOIN pg_namespace n ON n.oid = c.relnamespace
-			 WHERE n.nspname = 'public' AND c.relname = $1 AND c.relkind = 'r'`, table,
-		).Scan(&relrowsecurity, &relforcerowsecurity)
-		if err != nil {
+	// (#167 R67) single catalog round trip for the whole list (was one
+	// QueryRow per table - ~25 serial pg_class queries per status call).
+	rows, qerr := r.pool.Query(ctx,
+		`SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
+		 JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = 'public' AND c.relname = ANY($1) AND c.relkind = 'r'`, tables)
+	if qerr != nil {
+		for _, table := range tables {
 			result = append(result, map[string]any{"table": table, "rls_enabled": false, "exists": false})
+		}
+		return result, nil
+	}
+	defer rows.Close()
+	byTable := map[string][2]bool{}
+	for rows.Next() {
+		var name string
+		var rlsEnabled, forced bool
+		if err := rows.Scan(&name, &rlsEnabled, &forced); err != nil {
 			continue
 		}
-		result = append(result, map[string]any{
-			"table": table, "rls_enabled": relrowsecurity, "forced": relforcerowsecurity,
-			"exists": true,
-		})
+		byTable[name] = [2]bool{rlsEnabled, forced}
+	}
+	for _, table := range tables {
+		if v, ok := byTable[table]; ok {
+			result = append(result, map[string]any{
+				"table": table, "rls_enabled": v[0], "forced": v[1],
+				"exists": true,
+			})
+		} else {
+			result = append(result, map[string]any{"table": table, "rls_enabled": false, "exists": false})
+		}
 	}
 	return result, nil
 }
@@ -92,10 +108,10 @@ func (r *rlsRepo) RunIsolationTest(ctx context.Context) (map[string]any, error) 
 		}
 	}
 	return map[string]any{
-		"status": "completed",
+		"status":       "completed",
 		"total_tables": totalTables, "rls_enabled": rlsEnabled,
 		"isolation_active": rlsEnabled > 0,
-		"tested_at": time.Now().UTC(),
+		"tested_at":        time.Now().UTC(),
 	}, nil
 }
 

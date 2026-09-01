@@ -1393,12 +1393,31 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 		}
 		// Also accept permissions as string keys (e.g. "users:read") — resolve to UUIDs
 		if len(req.Permissions) > 0 && s.pool != nil {
-			for _, key := range req.Permissions {
+			// (#167 R67) one round trip for the whole list (was QueryRow per
+			// key - a 1MB body allowed tens of thousands of sequential
+			// round trips in one request).
+			queryTid := r.Header.Get("X-Tenant-ID")
+			rows, qerr := s.pool.Query(r.Context(),
+				`SELECT key, id FROM permissions WHERE key = ANY($1) AND (tenant_id = $2 OR system_perm = true)`,
+				req.Permissions, queryTid)
+			if qerr != nil {
+				writeJSONError(w, http.StatusBadRequest, "failed to resolve permissions")
+				return
+			}
+			defer rows.Close()
+			found := make(map[string]uuid.UUID, len(req.Permissions))
+			for rows.Next() {
+				var k string
 				var pid uuid.UUID
-				// Resolve within caller's tenant and system permissions only.
-				queryTid := r.Header.Get("X-Tenant-ID")
-				err := s.pool.QueryRow(r.Context(), `SELECT id FROM permissions WHERE key = $1 AND (tenant_id = $2 OR system_perm = true)`, key, queryTid).Scan(&pid)
-				if err != nil {
+				if err := rows.Scan(&k, &pid); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "failed to resolve permissions")
+					return
+				}
+				found[k] = pid
+			}
+			for _, key := range req.Permissions {
+				pid, ok := found[key]
+				if !ok {
 					writeJSONError(w, http.StatusBadRequest, "unknown permission: "+key)
 					return
 				}

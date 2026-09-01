@@ -23,6 +23,9 @@ import (
 	"layeh.com/radius/rfc2865"
 )
 
+// (#167 R67) shared client - a fresh client (TCP+TLS) used to be built per hardware-key login
+var yubicoHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // GET /api/v1/auth/mfa/methods — returns enabled MFA methods for frontend display
 func (h *Handler) handleMFAMethods(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -307,7 +310,7 @@ func verifyYubiKeyOTP(ctx context.Context, clientID, secretKey string, servers [
 		params.Set("h", base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 	}
 
-	httpClient := &http.Client{Timeout: 10 * time.Second}
+	httpClient := yubicoHTTPClient
 	for _, srv := range servers {
 		apiReq, _ := http.NewRequestWithContext(ctx, "GET", srv+"?"+params.Encode(), nil)
 		resp, err := httpClient.Do(apiReq)

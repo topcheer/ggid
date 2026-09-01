@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// (#167 R67) shared client - a fresh client (TCP+TLS) used to be built per password check
+var breachCheckClient = &http.Client{Timeout: 5 * time.Second}
+
 // breachCheckEnabled returns whether the HIBP breach check should run.
 // Controlled by BREACH_CHECK_ENABLED env var (default: true).
 // Set BREACH_CHECK_ENABLED=false to skip the check (useful for E2E
@@ -47,8 +50,9 @@ const (
 )
 
 // breachCircuitState holds the circuit breaker state using atomics.
-//   failureCount: int32  — consecutive failures (0 = closed/healthy)
-//   openedAt:     int64  — unix-nano when circuit opened (0 = closed)
+//
+//	failureCount: int32  — consecutive failures (0 = closed/healthy)
+//	openedAt:     int64  — unix-nano when circuit opened (0 = closed)
 var breachFailureCount atomic.Int32
 var breachOpenedAt atomic.Int64
 
@@ -117,7 +121,7 @@ func (ps *PasswordService) CheckPasswordBreach(ctx context.Context, password str
 	}
 	req.Header.Set("User-Agent", "GGID-IAM")
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := breachCheckClient
 	resp, err := client.Do(req)
 	if err != nil {
 		// Network error — record failure and fail-open.

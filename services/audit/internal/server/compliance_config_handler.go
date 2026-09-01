@@ -86,10 +86,15 @@ func validateComplianceConfig(cfg *ComplianceConfig) string {
 func (s *HTTPServer) handleComplianceConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// (#167 R67) snapshot under the lock, encode AFTER release: the
+		// encoder used to stream to the client socket while holding
+		// complianceConfigMu.RLock - a stalled reader pinned the lock and
+		// (writer preference) blocked every other GET and the PUT.
 		complianceConfigMu.RLock()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalComplianceConfig)
+		cfg := globalComplianceConfig
 		complianceConfigMu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(cfg)
 	case http.MethodPut:
 		var cfg ComplianceConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB

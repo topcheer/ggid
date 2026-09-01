@@ -1886,6 +1886,35 @@ func (s *OAuthService) ParseBackchannelLogoutToken(tokenStr string) (jwt.MapClai
 // fetchExternalIssuerKey retrieves the RSA public key for verifying a JWT
 // assertion issued by an external issuer. It queries the OAuth client's
 // jwks_uri if configured, or returns an error.
+// (#167 R67) external-issuer JWKS cache + shared client: every jwt-bearer
+// assertion used to build a fresh http.Client (new TCP+TLS per call) and
+// re-download/re-parse the full JWKS - mirrors the 5-minute jwksCache the
+// mcp server already uses for the identical problem.
+const externalJWKSTTL = 5 * time.Minute
+
+type externalJWKSEntry struct {
+	byKid     map[string]*rsa.PublicKey
+	first     *rsa.PublicKey
+	fetchedAt time.Time
+}
+
+func (e externalJWKSEntry) selectKey(kid string) (*rsa.PublicKey, bool) {
+	if kid != "" {
+		k, ok := e.byKid[kid]
+		return k, ok
+	}
+	if e.first != nil {
+		return e.first, true
+	}
+	return nil, false
+}
+
+var (
+	externalJWKSCacheMu sync.RWMutex
+	externalJWKSCache   = map[string]externalJWKSEntry{}
+	externalJWKSClient  = &http.Client{Timeout: 10 * time.Second}
+)
+
 func (s *OAuthService) fetchExternalIssuerKey(ctx context.Context, issuer, clientID string, tenantID uuid.UUID, header map[string]any) (any, error) {
 	if clientID == "" {
 		return nil, fmt.Errorf("client_id required for external issuer assertion")
@@ -1906,14 +1935,29 @@ func (s *OAuthService) fetchExternalIssuerKey(ctx context.Context, issuer, clien
 		return nil, fmt.Errorf("no jwks_uri registered for client %s: %w", clientID, err)
 	}
 
+	kid, _ := header["kid"].(string)
+	now := time.Now()
+	externalJWKSCacheMu.RLock()
+	entry, fresh := externalJWKSCache[jwksURI]
+	if fresh && now.Sub(entry.fetchedAt) < externalJWKSTTL {
+		// (#167 R67) cache hit; a kid miss on a fresh entry is
+		// authoritative (rotation is rare, the entry refreshes after TTL).
+		key, ok := entry.selectKey(kid)
+		externalJWKSCacheMu.RUnlock()
+		if ok {
+			return key, nil
+		}
+		return nil, fmt.Errorf("no matching key found in JWKS for kid %q", kid)
+	}
+	externalJWKSCacheMu.RUnlock()
+
 	// Fetch JWKS from the client's endpoint with a timeout to prevent
 	// goroutine leaks from hanging external IdPs.
-	jwksClient := &http.Client{Timeout: 10 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, "GET", jwksURI, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create JWKS request: %w", err)
 	}
-	resp, err := jwksClient.Do(req)
+	resp, err := externalJWKSClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch JWKS from %s: %w", jwksURI, err)
 	}
@@ -1929,14 +1973,8 @@ func (s *OAuthService) fetchExternalIssuerKey(ctx context.Context, issuer, clien
 		return nil, fmt.Errorf("decode JWKS: %w", err)
 	}
 
-	// Find the key matching the assertion's kid header.
-	kid, _ := header["kid"].(string)
+	newEntry := externalJWKSEntry{byKid: map[string]*rsa.PublicKey{}, fetchedAt: now}
 	for _, key := range jwks.Keys {
-		if kid != "" {
-			if keyKid, _ := key["kid"].(string); keyKid != kid {
-				continue
-			}
-		}
 		// Convert JWK to RSA public key.
 		nStr, _ := key["n"].(string)
 		eStr, _ := key["e"].(string)
@@ -1956,9 +1994,21 @@ func (s *OAuthService) fetchExternalIssuerKey(ctx context.Context, issuer, clien
 		for _, b := range eBytes {
 			e = e<<8 + int(b)
 		}
-		return &rsa.PublicKey{N: n, E: e}, nil
+		pk := &rsa.PublicKey{N: n, E: e}
+		if keyKid, _ := key["kid"].(string); keyKid != "" {
+			newEntry.byKid[keyKid] = pk
+		}
+		if newEntry.first == nil {
+			newEntry.first = pk
+		}
 	}
+	externalJWKSCacheMu.Lock()
+	externalJWKSCache[jwksURI] = newEntry
+	externalJWKSCacheMu.Unlock()
 
+	if key, ok := newEntry.selectKey(kid); ok {
+		return key, nil
+	}
 	return nil, fmt.Errorf("no matching key found in JWKS for kid %q", kid)
 }
 
