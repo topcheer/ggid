@@ -3,12 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,7 +74,13 @@ func (r *quotaRepo) GetQuota(ctx context.Context, tenantID string) (*TenantQuota
 		tenantID,
 	).Scan(&q.Plan, &q.MaxUsers, &q.MaxAPIKeys, &q.MaxSessions, &q.MaxStorageMB, &q.MaxAPICallsDay)
 	if err != nil {
-		return defaultQuota(tenantID), nil
+		// (#157 R64) a MISSING row is the legitimate default-quota case;
+		// any other error must surface - swallowing it used to degrade every
+		// tenant to the free plan on DB hiccups (and CheckQuota downstream).
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			return defaultQuota(tenantID), nil
+		}
+		return nil, err
 	}
 	return q, nil
 }
@@ -96,12 +102,28 @@ func (r *quotaRepo) GetUsage(ctx context.Context, tenantID string) (*TenantUsage
 	}
 	usage := &TenantUsage{}
 	metrics := map[string]*int{"user_count": &usage.UserCount, "api_key_count": &usage.APIKeyCount, "session_count": &usage.SessionCount, "storage_mb": &usage.StorageMB, "api_calls_today": &usage.APICallsToday}
-	for metric, ptr := range metrics {
-		var val int
-		r.pool.QueryRow(ctx, `SELECT value FROM tenant_usage WHERE tenant_id=$1 AND metric=$2`, tenantID, metric).Scan(&val)
-		*ptr = val
+	// (#157 R64) was 5 sequential single-metric point queries with every
+	// Scan error discarded - DB degradation read as usage=0, and CheckQuota
+	// compares that zero against the limit = fail-open quota bypass.
+	// Single ANY() round trip; a missing row is simply an untouched metric.
+	rows, err := r.pool.Query(ctx,
+		`SELECT metric, value FROM tenant_usage WHERE tenant_id=$1 AND metric = ANY($2)`,
+		tenantID, []string{"user_count", "api_key_count", "session_count", "storage_mb", "api_calls_today"})
+	if err != nil {
+		return nil, err
 	}
-	return usage, nil
+	defer rows.Close()
+	for rows.Next() {
+		var metric string
+		var val int
+		if err := rows.Scan(&metric, &val); err != nil {
+			return nil, err
+		}
+		if ptr, ok := metrics[metric]; ok {
+			*ptr = val
+		}
+	}
+	return usage, rows.Err()
 }
 
 func (r *quotaRepo) IncrementUsage(ctx context.Context, tenantID, metric string, delta int) error {
@@ -117,8 +139,16 @@ func (r *quotaRepo) IncrementUsage(ctx context.Context, tenantID, metric string,
 // CheckQuota verifies if a resource creation is within limits.
 // Returns (allowed, remaining, error).
 func (r *quotaRepo) CheckQuota(ctx context.Context, tenantID, metric string) (bool, int, error) {
-	quota, _ := r.GetQuota(ctx, tenantID)
-	usage, _ := r.GetUsage(ctx, tenantID)
+	quota, err := r.GetQuota(ctx, tenantID)
+	if err != nil {
+		return false, 0, fmt.Errorf("quota read failed: %w", err)
+	}
+	usage, err := r.GetUsage(ctx, tenantID)
+	if err != nil {
+		// (#157 R64) usage-read failure used to read as 0 = always allow;
+		// callers now fail closed on the returned error.
+		return false, 0, fmt.Errorf("usage read failed: %w", err)
+	}
 	var limit, current int
 	switch metric {
 	case "user_count":
@@ -167,8 +197,13 @@ func (h *HTTPHandler) handleTenantQuota(w http.ResponseWriter, r *http.Request) 
 		var quota *TenantQuota
 		var usage *TenantUsage
 		if h.quotaRepo != nil {
-			quota, _ = h.quotaRepo.GetQuota(r.Context(), tenantID)
-			usage, _ = h.quotaRepo.GetUsage(r.Context(), tenantID)
+			var qerr, uerr error
+			quota, qerr = h.quotaRepo.GetQuota(r.Context(), tenantID)
+			usage, uerr = h.quotaRepo.GetUsage(r.Context(), tenantID)
+			if qerr != nil || uerr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
+				return
+			}
 		} else {
 			quota = defaultQuota(tenantID)
 			usage = &TenantUsage{}
@@ -201,7 +236,21 @@ func (h *HTTPHandler) handleTenantQuota(w http.ResponseWriter, r *http.Request) 
 			q.MaxAPICallsDay = req.MaxAPICallsDay
 		}
 		if h.quotaRepo != nil {
-			h.quotaRepo.UpsertQuota(r.Context(), q)
+			// (#157 R64) guard against lowering a limit below live usage -
+			// it stranded existing resources above quota with no signal.
+			curUsage, uerr := h.quotaRepo.GetUsage(r.Context(), tenantID)
+			if uerr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "quota usage unavailable")
+				return
+			}
+			if q.MaxUsers < curUsage.UserCount || q.MaxAPIKeys < curUsage.APIKeyCount || q.MaxSessions < curUsage.SessionCount {
+				writeJSONError(w, http.StatusConflict, "new limits below current usage")
+				return
+			}
+			if err := h.quotaRepo.UpsertQuota(r.Context(), q); err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "failed to persist quota")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "quota": q})
 	default:
@@ -212,7 +261,3 @@ func (h *HTTPHandler) handleTenantQuota(w http.ResponseWriter, r *http.Request) 
 func (h *HTTPHandler) SetQuotaRepo(repo *quotaRepo) {
 	h.quotaRepo = repo
 }
-
-var _ = fmt.Sprintf
-var _ = uuid.New
-var _ = time.Now

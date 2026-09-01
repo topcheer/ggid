@@ -2,7 +2,6 @@
 package server
 
 import (
-	"net/url"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -11,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -801,6 +801,23 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		}
 	}
 
+	// (#157 R64) quota enforcement: creation paths never checked limits -
+	// quotas were display-only and usage never incremented. Fail CLOSED on
+	// quota read errors (a swallowed error used to mean 'unlimited').
+	if h.quotaRepo != nil {
+		if tc, e := ggidtenant.FromContext(ctx); e == nil {
+			allowed, _, qerr := h.quotaRepo.CheckQuota(ctx, tc.TenantID.String(), "user_count")
+			if qerr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
+				return
+			}
+			if !allowed {
+				writeJSONError(w, http.StatusTooManyRequests, "user quota exceeded for this tenant")
+				return
+			}
+		}
+	}
+
 	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
 		Username:    req.Username,
 		Email:       req.Email,
@@ -817,8 +834,14 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 
 	writeJSON(w, http.StatusCreated, userToJSON(user))
 
-	// Audit event: user created
+	// Audit event: user created + usage accounting (#157 R64 - the usage
+	// table used to stay at zero forever because nothing incremented it).
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
+		if h.quotaRepo != nil {
+			if err := h.quotaRepo.IncrementUsage(ctx, tc.TenantID.String(), "user_count", 1); err != nil {
+				slog.Warn("quota usage increment failed", "tenant_id", tc.TenantID, "error", err)
+			}
+		}
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 		h.publishAuditEvent("user.create", "success", "user", user.ID, tc.TenantID, actorID)
 	}

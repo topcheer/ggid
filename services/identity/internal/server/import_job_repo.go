@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/mail"
 	"time"
@@ -177,6 +178,28 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 	imported := 0
 	failed := 0
 
+	// (#157 R64) bulk quota headroom check: imports used to bypass tenant
+	// user limits entirely (enforcement was never wired). Fail the job
+	// up-front with a visible row error when the batch exceeds remaining
+	// headroom, rather than importing past the limit.
+	if h.quotaRepo != nil {
+		allowed, remaining, qerr := h.quotaRepo.CheckQuota(ctx, tenantID.String(), "user_count")
+		if qerr != nil {
+			importErrors = append(importErrors, ImportRowError{
+				Row: 0, Error: "quota service unavailable; import aborted",
+			})
+			_ = repo.Complete(ctx, jobID, 0, len(records), importErrors)
+			return
+		}
+		if !allowed || remaining < len(records) {
+			importErrors = append(importErrors, ImportRowError{
+				Row: 0, Error: fmt.Sprintf("import exceeds remaining user quota (%d rows, %d remaining)", len(records), remaining),
+			})
+			_ = repo.Complete(ctx, jobID, 0, len(records), importErrors)
+			return
+		}
+	}
+
 	for i, rec := range records {
 		rowNum := i + 1
 
@@ -234,6 +257,13 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 		// Commit progress every 100 rows.
 		if (i+1)%100 == 0 {
 			_ = repo.UpdateProgress(ctx, jobID, imported, failed, importErrors)
+		}
+	}
+
+	// (#157 R64) account for the users that were actually created.
+	if imported > 0 && h.quotaRepo != nil {
+		if err := h.quotaRepo.IncrementUsage(ctx, tenantID.String(), "user_count", imported); err != nil {
+			slog.Warn("quota usage increment failed after import", "job_id", jobID, "count", imported, "error", err)
 		}
 	}
 
