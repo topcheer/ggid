@@ -40,6 +40,14 @@ func (s *PolicyService) CreatePolicy(ctx context.Context, p *domain.Policy) (*do
 	if p.Effect != domain.EffectAllow && p.Effect != domain.EffectDeny {
 		return nil, errors.InvalidArgument("effect must be 'allow' or 'deny'")
 	}
+	// (#168 R67) policies.name is VARCHAR(100) and priority is INT -
+	// unvalidated values used to surface as pgx errors wrapped into 500s.
+	if len(p.Name) > 100 {
+		return nil, errors.InvalidArgument("policy name too long (max 100)")
+	}
+	if p.Priority > 2147483647 || p.Priority < -2147483648 {
+		return nil, errors.InvalidArgument("priority out of int32 range")
+	}
 	if p.Priority == 0 {
 		if p.Effect == domain.EffectDeny {
 			p.Priority = 100 // deny defaults to higher priority
@@ -56,6 +64,13 @@ func (s *PolicyService) UpdatePolicy(ctx context.Context, p *domain.Policy) erro
 	// (#73 R34) Same validation as create, enforced BEFORE any mutation.
 	if p.Effect != domain.EffectAllow && p.Effect != domain.EffectDeny {
 		return errors.InvalidArgument("effect must be 'allow' or 'deny'")
+	}
+	// (#168 R67) same DB-boundary checks as create.
+	if len(p.Name) > 100 {
+		return errors.InvalidArgument("policy name too long (max 100)")
+	}
+	if p.Priority > 2147483647 || p.Priority < -2147483648 {
+		return errors.InvalidArgument("priority out of int32 range")
 	}
 	if err := s.policyRepo.Update(ctx, p); err != nil {
 		return errors.Wrap(errors.ErrInternal, "update policy", err)

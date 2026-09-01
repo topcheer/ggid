@@ -19,7 +19,7 @@ func (h *Handler) handleLoginVelocity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	windowDur := 3600
-	if d, err := time.ParseDuration(window); err == nil {
+	if d, err := time.ParseDuration(window); err == nil && d > 0 && d <= 168*time.Hour { // (#168 R67) negative/oversized windows used to be accepted err-only: a negative window put the cutoff in the FUTURE, excluding every real attempt and silently zeroing the anomaly signal
 		windowDur = int(d.Seconds())
 	}
 
@@ -31,17 +31,17 @@ func (h *Handler) handleLoginVelocity(w http.ResponseWriter, r *http.Request) {
 	// login). The store is keyed by username; user_id is used as that key
 	// (callers pass the login identifier).
 	resp := map[string]any{
-		"user_id":          userID,
-		"window_seconds":   windowDur,
-		"login_count":      0,
-		"unique_ips":       []string{},
-		"unique_devices":   0,
+		"user_id":              userID,
+		"window_seconds":       windowDur,
+		"login_count":          0,
+		"unique_ips":           []string{},
+		"unique_devices":       0,
 		"avg_interval_seconds": 0,
-		"velocity_score":   0,
-		"velocity_level":   "normal",
-		"is_anomalous":     false,
-		"baseline_avg":     0.0,
-		"checked_at":       time.Now().UTC().Format(time.RFC3339),
+		"velocity_score":       0,
+		"velocity_level":       "normal",
+		"is_anomalous":         false,
+		"baseline_avg":         0.0,
+		"checked_at":           time.Now().UTC().Format(time.RFC3339),
 	}
 	if h.authSvc != nil {
 		if attempts, err := h.authSvc.GetLoginAttempts(r.Context(), userID, 100); err == nil {

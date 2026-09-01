@@ -210,3 +210,19 @@ func TestCreateRole_ReservedKeyCaseInsensitivity(t *testing.T) {
 		})
 	}
 }
+
+// (#168 R67) Regression: name length and priority range are validated in the
+// service layer BEFORE the repo call - unvalidated values used to surface as
+// pgx VARCHAR(100)/INT errors wrapped into 500s.
+func TestPolicyNameAndPriorityValidatedBeforeRepo(t *testing.T) {
+	svc := NewPolicyService(nil) // nil repo: validation must fire first
+	long := strings.Repeat("x", 101)
+	err := svc.UpdatePolicy(t.Context(), &domain.Policy{Name: long, Effect: "allow"})
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("expected name-too-long error, got %v", err)
+	}
+	err = svc.UpdatePolicy(t.Context(), &domain.Policy{Name: "ok", Effect: "allow", Priority: 3000000000})
+	if err == nil || !strings.Contains(err.Error(), "int32") {
+		t.Fatalf("expected priority-range error, got %v", err)
+	}
+}

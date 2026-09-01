@@ -44,3 +44,23 @@ func TestLoginVelocity_NoFabricatedSignal(t *testing.T) {
 		}
 	}
 }
+
+// (#168 R67) Regression: window is clamped to (0,168h]. A negative duration
+// used to be accepted err-only, putting the cutoff in the FUTURE and
+// excluding every real attempt - the anomaly signal silently zeroed.
+func TestLoginVelocity_NegativeWindowRejected(t *testing.T) {
+	h := &Handler{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/login-velocity?user_id=anybody&window=-1h", nil)
+	w := httptest.NewRecorder()
+	h.handleLoginVelocity(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d", w.Code)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["velocity_level"] != "normal" {
+		t.Errorf("negative window must fall back to the default window, got %v", resp["velocity_level"])
+	}
+}

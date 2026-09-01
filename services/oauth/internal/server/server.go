@@ -1828,7 +1828,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_name too long (max 100)"}})
 				return
 			}
+			if len(body.RedirectURIs) > 100 { // (#168 R67) count cap
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many redirect_uris (max 100)"}})
+				return
+			}
 			for _, uri := range body.RedirectURIs {
+				if len(uri) > 2048 { // (#168 R67) element cap
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
+					return
+				}
 				parsed, perr := url.Parse(uri)
 				if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
@@ -1992,6 +2000,33 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid request body"}})
 				return
+			}
+			// (#168 R67) the update path bypassed every write validation
+			// the create path enforces (#159 R64): a stored javascript:/data:
+			// redirect URI passes ValidateRedirectURI's exact-membership
+			// match at authorize time and 302s straight to it (stored XSS on
+			// the IdP origin); an over-long name hit the VARCHAR(100) as a
+			// pgx 500 while create returned 400.
+			if update.Name != nil && len(*update.Name) > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_name too long (max 100)"}})
+				return
+			}
+			if update.RedirectURIs != nil {
+				if len(*update.RedirectURIs) > 100 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many redirect_uris (max 100)"}})
+					return
+				}
+				for _, uri := range *update.RedirectURIs {
+					if len(uri) > 2048 {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
+						return
+					}
+					parsed, perr := url.Parse(uri)
+					if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+						return
+					}
+				}
 			}
 			upd := &service.ClientMetadataUpdate{
 				Name:                    update.Name,
