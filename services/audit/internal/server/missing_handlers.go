@@ -16,6 +16,20 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 	// Check for sub-paths: /api/v1/webhooks/{id}/test|deliveries|rotate-secret
 	pathParts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	// Expected: ["api", "v1", "webhooks", "{id}", "{action}"] or ["api", "v1", "webhooks", "{id}"]
+	// (#148 R60) console calls GET /api/v1/webhooks/deliveries (tenant-wide
+	// list) and POST /api/v1/webhooks/deliveries/{id}/replay — the generic
+	// {id} parsing used to swallow both into the list/create branches
+	// (list always-empty table, replay 400 'url required').
+	if len(pathParts) >= 4 && pathParts[3] == "deliveries" {
+		if len(pathParts) == 4 && r.Method == http.MethodGet {
+			s.handleWebhookDeliveries(w, r, "")
+			return
+		}
+		if len(pathParts) == 6 && pathParts[5] == "replay" && r.Method == http.MethodPost {
+			s.handleWebhookDeliveryRetry(w, r, "", pathParts[4])
+			return
+		}
+	}
 	if len(pathParts) >= 5 {
 		whID := pathParts[3]
 		action := pathParts[4]
@@ -66,13 +80,16 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 						continue
 					}
 					result = append(result, map[string]any{
-						"id":         id,
-						"url":        url,
-						"events":     events,
-						"secret":     maskSecret(secret), // never return the stored value (R11)
-						"active":     enabled,
-						"enabled":    enabled,
-						"created_at": createdAt,
+						"id":            id,
+						"url":           url,
+						"events":        events,
+						"event_types":   events,             // alias parity with GET /audit/webhooks rows (#148 P2)
+						"secret":        maskSecret(secret), // never return the stored value (R11)
+						"active":        enabled,
+						"enabled":       enabled,
+						"status":        map[bool]string{true: "active", false: "inactive"}[enabled], // console badge (#148)
+						"last_delivery": nil,                                                         // honest null until delivery persistence lands (see #148)
+						"created_at":    createdAt,
 					})
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"webhooks": result, "count": len(result)})
@@ -141,6 +158,36 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			h := sha256.Sum256([]byte(req.Secret))
 			secretHash = hex.EncodeToString(h[:])
 		}
+		// (#148 R60) PG mode: INSERT with RETURNING so the response carries
+		// the DB id + created_at the list will return — the invented
+		// whk_<unixnano> id made every subsequent per-id operation target a
+		// phantom. Memory append only in the pool==nil dev fallback.
+		if s.pool != nil {
+			tenantID := r.Header.Get("X-Tenant-ID")
+			var dbID string
+			var createdAt time.Time
+			if err := s.pool.QueryRow(r.Context(), `
+				INSERT INTO audit_webhooks (tenant_id, url, events, secret, enabled)
+				VALUES ($1, $2, $3, $4, $5)
+				RETURNING id::text, created_at`,
+				tenantID, req.URL, req.Events, secretHash, isActive).Scan(&dbID, &createdAt); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist webhook")
+				return
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"id":          dbID,
+				"tenant_id":   tenantID,
+				"name":        req.Name,
+				"url":         req.URL,
+				"events":      req.Events,
+				"event_types": req.Events,
+				"secret":      "", // never return secret
+				"active":      isActive,
+				"status":      map[bool]string{true: "active", false: "inactive"}[isActive],
+				"created_at":  createdAt,
+			})
+			return
+		}
 		webhook := map[string]any{
 			"id":         fmt.Sprintf("whk_%d", time.Now().UnixNano()),
 			"tenant_id":  r.Header.Get("X-Tenant-ID"),
@@ -154,15 +201,6 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 		globalAlertWebhooks.mu.Lock()
 		globalAlertWebhooks.webhooks = append(globalAlertWebhooks.webhooks, webhook)
 		globalAlertWebhooks.mu.Unlock()
-		// Persist to audit_webhooks table with structured columns.
-		if s.pool != nil {
-			tenantID := r.Header.Get("X-Tenant-ID")
-			_, _ = s.pool.Exec(r.Context(), `
-				INSERT INTO audit_webhooks (tenant_id, url, events, secret, enabled)
-				VALUES ($1, $2, $3, $4, $5)`,
-				tenantID, req.URL, req.Events, secretHash, isActive)
-		}
-		writeJSON(w, http.StatusCreated, webhook)
 	case http.MethodDelete:
 		// Extract webhook ID from path: /api/v1/webhooks/{id}
 		pathParts := strings.Split(r.URL.Path, "/")
@@ -174,6 +212,24 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			callerTenant := r.Header.Get("X-Tenant-ID")
 			if callerTenant == "" {
 				writeJSONError(w, http.StatusForbidden, "tenant context required")
+				return
+			}
+			// (#148 R60) PG mode: actually DELETE FROM audit_webhooks — the
+			// old memory-only delete returned 204 while the DB list kept
+			// re-showing the row (resurrection). 404 when nothing matched.
+			if s.pool != nil {
+				tag, err := s.pool.Exec(r.Context(), `
+					DELETE FROM audit_webhooks WHERE id = $1 AND tenant_id = $2`,
+					whID, callerTenant)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
+					return
+				}
+				if tag.RowsAffected() == 0 {
+					writeJSONError(w, http.StatusNotFound, "webhook not found")
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
 			globalAlertWebhooks.mu.Lock()
@@ -193,9 +249,9 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			}
 			globalAlertWebhooks.webhooks = filtered
 			globalAlertWebhooks.mu.Unlock()
-			// Only delete from persistence if in-memory delete succeeded
-			if deleted && s.memMapRepo2 != nil {
-				_ = s.memMapRepo2.DeleteJSON(r.Context(), "audit_webhook_configs", whID)
+			if !deleted {
+				writeJSONError(w, http.StatusNotFound, "webhook not found")
+				return
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)

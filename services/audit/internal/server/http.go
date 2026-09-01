@@ -1122,6 +1122,24 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusForbidden, "tenant context required")
 			return
 		}
+		// (#148 R60) PG mode: this DELETE used to touch only the
+		// in-memory configs (404 whenever the row existed only in DB),
+		// while the sibling POST persists with RETURNING. Delete the row.
+		if s.pool != nil {
+			tag, err := s.pool.Exec(r.Context(),
+				`DELETE FROM audit_webhooks WHERE id = $1 AND tenant_id = $2`,
+				id, callerTenant)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
+				return
+			}
+			if tag.RowsAffected() == 0 {
+				writeJSONError(w, http.StatusNotFound, "webhook not found")
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		auditWebhooks.Lock()
 		found := false
 		for i, cfg := range auditWebhooks.configs {
@@ -1263,6 +1281,18 @@ var (
 func getIntegritySecret() []byte {
 	integritySecretOnce.Do(func() {
 		if k := os.Getenv("GGID_AUDIT_INTEGRITY_KEY"); k != "" {
+			integritySecretKey = []byte(k)
+			return
+		}
+		// (R60 sa-1 P1-6) Every released deployment manifest (compose,
+		// compose-prod, helm, .env.example) provisions only the sister
+		// variable AUDIT_HASH_CHAIN_SECRET - the dedicated key was never
+		// declared anywhere, so the tamper-evidence endpoint 503'd by
+		// default in ALL deployments. Fall back to the hash-chain HMAC
+		// secret (same integrity-secret class, already ops-provisioned)
+		// so the endpoint is live; a dedicated GGID_AUDIT_INTEGRITY_KEY
+		// still wins when set.
+		if k := os.Getenv("AUDIT_HASH_CHAIN_SECRET"); k != "" {
 			integritySecretKey = []byte(k)
 			return
 		}

@@ -1,8 +1,8 @@
 package httpserver
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,7 +25,9 @@ func TestCCM_RunAll(t *testing.T) {
 		if r.ControlID == "" {
 			t.Error("control_id should not be empty")
 		}
-		if r.Status != StatusPass && r.Status != StatusWarn && r.Status != StatusFail {
+		// (#150 R60) no_data is a valid honest status (metric unavailable);
+		// previously the engine fabricated numbers so tests never saw it.
+		if r.Status != StatusPass && r.Status != StatusWarn && r.Status != StatusFail && r.Status != StatusNoData {
 			t.Errorf("invalid status %s for control %s", r.Status, r.ControlID)
 		}
 	}
@@ -60,8 +62,11 @@ func TestCCM_Summary(t *testing.T) {
 	pass := summary["pass"].(int)
 	warn := summary["warn"].(int)
 	fail := summary["fail"].(int)
-	if pass+warn+fail != total.(int) {
-		t.Error("pass+warn+fail should equal total")
+	noData := summary["no_data"].(int)
+	// (#150 R60) total counts every evaluated control; unmeasurable ones
+	// are honestly reported as no_data instead of fabricated numbers.
+	if pass+warn+fail+noData != total.(int) {
+		t.Errorf("pass+warn+fail+no_data should equal total (got %d+%d+%d+%d != %v)", pass, warn, fail, noData, total)
 	}
 
 	score := summary["compliance_score"].(float64)
@@ -272,5 +277,38 @@ func TestCCM_SetCCMRepository(t *testing.T) {
 
 	if s.ccmEngine == nil {
 		t.Fatal("expected ccmEngine to be initialized")
+	}
+}
+
+// (#150 R60) The engine must never fabricate metric values: with no pool,
+// unavailable controls report no_data (-1 sentinel), the schema-blind
+// password-violation control is ALWAYS no_data, and the summary exposes
+// the no_data count while keeping it out of the score denominator.
+func TestCCM_NoFabricatedValues(t *testing.T) {
+	engine := NewCCMEngine() // pool == nil
+	results := engine.RunAll()
+
+	sawNoData := false
+	for _, r := range results {
+		if r.MetricValue < 0 && r.Status != StatusNoData {
+			t.Errorf("control %s: negative metric must map to no_data, got %s", r.ControlID, r.Status)
+		}
+		if r.Status == StatusNoData {
+			sawNoData = true
+		}
+		if r.ControlID == "password_policy_compliance" && r.Status != StatusNoData {
+			t.Errorf("schema-blind control must be no_data, got %s (metric %v)", r.Status, r.MetricValue)
+		}
+	}
+	if !sawNoData {
+		t.Error("expected at least one no_data control with pool == nil (fabricated fallbacks were removed)")
+	}
+
+	summary := engine.GetSummary()
+	if _, ok := summary["no_data"]; !ok {
+		t.Error("summary must expose the no_data count")
+	}
+	if total, ok := summary["total_controls"].(int); !ok || total < 15 {
+		t.Errorf("total must still count all 15 controls incl. no_data, got %v", summary["total_controls"])
 	}
 }

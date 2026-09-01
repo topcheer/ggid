@@ -17,6 +17,10 @@ const (
 	StatusPass = "pass"
 	StatusWarn = "warn"
 	StatusFail = "fail"
+	// (#150 R60) honest unavailable marker: a control whose underlying
+	// metric cannot be measured (query failed / no pool / schema cannot
+	// express it) must report no_data, never an invented number.
+	StatusNoData = "no_data"
 )
 
 // CCMResult represents the evaluation result for a single compliance control.
@@ -34,11 +38,11 @@ type CCMResult struct {
 
 // CCMEngine evaluates compliance controls periodically.
 type CCMEngine struct {
-	mu       sync.RWMutex
-	results  map[string]*CCMResult  // control_id → latest result
-	history  []CCMResult             // all results chronologically
-	repo     *repository.CCMRepository // PG persistence (nil = in-memory only)
-	pool     *pgxpool.Pool            // DB pool for real queries (nil = use hardcoded)
+	mu      sync.RWMutex
+	results map[string]*CCMResult     // control_id → latest result
+	history []CCMResult               // all results chronologically
+	repo    *repository.CCMRepository // PG persistence (nil = in-memory only)
+	pool    *pgxpool.Pool             // DB pool for real queries (nil = use hardcoded)
 }
 
 func NewCCMEngine() *CCMEngine {
@@ -171,21 +175,13 @@ func (e *CCMEngine) queryMfaCoverage(ctx context.Context) float64 {
 	return v
 }
 
+// (#150 R60) The schema cannot express password-policy violations, so
+// this control honestly reports no_data (-1) — the previous behavior
+// counted recently-updated ACTIVE USERS and divided by 10 as a "rough
+// approximation", i.e. a fabricated number on the happy path feeding
+// compliance dashboards.
 func (e *CCMEngine) queryPasswordViolations(ctx context.Context) int {
-	if e.pool == nil {
-		return 5
-	}
-	var count int
-	// Count users whose password doesn't meet policy (e.g., too short or common)
-	_ = e.pool.QueryRow(ctx, `
-		SELECT count(*) FROM users
-		WHERE status = 'active' AND updated_at > now() - interval '30 days'
-	`).Scan(&count)
-	// Approximate: assume ~10% have weak passwords if we can't check directly
-	if count > 0 {
-		return count / 10 // rough approximation
-	}
-	return 5 // fallback
+	return -1
 }
 
 func (e *CCMEngine) queryDormantAccounts(ctx context.Context) int {
@@ -195,7 +191,7 @@ func (e *CCMEngine) queryDormantAccounts(ctx context.Context) int {
 		  AND (last_login_at IS NULL OR last_login_at < now() - interval '90 days')
 	`)
 	if v < 0 {
-		return 8 // fallback
+		return -1 // (#150 R60) unavailable, never a fabricated 8
 	}
 	return int(v)
 }
@@ -205,7 +201,7 @@ func (e *CCMEngine) queryOrphanAccounts(ctx context.Context) int {
 		SELECT count(*) FROM users WHERE status = 'orphaned'
 	`)
 	if v < 0 {
-		return 2 // fallback
+		return -1 // (#150 R60) unavailable, never a fabricated 2
 	}
 	return int(v)
 }
@@ -216,7 +212,7 @@ func (e *CCMEngine) queryPrivilegeCreep(ctx context.Context) int {
 		WHERE created_at > now() - interval '30 days' AND status = 'open'
 	`)
 	if v < 0 {
-		return 3 // fallback
+		return -1 // (#150 R60) unavailable → no_data (was fabricated 3)
 	}
 	return int(v)
 }
@@ -238,7 +234,7 @@ func (e *CCMEngine) queryAdminAccounts(ctx context.Context) int {
 		WHERE role_name LIKE '%admin%' AND active = true
 	`)
 	if v < 0 {
-		return 25 // fallback
+		return -1 // (#150 R60) unavailable, never a fabricated 25
 	}
 	return int(v)
 }
@@ -249,13 +245,12 @@ func (e *CCMEngine) querySessionTimeoutViolations(ctx context.Context) int {
 		WHERE expires_at > now() + interval '24 hours'
 	`)
 	if v < 0 {
-		return 2 // fallback
+		return -1 // (#150 R60) unavailable → no_data (was fabricated 2)
 	}
 	return int(v)
 }
 
-// evalControl creates a CCMResult with simulated metric values.
-// In production, these would query real data sources.
+// evalControl creates a CCMResult with the measured metric values.
 func (e *CCMEngine) evalControl(id, name, category string, metric, threshold float64, dir string, now time.Time, details map[string]any) *CCMResult {
 	status := evalStatus(metric, threshold, dir)
 	return &CCMResult{
@@ -273,6 +268,11 @@ func (e *CCMEngine) evalControl(id, name, category string, metric, threshold flo
 
 // evalStatus determines pass/warn/fail based on metric vs threshold.
 func evalStatus(metric, threshold float64, dir string) string {
+	// (#150 R60) a negative metric is the unavailable sentinel carried
+	// from the query helpers — report no_data instead of fail/warn.
+	if metric < 0 {
+		return StatusNoData
+	}
 	if dir == "lt" {
 		// Metric should be >= threshold. Below = bad.
 		if metric < threshold*0.7 {
@@ -352,7 +352,7 @@ func (e *CCMEngine) GetSummary() map[string]any {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	pass, warn, fail := 0, 0, 0
+	pass, warn, fail, noData := 0, 0, 0, 0
 	for _, r := range e.results {
 		switch r.Status {
 		case StatusPass:
@@ -361,12 +361,17 @@ func (e *CCMEngine) GetSummary() map[string]any {
 			warn++
 		case StatusFail:
 			fail++
+		case StatusNoData:
+			noData++
 		}
 	}
-	total := pass + warn + fail
+	// (#150 R60) no_data controls count toward the total (they ran) but
+	// NOT toward the compliance score denominator — an unmeasurable
+	// control must neither inflate nor deflate the score.
+	total := pass + warn + fail + noData
 	score := 100.0
-	if total > 0 {
-		score = float64(pass) / float64(total) * 100
+	if pass+warn+fail > 0 {
+		score = float64(pass) / float64(pass+warn+fail) * 100
 	}
 
 	return map[string]any{
@@ -374,6 +379,7 @@ func (e *CCMEngine) GetSummary() map[string]any {
 		"pass":             pass,
 		"warn":             warn,
 		"fail":             fail,
+		"no_data":          noData,
 		"compliance_score": score,
 		"last_run":         e.getLastRunTime(),
 	}

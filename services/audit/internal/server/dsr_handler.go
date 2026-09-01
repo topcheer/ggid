@@ -24,6 +24,17 @@ var (
 )
 
 // POST/GET /api/v1/audit/dsr
+//
+// (#149 R60) GDPR data-subject requests were kept ONLY in the in-memory
+// map: restart wiped every Art.15-20 request and 3 helm replicas held
+// disjoint sets, while migration 024 had already shipped the
+// dsr_requests table and the repo layer (StoreDSR/ListDSRs) was never
+// called (and routed through the generic JSONB path whose `data`
+// column the typed table does not even have). The pool-backed paths
+// below use the TYPED columns; the map remains only as the pool==nil
+// dev fallback. Migration 024 stays the source of truth (the
+// EnsureSchema duplicate in memory_map_repo2 is aligned but
+// non-authoritative).
 func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
@@ -42,11 +53,64 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().UTC()
 		dsr := &DSRRequest{ID: "dsr-" + uuid.New().String()[:8], Type: req.Type, UserID: req.UserID, Status: "pending", DueDate: now.Add(30 * 24 * time.Hour), CreatedAt: now}
-		dsrMu.Lock()
-		dsrRequests[dsr.ID] = dsr
-		dsrMu.Unlock()
+		if s.pool != nil {
+			tenantID, ok := resolveValidatedTenant(w, r)
+			if !ok {
+				return
+			}
+			// DueDate has no dedicated column (migration 024); the GDPR
+			// 30-day SLA rides in the details JSONB.
+			details, _ := json.Marshal(map[string]any{"due_date": dsr.DueDate})
+			if err := s.pool.QueryRow(r.Context(),
+				`INSERT INTO dsr_requests (id, tenant_id, user_id, request_type, status, details)
+				 VALUES ($1, $2, $3, $4, $5, $6)
+				 RETURNING created_at`,
+				dsr.ID, tenantID, dsr.UserID, dsr.Type, dsr.Status, details,
+			).Scan(&dsr.CreatedAt); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist DSR request")
+				return
+			}
+		} else {
+			dsrMu.Lock()
+			dsrRequests[dsr.ID] = dsr
+			dsrMu.Unlock()
+		}
 		writeJSON(w, http.StatusCreated, dsr)
 	case http.MethodGet:
+		if s.pool != nil {
+			tenantID, ok := resolveValidatedTenant(w, r)
+			if !ok {
+				return
+			}
+			rows, err := s.pool.Query(r.Context(),
+				`SELECT id, user_id, request_type, status,
+				        details->>'due_date', created_at
+				 FROM dsr_requests
+				 WHERE tenant_id = $1
+				 ORDER BY created_at DESC
+				 LIMIT 500`, tenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list DSR requests")
+				return
+			}
+			defer rows.Close()
+			result := make([]*DSRRequest, 0, 64)
+			for rows.Next() {
+				var d DSRRequest
+				var dueDate *string
+				if err := rows.Scan(&d.ID, &d.UserID, &d.Type, &d.Status, &dueDate, &d.CreatedAt); err != nil {
+					continue // skip malformed rows rather than fail the whole list
+				}
+				if dueDate != nil {
+					if t, err := time.Parse(time.RFC3339, *dueDate); err == nil {
+						d.DueDate = t
+					}
+				}
+				result = append(result, &d)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"dsr_requests": result, "count": len(result)})
+			return
+		}
 		dsrMu.RLock()
 		result := make([]*DSRRequest, 0, len(dsrRequests))
 		for _, d := range dsrRequests {
