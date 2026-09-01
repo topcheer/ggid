@@ -123,6 +123,11 @@ func levelFromStatus(status int) string {
 func PanicRecovery(sl *StructuredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// (#178 R71) headersSent guard (pkg/middleware got this in the
+			// R41 fix; this copy had drifted): a mid-stream panic (SSE, exports
+			// - TimeoutMiddleware deliberately re-panics forwarded panics)
+			// used to append the 500 JSON envelope INTO the partial body.
+			rw := &recoverWriter{ResponseWriter: w}
 			defer func() {
 				if rv := recover(); rv != nil {
 					requestID, _ := r.Context().Value(RequestIDKey).(string)
@@ -144,6 +149,12 @@ func PanicRecovery(sl *StructuredLogger) func(http.Handler) http.Handler {
 					if sl != nil {
 						sl.Emit(panicRec)
 					}
+					if rw.headersSent {
+						// Headers/body already streamed - writing the 500 here would
+						// only corrupt the partial response further; the panic record
+						// above is the operator's signal.
+						return
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusInternalServerError)
 					json.NewEncoder(w).Encode(map[string]string{
@@ -152,9 +163,38 @@ func PanicRecovery(sl *StructuredLogger) func(http.Handler) http.Handler {
 					})
 				}
 			}()
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(rw, r)
 		})
 	}
+}
+
+// recoverWriter records whether any bytes have already gone to the wire.
+// (#178 R71) Flush/Unwrap are forwarded so SSE/streaming paths are not
+// broken by the wrap (same lesson as timeoutResponseWriter).
+type recoverWriter struct {
+	http.ResponseWriter
+	headersSent bool
+}
+
+func (w *recoverWriter) WriteHeader(code int) {
+	w.headersSent = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *recoverWriter) Write(b []byte) (int, error) {
+	w.headersSent = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *recoverWriter) Flush() {
+	w.headersSent = true
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *recoverWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 // RequestIDEnsure is like RequestID but guaranteed to produce a non-empty ID.

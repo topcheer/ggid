@@ -85,7 +85,13 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 
 func (g *gzipResponseWriter) Close() {
 	if g.writer != nil {
-		g.writer.Flush()
+		// (#178 R71) Flush is Z_SYNC_FLUSH only - the CRC32/ISIZE trailer
+		// is written exclusively by Close. Skipping it truncated every
+		// compressed response mid-stream (curl --compressed: unexpected end
+		// of file). Reset(io.Discard) detaches the pooled writer from the
+		// now-dead ResponseWriter before returning it to the pool.
+		g.writer.Close()
+		g.writer.Reset(io.Discard)
 		g.pool.Put(g.writer)
 	}
 }

@@ -50,7 +50,33 @@ func (w *timeoutResponseWriter) Write(b []byte) (int, error) {
 	if w.timedOut {
 		return 0, nil
 	}
+	// (#178 R71) a Write implies the implicit header snapshot happened -
+	// without this, a handler that never calls WriteHeader scored
+	// headerSet=false and the timeout branch appended the 504 JSON onto a
+	// partial implicit-200 body.
+	w.headerSet = true
 	return w.ResponseWriter.Write(b)
+}
+
+// (#178 R71) Flush/Unwrap forwarding: ReverseProxy flushes SSE
+// (text/event-stream) through http.NewResponseController, which only
+// walks EXPLICIT Flush/Unwrap methods - without these the oauth
+// token-events stream sat in net/http's bufio and was severed at the 30s
+// default timeout mid-heartbeat.
+func (w *timeoutResponseWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timedOut {
+		return
+	}
+	w.headerSet = true
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *timeoutResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 // TimeoutMiddleware returns middleware that enforces per-route request timeouts.
@@ -141,12 +167,10 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 
 // isWebSocketUpgrade checks if the request is a WebSocket upgrade.
 func isWebSocketUpgrade(r *http.Request) bool {
-	// (sa-146 residual, landed R59) header values are case-insensitive
-	// (RFC 7230/6455) - wsproxy.go already uses EqualFold; align here so
-	// an 'Upgrade: WebSocket' connection skips the HTTP timeout the same
-	// way it passes the proxy check.
-	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
-		(strings.EqualFold(r.Header.Get("Connection"), "Upgrade") && r.Header.Get("Upgrade") != "")
+	// (#178 R71) delegate to the strict RFC 6455 predicate - the previous
+	// local fallback (Connection: Upgrade + ANY non-empty Upgrade value)
+	// let benign header pairs like 'Upgrade: h2c' skip the timeout.
+	return IsWebSocketRequest(r)
 }
 
 // GetTimeoutForRoute returns the timeout duration for a given path.
