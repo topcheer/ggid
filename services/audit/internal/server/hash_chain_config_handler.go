@@ -57,16 +57,16 @@ func (s *HTTPServer) handleAuditHashChainConfig(w http.ResponseWriter, r *http.R
 		}
 		// (#153 R61) All numerics bounded (not just anchor), algorithm
 		// whitelisted, alert channel list capped.
-		if cfg.AnchorIntervalBlocks < 1 {
-			writeJSONError(w, http.StatusBadRequest, "anchor_interval_blocks must be at least 1")
+		if cfg.AnchorIntervalBlocks < 1 || cfg.AnchorIntervalBlocks > 10_000_000 {
+			writeJSONError(w, http.StatusBadRequest, "anchor_interval_blocks must be 1..10000000")
 			return
 		}
-		if cfg.CheckpointFrequency < 1 {
-			writeJSONError(w, http.StatusBadRequest, "checkpoint_frequency must be at least 1")
+		if cfg.CheckpointFrequency < 1 || cfg.CheckpointFrequency > 1_000_000 {
+			writeJSONError(w, http.StatusBadRequest, "checkpoint_frequency must be 1..1000000")
 			return
 		}
-		if cfg.RetentionProofCount < 1 {
-			writeJSONError(w, http.StatusBadRequest, "retention_proof_count must be at least 1")
+		if cfg.RetentionProofCount < 1 || cfg.RetentionProofCount > 10_000_000 {
+			writeJSONError(w, http.StatusBadRequest, "retention_proof_count must be 1..10000000")
 			return
 		}
 		if !validChainAlgorithms[cfg.ChainAlgorithm] {

@@ -168,6 +168,42 @@ func TestEvidenceAttachments_TenantAndBounds(t *testing.T) {
 	}
 }
 
+// (#152 sa-10 follow-up) evidence-package export must not leak other
+// tenants' evidence items (the loop had no tenant predicate).
+func TestEvidencePackage_TenantFilter(t *testing.T) {
+	saved := evidenceStore
+	evidenceStore = make(map[string]*ComplianceEvidence)
+	defer func() { evidenceStore = saved }()
+
+	s := &HTTPServer{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/evidence",
+		strings.NewReader(`{"framework":"soc2","control_id":"CC6.1"}`))
+	req.Header.Set("X-Tenant-ID", r61TenantA)
+	rr := httptest.NewRecorder()
+	s.handleComplianceEvidence(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup POST: got %d (#152)", rr.Code)
+	}
+
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/evidence-package?framework=soc2", nil)
+	get.Header.Set("X-Tenant-ID", r61TenantB)
+	gr := httptest.NewRecorder()
+	s.handleEvidencePackage(gr, get)
+	if gr.Code != http.StatusOK {
+		t.Fatalf("package GET tenant B: got %d (#152): %s", gr.Code, gr.Body.String())
+	}
+	// The response embeds the static SOC2 control catalog (which contains
+	// CC6.1 by design) - the isolation assertion is on the evidence array:
+	// tenant B's package must carry no evidence items at all.
+	body := gr.Body.String()
+	if strings.Contains(body, r61TenantA) || !strings.Contains(body, `"evidence":null`) {
+		if len(body) > 400 {
+			body = body[:400]
+		}
+		t.Fatalf("package for tenant B must have an empty evidence array, no tenant A data (#152): %s", body)
+	}
+}
+
 // (#153) hash chain config rejects md5 / negative numerics; valid swap OK.
 func TestHashChainConfig_Validation(t *testing.T) {
 	saved := *globalAuditHashChainConfig

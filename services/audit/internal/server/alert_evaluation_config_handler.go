@@ -105,6 +105,16 @@ func validateAlertEvalConfig(cfg *AlertEvaluationConfig) string {
 	if len(cfg.EscalationRules) > 100 || len(cfg.NotifyChannels) > 32 {
 		return "too many escalation_rules/notify_channels"
 	}
+	for _, e := range cfg.EscalationRules {
+		if len(e) > 256 {
+			return "escalation rule too long"
+		}
+	}
+	for _, c := range cfg.NotifyChannels {
+		if len(c) > 64 {
+			return "notify channel too long"
+		}
+	}
 	return ""
 }
 
