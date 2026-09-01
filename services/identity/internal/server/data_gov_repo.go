@@ -130,6 +130,9 @@ func (r *dataGovRepo) ListClassifications(ctx context.Context, tenantID uuid.UUI
 		}
 		result = append(result, &dc)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -205,6 +208,9 @@ func (r *dataGovRepo) ListDSR(ctx context.Context, tenantID uuid.UUID, status st
 			json.Unmarshal(resultJSON, &req.ResultData)
 		}
 		result = append(result, &req)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }

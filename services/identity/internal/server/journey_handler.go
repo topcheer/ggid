@@ -132,6 +132,9 @@ func (r *journeyRepo) List(ctx context.Context, tenantID, status string) ([]*Jou
 		}
 		result = append(result, &j)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

@@ -129,6 +129,9 @@ func (r *privilegeCreepRepo) ListAlerts(ctx context.Context, tenantID uuid.UUID)
 		_ = json.Unmarshal(detailJSON, &a.Detail)
 		result = append(result, a)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

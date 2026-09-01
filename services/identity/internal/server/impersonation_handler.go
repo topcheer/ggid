@@ -445,6 +445,10 @@ func (h *HTTPHandler) impersonateActive(w http.ResponseWriter, r *http.Request) 
 			"ip_address":      ipAddress,
 		})
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		writeJSONError(w, http.StatusInternalServerError, "failed to list impersonation sessions")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessions": sessions,

@@ -97,6 +97,9 @@ func (r *identityPolicyMapRepo) List(ctx context.Context, table string) ([]map[s
 		m["created_at"] = created
 		result = append(result, m)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

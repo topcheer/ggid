@@ -377,6 +377,10 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 			"updated_at": updatedAt,
 		})
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		writeJSONError(w, http.StatusInternalServerError, "failed to list tenants")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tenants": tenants,

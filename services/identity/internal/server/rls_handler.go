@@ -81,6 +81,9 @@ func (r *rlsRepo) GetRLSStatus(ctx context.Context) ([]map[string]any, error) {
 		}
 		byTable[name] = [2]bool{rlsEnabled, forced}
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	for _, table := range tables {
 		if v, ok := byTable[table]; ok {
 			result = append(result, map[string]any{

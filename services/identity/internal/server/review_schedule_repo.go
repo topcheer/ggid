@@ -101,6 +101,9 @@ func (r *reviewScheduleRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*R
 		}
 		result = append(result, s)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -141,6 +144,9 @@ func (r *reviewScheduleRepo) ListDue(ctx context.Context, now time.Time) ([]*Rev
 			continue
 		}
 		result = append(result, s)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }

@@ -145,6 +145,9 @@ func (r *NHIRiskPGRepo) ListHighRisk(ctx context.Context, threshold int) ([]*NHI
 		_ = json.Unmarshal(signalsJSON, &s.Signals)
 		result = append(result, s)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -202,6 +205,9 @@ func (r *NHIRiskPGRepo) GetBaselines(ctx context.Context, nhiID string) ([]*NHIB
 			continue
 		}
 		result = append(result, b)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }
@@ -290,6 +296,9 @@ func (r *NHIPGRepo) ListNHI(ctx context.Context, tenantID uuid.UUID) ([]map[stri
 		}
 		result = append(result, entry)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -306,7 +315,7 @@ func (r *NHIPGRepo) GetNHI(ctx context.Context, id string) (map[string]any, erro
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return nil, nil
+		return nil, rows.Err() // (#172 R71) nil,nil on empty preserved; iteration error no longer masked as not-found
 	}
 	var id2, typ, name, status, owner string
 	var metaJSON []byte
@@ -366,6 +375,9 @@ func (r *NHIPGRepo) ListOrphans(ctx context.Context, tenantID uuid.UUID, thresho
 			entry["last_used"] = *lastUsed
 		}
 		result = append(result, entry)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }

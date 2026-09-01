@@ -126,6 +126,9 @@ func (r *scimTokenRepo) ListByTenant(ctx context.Context, tenantID uuid.UUID) ([
 		}
 		tokens = append(tokens, t)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return tokens, nil
 }
 

@@ -101,6 +101,9 @@ func (r *hrConnectorRepo) ListConnectors(ctx context.Context) ([]*HRConnectorCon
 		json.Unmarshal(cfgJSON, &c.Config)
 		result = append(result, c)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

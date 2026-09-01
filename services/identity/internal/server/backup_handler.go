@@ -88,6 +88,9 @@ func (r *backupRepo) List(ctx context.Context, limit int) ([]*BackupRecord, erro
 		}
 		result = append(result, b)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

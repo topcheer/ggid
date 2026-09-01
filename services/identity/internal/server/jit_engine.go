@@ -108,6 +108,9 @@ func (r *jitRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*JITMapping, 
 		json.Unmarshal(groupJSON, &m.GroupMap)
 		result = append(result, &m)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

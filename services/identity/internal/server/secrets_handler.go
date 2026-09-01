@@ -134,6 +134,9 @@ func (r *secretRepo) List(ctx context.Context) ([]*SecretReference, error) {
 		}
 		result = append(result, s)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

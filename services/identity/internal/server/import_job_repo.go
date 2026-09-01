@@ -125,6 +125,9 @@ func (r *importJobRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*Import
 		}
 		jobs = append(jobs, job)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return jobs, nil
 }
 

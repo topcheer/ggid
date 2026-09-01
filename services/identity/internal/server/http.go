@@ -1386,6 +1386,9 @@ func (h *HTTPHandler) batchGetUserRoles(ctx context.Context, users []*domain.Use
 			"assigned_at": assignedAt,
 		})
 	}
+	if err := rows.Err(); err != nil { // (#172 R71) batch helper returns partial map; log the iteration failure
+		slog.Warn("batchGetUserRoles: rows iteration error", "error", err)
+	}
 	return result
 }
 
@@ -1695,6 +1698,10 @@ func (h *HTTPHandler) handleMePermissions(ctx context.Context, w http.ResponseWr
 		}
 		perms = append(perms, p)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		writeJSONError(w, http.StatusInternalServerError, "failed to list permissions")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"permissions": perms, "total": len(perms)})
 }
 
@@ -1742,6 +1749,10 @@ func (h *HTTPHandler) handleUserPermissions(ctx context.Context, userID uuid.UUI
 			continue
 		}
 		perms = append(perms, p)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		writeJSONError(w, http.StatusInternalServerError, "failed to list permissions")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"permissions": perms, "total": len(perms)})
 }

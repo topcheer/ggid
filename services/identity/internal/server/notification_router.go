@@ -123,6 +123,9 @@ func (r *notificationRepo) ListRules(ctx context.Context, tenantID string) ([]*N
 		}
 		result = append(result, rule)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -158,6 +161,9 @@ func (r *notificationRepo) ListLog(ctx context.Context, limit int) ([]*Notificat
 			continue
 		}
 		result = append(result, e)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }

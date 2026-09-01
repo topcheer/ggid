@@ -77,6 +77,9 @@ func (r *NHILifecyclePGRepo) List(ctx context.Context, tenantID uuid.UUID) ([]ma
 			"id": id, "name": name, "type": typ, "status": status,
 		})
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

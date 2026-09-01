@@ -174,6 +174,9 @@ func (r *dlpRepo) ListEvents(ctx context.Context, tenantID uuid.UUID, action str
 		}
 		result = append(result, &e)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

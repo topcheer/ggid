@@ -121,6 +121,9 @@ func (r *secretBrokerRepo) ListTargets(ctx context.Context, tenantID uuid.UUID) 
 		json.Unmarshal(cfgJSON, &t.ConnectionConfig)
 		result = append(result, &t)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -195,6 +198,9 @@ func scanGrantsNoCred(rows pgx.Rows) ([]*SecretGrant, error) {
 		}
 		result = append(result, &g)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -237,6 +243,9 @@ func scanGrants(rows pgx.Rows) ([]*SecretGrant, error) {
 			continue
 		}
 		result = append(result, &g)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return result, nil
 }

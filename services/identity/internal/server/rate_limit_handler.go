@@ -96,6 +96,9 @@ func (r *rateLimitRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*Tenant
 		}
 		result = append(result, &rl)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return result, nil
 }
 

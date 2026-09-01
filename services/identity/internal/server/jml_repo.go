@@ -124,6 +124,9 @@ func (r *lifecycleRepo) ListRules(ctx context.Context, tenantID uuid.UUID, trigg
 		rule.TenantID = tenantID.String()
 		rules = append(rules, &rule)
 	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
+	}
 	return rules, nil
 }
 
@@ -209,6 +212,9 @@ func (r *lifecycleRepo) ListExecutions(ctx context.Context, tenantID, userID uui
 			json.Unmarshal(paramsJSON, &exec.ActionParams)
 		}
 		execs = append(execs, &exec)
+	}
+	if err := rows.Err(); err != nil { // (#172 R71)
+		return nil, err
 	}
 	return execs, nil
 }
