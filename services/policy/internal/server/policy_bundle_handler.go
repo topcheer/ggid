@@ -26,7 +26,7 @@ func (s *HTTPServer) handleBundles(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -35,9 +35,13 @@ func (s *HTTPServer) handleBundles(w http.ResponseWriter, r *http.Request) {
 			Version: req.Version, CreatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_bundles", b.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_bundles", b.ID, map[string]any{
 				"name": b.Name, "policy_ids": b.PolicyIDs, "version": b.Version,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, b)
 	case http.MethodGet:
@@ -46,7 +50,9 @@ func (s *HTTPServer) handleBundles(w http.ResponseWriter, r *http.Request) {
 			rows, _ := s.policyMap.List(r.Context(), "policy_bundles")
 			result = rows
 		}
-		if result == nil { result = []map[string]any{} }
+		if result == nil {
+			result = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"bundles": result, "count": len(result)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

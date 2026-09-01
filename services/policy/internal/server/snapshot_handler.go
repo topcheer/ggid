@@ -25,7 +25,9 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			rows, _ := s.policyMap.List(r.Context(), "policy_snapshots")
 			result = rows
 		}
-		if result == nil { result = []map[string]any{} }
+		if result == nil {
+			result = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"snapshots": result, "count": len(result)})
 		return
 	}
@@ -40,7 +42,7 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status": "rolled_back", "snapshot_id": snapID,
 				"restored_version": pmGetString(sn, "version"),
-				"rolled_back_at": time.Now().UTC().Format(time.RFC3339),
+				"rolled_back_at":   time.Now().UTC().Format(time.RFC3339),
 			})
 			return
 		}
@@ -48,10 +50,12 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		var req struct{ PolicyID string `json:"policy_id"` }
+		var req struct {
+			PolicyID string `json:"policy_id"`
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -60,10 +64,14 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			State: "captured", CreatedAt: time.Now().UTC(), CreatedBy: "system",
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_snapshots", sn.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_snapshots", sn.ID, map[string]any{
 				"policy_id": sn.PolicyID, "version": sn.Version,
 				"state": sn.State, "created_by": sn.CreatedBy,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, sn)
 		return

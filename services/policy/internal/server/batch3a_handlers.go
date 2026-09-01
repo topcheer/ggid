@@ -27,7 +27,7 @@ func (s *HTTPServer) handleAccessCertificationCampaigns(w http.ResponseWriter, r
 		var req map[string]any
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -36,7 +36,11 @@ func (s *HTTPServer) handleAccessCertificationCampaigns(w http.ResponseWriter, r
 		req["status"] = "created"
 		req["created_at"] = time.Now().UTC()
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "access_cert_campaigns", id, req)
+			storeErr := s.policyMap.Store(r.Context(), "access_cert_campaigns", id, req)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, req)
 		return
@@ -67,7 +71,7 @@ func (s *HTTPServer) handleAccessRequestCRUD(w http.ResponseWriter, r *http.Requ
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -78,7 +82,11 @@ func (s *HTTPServer) handleAccessRequestCRUD(w http.ResponseWriter, r *http.Requ
 			"status": "pending", "created_at": time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_access_requests", id, data)
+			storeErr := s.policyMap.Store(r.Context(), "policy_access_requests", id, data)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, data)
 	default:
@@ -108,7 +116,11 @@ func (s *HTTPServer) handlePolicyAsCodeImport(w http.ResponseWriter, r *http.Req
 		"status": "imported", "imported_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "policy_as_code", id, data)
+		storeErr := s.policyMap.Store(r.Context(), "policy_as_code", id, data)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -153,7 +165,11 @@ func (s *HTTPServer) handlePrivilegedAccessBatchRevoke(w http.ResponseWriter, r 
 		"status": "completed", "revoked_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "priv_access_revocations", id, data)
+		storeErr := s.policyMap.Store(r.Context(), "priv_access_revocations", id, data)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -173,12 +189,12 @@ func (s *HTTPServer) handlePolicyRecommendations(w http.ResponseWriter, r *http.
 		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
 		if err == nil && len(perms) == 0 {
 			recommendations = append(recommendations, map[string]any{
-				"id":                uuid.New().String(),
-				"type":              "cleanup",
-				"affected_policies": []string{role.ID.String()},
-				"reason":            "Role has zero permissions assigned",
+				"id":                   uuid.New().String(),
+				"type":                 "cleanup",
+				"affected_policies":    []string{role.ID.String()},
+				"reason":               "Role has zero permissions assigned",
 				"risk_reduction_score": 20,
-				"confidence":        0.90,
+				"confidence":           0.90,
 			})
 		}
 	}
@@ -250,7 +266,11 @@ func (s *HTTPServer) handleRiskScoreRecalculate(w http.ResponseWriter, r *http.R
 		"recalculated_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "risk_recalc_logs", id, data)
+		storeErr := s.policyMap.Store(r.Context(), "risk_recalc_logs", id, data)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -315,7 +335,11 @@ func (s *HTTPServer) handleRoleMiningApply(w http.ResponseWriter, r *http.Reques
 		"analysis_id": req.AnalysisID, "applied_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "role_mining_applied", id, data)
+		storeErr := s.policyMap.Store(r.Context(), "role_mining_applied", id, data)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -394,7 +418,11 @@ func (s *HTTPServer) handleSoDMatrixToggle(w http.ResponseWriter, r *http.Reques
 		"rule_id": req.RuleID, "enabled": req.Enabled, "toggled_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "sod_matrix_toggles", req.RuleID, data)
+		storeErr := s.policyMap.Store(r.Context(), "sod_matrix_toggles", req.RuleID, data)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
@@ -407,11 +435,11 @@ func (s *HTTPServer) handleSoDViolationsSummary(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_violations":  0,
-		"critical":          0,
-		"warning":           0,
-		"resolved":          0,
-		"unresolved":        0,
+		"total_violations": 0,
+		"critical":         0,
+		"warning":          0,
+		"resolved":         0,
+		"unresolved":       0,
 	})
 }
 

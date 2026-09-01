@@ -57,11 +57,15 @@ func (s *HTTPServer) handleAutoAssign(w http.ResponseWriter, r *http.Request) {
 	// Persist to PG.
 	if s.policyMap != nil {
 		assignID := uuid.New().String()
-		s.policyMap.Store(r.Context(), "auto_assignments_store", assignID, map[string]any{
+		storeErr := s.policyMap.Store(r.Context(), "auto_assignments_store", assignID, map[string]any{
 			"campaign_id": req.CampaignID, "strategy": req.Strategy,
 			"assignments": assignments, "total_reviewers": len(assignments),
 			"total_users": totalUsers, "assigned_at": now,
 		})
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

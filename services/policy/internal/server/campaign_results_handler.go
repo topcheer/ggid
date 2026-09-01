@@ -21,16 +21,20 @@ func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Reques
 		var req CampaignResult
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
 		req.ItemID = uuid.New().String()
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_campaign_results", req.ItemID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_campaign_results", req.ItemID, map[string]any{
 				"campaign_id": req.CampaignID, "user_id": req.UserID,
 				"role_id": req.RoleID, "decision": req.Decision,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, req)
 	case http.MethodGet:
@@ -45,7 +49,9 @@ func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Reques
 				result = append(result, row)
 			}
 		}
-		if result == nil { result = []map[string]any{} }
+		if result == nil {
+			result = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"results": result, "count": len(result)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

@@ -51,7 +51,7 @@ func (s *HTTPServer) handlePolicyInheritance(w http.ResponseWriter, r *http.Requ
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -64,7 +64,11 @@ func (s *HTTPServer) handlePolicyInheritance(w http.ResponseWriter, r *http.Requ
 			rules, _ := row["overridden_rules"].([]any)
 			rules = append(rules, map[string]any{"id": override.ID, "rule_ref": override.RuleRef, "effect": override.Effect, "reason": override.Reason})
 			row["overridden_rules"] = rules
-			s.policyMap.Store(r.Context(), "policy_inheritance", policyID, row)
+			storeErr := s.policyMap.Store(r.Context(), "policy_inheritance", policyID, row)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"status": "created", "override": override})
 		return

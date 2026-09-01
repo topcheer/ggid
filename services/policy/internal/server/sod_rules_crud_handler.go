@@ -33,7 +33,7 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -47,18 +47,22 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 			CreatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_sod_rule_pairs", rule.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_sod_rule_pairs", rule.ID, map[string]any{
 				"tenant_id": rule.TenantID, "role_a": rule.RoleA, "role_b": rule.RoleB,
 				"description": rule.Description, "enabled": rule.Enabled,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, rule)
 
 	case http.MethodGet:
 		tenantID, tok := requireTenantHeader(w, r)
-	if !tok {
-		return
-	}
+		if !tok {
+			return
+		}
 		var result []*SoDRulePair
 		if s.policyMap != nil {
 			rows, _ := s.policyMap.List(r.Context(), "policy_sod_rule_pairs")
@@ -96,7 +100,7 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -111,7 +115,11 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 			if req.Enabled != nil {
 				update["enabled"] = *req.Enabled
 			}
-			s.policyMap.Store(r.Context(), "policy_sod_rule_pairs", req.ID, update)
+			storeErr := s.policyMap.Store(r.Context(), "policy_sod_rule_pairs", req.ID, update)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "id": req.ID})
 
@@ -121,7 +129,11 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.policyMap != nil {
-			s.policyMap.Delete(r.Context(), "policy_sod_rule_pairs", id)
+			storeErr := s.policyMap.Delete(r.Context(), "policy_sod_rule_pairs", id)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 

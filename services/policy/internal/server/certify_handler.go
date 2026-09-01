@@ -35,7 +35,7 @@ func (s *HTTPServer) handleCertify(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -45,10 +45,14 @@ func (s *HTTPServer) handleCertify(w http.ResponseWriter, r *http.Request) {
 			CreatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_certifications", cert.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_certifications", cert.ID, map[string]any{
 				"tenant_id": tid, "resource_id": cert.ResourceID, "status": cert.Status,
 				"reviewer": cert.Reviewer, "decision": cert.Decision, "comment": cert.Comment,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, cert)
 	case http.MethodGet:

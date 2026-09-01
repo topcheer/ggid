@@ -33,7 +33,7 @@ func (s *HTTPServer) handleResourceACL(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -53,11 +53,15 @@ func (s *HTTPServer) handleResourceACL(w http.ResponseWriter, r *http.Request) {
 			Priority: req.Priority, CreatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_resource_acls", acl.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_resource_acls", acl.ID, map[string]any{
 				"tenant_id": acl.TenantID, "resource_path": acl.ResourcePath,
 				"principal": acl.Principal, "principal_type": acl.PrincipalType,
 				"effect": acl.Effect, "priority": acl.Priority,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, acl)
 	case http.MethodGet:

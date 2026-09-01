@@ -41,7 +41,7 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -82,10 +82,14 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 			Enabled: enabled, Priority: req.Priority, CreatedAt: now, UpdatedAt: now,
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "conditional_access_store", p.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "conditional_access_store", p.ID, map[string]any{
 				"tenant_id": p.TenantID, "name": p.Name, "conditions": p.Conditions,
 				"actions": p.Actions, "enabled": p.Enabled, "priority": p.Priority,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, p)
 
@@ -139,7 +143,7 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -164,7 +168,11 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 			if req.Enabled != nil {
 				update["enabled"] = *req.Enabled
 			}
-			s.policyMap.Store(r.Context(), "conditional_access_store", req.ID, update)
+			storeErr := s.policyMap.Store(r.Context(), "conditional_access_store", req.ID, update)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "id": req.ID})
 
@@ -182,7 +190,11 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			s.policyMap.Delete(r.Context(), "conditional_access_store", id)
+			storeErr := s.policyMap.Delete(r.Context(), "conditional_access_store", id)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 

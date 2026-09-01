@@ -77,11 +77,15 @@ func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request
 			CreatedAt:   now,
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_delegated_admins", da.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_delegated_admins", da.ID, map[string]any{
 				"tenant_id": da.TenantID, "delegator": da.Delegator, "delegate": da.Delegate,
 				"scope_type": da.ScopeType, "scope_id": da.ScopeID,
 				"permissions": da.Permissions, "expires_at": da.ExpiresAt,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, da)
 	case http.MethodGet:

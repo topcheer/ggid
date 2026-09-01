@@ -135,11 +135,15 @@ func (s *HTTPServer) createAccessRequest(w http.ResponseWriter, r *http.Request)
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(req.ExpiryHours) * time.Hour),
 	}
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "access_requests_store", ar.ID, map[string]any{
+		storeErr := s.policyMap.Store(r.Context(), "access_requests_store", ar.ID, map[string]any{
 			"tenant_id": ar.TenantID, "requester_id": ar.RequesterID, "role_id": ar.RoleID,
 			"justification": ar.Justification, "status": ar.Status,
 			"created_at": ar.CreatedAt, "expires_at": ar.ExpiresAt,
 		})
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, ar)
 }
@@ -207,7 +211,11 @@ func (s *HTTPServer) reviewAccessRequest(w http.ResponseWriter, r *http.Request,
 		existing["approver_id"] = r.Header.Get("X-User-ID")
 		existing["review_note"] = req.Note
 		existing["reviewed_at"] = time.Now().UTC()
-		s.policyMap.Store(r.Context(), "access_requests_store", reqID, existing)
+		storeErr := s.policyMap.Store(r.Context(), "access_requests_store", reqID, existing)
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": decision, "id": reqID})
 }

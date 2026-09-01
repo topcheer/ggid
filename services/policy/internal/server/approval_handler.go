@@ -66,7 +66,7 @@ func (s *HTTPServer) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -81,11 +81,15 @@ func (s *HTTPServer) handleApprovals(w http.ResponseWriter, r *http.Request) {
 			Payload: req.Payload, CreatedAt: now, UpdatedAt: now,
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_approvals", ar.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_approvals", ar.ID, map[string]any{
 				"tenant_id": callerTenant, "request_type": ar.RequestType, "requester": ar.Requester,
 				"approver_chain": ar.ApproverChain, "current_step": ar.CurrentStep,
 				"status": ar.Status, "payload": ar.Payload,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, ar)
 		return
@@ -114,7 +118,11 @@ func (s *HTTPServer) handleApprovals(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			row["status"] = action
-			s.policyMap.Store(r.Context(), "policy_approvals", id, row)
+			storeErr := s.policyMap.Store(r.Context(), "policy_approvals", id, row)
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": action, "id": id})
 		return

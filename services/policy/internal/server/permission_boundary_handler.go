@@ -26,7 +26,7 @@ func (s *HTTPServer) handlePermissionBoundaries(w http.ResponseWriter, r *http.R
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -40,10 +40,14 @@ func (s *HTTPServer) handlePermissionBoundaries(w http.ResponseWriter, r *http.R
 			UpdatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_permission_boundaries", req.Role, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_permission_boundaries", req.Role, map[string]any{
 				"id": pb.ID, "role": pb.Role, "max_scopes": pb.MaxScopes,
 				"denied_actions": pb.DeniedActions, "updated_at": pb.UpdatedAt,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "configured", "boundary": pb})
 	case http.MethodGet:
@@ -52,7 +56,9 @@ func (s *HTTPServer) handlePermissionBoundaries(w http.ResponseWriter, r *http.R
 			rows, _ := s.policyMap.List(r.Context(), "policy_permission_boundaries")
 			result = rows
 		}
-		if result == nil { result = []map[string]any{} }
+		if result == nil {
+			result = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"boundaries": result, "count": len(result)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

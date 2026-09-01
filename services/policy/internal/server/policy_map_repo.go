@@ -74,7 +74,10 @@ func isValidIdentifier(s string) bool {
 
 func (r *policyMapRepo) Store(ctx context.Context, table, id string, data map[string]any) error {
 	if r.pool == nil {
-		return nil
+		// (#156 R62) a pool-less policy service used to report success for
+		// every write while discarding the data (and List returned empty) -
+		// fabricated success. Surface the unavailability so handlers can 503.
+		return fmt.Errorf("policy store unavailable: no database configured")
 	}
 	if !isValidIdentifier(table) {
 		return fmt.Errorf("invalid table name")
@@ -131,7 +134,8 @@ func (r *policyMapRepo) List(ctx context.Context, table string) ([]map[string]an
 
 func (r *policyMapRepo) Delete(ctx context.Context, table, id string) error {
 	if r.pool == nil {
-		return nil
+		// (#156 R62) same honest-failure rule as Store.
+		return fmt.Errorf("policy store unavailable: no database configured")
 	}
 	if !isValidIdentifier(table) {
 		return fmt.Errorf("invalid table name")

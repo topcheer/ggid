@@ -28,20 +28,26 @@ func (s *HTTPServer) handleABACGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if req.Logic == "" { req.Logic = "AND" }
+		if req.Logic == "" {
+			req.Logic = "AND"
+		}
 		g := &ConditionGroup{
 			ID: "cg-" + uuid.New().String()[:8], Name: req.Name, Logic: req.Logic,
 			Conditions: req.Conditions, Children: req.Children,
 			CreatedAt: time.Now().UTC(),
 		}
 		if s.policyMap != nil {
-			s.policyMap.Store(r.Context(), "policy_abac_groups", g.ID, map[string]any{
+			storeErr := s.policyMap.Store(r.Context(), "policy_abac_groups", g.ID, map[string]any{
 				"name": g.Name, "logic": g.Logic, "conditions": g.Conditions, "children": g.Children,
 			})
+			if storeErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, g)
 	case http.MethodGet:
@@ -50,7 +56,9 @@ func (s *HTTPServer) handleABACGroups(w http.ResponseWriter, r *http.Request) {
 			rows, _ := s.policyMap.List(r.Context(), "policy_abac_groups")
 			result = rows
 		}
-		if result == nil { result = []map[string]any{} }
+		if result == nil {
+			result = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"groups": result, "count": len(result)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

@@ -69,9 +69,13 @@ func (s *HTTPServer) handleAccessPathOptimization(w http.ResponseWriter, r *http
 
 	// Persist findings to PG.
 	if s.policyMap != nil {
-		s.policyMap.Store(r.Context(), "access_optimization_store", userID.String(), map[string]any{
+		storeErr := s.policyMap.Store(r.Context(), "access_optimization_store", userID.String(), map[string]any{
 			"findings": findings, "analyzed_at": time.Now().UTC(),
 		})
+		if storeErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
+			return
+		}
 	}
 
 	redundantRoles := []optimizationFinding{}
