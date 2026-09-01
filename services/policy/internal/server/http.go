@@ -758,12 +758,30 @@ func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#177 R70) column-limit validation: roles.key VARCHAR(64),
+	// roles.name VARCHAR(100) (001_all_up.sql:116-117). Over-length input
+	// used to reach the INSERT and surface Postgres 22001 as a 500.
+	if len(req.Name) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "name exceeds 100 characters")
+		return
+	}
+	if len(req.Description) > 500 {
+		writeJSONError(w, http.StatusBadRequest, "description exceeds 500 characters")
+		return
+	}
+
 	// Auto-generate key from name if not provided (slugify).
 	if req.Key == "" && req.Name != "" {
 		req.Key = slugify(req.Name)
 	}
 	if req.Key == "" {
 		writeJSONError(w, http.StatusBadRequest, "key or name is required")
+		return
+	}
+	// (#177 R70) enforce AFTER slugify: a long name slugifies to an
+	// equally long key (roles.key VARCHAR(64)).
+	if len(req.Key) > 64 {
+		writeJSONError(w, http.StatusBadRequest, "key exceeds 64 characters")
 		return
 	}
 
@@ -885,6 +903,13 @@ func (s *HTTPServer) createPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Key == "" || req.Name == "" {
 		writeJSONError(w, http.StatusBadRequest, "key and name are required")
+		return
+	}
+	// (#177 R70) column limits: permissions.key VARCHAR(128), name
+	// VARCHAR(100), resource_type VARCHAR(50), action VARCHAR(50)
+	// (001_all_up.sql:133-136) - over-length used to surface as 500.
+	if len(req.Key) > 128 || len(req.Name) > 100 || len(req.ResourceType) > 50 || len(req.Action) > 50 {
+		writeJSONError(w, http.StatusBadRequest, "key/name/resource_type/action exceed their column limits (128/100/50/50)")
 		return
 	}
 

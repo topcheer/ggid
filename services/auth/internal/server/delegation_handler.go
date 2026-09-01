@@ -81,7 +81,10 @@ func (h *Handler) delegationList(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 	if h.delRepo == nil {
-		writeJSON(w, http.StatusOK, []interface{}{})
+		// (#177 R70 rider) a POST returning an empty-200 masqueraded
+		// "not configured" as success; 503 is the honest failure (List's
+		// empty-array 200 is defensible for reads, this was not).
+		writeError(w, http.StatusServiceUnavailable, "delegations not configured")
 		return
 	}
 	tc, err := ggidtenant.FromContext(r.Context())
@@ -121,6 +124,16 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 		expiresAt = time.Now().UTC().Add(time.Duration(req.ExpiresIn) * time.Hour)
 	} else {
 		writeError(w, http.StatusBadRequest, "expires_at or expires_in_hours required")
+		return
+	}
+	// (#177 R70) cap the delegation lifetime: the only validation so far
+	// rejected past dates, so expires_in_hours=876000 (100 years) or
+	// expires_at=9999-12-31 yielded a de-facto permanent scoped delegation
+	// that survives the grantor losing the scopes. Sibling impersonation
+	// consent got a 24h cap in #87 R39 for exactly this class.
+	const maxDelegationLifetime = 7 * 24 * time.Hour
+	if d := time.Until(expiresAt); d > maxDelegationLifetime {
+		writeError(w, http.StatusBadRequest, "expires_at exceeds the maximum delegation lifetime (7 days)")
 		return
 	}
 
