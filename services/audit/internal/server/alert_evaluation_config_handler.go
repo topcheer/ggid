@@ -135,6 +135,11 @@ func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.
 			return
 		}
 		alertEvalConfigMu.Lock()
+		// (#58 R64, 4d38833ad sibling) snapshot for rollback: the global
+		// used to be swapped BEFORE the persist whose error was discarded -
+		// a failed PG write left memory and DB permanently divergent and a
+		// restart resurrected the old config despite the 200.
+		orig := globalAlertEvaluationConfig
 		globalAlertEvaluationConfig = &cfg
 		alertEvalConfigMu.Unlock()
 		// Persist so config survives restarts and is shared across replicas.
@@ -142,7 +147,13 @@ func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.
 			raw, _ := json.Marshal(&cfg)
 			var m map[string]any
 			_ = json.Unmarshal(raw, &m)
-			_ = s.memMapRepo2.StoreJSON(r.Context(), "audit_alert_eval_config", alertEvalConfigDBID, m)
+			if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_alert_eval_config", alertEvalConfigDBID, m); err != nil {
+				alertEvalConfigMu.Lock()
+				globalAlertEvaluationConfig = orig
+				alertEvalConfigMu.Unlock()
+				writeJSONError(w, http.StatusServiceUnavailable, "failed to persist alert evaluation config")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
