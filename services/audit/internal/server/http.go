@@ -1061,6 +1061,15 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		}
 		// SECURITY: always use header tenant_id (never trust body)
 		tenantID := r.Header.Get("X-Tenant-ID")
+		// (#58 R62 fact-1) empty tenant used to fall through to the pool
+		// INSERT where pgx fails UUID encoding, and the error path silently
+		// dropped into the memory fallback returning 201 with a phantom
+		// in-process UUID (invisible to the pool-mode GET list, un-deletable,
+		// gone on restart). Reject it up front instead.
+		if tenantID == "" {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
+		}
 		// SECURITY: hash secret before storage
 		secretHash := ""
 		if req.Secret != "" {
@@ -1077,6 +1086,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 				RETURNING id::text, created_at`,
 				tenantID, req.URL, events, secretHash, isActive).Scan(&dbID, &createdAt)
 			if err == nil {
+				// (#58 R62) created_at is the scanned DB value (was time.Now())
 				cfg := map[string]any{
 					"id":                 dbID,
 					"tenant_id":          tenantID,
@@ -1087,11 +1097,16 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 					"active":             isActive,
 					"enabled":            isActive,
 					"severity_threshold": req.SeverityThreshold,
-					"created_at":         time.Now().UTC().Format(time.RFC3339),
+					"created_at":         createdAt.UTC().Format(time.RFC3339),
 				}
 				writeJSON(w, http.StatusCreated, cfg)
 				return
 			}
+			// (#58 R62 fact-1b) a failed INSERT in pool mode must surface as
+			// 500, not silently fall through to the memory fallback - the
+			// fallback row is invisible to every other pool-mode reader.
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist webhook")
+			return
 		}
 		// Memory fallback
 		cfg := map[string]any{
@@ -1126,8 +1141,11 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		// in-memory configs (404 whenever the row existed only in DB),
 		// while the sibling POST persists with RETURNING. Delete the row.
 		if s.pool != nil {
+			// (#58 R62 fact-2) id::text cast so a non-UUID ?id= yields a
+			// clean 404 instead of a pgx UUID-encode 500 (sibling shape:
+			// alert_webhook_handler.go:130).
 			tag, err := s.pool.Exec(r.Context(),
-				`DELETE FROM audit_webhooks WHERE id = $1 AND tenant_id = $2`,
+				`DELETE FROM audit_webhooks WHERE id::text = $1 AND tenant_id = $2`,
 				id, callerTenant)
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
