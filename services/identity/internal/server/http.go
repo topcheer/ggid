@@ -1089,6 +1089,10 @@ func (h *HTTPHandler) updateUser(ctx context.Context, userID uuid.UUID, w http.R
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 		h.publishAuditEvent("user.update", "success", "user", userID, tc.TenantID, actorID)
 	}
+	// (#147 R59) updateUser previously never invalidated the cached
+	// users:default list (only deleteUser did) - stale display data
+	// for up to 30s after an admin profile edit.
+	globalTTLCache.Invalidate("users:default:")
 	writeJSON(w, http.StatusOK, userToJSON(user))
 }
 

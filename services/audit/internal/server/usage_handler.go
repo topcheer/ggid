@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // UsageSummary represents aggregated API usage for a tenant.
@@ -36,6 +39,10 @@ var (
 )
 
 type usageStoreType struct {
+	// (#146 R59) mu guards records: helm prod runs 3 gateway replicas,
+	// each flushing POSTs concurrently - the unlocked append raced and
+	// the GET fallback iterated mid-mutation (mirrors evidenceMu).
+	mu      sync.RWMutex
 	records []UsageRecord
 	maxSize int
 }
@@ -54,11 +61,22 @@ func newUsageStore() *usageStoreType {
 }
 
 func (s *usageStoreType) Add(batch []UsageRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.records = append(s.records, batch...)
 	// Trim if too large (ring buffer behavior)
 	if len(s.records) > s.maxSize {
 		s.records = s.records[len(s.records)-s.maxSize:]
 	}
+}
+
+// snapshot returns a copy of the current records for safe iteration.
+func (s *usageStoreType) snapshot() []UsageRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]UsageRecord, len(s.records))
+	copy(out, s.records)
+	return out
 }
 
 // handleUsageIngest handles POST /api/v1/audit/usage from gateway.
@@ -88,19 +106,20 @@ func (s *HTTPServer) handleUsageIngest(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 
-		tx, err := s.pool.Begin(ctx)
-		if err == nil {
-			defer tx.Rollback(ctx) //nolint:errcheck
-
-			for _, rec := range payload.Events {
-				_, _ = tx.Exec(ctx, `
-					INSERT INTO api_usage_log (tenant_id, method, path, status_code, latency_ms)
-					VALUES ($1, $2, $3, $4, $5)`,
-					rec.TenantID, rec.Method, rec.Path, rec.Status, int(rec.Duration))
-			}
-			if err := tx.Commit(ctx); err != nil {
-				slog.Warn("usage handler tx commit failed", "error", err)
-			}
+		// (#146 R59) single pgx.Batch round-trip instead of up to 500
+		// sequential Execs (10s shared ctx; a slow DB silently killed
+		// the remainder) - and failures now 503 + log so the gateway
+		// can re-buffer instead of the batch vanishing behind a 202.
+		batch := &pgx.Batch{}
+		for _, rec := range payload.Events {
+			batch.Queue(`INSERT INTO api_usage_log (tenant_id, method, path, status_code, latency_ms)
+				VALUES ($1, $2, $3, $4, $5)`,
+				rec.TenantID, rec.Method, rec.Path, rec.Status, int(rec.Duration))
+		}
+		if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
+			slog.Error("usage ingest batch failed", "error", err, "events", len(payload.Events))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
 	}
 
@@ -221,7 +240,7 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 	aggregates := make(map[aggKey]*EndpointUsage)
 	tenantCounts := make(map[string]*UsageSummary)
 
-	for _, rec := range usageStore.records {
+	for _, rec := range usageStore.snapshot() {
 		if rec.Timestamp.Before(cutoff) {
 			continue
 		}

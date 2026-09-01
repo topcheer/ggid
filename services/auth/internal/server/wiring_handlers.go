@@ -109,15 +109,24 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	// SECURITY: Prefer JWT context for impersonator identity, fall back to
-	// gateway-set X-User-ID header (matches pattern in http.go:1872).
-	if req.ImpersonatorID == "" {
-		if jwtUserID != uuid.Nil {
-			req.ImpersonatorID = jwtUserID.String()
-		} else {
-			req.ImpersonatorID = r.Header.Get("X-User-ID")
-		}
+	// SECURITY (#145 R59): the impersonator identity is DERIVED from the
+	// verified JWT (or, absent that, the gateway-stripped-and-reset
+	// X-User-ID), never taken from the request body. A client-supplied
+	// impersonator_id used to be accepted verbatim: the permission
+	// intersection below was computed against the ATTACKER-CHOSEN UUID,
+	// fully defeating the anti-escalation control, and impersonated_by
+	// attribution was forgeable onto a victim.
+	callerID := ""
+	if jwtUserID != uuid.Nil {
+		callerID = jwtUserID.String()
+	} else {
+		callerID = r.Header.Get("X-User-ID")
 	}
+	if req.ImpersonatorID != "" && req.ImpersonatorID != callerID {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "impersonator_id must match the authenticated caller"})
+		return
+	}
+	req.ImpersonatorID = callerID
 	// SECURITY: Prefer JWT context for tenant identity, fall back to
 	// gateway-set X-Tenant-ID header.
 	effectiveTenantID := ""
@@ -179,6 +188,37 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		}
 		if !isPlatformAdmin {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-tenant impersonation requires platform:admin scope"})
+			return
+		}
+	}
+
+	// (#145 R59) enforce ImpersonationConfig - RestrictToRoles and
+	// RequireReason were configurable but never read by the mint path
+	// (an impersonator could target a platform admin vertically).
+	impersonationConfigMu.RLock()
+	cfg := *globalImpersonationConfig
+	impersonationConfigMu.RUnlock()
+	if cfg.RequireReason && strings.TrimSpace(req.Reason) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reason is required"})
+		return
+	}
+	if h.pool != nil && len(cfg.RestrictToRoles) > 0 {
+		allowed := make(map[string]bool, len(cfg.RestrictToRoles))
+		for _, rn := range cfg.RestrictToRoles {
+			allowed[rn] = true
+		}
+		var targetHasAllowed bool
+		trRows, err := h.pool.Query(r.Context(),
+			`SELECT 1 FROM roles r
+			 JOIN user_roles ur ON ur.role_id = r.id
+			 WHERE ur.user_id = $1 AND r.tenant_id = $2 AND r.name = ANY($3) LIMIT 1`,
+			parseUUIDSafe(req.TargetUserID), parseUUIDSafe(req.TenantID), cfg.RestrictToRoles)
+		if err == nil {
+			targetHasAllowed = trRows.Next()
+			trRows.Close()
+		}
+		if !targetHasAllowed {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "target user's roles are not eligible for impersonation"})
 			return
 		}
 	}
@@ -267,6 +307,36 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		// impersonation token cannot grant a permission the impersonator
 		// does not themselves possess.
 		targetPerms = intersectPermissions(targetPerms, impersonatorPerms)
+		// (#145 R59) roles must respect the same invariant: the token
+		// previously carried the target's FULL role list un-intersected,
+		// so any backend keying on roles instead of permissions saw the
+		// complete set. Intersect with the impersonator's OWN roles.
+		var impersonatorRoles []string
+		irRows, err := h.pool.Query(r.Context(),
+			`SELECT DISTINCT r.name FROM roles r
+			 JOIN user_roles ur ON ur.role_id = r.id
+			 WHERE ur.user_id = $1 AND r.tenant_id = $2`,
+			impersonatorUUID, tenantUUID)
+		if err == nil {
+			for irRows.Next() {
+				var rn string
+				if irRows.Scan(&rn) == nil {
+					impersonatorRoles = append(impersonatorRoles, rn)
+				}
+			}
+			irRows.Close()
+		}
+		impRoleSet := make(map[string]bool, len(impersonatorRoles))
+		for _, rn := range impersonatorRoles {
+			impRoleSet[rn] = true
+		}
+		intersectedRoles := targetRoles[:0]
+		for _, role := range targetRoles {
+			if impRoleSet[role] {
+				intersectedRoles = append(intersectedRoles, role)
+			}
+		}
+		targetRoles = intersectedRoles
 	}
 
 	claims := jwt.MapClaims{

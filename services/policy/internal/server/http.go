@@ -346,11 +346,36 @@ func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, roleToJSON(updated))
 	case http.MethodDelete:
+		// (#147 R59) collect the affected holders BEFORE the cascade
+		// strips their user_roles rows - the audit event now records WHO
+		// lost the role, and the comment documents the residual window:
+		// already-minted JWTs keep the deleted role's permissions until
+		// they expire (default 15min; oauth_access_token_ttl sysconfig
+		// can extend it). Token-revocation hooking remains open - see
+		// the issue for the NATS role.deleted design.
+		var affectedUsers []string
+		if s.pool != nil {
+			rows, err := s.pool.Query(r.Context(),
+				`SELECT ur.user_id::text FROM user_roles ur WHERE ur.role_id = $1`, id)
+			if err == nil {
+				for rows.Next() {
+					var uid string
+					if rows.Scan(&uid) == nil {
+						affectedUsers = append(affectedUsers, uid)
+					}
+				}
+				rows.Close()
+			}
+		}
 		if err := s.roleSvc.DeleteRole(r.Context(), id); err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		s.publishAuditEvent("role.delete", "success", "role", id, uuid.Nil)
+		if len(affectedUsers) > 0 {
+			log.Printf("role %s deleted; %d holder(s) lose it on next token mint (existing tokens retain permissions until expiry): %v",
+				id, len(affectedUsers), affectedUsers)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

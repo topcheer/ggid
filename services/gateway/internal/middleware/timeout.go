@@ -122,8 +122,12 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 
 // isWebSocketUpgrade checks if the request is a WebSocket upgrade.
 func isWebSocketUpgrade(r *http.Request) bool {
-	return r.Header.Get("Upgrade") == "websocket" ||
-		(r.Header.Get("Connection") == "Upgrade" && r.Header.Get("Upgrade") != "")
+	// (sa-146 residual, landed R59) header values are case-insensitive
+	// (RFC 7230/6455) - wsproxy.go already uses EqualFold; align here so
+	// an 'Upgrade: WebSocket' connection skips the HTTP timeout the same
+	// way it passes the proxy check.
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		(strings.EqualFold(r.Header.Get("Connection"), "Upgrade") && r.Header.Get("Upgrade") != "")
 }
 
 // GetTimeoutForRoute returns the timeout duration for a given path.

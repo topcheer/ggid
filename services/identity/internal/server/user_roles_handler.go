@@ -178,6 +178,9 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 		// publish an audit event (best-effort, like every other handler here).
 		callerTID, _ := uuid.Parse(callerTenantID)
 		h.publishAuditEvent("role.grant", "success", "user_role", roleUUID, callerTID, grantedBy)
+		// (#147 R59) the users:default list cache embeds per-user roles;
+		// grant/revoke previously left it stale for up to 30s.
+		globalTTLCache.Invalidate("users:default:")
 		writeJSON(w, http.StatusCreated, assignment)
 
 	case http.MethodDelete:
@@ -214,6 +217,7 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 		}
 		callerTID, _ := uuid.Parse(callerTenantID)
 		h.publishAuditEvent("role.revoke", "success", "user_role", roleUUID, callerTID, revokedBy)
+		globalTTLCache.Invalidate("users:default:")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 
 	default:
