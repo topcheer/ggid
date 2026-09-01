@@ -96,6 +96,12 @@ func (s *HTTPServer) handleSecurityPostureHistory(w http.ResponseWriter, r *http
 	if scanSkipped > 0 {
 		log.Printf("security-posture: skipped %d corrupt history rows for tenant %s", scanSkipped, tenantID)
 	}
+	// (#169 R68) R54 fixed the Query and Scan error paths but a
+	// mid-iteration abort still returned the partial history as complete.
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load posture history")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": history})
 }
 

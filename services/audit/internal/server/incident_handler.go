@@ -40,7 +40,7 @@ func incidentToMap(inc *SecurityIncident) map[string]any {
 		"assigned_to":      inc.AssignedTo,
 		// (#119 R50) resolved_at/created_at were omitted here, so ResolvedAt
 		// (and even CreatedAt) were silently dropped on every persistence.
-		"created_at":       inc.CreatedAt.UTC().Format(time.RFC3339Nano),
+		"created_at": inc.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if inc.ResolvedAt != nil {
 		m["resolved_at"] = inc.ResolvedAt.UTC().Format(time.RFC3339Nano)
@@ -81,9 +81,12 @@ func mapToIncident(row map[string]any) *SecurityIncident {
 }
 
 // incidentListFromDB reads all incidents from the audit_incidents table.
-func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) []*SecurityIncident {
+// (#169 R68) returns an error instead of nil-on-failure: the old nil
+// conflated 'DB down' with 'zero rows', and mid-iteration aborts returned a
+// PARTIAL list as complete. Callers fall back to memMap only on (nil, nil).
+func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) ([]*SecurityIncident, error) {
 	if s.pool == nil {
-		return nil
+		return nil, nil
 	}
 	// (#116 R49) bound the result set: the old unbounded query loaded EVERY
 	// incident the tenant ever created per request (O(table) rows, each with
@@ -101,7 +104,7 @@ func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) []*Sec
 		`SELECT data::text FROM audit_incidents WHERE data->>'tenant_id' = $1
 		 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, tenantID, limit, offset)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var result []*SecurityIncident
@@ -115,7 +118,10 @@ func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) []*Sec
 			result = append(result, mapToIncident(m))
 		}
 	}
-	return result
+	if err := rows.Err(); err != nil {
+		return nil, err // (#169 R68) partial list is not a complete answer
+	}
+	return result, nil
 }
 
 // incidentGetFromDB reads a single incident from DB.
@@ -256,10 +262,18 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusCreated, inc)
 		case http.MethodGet:
 			// Try DB first
-			result := s.incidentListFromDB(r, tenantIDStr)
+			result, dbErr := s.incidentListFromDB(r, tenantIDStr)
+			if dbErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list incidents") // (#169 R68)
+				return
+			}
 			if result == nil && s.memMapRepo2 != nil {
 				// Fallback to memMapRepo — SECURITY: filter by tenant.
-				rows, _ := s.memMapRepo2.ListJSON(r.Context(), "audit_incidents")
+				rows, ferr := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantIDStr, 1000) // (#166 R67)
+				if ferr != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to list incidents") // (#169 R68)
+					return
+				}
 				for _, row := range rows {
 					if amGetString(row, "tenant_id") == tenantIDStr {
 						result = append(result, mapToIncident(row))
@@ -295,7 +309,7 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 		// Try DB first, then memMapRepo
 		inc := s.incidentGetFromDB(r, parts[0])
 		if inc == nil && s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSON(r.Context(), "audit_incidents")
+			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantIDStr, 1000) // (#166 R67)
 			for _, row := range rows {
 				if amGetString(row, "id") == parts[0] {
 					inc = mapToIncident(row)
@@ -362,9 +376,17 @@ func (s *HTTPServer) handleIncidentsActive(w http.ResponseWriter, r *http.Reques
 	tenantID := tid.String()
 
 	// Try DB first
-	all := s.incidentListFromDB(r, tenantID)
+	all, dbErr := s.incidentListFromDB(r, tenantID)
+	if dbErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to list incidents") // (#169 R68)
+		return
+	}
 	if all == nil && s.memMapRepo2 != nil {
-		rows, _ := s.memMapRepo2.ListJSON(r.Context(), "audit_incidents")
+		rows, ferr := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantID, 1000) // (#166 R67)
+		if ferr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list incidents") // (#169 R68)
+			return
+		}
 		for _, row := range rows {
 			all = append(all, mapToIncident(row))
 		}

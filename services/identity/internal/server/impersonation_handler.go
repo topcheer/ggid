@@ -265,6 +265,13 @@ func (h *HTTPHandler) consentList(w http.ResponseWriter, r *http.Request, tenant
 		})
 	}
 
+	// (#169 R68) a mid-iteration abort used to return the PARTIAL list as
+	// a complete audit surface with a fabricated total.
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to list impersonation consents")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"consents": consents,
 		"total":    len(consents),

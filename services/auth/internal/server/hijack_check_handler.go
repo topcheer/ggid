@@ -31,23 +31,32 @@ func (h *Handler) handleHijackCheck(w http.ResponseWriter, r *http.Request) {
 			FROM sessions
 			WHERE revoked_at IS NULL AND created_at > NOW() - INTERVAL '1 hour'
 			GROUP BY user_id HAVING count(DISTINCT ip_address) >= 2 LIMIT 20`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var uid string
-				var ips []string
-				var ipCount int
-				if err := rows.Scan(&uid, &ips, &ipCount); err != nil {
-					continue
-				}
-				suspicious = append(suspicious, SuspiciousSession{
-					UserID:      uid,
-					Reason:      "concurrent IPs — multiple active sessions from distinct addresses",
-					IPAddresses: ips,
-					RiskScore:   60 + ipCount*10,
-					DetectedAt:  time.Now().UTC().Format(time.RFC3339),
-				})
+		if err != nil {
+			// (#169 R68) a DB failure used to masquerade as an empty
+			// all-clear 200 on a hijack DETECTION surface (the same
+			// defect class #132 R54 fixed in security_posture).
+			writeError(w, http.StatusInternalServerError, "failed to query sessions for hijack detection")
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var uid string
+			var ips []string
+			var ipCount int
+			if err := rows.Scan(&uid, &ips, &ipCount); err != nil {
+				continue
 			}
+			suspicious = append(suspicious, SuspiciousSession{
+				UserID:      uid,
+				Reason:      "concurrent IPs — multiple active sessions from distinct addresses",
+				IPAddresses: ips,
+				RiskScore:   60 + ipCount*10,
+				DetectedAt:  time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+		if err := rows.Err(); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to iterate sessions for hijack detection")
+			return
 		}
 	}
 
