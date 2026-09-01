@@ -1575,7 +1575,7 @@ func TestHandleRoleByID_UnknownSubPath(t *testing.T) {
 }
 
 // (#185 R73) the update path skipped every cap #177 added on create, and
-// PUT without a name silently wiped roles.name to ''.
+// PUT without a name silently wiped roles.name to ”.
 func TestHandleRoleByID_UpdateValidation(t *testing.T) {
 	h := newTestHarness()
 	role, err := h.roleSvc.CreateRole(context.Background(), h.tenantID, "keepname", "Original Name", "orig", nil)
