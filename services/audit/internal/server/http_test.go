@@ -1837,3 +1837,12 @@ func min(a, b int) int {
 	}
 	return b
 }
+
+// (#160 R65) the CCM engine is wired at construction time - the request-path
+// nil check used to be an unsynchronized lazy init.
+func TestNewHTTPServer_WiresCCMEngine(t *testing.T) {
+	s := NewHTTPServer(nil)
+	if s.ccmEngine == nil {
+		t.Fatal("NewHTTPServer must wire the CCM engine")
+	}
+}

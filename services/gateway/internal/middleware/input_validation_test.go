@@ -133,3 +133,17 @@ func TestInputValidationMiddleware_ExemptPath(t *testing.T) {
 		t.Error("exempt path should bypass validation")
 	}
 }
+
+// (#162 R65) the router seeds the validator cap from the configured gateway
+// limit via this copy-getter (SetInputValidationConfig previously had zero
+// production callers and the cap stayed hardcoded 10MB).
+func TestGetInputValidationConfig_ReturnsCopy(t *testing.T) {
+	orig := GetInputValidationConfig()
+	if !orig.Enabled {
+		t.Fatal("expected validation enabled by default")
+	}
+	orig.MaxBodySize = 12345 // mutate the copy
+	if GetInputValidationConfig().MaxBodySize == 12345 {
+		t.Fatal("GetInputValidationConfig must return a copy, not the shared config")
+	}
+}

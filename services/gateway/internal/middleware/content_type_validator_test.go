@@ -165,3 +165,77 @@ func TestContentTypeValidator_PatchWithJSONPasses(t *testing.T) {
 		t.Fatal("PATCH with JSON should pass")
 	}
 }
+
+// (#162 R65) chunked bodies (ContentLength == -1) used to bypass content-type
+// validation entirely - the '> 0' gate treated "unknown length" as "no body".
+func TestContentTypeValidator_ChunkedBodyValidated(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("next should not be called for wrong content type")
+	})
+	mw := ContentTypeValidator(next)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{"name":"test"}`))
+	req.Header.Set("Content-Type", "text/plain")
+	req.ContentLength = -1 // chunked transfer encoding
+	rr := httptest.NewRecorder()
+	mw.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for chunked body with wrong content type, got %d", rr.Code)
+	}
+}
+
+// (#162 R65) chunked with a VALID content type must still pass through.
+func TestContentTypeValidator_ChunkedBodyValidTypePasses(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+	mw := ContentTypeValidator(next)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{"name":"test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.ContentLength = -1
+	rr := httptest.NewRecorder()
+	mw.ServeHTTP(rr, req)
+
+	if !called || rr.Code != http.StatusOK {
+		t.Fatalf("expected pass-through, called=%v code=%d", called, rr.Code)
+	}
+}
+
+// (#162 R65) the multipart-ONLY avatar upload route was 415-dead through the
+// gateway; multipart/form-data is now whitelisted on the known upload routes.
+func TestContentTypeValidator_MultipartAvatarWhitelisted(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+	mw := ContentTypeValidator(next)
+
+	body := "--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\nx\r\n--BOUNDARY--\r\n"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/0b9c4d68-63f5-46f6-819f-6dc48a9e2a2e/avatar", strings.NewReader(body))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=BOUNDARY")
+	req.ContentLength = int64(len(body))
+	rr := httptest.NewRecorder()
+	mw.ServeHTTP(rr, req)
+
+	if !called || rr.Code != http.StatusOK {
+		t.Fatalf("expected avatar multipart pass-through, called=%v code=%d", called, rr.Code)
+	}
+}
+
+// (#162 R65) multipart on a NON-upload route is still rejected.
+func TestContentTypeValidator_MultipartNonUploadRejected(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("next should not be called")
+	})
+	mw := ContentTypeValidator(next)
+
+	body := "--B\r\n\r\nx\r\n--B--\r\n"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(body))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=B")
+	req.ContentLength = int64(len(body))
+	rr := httptest.NewRecorder()
+	mw.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for multipart on non-upload route, got %d", rr.Code)
+	}
+}
