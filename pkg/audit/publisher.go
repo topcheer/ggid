@@ -50,6 +50,7 @@ type Publisher struct {
 	subject   string
 	ch        chan []byte
 	done      chan struct{}
+	drained   chan struct{}
 	closeOnce sync.Once
 }
 
@@ -91,6 +92,7 @@ func NewPublisher(ctx context.Context, natsURL string) (*Publisher, error) {
 		subject: DefaultSubjectName,
 		ch:      make(chan []byte, 1024),
 		done:    make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 	go p.startWorker()
 	return p, nil
@@ -214,6 +216,14 @@ func (p *Publisher) publishWithRetry(data []byte, fastFail bool) {
 // On shutdown it drains the remaining buffered events (#143 R58) - Close
 // used to abandon up to 1024 queued events on the channel.
 func (p *Publisher) workerLoop() {
+	defer func() {
+		// Worker fully exited (drain complete if shutdown) - release Close.
+		select {
+		case <-p.drained:
+		default:
+			close(p.drained)
+		}
+	}()
 	for {
 		select {
 		case data := <-p.ch:
@@ -234,11 +244,22 @@ func (p *Publisher) workerLoop() {
 	}
 }
 
-// Close stops the worker and closes the underlying NATS connection.
+// Close stops the worker, waits (bounded) for it to drain the buffered
+// events, then closes the underlying NATS connection (#143 sa-149
+// follow-up: nc.Close used to race the drain, so shutdown publishes hit
+// a closed connection and the drain's delivery value was near zero).
 func (p *Publisher) Close() {
 	p.closeOnce.Do(func() {
 		if p.done != nil {
 			close(p.done)
+		}
+		// Give the worker up to 5s to flush what is already buffered;
+		// each drain publish is a single fast attempt, so this is a
+		// ceiling, not a fixed delay.
+		select {
+		case <-p.drained:
+		case <-time.After(5 * time.Second):
+			slog.Warn("audit: publisher drain timed out")
 		}
 		if p.nc != nil {
 			p.nc.Close()

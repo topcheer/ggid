@@ -6,10 +6,12 @@ import (
 	"crypto/tls"
 	"flag"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	pb "github.com/ggid/ggid/api/gen/org/v1"
@@ -148,8 +150,19 @@ func main() {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			defer func() {
 				if rvr := recover(); rvr != nil {
-					log.Printf("PANIC recovered in org handler: %v", rvr)
-					http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
+					// (#144 R58 sa-149 follow-up) same shape as
+					// pkg/middleware.PanicRecovery: JSON envelope with
+					// application/json and slog correlation instead of
+					// text/plain http.Error + bare log.Printf.
+					slog.Error("panic recovered in org handler",
+						"panic", rvr,
+						"request_id", r.Header.Get("X-Request-ID"),
+						"method", r.Method,
+						"path", r.URL.Path,
+						"stack", string(debug.Stack()))
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"error":"internal server error"}`))
 				}
 			}()
 			protectedMux.ServeHTTP(w, r)
