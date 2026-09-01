@@ -383,16 +383,19 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.ActorID = &actorID
 	}
-	if startStr := r.URL.Query().Get("start_time"); startStr != "" {
-		if t, err := time.Parse(time.RFC3339, startStr); err == nil {
-			filter.StartTime = &t
-		}
+	startTime, ok := parseTimeParam(w, r.URL.Query().Get("start_time"), "start_time")
+	if !ok {
+		return
 	}
-	if endStr := r.URL.Query().Get("end_time"); endStr != "" {
-		if t, err := time.Parse(time.RFC3339, endStr); err == nil {
-			filter.EndTime = &t
-		}
+	endTime, ok2 := parseTimeParam(w, r.URL.Query().Get("end_time"), "end_time")
+	if !ok2 {
+		return
 	}
+	if !validateTimeSpan(w, startTime, endTime) {
+		return
+	}
+	filter.StartTime = startTime
+	filter.EndTime = endTime
 
 	pageSize := 50
 	if ps := r.URL.Query().Get("page_size"); ps != "" {
@@ -606,27 +609,39 @@ func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	if resourceType := r.URL.Query().Get("resource_type"); resourceType != "" {
 		filter.ResourceType = resourceType
 	}
-	if startStr := r.URL.Query().Get("start_time"); startStr != "" {
-		if t, err := time.Parse(time.RFC3339, startStr); err == nil {
-			filter.StartTime = &t
+	startTime, ok := parseTimeParam(w, r.URL.Query().Get("start_time"), "start_time")
+	if !ok {
+		return
+	}
+	endTime, ok2 := parseTimeParam(w, r.URL.Query().Get("end_time"), "end_time")
+	if !ok2 {
+		return
+	}
+	if fromRaw := r.URL.Query().Get("from"); fromRaw != "" {
+		if startTime != nil {
+			writeJSONError(w, http.StatusBadRequest, "start_time and from are mutually exclusive")
+			return
+		}
+		startTime, ok = parseTimeParam(w, fromRaw, "from")
+		if !ok {
+			return
 		}
 	}
-	if endStr := r.URL.Query().Get("end_time"); endStr != "" {
-		if t, err := time.Parse(time.RFC3339, endStr); err == nil {
-			filter.EndTime = &t
+	if toRaw := r.URL.Query().Get("to"); toRaw != "" {
+		if endTime != nil {
+			writeJSONError(w, http.StatusBadRequest, "end_time and to are mutually exclusive")
+			return
+		}
+		endTime, ok = parseTimeParam(w, toRaw, "to")
+		if !ok {
+			return
 		}
 	}
-	// from/to aliases
-	if fromStr := r.URL.Query().Get("from"); fromStr != "" {
-		if t, err := time.Parse(time.RFC3339, fromStr); err == nil {
-			filter.StartTime = &t
-		}
+	if !validateTimeSpan(w, startTime, endTime) {
+		return
 	}
-	if toStr := r.URL.Query().Get("to"); toStr != "" {
-		if t, err := time.Parse(time.RFC3339, toStr); err == nil {
-			filter.EndTime = &t
-		}
-	}
+	filter.StartTime = startTime
+	filter.EndTime = endTime
 
 	// Export up to 10,000 events
 	events, _, err := s.svc.ListEvents(r.Context(), filter, 1, 10000)
@@ -1705,6 +1720,44 @@ type AlertConfig struct {
 
 var alertCfg = &AlertConfig{minSeverity: "warning"}
 
+// maxAuditTimeSpanDays caps requested time ranges (#163 R66): a 100-year
+// window used to be an unbounded scan.
+const maxAuditTimeSpanDays = 366
+
+// parseTimeParam parses an optional RFC3339 time parameter (#163 R66).
+// An invalid value used to be silently ignored, so the query ran WITHOUT
+// the requested window and served plausible-looking unbounded results as
+// 200. It now names the offending parameter with a 400 (same convention as
+// the actor_id param above).
+func parseTimeParam(w http.ResponseWriter, raw, name string) (*time.Time, bool) {
+	if raw == "" {
+		return nil, true
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid "+name+" (RFC3339 required)")
+		return nil, false
+	}
+	return &t, true
+}
+
+// validateTimeSpan rejects inverted or over-wide ranges (#163 R66):
+// start>=end used to return an empty-200 instead of a 400.
+func validateTimeSpan(w http.ResponseWriter, start, end *time.Time) bool {
+	if start == nil || end == nil {
+		return true
+	}
+	if !start.Before(*end) {
+		writeJSONError(w, http.StatusBadRequest, "start_time must be before end_time")
+		return false
+	}
+	if end.Sub(*start) > maxAuditTimeSpanDays*24*time.Hour {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
+		return false
+	}
+	return true
+}
+
 // (#160 R65) bounds the alert dispatch fan-out: an alert storm used to
 // spawn unbounded goroutines each holding a pool connection - now at
 // most alertDispatchSem concurrent DB-webhook dispatches run and excess
@@ -1977,14 +2030,28 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 	endTime := now
 
 	if req.StartTime != "" {
-		if t, err := time.Parse(time.RFC3339, req.StartTime); err == nil {
-			startTime = t
+		if t, parsed := parseTimeParam(w, req.StartTime, "start_time"); parsed {
+			startTime = *t
+		} else {
+			return
 		}
 	}
 	if req.EndTime != "" {
-		if t, err := time.Parse(time.RFC3339, req.EndTime); err == nil {
-			endTime = t
+		if t, parsed := parseTimeParam(w, req.EndTime, "end_time"); parsed {
+			endTime = *t
+		} else {
+			return
 		}
+	}
+	// (#163 R66) inverted or over-wide ranges used to produce empty or
+	// unbounded scans with a 200.
+	if !startTime.Before(endTime) {
+		writeJSONError(w, http.StatusBadRequest, "start_time must be before end_time")
+		return
+	}
+	if endTime.Sub(startTime) > maxAuditTimeSpanDays*24*time.Hour {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
+		return
 	}
 
 	events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
@@ -2027,14 +2094,28 @@ func (s *HTTPServer) handleComplianceReportV2(w http.ResponseWriter, r *http.Req
 	from := now.AddDate(0, -1, 0)
 	to := now
 	if f := r.URL.Query().Get("from"); f != "" {
-		if t, err := time.Parse(time.RFC3339, f); err == nil {
-			from = t
+		if t, parsed := parseTimeParam(w, f, "from"); parsed {
+			from = *t
+		} else {
+			return
 		}
 	}
-	if t := r.URL.Query().Get("to"); t != "" {
-		if parsed, err := time.Parse(time.RFC3339, t); err == nil {
-			to = parsed
+	if tRaw := r.URL.Query().Get("to"); tRaw != "" {
+		if t, parsed := parseTimeParam(w, tRaw, "to"); parsed {
+			to = *t
+		} else {
+			return
 		}
+	}
+	// (#163 R66) inverted or over-wide ranges used to produce empty or
+	// unbounded scans with a 200.
+	if !from.Before(to) {
+		writeJSONError(w, http.StatusBadRequest, "from must be before to")
+		return
+	}
+	if to.Sub(from) > maxAuditTimeSpanDays*24*time.Hour {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
+		return
 	}
 
 	adapter := &auditEventQueryAdapter{svc: s.svc, tenantID: tenantID}

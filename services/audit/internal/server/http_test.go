@@ -1846,3 +1846,50 @@ func TestNewHTTPServer_WiresCCMEngine(t *testing.T) {
 		t.Fatal("NewHTTPServer must wire the CCM engine")
 	}
 }
+
+// (#163 R66) invalid time params used to be silently ignored - the list ran
+// WITHOUT the requested window and returned plausible-looking results as 200.
+func TestHandleEvents_InvalidTimeParamRejected(t *testing.T) {
+	srv := newTestServer(nil, nil)
+	url := "/api/v1/audit/events?tenant_id=" + testTenantID.String() + "&start_time=yesterday"
+	w := doRequest(srv, "GET", url, "")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-RFC3339 start_time, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "start_time") {
+		t.Errorf("error must name the offending parameter, got: %s", w.Body.String())
+	}
+}
+
+// (#163 R66) start >= end used to return an empty-200 instead of a 400.
+func TestHandleEvents_InvertedTimeRangeRejected(t *testing.T) {
+	srv := newTestServer(nil, nil)
+	url := "/api/v1/audit/events?tenant_id=" + testTenantID.String() +
+		"&start_time=2026-01-02T00:00:00Z&end_time=2026-01-01T00:00:00Z"
+	w := doRequest(srv, "GET", url, "")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for start>=end, got %d", w.Code)
+	}
+}
+
+// (#163 R66) a 100-year window used to be an unbounded scan with a 200.
+func TestHandleEvents_OversizedSpanRejected(t *testing.T) {
+	srv := newTestServer(nil, nil)
+	url := "/api/v1/audit/events?tenant_id=" + testTenantID.String() +
+		"&start_time=1900-01-01T00:00:00Z&end_time=2026-01-01T00:00:00Z"
+	w := doRequest(srv, "GET", url, "")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for span > %d days, got %d", 366, w.Code)
+	}
+}
+
+// (#163 R66) valid RFC3339 params still pass through with the filter applied.
+func TestHandleEvents_ValidTimeRangeAccepted(t *testing.T) {
+	srv := newTestServer(nil, nil)
+	url := "/api/v1/audit/events?tenant_id=" + testTenantID.String() +
+		"&start_time=2026-01-01T00:00:00Z&end_time=2026-02-01T00:00:00Z"
+	w := doRequest(srv, "GET", url, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid range, got %d: %s", w.Code, w.Body.String())
+	}
+}

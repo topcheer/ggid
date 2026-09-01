@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -46,7 +47,13 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 					var id, url, secret string
 					var active bool
 					var created interface{}
-					_ = rows.Scan(&id, &url, &secret, &active, &created)
+					if err := rows.Scan(&id, &url, &secret, &active, &created); err != nil {
+						// (#163 R66) failed rows used to serialize as
+						// zero-valued hooks (id:"", active:false) in the 200
+						// list - same fabrication family as #150/#161.
+						slog.Warn("alert webhook row scan failed", "error", err)
+						continue
+					}
 					webhooks = append(webhooks, map[string]any{
 						"id": id, "url": url, "secret": maskSecret(secret), "active": active, "created_at": created,
 					})
