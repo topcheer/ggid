@@ -312,6 +312,43 @@ func (r *authMemoryMapRepo) ListJSON(ctx context.Context, table string) ([]map[s
 	return result, nil
 }
 
+// ListJSONTenant (#166 R67) pushes the tenant predicate and the LIMIT into
+// SQL: ListJSON pulled EVERY tenant's rows (no WHERE, no LIMIT) and callers
+// filtered in Go - full-table wire transfer + N unmarshals per request.
+// Rows with an empty/absent data tenant_id are legacy/system rows and stay
+// visible, matching the old app-side filter behavior.
+func (r *authMemoryMapRepo) ListJSONTenant(ctx context.Context, table, tenantID string, limit int) ([]map[string]any, error) {
+	if r.pool == nil {
+		return []map[string]any{}, nil
+	}
+	if !isValidIdentifier(table) || limit <= 0 {
+		return nil, fmt.Errorf("invalid arguments")
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s
+		 WHERE COALESCE(data->>'tenant_id', '') IN ('', $1)
+		 ORDER BY created_at DESC LIMIT $2`, table), tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var created time.Time
+		if err := rows.Scan(&id, &data, &created); err != nil {
+			continue
+		}
+		var m map[string]any
+		json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = created
+		result = append(result, m)
+	}
+	return result, nil
+}
+
 func (r *authMemoryMapRepo) DeleteJSON(ctx context.Context, table, id string) error {
 	if r.pool == nil {
 		return nil

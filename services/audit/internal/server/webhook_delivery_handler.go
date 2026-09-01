@@ -57,7 +57,7 @@ func (s *HTTPServer) handleWebhookDelivery(w http.ResponseWriter, r *http.Reques
 		}
 		var result []map[string]any
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSON(r.Context(), "webhook_deliveries")
+			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000) // (#166 R67)
 			for _, row := range rows {
 				if statusFilter != "all" && amGetString(row, "status") != statusFilter {
 					continue
@@ -91,7 +91,7 @@ func (s *HTTPServer) retryWebhookDelivery(w http.ResponseWriter, r *http.Request
 	}
 	retried := 0
 	if s.memMapRepo2 != nil {
-		rows, _ := s.memMapRepo2.ListJSON(r.Context(), "webhook_deliveries")
+		rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000) // (#166 R67)
 		for _, row := range rows {
 			if amGetString(row, "webhook_id") != webhookID {
 				continue
