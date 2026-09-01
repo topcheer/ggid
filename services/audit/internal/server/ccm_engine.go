@@ -45,6 +45,10 @@ type CCMEngine struct {
 	pool    *pgxpool.Pool             // DB pool for real queries (nil = use hardcoded)
 }
 
+// maxCCMHistory caps the retained run history (#160 R65): POST /ccm/run
+// is spam-able and history used to grow without bound.
+const maxCCMHistory = 1000
+
 func NewCCMEngine() *CCMEngine {
 	return &CCMEngine{
 		results: make(map[string]*CCMResult),
@@ -111,12 +115,20 @@ func (e *CCMEngine) RunAll() []*CCMResult {
 			map[string]any{"description": "Percentage of high-risk access paths with risk-based auth"}),
 	}
 
+	// (#160 R65) the mutex used to be held across repo.StoreBatch - a
+	// hung PG write stalled every /ccm reader (GetResults/GetHistory/
+	// GetSummary all RLock this mutex). Mutate + snapshot under the lock,
+	// persist outside it with a bounded context. History is capped so a
+	// spam-able POST /ccm/run cannot grow it without bound.
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	for _, r := range results {
 		e.results[r.ControlID] = r
 		e.history = append(e.history, *r)
 	}
+	if len(e.history) > maxCCMHistory {
+		e.history = e.history[len(e.history)-maxCCMHistory:]
+	}
+	e.mu.Unlock()
 
 	// Persist to PostgreSQL if repo is configured.
 	if e.repo != nil {
@@ -136,7 +148,9 @@ func (e *CCMEngine) RunAll() []*CCMResult {
 				CheckedAt:    now,
 			})
 		}
-		if err := e.repo.StoreBatch(context.Background(), records); err != nil {
+		persistCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := e.repo.StoreBatch(persistCtx, records); err != nil {
 			slog.Warn("CCM StoreBatch failed", "error", err)
 		}
 	}

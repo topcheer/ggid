@@ -51,10 +51,8 @@ func (s *HTTPServer) handleCCM(w http.ResponseWriter, r *http.Request) {
 
 // ccmResults returns the latest result for each compliance control.
 func (s *HTTPServer) ccmResults(w http.ResponseWriter, r *http.Request) {
-	if s.ccmEngine == nil {
-		writeJSON(w, http.StatusOK, []interface{}{})
-		return
-	}
+	// (#160 R65) engine is constructor-wired now; an engine with no runs
+	// simply reports empty results.
 	results := s.ccmEngine.GetResults()
 	writeJSON(w, http.StatusOK, results)
 }
@@ -78,10 +76,8 @@ func (s *HTTPServer) ccmHistory(w http.ResponseWriter, r *http.Request) {
 
 // ccmRun triggers a manual compliance scan of all controls.
 func (s *HTTPServer) ccmRun(w http.ResponseWriter, r *http.Request) {
-	if s.ccmEngine == nil {
-		s.ccmEngine = NewCCMEngine()
-	}
-
+	// (#160 R65) the lazy nil-check was an unsynchronized check-then-act on
+	// a shared server field; the engine is now wired in NewHTTPServer.
 	var req struct {
 		Controls []string `json:"controls"`
 	}

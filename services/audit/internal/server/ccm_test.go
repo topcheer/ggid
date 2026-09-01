@@ -127,7 +127,9 @@ func TestCCM_EvalStatus(t *testing.T) {
 
 // Test 7: POST /ccm/run returns 200 with results.
 func TestCCM_RunEndpoint(t *testing.T) {
-	s := &HTTPServer{}
+	// (#160 R65) the engine is constructor-wired now (was lazily created
+	// from the request path via an unsynchronized nil check).
+	s := NewHTTPServer(nil)
 
 	req := httptest.NewRequest("POST", "/api/v1/audit/ccm/run", strings.NewReader(`{}`))
 	w := httptest.NewRecorder()
@@ -185,7 +187,10 @@ func TestCCM_SummaryEndpoint(t *testing.T) {
 
 // Test 10: GET /ccm/results without engine returns empty array.
 func TestCCM_NoEngine(t *testing.T) {
-	s := &HTTPServer{}
+	// (#160 R65) the nil-engine premise is gone: the engine is wired in
+	// NewHTTPServer, so a fresh server reports an empty result set with
+	// 200 instead of the old lazy-init special case.
+	s := NewHTTPServer(nil)
 
 	req := httptest.NewRequest("GET", "/api/v1/audit/ccm/results", nil)
 	w := httptest.NewRecorder()

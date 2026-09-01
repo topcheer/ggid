@@ -113,6 +113,11 @@ func (s *HTTPServer) SetCCMPool(pool *pgxpool.Pool) {
 // NewHTTPServer creates a new Audit Service HTTP server.
 func NewHTTPServer(svc *service.AuditService) *HTTPServer {
 	h := &HTTPServer{svc: svc, hub: NewStreamHub()}
+	// (#160 R65) the CCM engine used to be lazily initialized from the
+	// request path via an unsynchronized nil check (ccmRun/ccmResults) -
+	// concurrent first requests raced check-then-act, and the no-PG boot
+	// path made that race live. Wire it at construction time.
+	h.ccmEngine = NewCCMEngine()
 	h.retention.days = 90 // default 90-day retention
 	h.retention.enabled = true
 	return h
@@ -1700,6 +1705,12 @@ type AlertConfig struct {
 
 var alertCfg = &AlertConfig{minSeverity: "warning"}
 
+// (#160 R65) bounds the alert dispatch fan-out: an alert storm used to
+// spawn unbounded goroutines each holding a pool connection - now at
+// most alertDispatchSem concurrent DB-webhook dispatches run and excess
+// alerts are dropped (alerting is lossy-tolerant, the pool is not).
+var alertDispatchSem = make(chan struct{}, 8)
+
 // severityRank maps severity names to comparable numeric values.
 var severityRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
 
@@ -1750,17 +1761,29 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 					slog.Error("goroutine panic", "location", "fireDBWebhooks", "error", r)
 				}
 			}()
+			// (#160 R65) non-blocking semaphore: under an alert storm the
+			// excess dispatches drop instead of piling up goroutines and
+			// starving the pgx pool.
+			select {
+			case alertDispatchSem <- struct{}{}:
+				defer func() { <-alertDispatchSem }()
+			default:
+				return
+			}
 			alertTenant, _ := alert["tenant_id"].(string)
 			query := `SELECT url, secret FROM audit_webhooks WHERE enabled = true`
 			args := []any{}
 			if alertTenant == "" {
 				return // never fan out alerts across all tenants (R11 P1)
 			}
-			if alertTenant != "" {
-				query += ` AND tenant_id = $1`
-				args = append(args, alertTenant)
-			}
-			rows, err := s.pool.Query(context.Background(), query, args...)
+			query += ` AND tenant_id = $1`
+			args = append(args, alertTenant)
+			// (#160 R65) bounded context: this used to be
+			// context.Background() - no deadline, surviving the request and
+			// the process shutdown.
+			qctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			rows, err := s.pool.Query(qctx, query, args...)
 			if err != nil {
 				return
 			}
