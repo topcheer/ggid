@@ -99,10 +99,22 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 
 		// Check request body (for POST/PUT/PATCH with JSON).
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") && r.ContentLength < cfg.MaxBodySize {
-				body, err := io.ReadAll(r.Body)
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				// (#154 R62) The old gate was `r.ContentLength < cfg.MaxBodySize`
+				// which (a) allowed a chunked body (ContentLength == -1) through
+				// to an UNBOUNDED io.ReadAll before any auth or body-limit layer
+				// ran = pre-auth memory DoS, and (b) silently SKIPPED the scan
+				// for ContentLength >= MaxBodySize, letting an exactly-at-limit
+				// body reach services unscanned. Now every JSON body is read
+				// through a MaxBytesReader cap and scanned; oversized bodies get
+				// an honest 413 instead of a scan-free pass-through.
+				cappedBody := http.MaxBytesReader(w, r.Body, cfg.MaxBodySize)
+				body, err := io.ReadAll(cappedBody)
 				if err != nil {
-					http.Error(w, `{"error":"failed to read request body"}`, http.StatusBadRequest)
+					// MaxBytesReader overflow surfaces as "http: request body
+					// too large" - report 413, anything else is a client read
+					// failure.
+					http.Error(w, `{"error":"request body too large"}`, http.StatusRequestEntityTooLarge)
 					return
 				}
 				r.Body.Close()

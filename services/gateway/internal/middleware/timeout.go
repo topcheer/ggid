@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -88,22 +87,42 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 			tw := &timeoutResponseWriter{ResponseWriter: w}
 
 			done := make(chan struct{})
+			// (#155 R62) Panics from the handler goroutine used to be
+			// recovered-then-logged here, after which the middleware
+			// returned WITHOUT writing any status - net/http then sent an
+			// implicit empty 200 OK, so a mid-request panic on a mutating
+			// endpoint was treated as success by clients (and logged as 200).
+			// The outer PanicRecovery middleware (500 envelope + request_id)
+			// was unreachable across the goroutine boundary. stdlib
+			// net/http timeoutHandler's panicChan pattern: forward the panic
+			// to the parent goroutine and re-panic there so PanicRecovery
+			// handles it (including http.ErrAbortHandler, whose contract is
+			// to abort the connection, not fabricate a 200).
+			panicCh := make(chan any, 1)
 			go func() {
 				defer close(done)
-				// SECURITY: recover from panics in the handler goroutine.
-				// Without this, a panic bypasses the outer PanicRecovery
-				// middleware (different goroutine) and crashes the process.
 				defer func() {
 					if p := recover(); p != nil {
-						slog.Error("panic in timeout goroutine", "path", r.URL.Path, "panic", p)
+						select {
+						case panicCh <- p:
+						default:
+						}
 					}
 				}()
 				next.ServeHTTP(tw, r.WithContext(ctx))
 			}()
 
 			select {
+			case p := <-panicCh:
+				panic(p) // outer PanicRecovery writes the 500 envelope
 			case <-done:
-				// Request completed normally
+				// Request completed normally - but double-check in case the
+				// panic signal raced the close (both channels ready).
+				select {
+				case p := <-panicCh:
+					panic(p)
+				default:
+				}
 			case <-ctx.Done():
 				tw.mu.Lock()
 				tw.timedOut = true
