@@ -96,6 +96,15 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 			scope = hierarchy.ScopeInstance
 		}
 
+		// SECURITY (#158 R64): the admin-scope check used to sit only inside
+		// the body.TenantID branch - a tenant caller could PUT {"scope":
+		// "instance"} (or omit scope entirely, defaulting to instance) and
+		// rewrite the WHOLE-INSTANCE password policy with no admin check.
+		if scope == hierarchy.ScopeInstance && !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required for instance-level password policy")
+			return
+		}
+
 		var tenantID *uuid.UUID
 		if body.TenantID != "" {
 			// SECURITY: Verify caller's tenant matches requested tenant.
@@ -121,6 +130,17 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 		}
 		if scope == hierarchy.ScopeApp && (tenantID == nil || clientID == nil) {
 			writeError(w, http.StatusBadRequest, "tenant_id and client_id required for app scope")
+			return
+		}
+
+		// (#158 R64) the PUT used to accept any numeric policy - a typo'd
+		// min_length of 0 (or negative) was stored and echoed back while
+		// silently disabling password complexity. Bound it now; collapsing
+		// the three policy sources (static YAML / provider_configs /
+		// identity's nonexistent password_policies table) is tracked on the
+		// issue.
+		if body.Policy.MinLength < 1 || body.Policy.MinLength > 128 {
+			writeError(w, http.StatusBadRequest, "policy min_length must be between 1 and 128")
 			return
 		}
 
