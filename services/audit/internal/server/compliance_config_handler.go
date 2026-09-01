@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 )
 
 type ComplianceConfig struct {
@@ -14,6 +15,9 @@ type ComplianceConfig struct {
 	CrossBorderTransferLog    bool              `json:"cross_border_transfer_log"`
 }
 
+// (#153 R61) swap/read of this global was unsynchronized; all access
+// now under this mutex. Memory-only (restart resets to defaults).
+var complianceConfigMu sync.RWMutex
 var globalComplianceConfig = &ComplianceConfig{
 	ComplianceFrameworks: []string{"soc2", "gdpr", "hipaa", "iso27001", "pci"},
 	DataClassificationRules: map[string]string{
@@ -43,11 +47,49 @@ var globalComplianceConfig = &ComplianceConfig{
 	CrossBorderTransferLog: true,
 }
 
+// validateComplianceConfig bounds the GDPR/legal-hold posture fields
+// (#153 R61): negative or absurd retention days, or unbounded arbitrary
+// JSON in LegalHold/AutomatedDeletion, used to be accepted verbatim.
+func validateComplianceConfig(cfg *ComplianceConfig) string {
+	if len(cfg.ComplianceFrameworks) > 32 {
+		return "too many compliance_frameworks"
+	}
+	for _, f := range cfg.ComplianceFrameworks {
+		if len(f) > 64 {
+			return "framework name too long"
+		}
+	}
+	if len(cfg.DataClassificationRules) > 100 || len(cfg.RetentionPerCategory) > 100 ||
+		len(cfg.LegalHoldConfig) > 50 || len(cfg.AutomatedDeletionSchedule) > 50 {
+		return "too many config entries"
+	}
+	for cat, days := range cfg.RetentionPerCategory {
+		if len(cat) > 64 {
+			return "retention category name too long"
+		}
+		// 1 day .. 100 years
+		if days < 1 || days > 36500 {
+			return "retention_per_category values must be 1..36500 days"
+		}
+	}
+	for k, v := range cfg.DataClassificationRules {
+		if len(k) > 64 {
+			return "classification key too long"
+		}
+		if len(v) > 64 {
+			return "classification value too long"
+		}
+	}
+	return ""
+}
+
 func (s *HTTPServer) handleComplianceConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		complianceConfigMu.RLock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(globalComplianceConfig)
+		complianceConfigMu.RUnlock()
 	case http.MethodPut:
 		var cfg ComplianceConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -55,7 +97,13 @@ func (s *HTTPServer) handleComplianceConfig(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if msg := validateComplianceConfig(&cfg); msg != "" {
+			writeJSONError(w, http.StatusBadRequest, msg)
+			return
+		}
+		complianceConfigMu.Lock()
 		globalComplianceConfig = &cfg
+		complianceConfigMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)

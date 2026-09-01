@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 )
 
 type AlertRule struct {
@@ -22,6 +23,9 @@ type AlertEvaluationConfig struct {
 	NotifyChannels     []string    `json:"notify_channels"`
 }
 
+// (#153 R61) swap/read of this global was unsynchronized (data race on
+// concurrent admin GET/PUT); all access now under this mutex.
+var alertEvalConfigMu sync.RWMutex
 var globalAlertEvaluationConfig = &AlertEvaluationConfig{
 	AlertRules: []AlertRule{
 		{Name: "brute_force", Condition: "failed_logins > 10 in 5m", Severity: "high", Channel: "siem"},
@@ -39,24 +43,69 @@ var globalAlertEvaluationConfig = &AlertEvaluationConfig{
 const alertEvalConfigDBID = "global"
 
 // loadAlertEvaluationConfig returns the DB-persisted config when available
-// (Task-C), falling back to the in-memory default otherwise.
+// (Task-C), falling back to the in-memory default otherwise. Returns a
+// COPY safe to serialize outside the lock.
 func (s *HTTPServer) loadAlertEvaluationConfig(r *http.Request) *AlertEvaluationConfig {
 	if s.memMapRepo2 == nil {
-		return globalAlertEvaluationConfig
+		return snapshotAlertEvalConfig()
 	}
 	rows, err := s.memMapRepo2.ListJSON(r.Context(), "audit_alert_eval_config")
 	if err != nil || len(rows) == 0 {
-		return globalAlertEvaluationConfig
+		return snapshotAlertEvalConfig()
 	}
 	raw, err := json.Marshal(rows[0])
 	if err != nil {
-		return globalAlertEvaluationConfig
+		return snapshotAlertEvalConfig()
 	}
 	var cfg AlertEvaluationConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return globalAlertEvaluationConfig
+		return snapshotAlertEvalConfig()
 	}
 	return &cfg
+}
+
+func snapshotAlertEvalConfig() *AlertEvaluationConfig {
+	alertEvalConfigMu.RLock()
+	defer alertEvalConfigMu.RUnlock()
+	cp := *globalAlertEvaluationConfig
+	return &cp
+}
+
+// validateAlertEvalConfig enforces bounds so poison values (negative or
+// zero intervals) can never be accepted and persisted to the singleton
+// 'global' row shared by every replica (#153 R61).
+func validateAlertEvalConfig(cfg *AlertEvaluationConfig) string {
+	if cfg.EvaluationInterval < 1 || cfg.EvaluationInterval > 86400 {
+		return "evaluation_interval_seconds must be 1..86400"
+	}
+	if cfg.CorrelationWindow < 1 || cfg.CorrelationWindow > 1440 {
+		return "correlation_window_minutes must be 1..1440"
+	}
+	if cfg.SuppressAfterCount < 0 || cfg.SuppressAfterCount > 1000 {
+		return "suppress_after_count must be 0..1000"
+	}
+	switch cfg.DedupStrategy {
+	case "fingerprint", "exact", "none":
+	default:
+		return "dedup_strategy must be fingerprint, exact or none"
+	}
+	if len(cfg.AlertRules) > 100 {
+		return "too many alert_rules"
+	}
+	for _, rule := range cfg.AlertRules {
+		if len(rule.Name) > 128 || len(rule.Condition) > 512 || len(rule.Channel) > 64 {
+			return "alert rule field too long"
+		}
+		switch rule.Severity {
+		case "low", "medium", "high", "critical":
+		default:
+			return "alert rule severity must be low/medium/high/critical"
+		}
+	}
+	if len(cfg.EscalationRules) > 100 || len(cfg.NotifyChannels) > 32 {
+		return "too many escalation_rules/notify_channels"
+	}
+	return ""
 }
 
 func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +120,13 @@ func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if msg := validateAlertEvalConfig(&cfg); msg != "" {
+			writeJSONError(w, http.StatusBadRequest, msg)
+			return
+		}
+		alertEvalConfigMu.Lock()
 		globalAlertEvaluationConfig = &cfg
+		alertEvalConfigMu.Unlock()
 		// Persist so config survives restarts and is shared across replicas.
 		if s.memMapRepo2 != nil {
 			raw, _ := json.Marshal(&cfg)

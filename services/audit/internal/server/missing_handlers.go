@@ -273,13 +273,18 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		globalAlertWebhooks.mu.Lock()
+		// (#151 R61) The tenant check used to sit AFTER mu.Lock() with a
+		// bare return - one header-less PUT leaked the global mutex and
+		// permanently wedged every webhook endpoint on the process.
+		// Checks now run before Lock (mirror the DELETE branch shape).
 		callerTenant := r.Header.Get("X-Tenant-ID")
 		if callerTenant == "" {
 			writeJSONError(w, http.StatusForbidden, "missing tenant context")
 			return
 		}
 		found := false
+		var respCopy map[string]any
+		globalAlertWebhooks.mu.Lock()
 		for _, wh := range globalAlertWebhooks.webhooks {
 			if wh["id"] == whID {
 				// SECURITY: verify webhook belongs to caller's tenant
@@ -308,16 +313,27 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 				if s.memMapRepo2 != nil {
 					_ = s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh)
 				}
-				globalAlertWebhooks.mu.Unlock()
-				writeJSON(w, http.StatusOK, wh)
-				return
+				// (#151 R61) Serialize a deep COPY, not the live shared map:
+				// writeJSON outside the lock used to marshal the shared map
+				// while a concurrent PUT could write it -> runtime fatal
+				// 'concurrent map read and map write'. GET path (:112-118)
+				// shape.
+				cp := map[string]any{}
+				for k, v := range wh {
+					cp[k] = v
+				}
+				respCopy = cp
+				break
 			}
 		}
 		globalAlertWebhooks.mu.Unlock()
-		if found {
+		if !found {
+			writeJSONError(w, http.StatusNotFound, "webhook not found")
 			return
 		}
-		writeJSONError(w, http.StatusNotFound, "webhook not found")
+		if respCopy != nil {
+			writeJSON(w, http.StatusOK, respCopy)
+		}
 	}
 }
 
@@ -327,12 +343,15 @@ func (s *HTTPServer) handleHashChainStatus(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#153 R61) unsynchronized read of the swappable global config -
+	// snapshot under RLock instead.
+	hcc := snapshotHashChainConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":                true,
-		"algorithm":              globalAuditHashChainConfig.ChainAlgorithm,
-		"anchor_interval_blocks": globalAuditHashChainConfig.AnchorIntervalBlocks,
-		"checkpoint_frequency":   globalAuditHashChainConfig.CheckpointFrequency,
-		"tamper_detection_mode":  globalAuditHashChainConfig.TamperDetectionMode,
+		"algorithm":              hcc.ChainAlgorithm,
+		"anchor_interval_blocks": hcc.AnchorIntervalBlocks,
+		"checkpoint_frequency":   hcc.CheckpointFrequency,
+		"tamper_detection_mode":  hcc.TamperDetectionMode,
 		"total_events_chained":   0,
 		"last_anchor_time":       time.Now().UTC().Add(-1 * time.Hour),
 		"integrity_verified":     true,
