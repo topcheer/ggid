@@ -48,7 +48,7 @@ func (h *Handler) listSelfServiceDevices(w http.ResponseWriter, r *http.Request,
 
 	// 1. Gather device fingerprints from DB (memMapRepo)
 	if h.memMapRepo != nil {
-		rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_device_fingerprints_json")
+		rows, _ := h.memMapRepo.ListJSONTenant(r.Context(), "auth_device_fingerprints_json", tenantID.String(), 1000) // (#166 R67)
 		for _, row := range rows {
 			if uid, _ := row["user_id"].(string); uid == userID.String() {
 				devices = append(devices, row)
@@ -73,7 +73,7 @@ func (h *Handler) listSelfServiceDevices(w http.ResponseWriter, r *http.Request,
 
 	// 3. Gather trusted devices
 	if h.memMapRepo != nil {
-		rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_trusted_devices_json")
+		rows, _ := h.memMapRepo.ListJSONTenant(r.Context(), "auth_trusted_devices_json", tenantID.String(), 1000) // (#166 R67)
 		for _, row := range rows {
 			if uid, _ := row["user_id"].(string); uid == userID.String() {
 				row["trusted"] = true
@@ -101,7 +101,7 @@ func (h *Handler) revokeSelfServiceDevice(w http.ResponseWriter, r *http.Request
 
 	// Try to remove from device fingerprints (DB) — verify ownership + tenant
 	if h.memMapRepo != nil {
-		rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_device_fingerprints_json")
+		rows, _ := h.memMapRepo.ListJSONTenant(r.Context(), "auth_device_fingerprints_json", tenantID.String(), 1000) // (#166 R67)
 		for _, row := range rows {
 			if id, _ := row["id"].(string); id == deviceID {
 				if uid, _ := row["user_id"].(string); uid == userID.String() {
@@ -121,7 +121,7 @@ func (h *Handler) revokeSelfServiceDevice(w http.ResponseWriter, r *http.Request
 
 	// Try to remove trusted device — verify ownership + tenant
 	if h.memMapRepo != nil && !revoked {
-		rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_trusted_devices_json")
+		rows, _ := h.memMapRepo.ListJSONTenant(r.Context(), "auth_trusted_devices_json", tenantID.String(), 1000) // (#166 R67)
 		for _, row := range rows {
 			if id, _ := row["id"].(string); id == deviceID {
 				if uid, _ := row["user_id"].(string); uid == userID.String() {

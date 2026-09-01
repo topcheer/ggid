@@ -84,7 +84,7 @@ func (s *HTTPServer) handleEventSubscription(w http.ResponseWriter, r *http.Requ
 		}
 		// SECURITY: verify subscription belongs to caller's tenant
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSON(r.Context(), "audit_event_subscriptions")
+			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_event_subscriptions", callerTenant, 1000) // (#166 R67)
 			var found map[string]any
 			for _, row := range rows {
 				if amGetString(row, "id") == id {

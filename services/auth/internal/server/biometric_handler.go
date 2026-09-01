@@ -141,7 +141,11 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if found == nil && h.memMapRepo != nil {
-		rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_biometric_json")
+		rows, err := h.memMapRepo.ListJSON(r.Context(), "auth_biometric_json")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list biometric templates")
+			return
+		}
 		for _, row := range rows {
 			if uid, _ := row["user_id"].(string); uid == req.UserID {
 				found = &BiometricTemplate{

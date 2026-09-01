@@ -124,9 +124,18 @@ func (s *socialStateStore) Get(key string) (*socialState, bool) {
 	s.mu.RLock()
 	e, ok := s.entries[key]
 	s.mu.RUnlock()
-	if !ok || time.Now().After(e.expireAt) {
+	if !ok {
+		return nil, false
+	}
+	if time.Now().After(e.expireAt) {
+		// (R68, sa-34 finding) The delete used to run on the stale
+		// RLock snapshot: a concurrent Set replacing this key with a
+		// fresh entry between RUnlock and Lock was deleted on an
+		// expired view. Re-verify under the write lock.
 		s.mu.Lock()
-		delete(s.entries, key)
+		if cur, ok := s.entries[key]; ok && time.Now().After(cur.expireAt) {
+			delete(s.entries, key)
+		}
 		s.mu.Unlock()
 		return nil, false
 	}
