@@ -6,11 +6,13 @@ import (
 
 func TestRLSTables_Count(t *testing.T) {
 	tables := RLSTables()
-	if len(tables) < 20 {
-		t.Errorf("expected >=20 RLS tables, got %d", len(tables))
+	// (#183 R72) list corrected: 15 REAL tables (>=20 was satisfied by
+	// phantom/tenant_id-less entries whose policies never existed).
+	if len(tables) != 15 {
+		t.Errorf("expected 15 real RLS tables, got %d", len(tables))
 	}
 	// Verify key tables are present.
-	required := map[string]bool{"users": false, "groups": false, "audit_events": false, "policies": false}
+	required := map[string]bool{"users": false, "audit_events": false, "policies": false, "scim_groups": false}
 	for _, tbl := range tables {
 		if _, ok := required[tbl]; ok {
 			required[tbl] = true

@@ -120,14 +120,19 @@ func (r *rlsRepo) RunIsolationTest(ctx context.Context) (map[string]any, error) 
 
 // RLSTables returns the list of tables that should have RLS.
 func RLSTables() []string {
+	// (#183 R72) corrected list: dropped 5 tables with no tenant_id column
+	// (user_roles, soar_playbooks, soar_executions, hr_sync_log,
+	// user_behavioral_baselines - policy creation always failed on them,
+	// leaving forced-RLS-with-zero-policies; migration 060 disarmed them)
+	// and phantom names that never matched a real table (groups,
+	// group_members, oauth_tokens, threat_indicators, scim_targets,
+	// device_certificates, encrypted_fields). Real SCIM tables added.
 	return []string{
-		"users", "groups", "group_members", "roles", "user_roles",
-		"sessions", "audit_events", "oauth_clients", "oauth_tokens",
-		"policies", "risk_scores", "threat_indicators", "consent_records",
-		"scim_targets", "device_posture_scores", "soar_playbooks",
-		"soar_executions", "hr_connectors", "hr_sync_log",
-		"device_certificates", "encrypted_fields", "user_behavioral_baselines",
+		"users", "roles", "sessions", "audit_events", "oauth_clients",
+		"policies", "risk_scores", "consent_records",
+		"device_posture_scores", "hr_connectors",
 		"wasm_plugins", "policy_decisions", "risk_policies",
+		"scim_groups", "scim_group_members",
 	}
 }
 
