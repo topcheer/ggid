@@ -4,11 +4,11 @@
 package middleware
 
 import (
-	ggmw "github.com/ggid/ggid/pkg/middleware"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	ggmw "github.com/ggid/ggid/pkg/middleware"
 	"io"
 	"log/slog"
 	"net/http"
@@ -229,9 +229,32 @@ func (a *usageAggregator) flush() {
 	resp, err := a.client.Do(req)
 	if err != nil {
 		slog.Error("[metering] flush error", "error", err, "batch_size", len(batch))
+		a.requeue(batch)
 		return
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	// (#146 R62-accounting) the audit ingest deliberately answers 503 so
+	// the gateway can re-buffer - but this flush used to read success from
+	// the mere absence of a transport error: any 4xx/5xx (audit DB hiccup,
+	// restart, auth skew) silently dropped the whole batch. Billing/quota
+	// rows must survive transient ingest failures.
+	if resp.StatusCode >= 400 {
+		slog.Error("[metering] flush rejected", "status", resp.StatusCode, "batch_size", len(batch))
+		a.requeue(batch)
+	}
+}
+
+// requeue puts an undelivered batch back at the front of the buffer,
+// bounded by MaxBufferSize (oldest records drop first under sustained
+// outage - a metering drop, never a block).
+func (a *usageAggregator) requeue(batch []usageRecord) {
+	a.mu.Lock()
+	merged := append(batch, a.buffer...)
+	if max := a.config.MaxBufferSize; max > 0 && len(merged) > max {
+		merged = merged[:max]
+	}
+	a.buffer = merged
+	a.mu.Unlock()
 }
 
 // tenantIDFromRequest extracts tenant ID from JWT context or header.
