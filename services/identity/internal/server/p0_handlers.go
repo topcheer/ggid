@@ -119,6 +119,10 @@ func (h *HTTPHandler) handleSelfServiceDevices(w http.ResponseWriter, r *http.Re
 		}
 		devices = append(devices, d)
 	}
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to list devices") // (#172 R69)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices, "total": len(devices)})
 }
 
@@ -301,6 +305,10 @@ func (h *HTTPHandler) handleWebhookCRUD(w http.ResponseWriter, r *http.Request) 
 			}
 			webhooks = append(webhooks, wh)
 		}
+		if err := rows.Err(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list webhooks") // (#172 R69)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"webhooks": webhooks, "total": len(webhooks)})
 
 	case http.MethodPost:
@@ -422,6 +430,10 @@ func (h *HTTPHandler) handleSelfServiceSessions(w http.ResponseWriter, r *http.R
 			continue
 		}
 		sessions = append(sessions, s)
+	}
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to list sessions") // (#172 R69)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions, "total": len(sessions)})
 }

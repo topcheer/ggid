@@ -197,6 +197,10 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 					sumLat += eu.AvgLatency * float64(eu.Requests)
 					latCount += eu.Requests
 				}
+				if err := rows.Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to query usage") // (#172 R69)
+					return
+				}
 				summary := &UsageSummary{
 					TenantID:      tenantID,
 					TotalRequests: totalReq,
@@ -242,6 +246,10 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 						us.TenantID = "(anonymous)"
 					}
 					summaries = append(summaries, us)
+				}
+				if err := rows.Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to query usage") // (#172 R69)
+					return
 				}
 				result["tenants"] = summaries
 				w.Header().Set("Content-Type", "application/json")

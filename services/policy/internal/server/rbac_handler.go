@@ -103,6 +103,10 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 			}
 			perms = append(perms, p)
 		}
+		if err := rows.Err(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to load role route permissions") // (#172 R69)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"permissions": perms, "total": len(perms)})
 
 	case http.MethodPut:
@@ -189,6 +193,10 @@ func (s *HTTPServer) handleUserMePermissions(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		perms = append(perms, p)
+	}
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load user permissions") // (#172 R69)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"permissions": perms,

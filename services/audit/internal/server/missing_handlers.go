@@ -92,6 +92,10 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 						"created_at":    createdAt,
 					})
 				}
+				if err := rows.Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to list webhooks") // (#172 R69)
+					return
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"webhooks": result, "count": len(result)})
 				return
 			}

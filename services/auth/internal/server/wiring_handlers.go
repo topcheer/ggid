@@ -267,6 +267,10 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			rows.Close()
+			if err := rows.Err(); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load target permissions") // (#172 R69)
+				return
+			}
 		}
 		roleRows, err := h.pool.Query(r.Context(),
 			`SELECT DISTINCT r.name FROM roles r
@@ -281,6 +285,10 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			roleRows.Close()
+			if err := roleRows.Err(); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load target roles") // (#172 R69)
+				return
+			}
 		}
 
 		// Fetch impersonator's permissions and compute intersection
@@ -300,6 +308,10 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			impRows.Close()
+			if err := impRows.Err(); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load impersonator permissions") // (#172 R69)
+				return
+			}
 		}
 		// Intersection: keep only permissions the target has AND the
 		// impersonator also has. platform:admin bypass is handled by
@@ -325,6 +337,10 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			irRows.Close()
+			if err := irRows.Err(); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load impersonator roles") // (#172 R69)
+				return
+			}
 		}
 		impRoleSet := make(map[string]bool, len(impersonatorRoles))
 		for _, rn := range impersonatorRoles {

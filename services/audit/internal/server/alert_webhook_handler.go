@@ -58,6 +58,10 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 						"id": id, "url": url, "secret": maskSecret(secret), "active": active, "created_at": created,
 					})
 				}
+				if err := rows.Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to list alert webhooks") // (#172 R69)
+					return
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"webhooks": webhooks})
 				return
 			}

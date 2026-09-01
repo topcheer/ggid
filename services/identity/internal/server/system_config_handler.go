@@ -96,6 +96,10 @@ func (h *HTTPHandler) systemConfigGet(w http.ResponseWriter, r *http.Request) {
 			"updated_by": updatedBy,
 		}
 	}
+	if err := rows.Err(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load system config") // (#172 R69)
+		return
+	}
 
 	writeJSON(w, http.StatusOK, config)
 }

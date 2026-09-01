@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -345,6 +346,9 @@ func ensureGeofenceTable(ctx context.Context, pool *pgxpool.Pool) {
 			}
 			r.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 			loaded[r.ID] = &r
+		}
+		if err := rows.Err(); err != nil {
+			log.Printf("geofence rules load: rows error: %v", err) // (#172 R69)
 		}
 		geofenceStore.Lock()
 		for id, r := range loaded {

@@ -80,6 +80,9 @@ func (h *HTTPHandler) handleJoinerDashboard(w http.ResponseWriter, r *http.Reque
 				}
 				data.Pending = append(data.Pending, item)
 			}
+			if err := rows.Err(); err != nil {
+				statErr = err // (#172 R69)
+			}
 		}
 
 		// Completion rate
@@ -124,6 +127,9 @@ func (h *HTTPHandler) handleJoinerDashboard(w http.ResponseWriter, r *http.Reque
 						break
 					}
 					data.UpcomingStarts = append(data.UpcomingStarts, us)
+				}
+				if err := rows2.Err(); err != nil {
+					statErr = err // (#172 R69)
 				}
 			}
 		}

@@ -77,6 +77,10 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			a.ID = a.UserID + "/" + a.RoleID
 			roles = append(roles, a)
 		}
+		if err := rows.Err(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list user roles") // (#172 R69)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"roles": roles})
 
 	case http.MethodPost:

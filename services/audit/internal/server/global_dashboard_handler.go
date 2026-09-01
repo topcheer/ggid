@@ -110,6 +110,10 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 					"created_at":    createdAt,
 				})
 			}
+			if err := rows.Err(); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load audit events") // (#172 R69)
+				return
+			}
 		}
 	}
 
@@ -176,6 +180,10 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 						statusMap[status] += cnt
 					}
 				}
+				if err := rows.Err(); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "failed to load ITDR detections") // (#172 R69)
+					return
+				}
 			}
 		}
 	}
@@ -233,6 +241,10 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 					"critical_high": criticalHigh,
 					"total":         total,
 				})
+			}
+			if err := rows.Err(); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load tenant threats") // (#172 R69)
+				return
 			}
 		}
 	}

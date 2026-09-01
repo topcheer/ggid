@@ -284,6 +284,10 @@ func (h *Handler) handleAccountLinking(w http.ResponseWriter, r *http.Request) {
 				"linked_at":   linkedAt.Format(time.RFC3339),
 			})
 		}
+		if err := rows.Err(); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list linked accounts") // (#172 R69)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"linked_accounts": accounts,
 			"total":           len(accounts),

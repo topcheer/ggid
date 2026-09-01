@@ -128,6 +128,9 @@ func (r *consentRepo) List(ctx context.Context, tenantID uuid.UUID, userID strin
 		}
 		result = append(result, c)
 	}
+	if err := rows.Err(); err != nil { // (#172 R69)
+		return nil, err
+	}
 	return result, nil
 }
 
