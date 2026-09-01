@@ -21,11 +21,11 @@ import (
 
 // DPoPProof represents a parsed and validated DPoP proof JWT (RFC 9449).
 type DPoPProof struct {
-	PublicKey  interface{} // ECDSA public key, RSA public key, or Ed25519 public key
-	JTI        string
-	IssuedAt   time.Time
-	HTTPMethod string
-	HTTPURI    string
+	PublicKey   interface{} // ECDSA public key, RSA public key, or Ed25519 public key
+	JTI         string
+	IssuedAt    time.Time
+	HTTPMethod  string
+	HTTPURI     string
 	AccessToken string
 }
 
@@ -118,8 +118,11 @@ func ParseDPoPHeader(headerValue, httpMethod, httpURI string) (*DPoPProof, error
 	}
 
 	// Check proof freshness (within 5 minutes).
-	if time.Since(proof.IssuedAt) > 5*time.Minute {
-		return nil, &DPoPError{Code: "expired", Description: "DPoP proof is too old (>5min)"}
+	// (#186 R73) two-sided: only the too-old side was checked before - a
+	// future-dated iat gave a negative time.Since and passed forever,
+	// making the window attacker-chosen. Allow only small clock skew.
+	if d := time.Since(proof.IssuedAt); d > 5*time.Minute || d < -30*time.Second {
+		return nil, &DPoPError{Code: "expired", Description: "DPoP proof iat outside the freshness window"}
 	}
 
 	// Extract and validate htm (HTTP method).
@@ -173,6 +176,26 @@ func ValidateDPoPForToken(r *http.Request, accessToken string) (*DPoPProof, erro
 		}
 	}
 
+	return proof, nil
+}
+
+// ValidateDPoPProofForToken parses a raw DPoP proof (from a body field or
+// header), validates htm/htu against the real request method+URI, and -
+// when accessToken is non-empty - enforces the ath token-binding claim.
+// (#186 R73) this gives ath validation a live entry point outside tests:
+// ParseDPoPHeader alone never checks ath, and ValidateDPoPForToken (the
+// header variant) had zero production callers - binding was write-only.
+func ValidateDPoPProofForToken(proofStr, httpMethod, fullURI, accessToken string) (*DPoPProof, error) {
+	proof, err := ParseDPoPHeader(proofStr, httpMethod, fullURI)
+	if err != nil {
+		return nil, err
+	}
+	if accessToken != "" {
+		expectedATH := hashAccessToken(accessToken)
+		if proof.AccessToken != expectedATH {
+			return nil, &DPoPError{Code: "ath_mismatch", Description: "DPoP ath does not match access token"}
+		}
+	}
 	return proof, nil
 }
 

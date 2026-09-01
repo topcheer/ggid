@@ -1036,7 +1036,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 			// Validate htm/htu match the token endpoint and check freshness (prevent replay).
-			if proof.JTI == "" || time.Now().UTC().Sub(proof.IssuedAt) > 5*time.Minute {
+			// (#186 R73) two-sided window: future-dated iat used to pass here
+			// (negative Sub) - ParseDPoPHeader now rejects it too; keep the
+			// consumption-point belt in sync with the same skew bound.
+			if d := time.Now().UTC().Sub(proof.IssuedAt); proof.JTI == "" || d > 5*time.Minute || d < -30*time.Second {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error":             "invalid_dpop_proof",
 					"error_description": "DPoP proof expired or missing nonce",

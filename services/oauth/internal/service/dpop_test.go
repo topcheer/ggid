@@ -59,17 +59,17 @@ func base64RawURL(b []byte) string {
 				var n uint32
 				for j := 0; j < 3 && i+j < len(b); j++ {
 					n |= uint32(b[i+j]) << (16 - uint(j*8))
+				}
+				sb.WriteByte(alphabet[(n>>18)&0x3F])
+				sb.WriteByte(alphabet[(n>>12)&0x3F])
+				if i+1 < len(b) {
+					sb.WriteByte(alphabet[(n>>6)&0x3F])
+				}
+				if i+2 < len(b) {
+					sb.WriteByte(alphabet[n&0x3F])
+				}
 			}
-			sb.WriteByte(alphabet[(n>>18)&0x3F])
-			sb.WriteByte(alphabet[(n>>12)&0x3F])
-			if i+1 < len(b) {
-				sb.WriteByte(alphabet[(n>>6)&0x3F])
-			}
-			if i+2 < len(b) {
-				sb.WriteByte(alphabet[n&0x3F])
-			}
-		}
-		return sb.String()
+			return sb.String()
 		}(), "="), "=")
 }
 
@@ -307,3 +307,75 @@ func TestDPoP_ValidateDPoPForToken_WrongATH(t *testing.T) {
 
 // Suppress unused import guard.
 var _ = http.MethodPost
+
+// makeDPoPProofWithATH is makeDPoPProof plus an ath claim (token binding).
+func makeDPoPProofWithATH(t *testing.T, key *ecdsa.PrivateKey, jti, htm, htu string, iat time.Time, ath string) string {
+	t.Helper()
+	claims := jwt.MapClaims{
+		"jti": jti,
+		"htm": htm,
+		"htu": htu,
+		"iat": iat.Unix(),
+	}
+	if ath != "" {
+		claims["ath"] = ath
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
+	token.Header["typ"] = "dpop+jwt"
+	pub := key.Public().(*ecdsa.PublicKey)
+	token.Header["jwk"] = map[string]interface{}{
+		"kty": "EC",
+		"crv": "P-256",
+		"x":   base64RawURL(pub.X.Bytes()),
+		"y":   base64RawURL(pub.Y.Bytes()),
+	}
+	signed, err := token.SignedString(key)
+	if err != nil {
+		t.Fatalf("sign proof: %v", err)
+	}
+	return signed
+}
+
+// (#186 R73) the freshness window was one-sided: only too-old proofs were
+// rejected, so a future-dated iat (negative time.Since) passed forever.
+func TestDPoP_FutureIATRejected(t *testing.T) {
+	key := generateDPoPKey(t)
+	proof := makeDPoPProof(t, key, "jti-future", "POST", "https://example.com/token", time.Now().Add(10*time.Minute))
+	if _, err := ParseDPoPHeader(proof, "POST", "https://example.com/token"); err == nil {
+		t.Fatal("future-dated iat must be rejected")
+	}
+	// Small skew stays allowed.
+	proof = makeDPoPProof(t, key, "jti-skew", "POST", "https://example.com/token", time.Now().Add(10*time.Second))
+	if _, err := ParseDPoPHeader(proof, "POST", "https://example.com/token"); err != nil {
+		t.Fatalf("10s future skew should pass: %v", err)
+	}
+}
+
+// (#186 R73) ath enforcement now has a live entry point outside tests.
+func TestValidateDPoPProofForToken_ATHBinding(t *testing.T) {
+	key := generateDPoPKey(t)
+	token := "access-token-value"
+	correctATH := hashAccessToken(token)
+	htu := "https://example.com/verify"
+
+	// Correct ath passes.
+	proof := makeDPoPProofWithATH(t, key, "jti-ath-ok", "POST", htu, time.Now(), correctATH)
+	if _, err := ValidateDPoPProofForToken(proof, "POST", htu, token); err != nil {
+		t.Fatalf("matching ath must pass: %v", err)
+	}
+	// Wrong ath fails.
+	proof = makeDPoPProofWithATH(t, key, "jti-ath-bad", "POST", htu, time.Now(), hashAccessToken("other-token"))
+	if _, err := ValidateDPoPProofForToken(proof, "POST", htu, token); err == nil {
+		t.Fatal("ath mismatch must be rejected")
+	}
+	// Missing ath fails when a token is supplied.
+	proof = makeDPoPProofWithATH(t, key, "jti-ath-missing", "POST", htu, time.Now(), "")
+	if _, err := ValidateDPoPProofForToken(proof, "POST", htu, token); err == nil {
+		t.Fatal("missing ath must be rejected when token supplied")
+	}
+	// htu mismatch fails (real-URI binding).
+	proof = makeDPoPProofWithATH(t, key, "jti-htu", "POST", "https://elsewhere/x", time.Now(), correctATH)
+	if _, err := ValidateDPoPProofForToken(proof, "POST", htu, token); err == nil {
+		t.Fatal("htu mismatch must be rejected")
+	}
+}

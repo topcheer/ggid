@@ -117,7 +117,17 @@ func handleDPoPTokenBind(w http.ResponseWriter, r *http.Request) {
 	}
 	jkt := req.DPoPJKT
 	if jkt == "" && req.DPoPProof != "" {
-		proof, err := service.ParseDPoPHeader(req.DPoPProof, "POST", "https://example.com/token")
+		// (#186 R73) parse against the REAL request URI - the hardcoded
+		// "https://example.com/token" made the htm/htu check vacuous here.
+		bindURI := r.URL.Path
+		if r.Host != "" {
+			scheme := "https"
+			if r.TLS == nil {
+				scheme = "http"
+			}
+			bindURI = scheme + "://" + r.Host + r.URL.Path
+		}
+		proof, err := service.ValidateDPoPProofForToken(req.DPoPProof, r.Method, bindURI, "")
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid DPoP proof"})
 			return
@@ -166,9 +176,22 @@ func handleDPoPTokenVerify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "token is DPoP-bound but no DPoP proof provided"})
 		return
 	}
-	proof, err := service.ParseDPoPHeader(req.DPoPProof, "POST", "https://example.com/token")
+	// (#186 R73) the proof used to be parsed against a hardcoded fake htu
+	// ("https://example.com/token") making htm/htu binding vacuous, and ath
+	// was never checked - the endpoint was a binding oracle answering
+	// is_bound+jkt for arbitrary tokens. Validate against the real request
+	// URI and require ath == hash(access_token).
+	verifyURI := r.URL.Path
+	if r.Host != "" {
+		scheme := "https"
+		if r.TLS == nil {
+			scheme = "http"
+		}
+		verifyURI = scheme + "://" + r.Host + r.URL.Path
+	}
+	proof, err := service.ValidateDPoPProofForToken(req.DPoPProof, r.Method, verifyURI, req.AccessToken)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "invalid DPoP proof"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "invalid DPoP proof: " + err.Error()})
 		return
 	}
 	actualJKT := computeKeyThumbprint(proof.PublicKey)
