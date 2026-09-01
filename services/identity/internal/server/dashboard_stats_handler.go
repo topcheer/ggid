@@ -48,51 +48,73 @@ func (h *HTTPHandler) handleDashboardStats(w http.ResponseWriter, r *http.Reques
 			_, _ = pool.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID.String())
 		}
 
+		// (#150-family R63) every Scan error used to be discarded, so a DB
+		// degradation served zero-valued stats with 200 - a security
+		// dashboard showing "0 failed logins" is the most dangerous
+		// fabricated value. Chain the first error and fail honestly.
+		var statErr error
+
 		// Total users (non-deleted)
-		_ = pool.QueryRow(ctx, `
+		if statErr == nil {
+			statErr = pool.QueryRow(ctx, `
 				SELECT count(*) FROM users WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR tenant_id = $1)
 			`, tenantID).Scan(&stats.TotalUsers)
+		}
 
 		// Active sessions (non-revoked, created in last 24h)
-		_ = pool.QueryRow(ctx, `
+		if statErr == nil {
+			statErr = pool.QueryRow(ctx, `
 				SELECT count(*) FROM sessions WHERE revoked_at IS NULL AND created_at > NOW() - INTERVAL '24 hours'
 				AND ($1::uuid IS NULL OR tenant_id = $1)
 			`, tenantID).Scan(&stats.ActiveSessions)
+		}
 
 		// OAuth clients count
-		_ = pool.QueryRow(ctx, `
+		if statErr == nil {
+			statErr = pool.QueryRow(ctx, `
 				SELECT count(*) FROM oauth_clients WHERE enabled = true
 				AND ($1::uuid IS NULL OR tenant_id = $1)
 			`, tenantID).Scan(&stats.OAuthClients)
+		}
 
 		// Login stats from audit_events.
 		// Failed logins: action='user.login', result='failure'.
 		// Successful logins: action='token_issued', result='success'
 		// (OAuth password grant logs token_issued, not user.login success).
 		since := time.Now().Add(-24 * time.Hour)
-		_ = pool.QueryRow(ctx, `
+		if statErr == nil {
+			statErr = pool.QueryRow(ctx, `
 				SELECT count(*) FILTER (WHERE action = 'user.login' AND result = 'failure') AS failed,
 				       count(*) FILTER (WHERE action = 'token_issued' AND result = 'success') AS success
 				FROM audit_events WHERE action IN ('user.login', 'token_issued') AND created_at > $1
 				AND ($2::uuid IS NULL OR tenant_id = $2)
 			`, since, tenantID).Scan(&stats.FailedLogins24h, &stats.SuccessfulLogins24h)
+		}
 
 		// Audit events from last 24h
-		_ = pool.QueryRow(ctx, `
+		if statErr == nil {
+			statErr = pool.QueryRow(ctx, `
 				SELECT count(*) FROM audit_events WHERE created_at > $1
 				AND ($2::uuid IS NULL OR tenant_id = $2)
 			`, since, tenantID).Scan(&stats.AuditEvents24h)
+		}
 
 		// MFA enrollment rate from mfa_devices table
-		if stats.TotalUsers > 0 {
+		if statErr == nil && stats.TotalUsers > 0 {
 			var mfaCount int
-			_ = pool.QueryRow(ctx, `
+			if err := pool.QueryRow(ctx, `
 					SELECT count(DISTINCT user_id) FROM mfa_devices WHERE verified_at IS NOT NULL
 					AND ($1::uuid IS NULL OR tenant_id = $1)
-				`, tenantID).Scan(&mfaCount)
-			if mfaCount > 0 {
+				`, tenantID).Scan(&mfaCount); err != nil {
+				statErr = err
+			} else if mfaCount > 0 {
 				stats.MFAEnrollmentRate = (mfaCount * 100) / stats.TotalUsers
 			}
+		}
+
+		if statErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "dashboard stats unavailable")
+			return
 		}
 	}
 
