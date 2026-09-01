@@ -267,7 +267,9 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	}
 	// Also revoke the server-side session to fully invalidate the login.
 	if sessionID != uuid.Nil && s.sessionService != nil {
-		_ = s.sessionService.Revoke(ctx, sessionID)
+		if err := s.sessionService.Revoke(ctx, sessionID); err != nil {
+			slog.Warn("logout: session revoke failed - session row survives logout", "session_id", sessionID, "error", err) // (#180 R71) the one #26 sibling line that was missed
+		}
 	}
 	// (#19) Best-effort JTI blocklist write: gateway CAECheck rejects the
 	// access token immediately instead of honoring it until exp.
@@ -471,7 +473,15 @@ func (s *AuthService) ResetPassword(ctx context.Context, resetToken, newPassword
 	}
 
 	// 5. Revoke all sessions (force re-login everywhere)
-	_ = s.sessionService.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil)
+	if err := s.sessionService.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil); err != nil {
+		// (#180 R71) the gateway does NOT consult sessions.revoked_at, so
+		// after a failed revoke every existing session's JWT stays fully
+		// valid for its remaining TTL while the fresh password coexists
+		// with them. Failing the whole reset here would strand the user
+		// with a changed password and an unclear error, so: loud operator
+		// signal + keep the success (caller can force-revoke via admin).
+		slog.Error("reset: session revocation failed - existing sessions SURVIVE the password reset", "tenant_id", tenantID, "user_id", userID, "error", err)
+	}
 
 	// 6. SECURITY: Clear trusted devices so MFA bypass can't survive password reset.
 	if s.rateLimiter != nil && s.rateLimiter.rdb != nil {

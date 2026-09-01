@@ -342,7 +342,13 @@ func (s *HTTPServer) jitRevoke(w http.ResponseWriter, r *http.Request, reqID uui
 
 	// Revoke the role binding.
 	if s.roleSvc != nil {
-		_ = s.roleSvc.RevokeRoleTemporaryOnly(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID)
+		// (#179 R71) the discarded error let the binding survive while the
+		// caller (incident-response) received 200 revoked + success audit.
+		if err := s.roleSvc.RevokeRoleTemporaryOnly(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID); err != nil {
+			s.publishAuditEvent("jit.revoke", "failure", "jit_request", reqID, tc.TenantID)
+			writeJSONError(w, http.StatusInternalServerError, "JIT request revoked but role binding revocation failed - revoke the role binding manually")
+			return
+		}
 	}
 
 	s.publishAuditEvent("jit.revoke", "success", "jit_request", reqID, tc.TenantID)
@@ -377,13 +383,20 @@ func cleanupExpiredJIT(s *HTTPServer, ctx context.Context) {
 		return
 	}
 	for _, jitReq := range expired {
+		// (#179 R71) revoke the binding BEFORE MarkExpired: MarkExpired flips
+		// status to 'expired' so ListExpired never re-enumerates the request
+		// again - a failed revoke used to be PERMANENT (privileged binding
+		// retained indefinitely) while a success audit was published.
+		if s.roleSvc != nil {
+			if err := s.roleSvc.RevokeRoleTemporaryOnly(ctx, jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, jitReq.TenantID); err != nil {
+				log.Printf("JIT expiry cleanup: role revoke for %s failed (request stays active, retried next tick): %v", jitReq.ID, err)
+				s.publishAuditEvent("jit.expired", "failure", "jit_request", jitReq.ID, jitReq.TenantID)
+				continue // still status='active' -> retried next tick
+			}
+		}
 		if err := s.jitRepo.MarkExpired(ctx, jitReq.ID); err != nil {
 			log.Printf("JIT expiry cleanup: MarkExpired %s error: %v", jitReq.ID, err)
 			continue
-		}
-		// Revoke the temporary role binding.
-		if s.roleSvc != nil {
-			_ = s.roleSvc.RevokeRoleTemporaryOnly(ctx, jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, jitReq.TenantID)
 		}
 		s.publishAuditEvent("jit.expired", "success", "jit_request", jitReq.ID, jitReq.TenantID)
 		log.Printf("JIT expiry cleanup: expired request %s (user=%s role=%s)", jitReq.ID, jitReq.UserID, jitReq.RoleID)

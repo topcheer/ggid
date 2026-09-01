@@ -109,13 +109,20 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 			if tenantID != uuid.Nil && userID != uuid.Nil {
 				ctx := context.Background()
 				if clientID != "" {
-					_, _ = s.pool.Exec(ctx,
+					// (#180 R71) the discarded cascade errors left sibling refresh
+					// tokens usable at /token after an access-token revocation,
+					// with no operator signal (handler 200 is RFC 7009-correct).
+					if _, err := s.pool.Exec(ctx,
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND client_id = $3 AND revoked = false`,
-						tenantID, userID, clientID)
+						tenantID, userID, clientID); err != nil {
+						slog.Warn("oauth: refresh-token cascade revoke (client-scoped) failed", "err", err)
+					}
 				} else {
-					_, _ = s.pool.Exec(ctx,
+					if _, err := s.pool.Exec(ctx,
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND revoked = false`,
-						tenantID, userID)
+						tenantID, userID); err != nil {
+						slog.Warn("oauth: refresh-token cascade revoke (all clients) failed", "err", err)
+					}
 				}
 			}
 		}

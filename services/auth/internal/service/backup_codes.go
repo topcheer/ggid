@@ -114,7 +114,14 @@ func (s *BackupCodeService) GenerateBackupCodes(ctx context.Context, userID uuid
 	}
 
 	// Delete existing codes.
-	_ = s.repo.DeleteAll(ctx, tc.TenantID, userID)
+	// (#180 R71) the discarded delete let OLD codes survive alongside the
+	// new ones when the delete failed but the insert succeeded - a leaked
+	// code remained a working MFA fallback after a rotation the user
+	// believed invalidated it. Fail the rotation instead: old-invalid-
+	// before-new-valid ordering.
+	if err := s.repo.DeleteAll(ctx, tc.TenantID, userID); err != nil {
+		return nil, fmt.Errorf("delete existing backup codes: %w", err)
+	}
 
 	// Generate all 10 random codes first (crypto/rand is fast).
 	type codePair struct {
