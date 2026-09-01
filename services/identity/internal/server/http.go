@@ -731,8 +731,21 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		writeJSONError(w, http.StatusBadRequest, "display_name too long (max 128)")
 		return
 	}
-	if len(req.Phone) > 32 {
-		writeJSONError(w, http.StatusBadRequest, "phone too long (max 32)")
+	if len(req.Phone) > 20 {
+		// (#159 R64) was 32 while users.phone is VARCHAR(20) - a 21-32
+		// char phone passed validation then failed the INSERT with a 500.
+		writeJSONError(w, http.StatusBadRequest, "phone too long (max 20)")
+		return
+	}
+	if len(req.Locale) > 10 {
+		// (#159 R64) users.locale is VARCHAR(10) - uncapped input hit pgx
+		// overflow 500s on create.
+		writeJSONError(w, http.StatusBadRequest, "locale too long (max 10)")
+		return
+	}
+	if len(req.Timezone) > 50 {
+		// (#159 R64) users.timezone is VARCHAR(50).
+		writeJSONError(w, http.StatusBadRequest, "timezone too long (max 50)")
 		return
 	}
 
@@ -1064,6 +1077,16 @@ func (h *HTTPHandler) updateUser(ctx context.Context, userID uuid.UUID, w http.R
 	}
 	if req.DisplayName != nil && len(*req.DisplayName) > 200 {
 		writeJSONError(w, http.StatusBadRequest, "display_name too long (max 200)")
+		return
+	}
+	// (#159 R64) locale/timezone used to pass through uncapped on update
+	// while phone/display_name above were capped - VARCHAR(10)/50 overflow.
+	if req.Locale != nil && len(*req.Locale) > 10 {
+		writeJSONError(w, http.StatusBadRequest, "locale too long (max 10)")
+		return
+	}
+	if req.Timezone != nil && len(*req.Timezone) > 50 {
+		writeJSONError(w, http.StatusBadRequest, "timezone too long (max 50)")
 		return
 	}
 

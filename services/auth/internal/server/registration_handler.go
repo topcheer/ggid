@@ -461,6 +461,22 @@ func (h *Handler) handleProfileUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid email format")
 		return
 	}
+	// (#159 R64) length caps mirroring the admin twin (identity http.go,
+	// R57 #139): this self-service path used to pass raw values into
+	// UPDATE users against VARCHAR(200)/20/255 columns - any authenticated
+	// user could trigger a pgx overflow 500.
+	if len(req.DisplayName) > 200 {
+		writeError(w, http.StatusBadRequest, "display_name too long (max 200)")
+		return
+	}
+	if len(req.Phone) > 20 {
+		writeError(w, http.StatusBadRequest, "phone too long (max 20)")
+		return
+	}
+	if len(req.Email) > 255 {
+		writeError(w, http.StatusBadRequest, "email too long (max 255)")
+		return
+	}
 	needsReverification := req.Email != ""
 
 	// Extract user ID from JWT for the UPDATE.

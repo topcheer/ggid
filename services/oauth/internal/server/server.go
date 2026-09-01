@@ -1820,6 +1820,22 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 
+			// (#159 R64) the ADMIN path used to skip the validation the DCR
+			// path enforces (dcr.go): name overflowed oauth_clients.name
+			// VARCHAR(100) -> pgx 500, and redirect URIs were stored raw
+			// (javascript:/data: schemes flow into the authorize redirect).
+			if len(body.Name) > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_name too long (max 100)"}})
+				return
+			}
+			for _, uri := range body.RedirectURIs {
+				parsed, perr := url.Parse(uri)
+				if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+					return
+				}
+			}
+
 			result, err := oauthSvc.CreateClient(ctx, &service.CreateClientInput{
 				TenantID:                tenantID,
 				Name:                    body.Name,
