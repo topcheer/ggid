@@ -21,6 +21,16 @@ type SoDRulePair struct {
 
 // POST/GET/PUT/DELETE /api/v1/policies/sod/rules
 func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
+	// (#181 R72) the bare alias /api/v1/sod/rules+conflicts sat outside every
+	// admin gate (gateway AdminOnlyPaths/defaultAdminPrefixes + in-service
+	// checks all missed it) while sharing this handler with the gated twin
+	// under /api/v1/policies. SoD rules are compliance controls - gate the
+	// shared handler (platform:admin, same stance as the JIT/access-request
+	// siblings).
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	id := r.URL.Query().Get("id")
 
 	switch r.Method {
@@ -108,12 +118,29 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 			req.ID = id
 		}
 		if s.policyMap != nil {
+			// (#181 R72) read-back + ownership: PUT previously stored the
+			// caller's partial map as a whole-JSONB replacement keyed by ANY id
+			// - a cross-tenant caller could overwrite another tenant's rule AND
+			// the update dropped tenant_id/created_at (ownership erased).
+			existing, found := s.findSoDRule(r, req.ID)
+			if !found {
+				writeJSONError(w, http.StatusNotFound, "rule not found")
+				return
+			}
+			if existing["tenant_id"] != callerTenant(r) {
+				writeJSONError(w, http.StatusNotFound, "rule not found") // no cross-tenant oracle
+				return
+			}
 			update := map[string]any{
-				"role_a": req.RoleA, "role_b": req.RoleB,
+				"tenant_id":  existing["tenant_id"],
+				"created_at": existing["created_at"],
+				"role_a":     req.RoleA, "role_b": req.RoleB,
 				"description": req.Description,
 			}
 			if req.Enabled != nil {
 				update["enabled"] = *req.Enabled
+			} else {
+				update["enabled"] = existing["enabled"]
 			}
 			storeErr := s.policyMap.Store(r.Context(), "policy_sod_rule_pairs", req.ID, update)
 			if storeErr != nil {
@@ -129,6 +156,12 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.policyMap != nil {
+			// (#181 R72) ownership read-back before delete (was: any id).
+			existing, found := s.findSoDRule(r, id)
+			if !found || existing["tenant_id"] != callerTenant(r) {
+				writeJSONError(w, http.StatusNotFound, "rule not found")
+				return
+			}
 			storeErr := s.policyMap.Delete(r.Context(), "policy_sod_rule_pairs", id)
 			if storeErr != nil {
 				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
@@ -140,4 +173,22 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// findSoDRule loads one raw sod rule row by id (nil map when absent).
+// (#181 R72) shared by the PUT/DELETE ownership read-backs.
+func (s *HTTPServer) findSoDRule(r *http.Request, id string) (map[string]any, bool) {
+	if s.policyMap == nil || id == "" {
+		return nil, false
+	}
+	rows, err := s.policyMap.List(r.Context(), "policy_sod_rule_pairs")
+	if err != nil {
+		return nil, false
+	}
+	for _, row := range rows {
+		if pmGetString(row, "id") == id {
+			return row, true
+		}
+	}
+	return nil, false
 }

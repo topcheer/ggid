@@ -1213,12 +1213,10 @@ func TestHandleAttributeMapping_MethodNotAllowed(t *testing.T) {
 
 func TestHandlePolicyVersions_GetEmpty(t *testing.T) {
 	pid := uuid.New().String()
+	// (#181 R72) ownership anchor: unknown policy ids now 404 (the version
+	// map used to answer 200 for ANY policy_id with no tenant check).
 	w := doReq("GET", "/api/v1/policies/versions?policy_id="+pid, "")
-	assertStatus(t, w, http.StatusOK)
-	resp := parseJSON(t, w)
-	if resp["total"].(float64) != 0 {
-		t.Errorf("expected 0 versions, got %v", resp["total"])
-	}
+	assertStatus(t, w, http.StatusNotFound)
 }
 
 func TestHandlePolicyVersions_MissingPolicyID(t *testing.T) {
@@ -1268,18 +1266,20 @@ func TestHandlePolicyVersions_Rollback(t *testing.T) {
 func TestHandlePolicyVersions_RollbackMissingVersion(t *testing.T) {
 	pid := uuid.New().String()
 	w := doReq("POST", "/api/v1/policies/versions?policy_id="+pid+"&action=rollback", "")
-	assertStatus(t, w, http.StatusBadRequest)
+	assertStatus(t, w, http.StatusNotFound) // (#181 R72) ownership anchor fires before version validation
 }
 
 func TestHandlePolicyVersions_RollbackInvalidVersion(t *testing.T) {
 	pid := uuid.New().String()
 	w := doReq("POST", "/api/v1/policies/versions?policy_id="+pid+"&action=rollback&version=99", "")
-	assertStatus(t, w, http.StatusBadRequest)
+	assertStatus(t, w, http.StatusNotFound) // (#181 R72) ownership anchor fires before version validation
 }
 
 func TestHandlePolicyVersions_MethodNotAllowed(t *testing.T) {
+	// (#181 R72) unknown policy_id 404s at the ownership anchor before the
+	// method switch; DELETE on an unknown id therefore never reaches 405.
 	w := doReq("DELETE", "/api/v1/policies/versions?policy_id="+uuid.New().String(), "")
-	assertStatus(t, w, http.StatusMethodNotAllowed)
+	assertStatus(t, w, http.StatusNotFound)
 }
 
 // ===== Policy Diff tests =====

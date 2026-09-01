@@ -9,10 +9,10 @@ import (
 // RouteTimeout holds per-route timeout configuration.
 // Zero-value fields fall back to the global defaults.
 type RouteTimeout struct {
-	Read    time.Duration `yaml:"read"`    // time to read the response headers from backend
-	Write   time.Duration `yaml:"write"`   // time to write the full request to backend
-	Idle    time.Duration `yaml:"idle"`    // idle timeout for keepalive connections
-	Dial    time.Duration `yaml:"dial"`    // dial timeout
+	Read  time.Duration `yaml:"read"`  // time to read the response headers from backend
+	Write time.Duration `yaml:"write"` // time to write the full request to backend
+	Idle  time.Duration `yaml:"idle"`  // idle timeout for keepalive connections
+	Dial  time.Duration `yaml:"dial"`  // dial timeout
 }
 
 // RouteConfig holds metadata for a single route.
@@ -23,21 +23,21 @@ type RouteConfig struct {
 
 // Config is the root configuration for the API Gateway.
 type Config struct {
-	Addr            string              `yaml:"addr"`
-	DomainSuffix    string              `yaml:"domain_suffix"`
-	JWKSURL         string              `yaml:"jwks_url"`
-	JWTIssuer       string              `yaml:"jwt_issuer"`
-	JWTAudience     string              `yaml:"jwt_audience"`
-	PublicKeyPath   string              `yaml:"public_key_path"`
-	DatabaseURL     string              `yaml:"database_url"`
-	Routes          map[string]string   `yaml:"routes"`      // path_prefix -> backend URL (backward compat)
+	Addr            string                 `yaml:"addr"`
+	DomainSuffix    string                 `yaml:"domain_suffix"`
+	JWKSURL         string                 `yaml:"jwks_url"`
+	JWTIssuer       string                 `yaml:"jwt_issuer"`
+	JWTAudience     string                 `yaml:"jwt_audience"`
+	PublicKeyPath   string                 `yaml:"public_key_path"`
+	DatabaseURL     string                 `yaml:"database_url"`
+	Routes          map[string]string      `yaml:"routes"`        // path_prefix -> backend URL (backward compat)
 	RouteConfigs    map[string]RouteConfig `yaml:"route_configs"` // per-route advanced config
-	ReadTimeout     time.Duration       `yaml:"read_timeout"`
-	WriteTimeout    time.Duration       `yaml:"write_timeout"`
-	IdleTimeout     time.Duration       `yaml:"idle_timeout"`
-	UpstreamTimeout time.Duration       `yaml:"upstream_timeout"`
-	MaxBodySize     int64               `yaml:"max_body_size"`
-	AllowedHosts    []string            `yaml:"allowed_hosts"`
+	ReadTimeout     time.Duration          `yaml:"read_timeout"`
+	WriteTimeout    time.Duration          `yaml:"write_timeout"`
+	IdleTimeout     time.Duration          `yaml:"idle_timeout"`
+	UpstreamTimeout time.Duration          `yaml:"upstream_timeout"`
+	MaxBodySize     int64                  `yaml:"max_body_size"`
+	AllowedHosts    []string               `yaml:"allowed_hosts"`
 }
 
 // Default returns the default gateway configuration.
@@ -56,83 +56,86 @@ func Default() *Config {
 		Addr:          ":8080",
 		DomainSuffix:  "",
 		JWKSURL:       "", // empty = use local public key
-		JWTIssuer:     "",    // empty = accept any issuer (set via env)
-		JWTAudience:   "",    // empty = skip audience validation (gateway is the resource server for all clients)
+		JWTIssuer:     "", // empty = accept any issuer (set via env)
+		JWTAudience:   "", // empty = skip audience validation (gateway is the resource server for all clients)
 		PublicKeyPath: "configs/rsa_public.pem",
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		Routes: map[string]string{
-			"/api/v1/auth":        envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/providers":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/identity":    envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/users":       envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/agents":      envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/api/v1/oauth":       envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/api/v1/roles":       envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/permissions": envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/policies":    envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/orgs":        envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/audit":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/access-requests": envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/departments":  envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/teams":       envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/tenants":     envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/impersonate": envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/organizations": envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/notifications":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/scim":            envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/scim/v2":                envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/system":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/provisioning":    envOrDefault("PROVISIONING_SERVICE_URL", "http://localhost:9090"),
-			"/api/v1/idp":             envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/api/v1/webhooks":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/org":             envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/zt":              envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/ztna":            envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/policy":          envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/webauthn":        envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/rate-limits":     envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/sod":             envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/me":              envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/consent":         envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/mfa":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/tokens":          envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/introspection":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/login-security":  envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/auth":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/providers":        envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/identity":         envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/users":            envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/agents":           envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/api/v1/oauth":            envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/api/v1/roles":            envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/permissions":      envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/policies":         envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/orgs":             envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/audit":            envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/access-requests":  envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/departments":      envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/teams":            envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/tenants":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/impersonate":      envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/organizations":    envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/notifications":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/scim":             envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/scim/v2":                 envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/system":           envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/provisioning":     envOrDefault("PROVISIONING_SERVICE_URL", "http://localhost:9090"),
+			"/api/v1/idp":              envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/api/v1/webhooks":         envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/org":              envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/zt":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/ztna":             envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/policy":           envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/webauthn":         envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/rate-limits":      envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/sod":              envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/me":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/consent":          envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/mfa":              envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/tokens":           envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/introspection":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/login-security":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/password-history": envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/delegation":      envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/account-linking": envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/policy-versions": envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/device-bindings": envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/alerts":          envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/delegation":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/account-linking":  envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			// (#181 R72) "/api/v1/policy-versions" alias dropped: it escaped
+			// every admin gate (the /api/v1/policies prefix does not
+			// anchor-match) and had zero console consumers - the guarded
+			// /api/v1/policies/versions path serves the same feature.
+			"/api/v1/device-bindings":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/alerts":            envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/event-correlation": envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/role-templates":  envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/scope-management": envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/siem":            envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/security":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/admin":           envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/admin/audit":     envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/admin/threats":   envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/certificates":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/compliance":      envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/settings":        envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/mcp":             envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
+			"/api/v1/role-templates":    envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/scope-management":  envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/siem":              envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/security":          envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/admin":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/admin/audit":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/admin/threats":     envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/certificates":      envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/compliance":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/settings":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/mcp":               envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
 			// Frontend calls without service prefix — need rewrite rules in router
-			"/api/v1/api-keys":        envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/access-keys":     envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/sessions":        envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/self-service":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/dashboard":       envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/groups":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/flows":           envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/access-reviews":  envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/activity":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/exports":         envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/api-keys":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/access-keys":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/sessions":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/self-service":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/dashboard":      envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/groups":         envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/flows":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/access-reviews": envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/activity":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/exports":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			// Provisioning service handled by gateway stub (no separate service exists)
-			"/oauth":                              envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/saml":                               envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/.well-known/openid-configuration":            envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/.well-known/oauth-authorization-server":       envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/.well-known/oauth-protected-resource":          envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
+			"/oauth":                            envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/saml":                             envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/.well-known/openid-configuration": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/.well-known/oauth-authorization-server": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/.well-known/oauth-protected-resource":   envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
 		},
 		RouteConfigs: map[string]RouteConfig{
 			// Auth needs short timeouts for fast failure on rate-limited requests
@@ -193,16 +196,16 @@ func LoadFromEnv(cfg *Config) *Config {
 
 	// Service URL overrides — each maps a path prefix to a backend URL
 	serviceEnvs := map[string]string{
-		"AUTH_SERVICE_URL":         "/api/v1/auth",
-		"IDENTITY_SERVICE_URL":     "/api/v1/identity",
-		"USERS_SERVICE_URL":        "/api/v1/users",
-		"ROLES_SERVICE_URL":        "/api/v1/roles",
-		"PERMISSIONS_SERVICE_URL":  "/api/v1/permissions",
-		"POLICY_SERVICE_URL":       "/api/v1/policies",
-		"ORG_SERVICE_URL":          "/api/v1/orgs",
-		"AUDIT_SERVICE_URL":        "/api/v1/audit",
-		"OAUTH_SERVICE_URL":        "/oauth",
-		"SAML_SERVICE_URL":         "/saml",
+		"AUTH_SERVICE_URL":        "/api/v1/auth",
+		"IDENTITY_SERVICE_URL":    "/api/v1/identity",
+		"USERS_SERVICE_URL":       "/api/v1/users",
+		"ROLES_SERVICE_URL":       "/api/v1/roles",
+		"PERMISSIONS_SERVICE_URL": "/api/v1/permissions",
+		"POLICY_SERVICE_URL":      "/api/v1/policies",
+		"ORG_SERVICE_URL":         "/api/v1/orgs",
+		"AUDIT_SERVICE_URL":       "/api/v1/audit",
+		"OAUTH_SERVICE_URL":       "/oauth",
+		"SAML_SERVICE_URL":        "/saml",
 	}
 	for envKey, route := range serviceEnvs {
 		if v := os.Getenv(envKey); v != "" {

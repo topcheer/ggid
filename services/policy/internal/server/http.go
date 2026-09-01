@@ -1656,6 +1656,13 @@ var (
 // POST /api/v1/policies/versions?policy_id=X — snapshot current policy as new version
 // POST /api/v1/policies/versions/rollback?policy_id=X&version=N — rollback to version
 func (s *HTTPServer) handlePolicyVersions(w http.ResponseWriter, r *http.Request) {
+	// (#181 R72) this route was registered as a bare alias outside every
+	// admin gate (/api/v1/policies prefix does not anchor-match
+	// policy-versions) - non-admins could snapshot and ROLL BACK policies.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// SECURITY: Require valid tenant for all operations.
 	tidStr := r.Header.Get("X-Tenant-ID")
 	tid, err := uuid.Parse(tidStr)
@@ -1668,6 +1675,19 @@ func (s *HTTPServer) handlePolicyVersions(w http.ResponseWriter, r *http.Request
 	policyID := r.URL.Query().Get("policy_id")
 	if policyID == "" {
 		writeJSONError(w, http.StatusBadRequest, "policy_id is required")
+		return
+	}
+	// (#181 R72) ownership anchor: the version map is keyed by bare policyID
+	// with no tenant check - a caller could read ANY tenant's snapshots (and
+	// roll them back) by guessing the id. GetPolicy tenant-checks via ctx;
+	// it also gates the rollback branch below.
+	parsedPolicyID, err := uuid.Parse(policyID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "policy_id must be a UUID")
+		return
+	}
+	if _, err := s.policySvc.GetPolicy(r.Context(), parsedPolicyID); err != nil {
+		writeServiceError(w, err)
 		return
 	}
 
