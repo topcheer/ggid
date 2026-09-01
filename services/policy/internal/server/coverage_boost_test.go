@@ -380,12 +380,15 @@ func parseJSON(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 
 func TestHandleRoles_Create(t *testing.T) {
 	h := newTestHarness()
-	body := `{"tenant_id":"` + h.tenantID.String() + `","key":"admin","name":"Admin","description":"super user"}`
+	// (R60) key "admin" is a reserved system-role key since e8da12f49
+	// (role keys that impersonate system roles are rejected 400) - use
+	// a non-reserved key so this tests the happy path, not the guard.
+	body := `{"tenant_id":"` + h.tenantID.String() + `","key":"coverage_admin","name":"Coverage Admin","description":"super user"}`
 	w := doReq("POST", "/api/v1/roles", body)
 	assertStatus(t, w, http.StatusCreated)
 	resp := parseJSON(t, w)
-	if resp["key"] != "admin" {
-		t.Errorf("expected key=admin, got %v", resp["key"])
+	if resp["key"] != "coverage_admin" {
+		t.Errorf("expected key=coverage_admin, got %v", resp["key"])
 	}
 }
 
@@ -452,13 +455,16 @@ func TestHandleRoles_MethodNotAllowed(t *testing.T) {
 
 func TestHandleRoleByID_GetAndDelete(t *testing.T) {
 	h := newTestHarness()
-	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "admin", "Admin", "", nil)
+	role, err := h.roleSvc.CreateRole(context.Background(), h.tenantID, "coverage_admin", "Coverage Admin", "", nil)
+	if err != nil || role == nil {
+		t.Fatalf("fixture create failed (reserved-key guard?): err=%v role=%v", err, role)
+	}
 
 	// GET
 	w := doReq("GET", "/api/v1/roles/"+role.ID.String(), "")
 	assertStatus(t, w, http.StatusOK)
 	resp := parseJSON(t, w)
-	if resp["name"] != "Admin" {
+	if resp["name"] != "Coverage Admin" {
 		t.Errorf("expected name=Admin, got %v", resp["name"])
 	}
 
@@ -493,7 +499,10 @@ func TestHandleRoleByID_EmptyID(t *testing.T) {
 
 func TestHandleRolePermissions(t *testing.T) {
 	h := newTestHarness()
-	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "admin", "Admin", "", nil)
+	role, errRP := h.roleSvc.CreateRole(context.Background(), h.tenantID, "coverage_admin", "Coverage Admin", "", nil)
+	if errRP != nil || role == nil {
+		t.Fatalf("fixture create failed (reserved-key guard?): err=%v role=%v", errRP, role)
+	}
 	permID := uuid.New()
 
 	// POST grant
@@ -533,7 +542,10 @@ func TestHandleRolePermissions_MethodNotAllowed(t *testing.T) {
 
 func TestHandleEffectivePermissions(t *testing.T) {
 	h := newTestHarness()
-	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "admin", "Admin", "", nil)
+	role, errRP := h.roleSvc.CreateRole(context.Background(), h.tenantID, "coverage_admin", "Coverage Admin", "", nil)
+	if errRP != nil || role == nil {
+		t.Fatalf("fixture create failed (reserved-key guard?): err=%v role=%v", errRP, role)
+	}
 	perm := &domain.Permission{ID: uuid.New(), Key: "read", Name: "Read", ResourceType: "docs", Action: "read"}
 	h.roleRepo.rolePerms = map[uuid.UUID][]*domain.Permission{role.ID: {perm}}
 
@@ -1115,7 +1127,10 @@ func TestHandlePolicyImport_MethodNotAllowed(t *testing.T) {
 
 func TestHandleAnalyze(t *testing.T) {
 	h := newTestHarness()
-	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "admin", "Admin", "", nil)
+	role, errRP := h.roleSvc.CreateRole(context.Background(), h.tenantID, "coverage_admin", "Coverage Admin", "", nil)
+	if errRP != nil || role == nil {
+		t.Fatalf("fixture create failed (reserved-key guard?): err=%v role=%v", errRP, role)
+	}
 	h.roleRepo.rolePerms = map[uuid.UUID][]*domain.Permission{
 		role.ID: {
 			{ID: uuid.New(), Key: "read", Name: "Read", ResourceType: "docs", Action: "read"},
@@ -1401,7 +1416,10 @@ func TestHandleAnalyze_RoleNotFound(t *testing.T) {
 
 func TestHandleAnalyze_PermissionError(t *testing.T) {
 	h := newTestHarness()
-	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "admin", "Admin", "", nil)
+	role, errRP := h.roleSvc.CreateRole(context.Background(), h.tenantID, "coverage_admin", "Coverage Admin", "", nil)
+	if errRP != nil || role == nil {
+		t.Fatalf("fixture create failed (reserved-key guard?): err=%v role=%v", errRP, role)
+	}
 	h.roleRepo.getRolePermErr = fmt.Errorf("db error")
 	w := doReq("GET", "/api/v1/policies/analyze?role_id="+role.ID.String(), "")
 	assertStatus(t, w, http.StatusInternalServerError)
