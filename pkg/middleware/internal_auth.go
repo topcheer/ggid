@@ -108,6 +108,19 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			// SECURITY (#170 R68): the gateway Director used to sign EVERY
+			// proxied client request as service "gateway", so an HMAC that
+			// passes this middleware could arrive on ordinary relayed
+			// tenant traffic - audit's internal-only usage ingest (billing
+			// source) was then reachable by any tenant:admin. Relayed traffic
+			// no longer carries a signature at all; the metering flusher signs
+			// as "gateway-metering". Any ingress claiming the relay identity is
+			// rejected outright.
+			if service == "gateway" {
+				deny(w, r, "reserved internal service identity")
+				return
+			}
+
 			ts, err := strconv.ParseInt(tsStr, 10, 64)
 			if err != nil {
 				deny(w, r, "invalid timestamp")

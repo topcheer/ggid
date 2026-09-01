@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/posture"
 	"github.com/ggid/ggid/pkg/shutdown"
 	"github.com/ggid/ggid/pkg/sysconfig"
@@ -246,7 +245,10 @@ func (gw *Gateway) buildProxies() {
 			// Forward resolved identity headers to the backend service
 			if requestID, ok := req.Context().Value(middleware.RequestIDKey).(string); ok {
 				req.Header.Set("X-Request-ID", requestID)
-				pkgmiddleware.SignInternalRequest(req, "gateway", gw.internalSecret)
+				// (#170 R68) relayed client traffic carries NO internal
+				// signature: the old blanket SignInternalRequest(req,
+				// "gateway", ...) made every proxied tenant request pass
+				// InternalAuth gates (audit's billing ingest among them).
 			}
 			// Security: always overwrite X-User-ID — set verified value from JWT,
 			// or clear any client-supplied value to prevent spoofing.
@@ -1446,7 +1448,8 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		originalDirector(req)
 		if requestID, ok := req.Context().Value(middleware.RequestIDKey).(string); ok {
 			req.Header.Set("X-Request-ID", requestID)
-			pkgmiddleware.SignInternalRequest(req, "gateway", gw.internalSecret)
+			// (#170 R68) no internal signature on relayed traffic (same
+			// as the primary Director above).
 		}
 		// Security: always overwrite X-User-ID — set verified value from JWT,
 		// or clear any client-supplied value to prevent spoofing.

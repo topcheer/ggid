@@ -32,7 +32,7 @@ func TestInternalAuthPaths_SignedPasses_UnsignedRejected(t *testing.T) {
 
 	// Signed request -> passes.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/usage", nil)
-	SignInternalRequest(req, "gateway", []byte("test-secret"))
+	SignInternalRequest(req, "gateway-metering", []byte("test-secret"))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

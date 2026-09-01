@@ -219,11 +219,14 @@ func (a *usageAggregator) flush() {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Internal-Service", "gateway")
+	req.Header.Set("X-Internal-Service", "gateway-metering")
 	// (#142 R58) audit requires an HMAC on the usage ingest; the bare
 	// service header was forgeable by any network peer with the port.
+	// (#170 R68) identity split from the (now removed) relay signing: the
+	// flusher must NOT share an identity with gateway-relayed client
+	// traffic, or every proxied request would pass internal-only gates.
 	if secret, _ := ggmw.LoadInternalSecrets(); len(secret) > 0 {
-		ggmw.SignInternalRequest(req, "gateway", secret)
+		ggmw.SignInternalRequest(req, "gateway-metering", secret)
 	}
 
 	resp, err := a.client.Do(req)
