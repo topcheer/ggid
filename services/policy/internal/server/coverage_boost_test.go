@@ -1573,3 +1573,39 @@ func TestHandleRoleByID_UnknownSubPath(t *testing.T) {
 	w := doReq("PUT", "/api/v1/roles/"+role.ID.String()+"/unknown", "")
 	assertStatus(t, w, http.StatusNotFound)
 }
+
+// (#185 R73) the update path skipped every cap #177 added on create, and
+// PUT without a name silently wiped roles.name to ''.
+func TestHandleRoleByID_UpdateValidation(t *testing.T) {
+	h := newTestHarness()
+	role, err := h.roleSvc.CreateRole(context.Background(), h.tenantID, "keepname", "Original Name", "orig", nil)
+	if err != nil || role == nil {
+		t.Fatalf("fixture create failed: err=%v role=%v", err, role)
+	}
+
+	// PUT with ONLY a description must keep the existing name (the old
+	// new(string) fallback wrote '' over roles.name and returned 200).
+	w := doReq("PUT", "/api/v1/roles/"+role.ID.String(), `{"description":"new desc"}`)
+	assertStatus(t, w, http.StatusOK)
+	updated, err := h.roleSvc.GetRole(context.Background(), role.ID)
+	if err != nil {
+		t.Fatalf("get after PUT: %v", err)
+	}
+	if updated.Name == "" {
+		t.Fatal("PUT without name wiped roles.name to empty")
+	}
+	if updated.Description != "new desc" {
+		t.Errorf("description not updated: %q", updated.Description)
+	}
+
+	// 101-char name must 400 here, not reach PG as a late 22001 500.
+	long := strings.Repeat("n", 101)
+	w = doReq("PATCH", "/api/v1/roles/"+role.ID.String(), `{"name":"`+long+`"}`)
+	assertStatus(t, w, http.StatusBadRequest)
+	w = doReq("PUT", "/api/v1/roles/"+role.ID.String(), `{"name":"`+long+`"}`)
+	assertStatus(t, w, http.StatusBadRequest)
+	// 501-char description likewise.
+	longDesc := strings.Repeat("d", 501)
+	w = doReq("PATCH", "/api/v1/roles/"+role.ID.String(), `{"description":"`+longDesc+`"}`)
+	assertStatus(t, w, http.StatusBadRequest)
+}

@@ -326,17 +326,38 @@ func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		// For PUT: require at least name field; for PATCH: nil = don't update
+		// For PUT: nil fields keep their current value; for PATCH: nil = don't update
 		var namePtr, descPtr *string
 		if r.Method == http.MethodPut {
 			namePtr = req.Name
 			descPtr = req.Description
 			if namePtr == nil {
-				namePtr = new(string) // empty string for PUT
+				// (#185 R73) PUT without a name used to write '' over
+				// roles.name (new(string) fallback) - silent wipe on a
+				// NOT NULL column that happily accepts empty. Keep the
+				// existing name instead.
+				existing, err := s.roleSvc.GetRole(r.Context(), id)
+				if err != nil {
+					writeServiceError(w, err)
+					return
+				}
+				cur := existing.Name
+				namePtr = &cur
 			}
 		} else {
 			namePtr = req.Name
 			descPtr = req.Description
+		}
+		// (#185 R73) create has enforced the column caps since #177 R70
+		// (roles.name VARCHAR(100), description VARCHAR-ish 500) - the
+		// update path reached PG raw and surfaced 22001 as a late 500.
+		if namePtr != nil && len(*namePtr) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "name must be at most 100 characters")
+			return
+		}
+		if descPtr != nil && len(*descPtr) > 500 {
+			writeJSONError(w, http.StatusBadRequest, "description must be at most 500 characters")
+			return
 		}
 		updated, err := s.roleSvc.UpdateRole(r.Context(), id, namePtr, descPtr, nil)
 		if err != nil {
