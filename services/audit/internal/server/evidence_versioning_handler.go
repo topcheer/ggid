@@ -19,6 +19,7 @@ type evidenceVersion struct {
 	CreatedAt   string         `json:"created_at"`
 	Description string         `json:"description"`
 	Checksum    string         `json:"checksum"`
+	TenantID    string         `json:"tenant_id"` // (#165 R66) stamped from the validated caller
 }
 
 var evidenceVersionStore = struct {
@@ -30,6 +31,14 @@ var evidenceVersionStore = struct {
 // GET  /api/v1/audit/compliance/evidence/{id}/versions — list version history
 // GET  /api/v1/audit/compliance/evidence/{id}/versions/diff?v1=1&v2=2 — diff two versions
 func (s *HTTPServer) handleEvidenceVersioning(w http.ResponseWriter, r *http.Request) {
+	// (#165 R66) the attachment sibling got resolveValidatedTenant in
+	// #152 R61 - this handler was skipped: cross-tenant READ and WRITE of
+	// any evidenceID's version history (fabricated versions polluting
+	// another tenant's compliance record). Writes stamped, reads filtered.
+	tenantID, ok := resolveValidatedTenant(w, r)
+	if !ok {
+		return
+	}
 	// Extract evidence ID and action from path
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/audit/compliance/evidence/")
 	parts := strings.SplitN(path, "/", 2)
@@ -48,17 +57,17 @@ func (s *HTTPServer) handleEvidenceVersioning(w http.ResponseWriter, r *http.Req
 
 	switch {
 	case remaining == "version" && r.Method == http.MethodPost:
-		createEvidenceVersion(w, r, evidenceID)
+		createEvidenceVersion(w, r, evidenceID, tenantID)
 	case remaining == "versions" && r.Method == http.MethodGet:
-		listEvidenceVersions(w, r, evidenceID)
+		listEvidenceVersions(w, r, evidenceID, tenantID)
 	case remaining == "versions/diff" && r.Method == http.MethodGet:
-		diffEvidenceVersions(w, r, evidenceID)
+		diffEvidenceVersions(w, r, evidenceID, tenantID)
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
-func createEvidenceVersion(w http.ResponseWriter, r *http.Request, evidenceID string) {
+func createEvidenceVersion(w http.ResponseWriter, r *http.Request, evidenceID string, tenantID uuid.UUID) {
 	var req struct {
 		Content     map[string]any `json:"content"`
 		CreatedBy   string         `json:"created_by"`
@@ -82,6 +91,7 @@ func createEvidenceVersion(w http.ResponseWriter, r *http.Request, evidenceID st
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 		Description: req.Description,
 		Checksum:    fmt.Sprintf("%x", uuid.New().ID()),
+		TenantID:    tenantID.String(), // (#165 R66) stamp the caller
 	}
 	evidenceVersionStore.data[evidenceID] = append(versions, newVersion)
 	evidenceVersionStore.Unlock()
@@ -89,9 +99,16 @@ func createEvidenceVersion(w http.ResponseWriter, r *http.Request, evidenceID st
 	writeJSON(w, http.StatusCreated, newVersion)
 }
 
-func listEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID string) {
+func listEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID string, tenantID uuid.UUID) {
 	evidenceVersionStore.RLock()
-	versions := evidenceVersionStore.data[evidenceID]
+	all := evidenceVersionStore.data[evidenceID]
+	// (#165 R66) filter to the caller's tenant stamps only
+	versions := make([]evidenceVersion, 0, len(all))
+	for _, v := range all {
+		if v.TenantID == tenantID.String() {
+			versions = append(versions, v)
+		}
+	}
 	if versions == nil {
 		versions = []evidenceVersion{}
 	}
@@ -113,7 +130,7 @@ func listEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID str
 	})
 }
 
-func diffEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID string) {
+func diffEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID string, tenantID uuid.UUID) {
 	v1Str := r.URL.Query().Get("v1")
 	v2Str := r.URL.Query().Get("v2")
 	if v1Str == "" || v2Str == "" {
@@ -126,7 +143,14 @@ func diffEvidenceVersions(w http.ResponseWriter, r *http.Request, evidenceID str
 	fmt.Sscanf(v2Str, "%d", &v2)
 
 	evidenceVersionStore.RLock()
-	versions := evidenceVersionStore.data[evidenceID]
+	all := evidenceVersionStore.data[evidenceID]
+	// (#165 R66) filter to the caller's tenant stamps only
+	versions := make([]evidenceVersion, 0, len(all))
+	for _, v := range all {
+		if v.TenantID == tenantID.String() {
+			versions = append(versions, v)
+		}
+	}
 	evidenceVersionStore.RUnlock()
 
 	if v1 < 1 || v1 > len(versions) || v2 < 1 || v2 > len(versions) {
