@@ -292,6 +292,12 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 					continue // skip other tenants' webhooks
 				}
 				found = true
+				// (#58 R62-accounting) snapshot the mutable fields so a failed
+				// PG persist can roll the shared map back - the old code
+				// ignored StoreJSON's error while memory kept the new values,
+				// so the edit silently reverted on restart.
+				origName, origURL := wh["name"], wh["url"]
+				origEvents, origActive := wh["events"], wh["active"]
 				if update.Name != nil {
 					wh["name"] = *update.Name
 				}
@@ -311,7 +317,13 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 					wh["active"] = *update.Active
 				}
 				if s.memMapRepo2 != nil {
-					_ = s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh)
+					if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh); err != nil {
+						wh["name"], wh["url"] = origName, origURL
+						wh["events"], wh["active"] = origEvents, origActive
+						globalAlertWebhooks.mu.Unlock()
+						writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook update")
+						return
+					}
 				}
 				// (#151 R61) Serialize a deep COPY, not the live shared map:
 				// writeJSON outside the lock used to marshal the shared map
@@ -539,9 +551,20 @@ func (s *HTTPServer) handleWebhookRotateSecret(w http.ResponseWriter, r *http.Re
 			if tid, _ := wh["tenant_id"].(string); tid != "" && tid != callerTenant {
 				continue
 			}
+			origSecret, _ := wh["secret"].(string)
 			wh["secret"] = secretHash
 			if s.memMapRepo2 != nil {
-				_ = s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh)
+				// (#58 R62-accounting) a failed PG persist used to leave the
+				// NEW hash in memory while the DB kept the old one - after a
+				// restart the PREVIOUS webhook secret silently became valid
+				// again (security-relevant rollback). Restore the old hash
+				// and fail the rotation honestly.
+				if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh); err != nil {
+					wh["secret"] = origSecret
+					globalAlertWebhooks.mu.Unlock()
+					writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook secret")
+					return
+				}
 			}
 			rotated = true
 			break

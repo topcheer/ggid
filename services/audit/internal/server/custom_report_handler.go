@@ -6,6 +6,13 @@ import (
 )
 
 // POST /api/v1/audit/reports/custom
+//
+// (#53 R63 batch) This route used to decode an arbitrary query spec and
+// then return three LITERAL hardcoded rows ('admin'/'jsmith'/'mlee', dated
+// 2026-07-12) with 200 - fabricated compliance-report data on a real route
+// (same family as #150's CCM numbers). Per the honest-failure rule (real
+// route + no real implementation = 501 + doc), the handler now validates
+// the request shape and answers 501 until a real query engine exists.
 func (s *HTTPServer) handleCustomReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -23,21 +30,10 @@ func (s *HTTPServer) handleCustomReport(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if spec.Format == "" {
-		spec.Format = "json"
-	}
-	rows := []map[string]any{
-		{"timestamp": "2026-07-12T08:00:00Z", "action": "login", "user": "admin", "result": "success"},
-		{"timestamp": "2026-07-12T07:30:00Z", "action": "api_call", "user": "jsmith", "result": "success"},
-		{"timestamp": "2026-07-12T07:15:00Z", "action": "login", "user": "mlee", "result": "failed"},
-	}
-	if spec.Format == "csv" {
-		w.Header().Set("Content-Type", "text/csv")
-		w.Write([]byte("timestamp,action,user,result\n"))
-		for _, row := range rows {
-			w.Write([]byte(row["timestamp"].(string) + "," + row["action"].(string) + "," + row["user"].(string) + "," + row["result"].(string) + "\n"))
-		}
+	if spec.Format != "" && spec.Format != "json" && spec.Format != "csv" {
+		writeJSONError(w, http.StatusBadRequest, "format must be json or csv")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"query_spec": spec, "rows": rows, "total": len(rows)})
+	writeJSONError(w, http.StatusNotImplemented,
+		"custom report generation is not implemented; use /api/v1/audit/events query parameters")
 }
