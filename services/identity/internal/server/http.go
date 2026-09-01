@@ -1558,12 +1558,28 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{PageSize: 10000})
-	if err != nil || result == nil {
-		writeServiceError(w, err)
-		return
+	// (#184 R72) the single 10000-page request was clamped by pg_repo's
+	// >100 guard to the DEFAULT 20 - silently exporting only the 20 newest
+	// users. Page through at the repo cap until NextOffset is empty.
+	users := make([]*domain.User, 0, 128)
+	const exportPageSize = 100  // pg_repo's hard cap per call
+	const exportHardLimit = 1e5 // bound memory/time for very large tenants
+	for offset := 0; ; offset += exportPageSize {
+		result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
+			PageSize: exportPageSize, Offset: offset,
+		})
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if result == nil {
+			break
+		}
+		users = append(users, result.Users...)
+		if result.NextOffset == 0 || len(users) >= exportHardLimit {
+			break
+		}
 	}
-	users := result.Users
 
 	switch format {
 	case "csv":
