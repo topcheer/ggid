@@ -749,16 +749,30 @@ func (s *AuthService) LockoutDurationSeconds() int {
 	return 1800 // 30 minutes default
 }
 
+// lockoutIncrScript (#193 R76) atomically increments a lockout counter and
+// sets the TTL on first increment. A split INCR→EXPIRE is not atomic and the
+// old code IGNORED the EXPIRE error - one transient failure (or an
+// unconfigured LockDuration → Expire(key, 0) erroring) left ggid:lockout:*
+// without a TTL forever, letting an attacker permanently lock any known
+// account after 5 cumulative failures. Mirrors the already-correct pattern
+// in email_lockout.go.
+var lockoutIncrScript = redis.NewScript(`
+	local count = redis.call('INCR', KEYS[1])
+	if count == 1 then
+		redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+	end
+	return count
+`)
+
 // RecordFailedLogin increments the failed attempt counter and locks if threshold reached.
 func (s *AuthService) RecordFailedLogin(ctx context.Context, tenantID uuid.UUID, identifier string) error {
 	key := fmt.Sprintf("ggid:lockout:%s:%s", tenantID, strings.ToLower(identifier))
-	count, err := s.rateLimiter.rdb.Incr(ctx, key).Result()
+	ttl := s.LockoutDurationSeconds() // >0 guaranteed (1800 fallback)
+	count, err := lockoutIncrScript.Run(ctx, s.rateLimiter.rdb, []string{key}, ttl).Int64()
 	if err != nil {
 		return fmt.Errorf("increment lockout counter: %w", err)
 	}
-	if count == 1 {
-		s.rateLimiter.rdb.Expire(ctx, key, s.cfg.Password.LockDuration)
-	}
+	_ = count
 	return nil
 }
 

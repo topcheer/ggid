@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 // RiskLevel represents the assessed risk of an authentication attempt.
@@ -20,11 +21,11 @@ const (
 
 // RiskAssessment holds the result of evaluating an authentication attempt's risk.
 type RiskAssessment struct {
-	Level             RiskLevel `json:"level"`
-	Score             int       `json:"score"` // 0-100, higher = riskier
-	Reasons           []string  `json:"reasons,omitempty"`
-	RequiresStepUp    bool      `json:"requires_step_up"`
-	RequiresAdminAlert bool     `json:"requires_admin_alert,omitempty"`
+	Level              RiskLevel `json:"level"`
+	Score              int       `json:"score"` // 0-100, higher = riskier
+	Reasons            []string  `json:"reasons,omitempty"`
+	RequiresStepUp     bool      `json:"requires_step_up"`
+	RequiresAdminAlert bool      `json:"requires_admin_alert,omitempty"`
 }
 
 // AssessLoginRisk evaluates the risk of a login attempt based on:
@@ -133,24 +134,36 @@ func (s *AuthService) RecordSuccessfulLogin(ctx context.Context, userID uuid.UUI
 	}
 }
 
+// riskIncrScript (#193 R76) atomic INCR+EXPIRE for the ipfail counter - the
+// old split Incr/Expire ignored the EXPIRE error, and one failure left the
+// per-IP failure key without a TTL permanently.
+var riskIncrScript = redis.NewScript(`
+	local count = redis.call('INCR', KEYS[1])
+	if count == 1 then
+		redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+	end
+	return count
+`)
+
+// riskSAddScript (#193 R76) atomic SADD+EXPIRE+SCARD for the brute-force
+// user set - the old SAdd/Expire/SCard triple was three racing roundtrips.
+var riskSAddScript = redis.NewScript(`
+	redis.call('SADD', KEYS[1], ARGV[1])
+	redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+	return redis.call('SCARD', KEYS[1])
+`)
+
 // RecordFailedLoginAttempt records a failed login for risk tracking.
 // Tracks per-IP failed attempt counts and multi-user brute-force detection.
 func (s *AuthService) RecordFailedLoginAttempt(ctx context.Context, userID uuid.UUID, ip string) {
 	// Increment IP failure counter.
 	ipFailKey := fmt.Sprintf("ggid:risk:ipfail:%s", ip)
-	count, _ := s.rateLimiter.rdb.Incr(ctx, ipFailKey).Result()
-	if count == 1 {
-		s.rateLimiter.rdb.Expire(ctx, ipFailKey, time.Hour)
-	}
+	_, _ = riskIncrScript.Run(ctx, s.rateLimiter.rdb, []string{ipFailKey}, int(time.Hour.Seconds())).Int64()
 
 	// Track multi-user brute-force: add userID to set of attempted users from this IP.
 	bfKey := fmt.Sprintf("ggid:risk:bruteforce:%s", ip)
 	userSetKey := fmt.Sprintf("ggid:risk:bfusers:%s", ip)
-	s.rateLimiter.rdb.SAdd(ctx, userSetKey, userID.String())
-	s.rateLimiter.rdb.Expire(ctx, userSetKey, time.Hour)
-
-	// Count distinct users attempted from this IP.
-	card, _ := s.rateLimiter.rdb.SCard(ctx, userSetKey).Result()
+	card, _ := riskSAddScript.Run(ctx, s.rateLimiter.rdb, []string{userSetKey}, userID.String(), int(time.Hour.Seconds())).Int64()
 	if card >= 3 {
 		s.rateLimiter.rdb.Set(ctx, bfKey, card, time.Hour)
 	}

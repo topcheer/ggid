@@ -944,3 +944,33 @@ func TestWriteJTINilSafe(t *testing.T) {
 	svc.writeJTI(context.Background(), uuid.New(), "jti", 3600) // must not panic
 	svc.writeJTI(context.Background(), uuid.New(), "", 3600)    // empty jti no-op
 }
+
+// (#193 R76) the lockout counter must ALWAYS carry a TTL: the old split
+// INCR->EXPIRE ignored the EXPIRE error, and one transient failure (or an
+// unconfigured LockDuration) left the key alive forever -> cumulative failed
+// logins permanently locked any known account.
+func TestRecordFailedLogin_CounterAlwaysHasTTL(t *testing.T) {
+	env := newTaTestEnv(t)
+	ctx := env.ctx()
+	id := "bob-ttl"
+
+	for i := 0; i < 3; i++ {
+		if err := env.svc.RecordFailedLogin(ctx, env.tenantID, id); err != nil {
+			t.Fatalf("RecordFailedLogin: %v", err)
+		}
+	}
+	key := "ggid:lockout:" + env.tenantID.String() + ":" + id
+	ttl := env.mr.TTL(key)
+	if ttl <= 0 {
+		t.Fatalf("#193: lockout key must have a positive TTL (got %v) - a TTL-less key means permanent lockout", ttl)
+	}
+
+	// The risk counters must carry TTLs too.
+	env.svc.RecordFailedLoginAttempt(ctx, uuid.New(), "9.9.9.9")
+	if ttl := env.mr.TTL("ggid:risk:ipfail:9.9.9.9"); ttl <= 0 {
+		t.Errorf("#193: ipfail key must have a positive TTL (got %v)", ttl)
+	}
+	if ttl := env.mr.TTL("ggid:risk:bfusers:9.9.9.9"); ttl <= 0 {
+		t.Errorf("#193: bfusers key must have a positive TTL (got %v)", ttl)
+	}
+}
