@@ -63,6 +63,27 @@ type AgentRegistration struct {
 	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
+// Clone returns a deep-enough copy for copy-on-write registry updates
+// (#222 R88): value fields duplicate naturally; the mutable slice and map
+// references are copied so the clone's field writes can never be observed
+// as torn reads on a shared struct.
+func (a *AgentRegistration) Clone() *AgentRegistration {
+	clone := *a
+	if a.AllowedScopes != nil {
+		clone.AllowedScopes = append([]string(nil), a.AllowedScopes...)
+	}
+	if a.AllowedMCPServers != nil {
+		clone.AllowedMCPServers = append([]string(nil), a.AllowedMCPServers...)
+	}
+	if a.Metadata != nil {
+		clone.Metadata = make(map[string]any, len(a.Metadata))
+		for k, v := range a.Metadata {
+			clone.Metadata[k] = v
+		}
+	}
+	return &clone
+}
+
 // AgentTokenClaims extends standard JWT claims with agent identity metadata.
 type AgentTokenClaims struct {
 	jwt.RegisteredClaims
@@ -118,13 +139,24 @@ var (
 	agentMu       sync.RWMutex
 	agentStore    = make(map[uuid.UUID]*AgentRegistration)
 	agentByClient = make(map[string]uuid.UUID) // client_id → agent_id
+	// (#221 R88) local-cache entry load time: memory hits older than
+	// agentCacheTTL re-check Redis so a revocation/deletion performed on
+	// ANOTHER instance becomes visible here (helm runs oauth with 2
+	// replicas; the cache previously never went back to the source).
+	agentCachedAt = make(map[uuid.UUID]time.Time)
 )
+
+// agentCacheTTL bounds how long a locally cached agent record may be
+// served without re-checking Redis. Cross-instance revocations (status
+// change / delete on another pod) propagate within this window.
+const agentCacheTTL = 30 * time.Second
 
 // agentStoreRedis persists an agent registration to Redis (no TTL, persistent).
 func (s *OAuthService) agentStoreRedis(ctx context.Context, reg *AgentRegistration) {
 	agentMu.Lock()
 	agentStore[reg.ID] = reg
 	agentByClient[reg.ClientID] = reg.ID
+	agentCachedAt[reg.ID] = time.Now()
 	agentMu.Unlock()
 	if s.rdb != nil {
 		if data, err := json.Marshal(reg); err == nil {
@@ -137,23 +169,61 @@ func (s *OAuthService) agentStoreRedis(ctx context.Context, reg *AgentRegistrati
 func (s *OAuthService) agentLoadRedis(ctx context.Context, agentID uuid.UUID) (*AgentRegistration, bool) {
 	agentMu.RLock()
 	agent, ok := agentStore[agentID]
+	cachedAt, hasStamp := agentCachedAt[agentID]
 	agentMu.RUnlock()
 	if ok {
+		// (#221 R88) fresh entry: serve from memory.
+		if !hasStamp || time.Since(cachedAt) < agentCacheTTL {
+			return agent, true
+		}
+		// Stale entry: re-check Redis so cross-instance revocations and
+		// deletions become visible. On Redis miss the agent was deleted
+		// elsewhere - evict locally and report not-found. On Redis error,
+		// keep serving the cached copy (availability) but renew the stamp
+		// so a down Redis does not turn every read into a failed probe.
+		if s.rdb != nil {
+			if data, err := s.rdb.Get(ctx, "agent:"+agentID.String()); err == nil {
+				if data == "" {
+					s.agentEvictLocal(agentID)
+					return nil, false
+				}
+				var reg AgentRegistration
+				if json.Unmarshal([]byte(data), &reg) == nil {
+					clone := reg
+					s.agentStoreRedis(ctx, &clone)
+					return &clone, true
+				}
+			} else {
+				agentMu.Lock()
+				agentCachedAt[agentID] = time.Now()
+				agentMu.Unlock()
+			}
+		}
 		return agent, true
 	}
 	if s.rdb != nil {
 		if data, err := s.rdb.Get(ctx, "agent:"+agentID.String()); err == nil && data != "" {
 			var reg AgentRegistration
 			if json.Unmarshal([]byte(data), &reg) == nil {
-				agentMu.Lock()
-				agentStore[reg.ID] = &reg
-				agentByClient[reg.ClientID] = reg.ID
-				agentMu.Unlock()
-				return &reg, true
+				clone := reg
+				s.agentStoreRedis(ctx, &clone)
+				return &clone, true
 			}
 		}
 	}
 	return nil, false
+}
+
+// agentEvictLocal removes a locally cached agent without touching Redis
+// (used when Redis reports the agent no longer exists).
+func (s *OAuthService) agentEvictLocal(agentID uuid.UUID) {
+	agentMu.Lock()
+	if agent, ok := agentStore[agentID]; ok {
+		delete(agentByClient, agent.ClientID)
+	}
+	delete(agentStore, agentID)
+	delete(agentCachedAt, agentID)
+	agentMu.Unlock()
 }
 
 // agentDeleteRedis removes an agent from both Redis and in-memory.
@@ -164,6 +234,7 @@ func (s *OAuthService) agentDeleteRedis(ctx context.Context, agentID uuid.UUID) 
 		delete(agentByClient, agent.ClientID)
 	}
 	delete(agentStore, agentID)
+	delete(agentCachedAt, agentID)
 	agentMu.Unlock()
 	if s.rdb != nil {
 		s.rdb.Del(ctx, "agent:"+agentID.String())
@@ -245,9 +316,15 @@ func (s *OAuthService) UpdateAgentStatus(ctx context.Context, agentID uuid.UUID,
 	if !ok {
 		return fmt.Errorf("agent not found: %s", agentID)
 	}
-	agent.Status = status
-	agent.UpdatedAt = time.Now()
-	s.agentStoreRedis(ctx, agent)
+	// (#222 R88) copy-on-write: the registry stores SHARED pointers, and
+	// concurrent ExchangeAgentToken/GetAgent/ListAgents read these fields
+	// without the lock - mutating the shared struct in place was a data
+	// race (revocation-in-progress agent passing the active check; torn
+	// slice headers). Clone, mutate the clone, publish the clone.
+	clone := agent.Clone()
+	clone.Status = status
+	clone.UpdatedAt = time.Now()
+	s.agentStoreRedis(ctx, clone)
 	return nil
 }
 
@@ -261,9 +338,11 @@ func (s *OAuthService) UpdateAgentScopes(ctx context.Context, agentID uuid.UUID,
 	}
 	// Validate scopes against known scope catalog
 	validScopes := ValidateAgentScopes(scopes)
-	agent.AllowedScopes = validScopes
-	agent.UpdatedAt = time.Now()
-	s.agentStoreRedis(ctx, agent)
+	// (#222 R88) copy-on-write - see UpdateAgentStatus.
+	clone := agent.Clone()
+	clone.AllowedScopes = validScopes
+	clone.UpdatedAt = time.Now()
+	s.agentStoreRedis(ctx, clone)
 	return nil
 }
 
@@ -601,5 +680,6 @@ func ResetAgentStore() {
 	agentMu.Lock()
 	agentStore = make(map[uuid.UUID]*AgentRegistration)
 	agentByClient = make(map[string]uuid.UUID)
+	agentCachedAt = make(map[uuid.UUID]time.Time)
 	agentMu.Unlock()
 }

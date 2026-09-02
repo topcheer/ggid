@@ -2436,6 +2436,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	mux.HandleFunc("/api/v1/agents/shadows", handleAgentShadows)
 	mux.HandleFunc("/api/v1/agents/drift/report", handleAgentDriftReport)
 	mux.HandleFunc("/api/v1/agents/", func(w http.ResponseWriter, r *http.Request) {
+		// (#222 R88) in-service admin gate for the mutation subroutes
+		// (scopes/status) - defense-in-depth mirroring the register gate
+		// (#218), so a direct-connection caller or a future routing gap
+		// cannot mutate agent registry records with a plain JWT.
+		if !hasAdminScopeHeader(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required for agent management"})
+			return
+		}
 		// Agent scope management: POST /api/v1/agents/{id}/scopes
 		if strings.HasSuffix(r.URL.Path, "/scopes") {
 			agentIDStr := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/agents/"), "/scopes")
