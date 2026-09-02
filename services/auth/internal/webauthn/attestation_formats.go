@@ -218,8 +218,8 @@ func verifyAndroidSafetynetAttestation(authData, clientDataHash, sig, certBytes 
 	}
 
 	var payload struct {
-		Nonce        string `json:"nonce"`
-		TimestampMs  int64  `json:"timestampMs"`
+		Nonce          string `json:"nonce"`
+		TimestampMs    int64  `json:"timestampMs"`
 		ApkPackageName string `json:"apkPackageName"`
 	}
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {

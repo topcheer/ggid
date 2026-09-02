@@ -16,22 +16,22 @@ type ConditionalUIRequest struct {
 
 // ConditionalUIResponse is the browser-facing credential request for autofill.
 type ConditionalUIResponse struct {
-	Mediation      string `json:"mediation"`       // "conditional"
-	PublicKey      PublicKeyCredentialRequest `json:"publicKey"`
+	Mediation string                     `json:"mediation"` // "conditional"
+	PublicKey PublicKeyCredentialRequest `json:"publicKey"`
 }
 
 // PublicKeyCredentialRequest mirrors the WebAuthn navigator.credentials.get options.
 type PublicKeyCredentialRequest struct {
-	Challenge        []byte                  `json:"challenge"`
-	RPID             string                  `json:"rpId"`
-	AllowCredentials []PublicKeyDescriptor   `json:"allowCredentials,omitempty"`
-	UserVerification string                  `json:"userVerification"`
+	Challenge        []byte                `json:"challenge"`
+	RPID             string                `json:"rpId"`
+	AllowCredentials []PublicKeyDescriptor `json:"allowCredentials,omitempty"`
+	UserVerification string                `json:"userVerification"`
 }
 
 // PublicKeyDescriptor identifies an allowed credential for autofill.
 type PublicKeyDescriptor struct {
-	Type string   `json:"type"`
-	ID   []byte   `json:"id"`
+	Type string `json:"type"`
+	ID   []byte `json:"id"`
 }
 
 // BeginConditionalUI generates a credential request for browser autofill.

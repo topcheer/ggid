@@ -44,12 +44,12 @@ func generateTestAttestationCert(t *testing.T, alg string) (*x509.Certificate, [
 	}
 
 	template := x509.Certificate{
-		SerialNumber:       big.NewInt(1),
-		Subject:            pkix.Name{CommonName: "Test Attestation CA"},
-		NotBefore:          time.Now().Add(-time.Hour),
-		NotAfter:           time.Now().Add(24 * time.Hour),
-		IsCA:               true,
-		KeyUsage:           x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Attestation CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 	}
 
@@ -82,9 +82,9 @@ func buildTestAuthData(credID []byte) []byte {
 
 	// Build a minimal COSE key (EC P-256)
 	coseKey := map[int]interface{}{
-		1:  2,  // kty: EC
-		3:  -7, // alg: ES256
-		-1: 1,  // crv: P-256
+		1:  2,                                                      // kty: EC
+		3:  -7,                                                     // alg: ES256
+		-1: 1,                                                      // crv: P-256
 		-2: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), // x
 		-3: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), // y
 	}
