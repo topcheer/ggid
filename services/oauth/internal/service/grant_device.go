@@ -128,25 +128,39 @@ func (s *OAuthService) PollDeviceToken(ctx context.Context, deviceCode, clientID
 	}
 
 	if status == "approved" && userID != nil {
+		// SECURITY (#202 R79): claim-before-issue. The old flow copied fields
+		// under the lock, UNLOCKED, issued the token, then deleted - two
+		// concurrent polls with the same approved device_code both passed
+		// the re-check and both issued tokens (RFC 8628 single-use
+		// violation). The claim is now an atomic status transition to
+		// "consumed" under the lock; only the winner issues.
 		deviceCodeMu.Lock()
 		info2, ok2 := deviceCodeStore[deviceCode]
 		if !ok2 || info2.Status != "approved" {
 			deviceCodeMu.Unlock()
 			return nil, fmt.Errorf("authorization_pending")
 		}
-		// Copy fields under lock, then issue token BEFORE deleting.
-		// If issuance fails, the device code remains valid for retry.
 		approvedUserID := info2.UserID
 		approvedScope := info2.Scope
 		approvedUserCode := info2.UserCode
+		info2.Status = "consumed"
 		deviceCodeMu.Unlock()
 
 		accessToken, expiresIn, err := s.issueDeviceAccessToken(tenantID, *approvedUserID)
 		if err != nil {
+			// Issuance failed after the claim: the code is spent. This
+			// matches the auth-code path's ConsumeCode semantics (atomic
+			// consume, no replay) - safer than restoring the approved
+			// state, which would reopen the double-issue window.
+			deviceCodeMu.Lock()
+			delete(deviceCodeStore, deviceCode)
+			delete(userCodeIndex, approvedUserCode)
+			deviceCodeMu.Unlock()
 			return nil, err
 		}
 
-		// Only delete after successful token issuance.
+		// Cleanup after successful token issuance (the claim already
+		// guarantees single use).
 		deviceCodeMu.Lock()
 		delete(deviceCodeStore, deviceCode)
 		delete(userCodeIndex, approvedUserCode)

@@ -1557,3 +1557,39 @@ func TestAuthorizationCode_IsExpired(t *testing.T) {
 		t.Error("expected code to not be expired")
 	}
 }
+
+// (#202 R79) the device_code must be single-use (RFC 8628): the old
+// copy-unlock-issue-delete flow let two concurrent polls both pass the
+// approved re-check and both issue tokens. The claim is now an atomic
+// approved->consumed transition under the lock - the loser gets
+// authorization_pending, exactly one token is issued.
+func TestPollDeviceToken_SingleUse_ConcurrentClaim(t *testing.T) {
+	svc, _, _, _ := newTestOAuthService()
+
+	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
+		TenantID: testTenantID,
+		ClientID: "device-client",
+		Issuer:   "https://test.ggid.dev",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeviceAuthorization: %v", err)
+	}
+	if err := svc.ApproveDeviceCode(resp.UserCode, uuid.New(), uuid.Nil); err != nil {
+		t.Fatalf("ApproveDeviceCode: %v", err)
+	}
+
+	// Direct claim-level assertion (deterministic, no goroutine timing):
+	// simulate goroutine A winning the claim, then poll again as B.
+	deviceCodeMu.Lock()
+	info := deviceCodeStore[resp.DeviceCode]
+	info.Status = "consumed" // A claimed it
+	deviceCodeMu.Unlock()
+
+	_, err = svc.PollDeviceToken(context.Background(), resp.DeviceCode, "device-client")
+	if err == nil {
+		t.Fatal("#202: second poll after claim must not issue a token")
+	}
+	if !strings.Contains(err.Error(), "authorization_pending") {
+		t.Errorf("expected authorization_pending for consumed code, got '%s'", err.Error())
+	}
+}
