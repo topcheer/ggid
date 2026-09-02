@@ -5,9 +5,10 @@ package service
 
 import (
 	"fmt"
-	"strings"
 	"github.com/golang-jwt/jwt/v5"
+	"strings"
 )
+
 func (s *OAuthService) GetUserInfo(tokenStr string) (*UserInfoResponse, error) {
 	// SECURITY: Check revocation before serving claims.
 	if s.IsTokenRevoked(tokenStr) {
@@ -84,6 +85,13 @@ func (s *OAuthService) IntrospectToken(tokenStr string) *IntrospectionResponse {
 	}
 	claims, err := s.ParseAccessToken(tokenStr)
 	if err != nil {
+		return &IntrospectionResponse{Active: false}
+	}
+
+	// (#189 R74) Back-channel logout must actually terminate token validity:
+	// a verified logout_token for this sub/sid marks them logged out, so
+	// introspection reports active:false even before natural expiry.
+	if s.IsSubjectLoggedOut(getStringClaim(claims, "sub"), getStringClaim(claims, "session_id")) {
 		return &IntrospectionResponse{Active: false}
 	}
 
@@ -168,4 +176,3 @@ func (e *ClaimRulesEngine) ApplyRules(claims jwt.MapClaims, userAttrs map[string
 func (e *ClaimRulesEngine) AddRule(rule ClaimRule) {
 	e.rules = append(e.rules, rule)
 }
-

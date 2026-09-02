@@ -1128,7 +1128,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		// Revoke the token.
-		_ = oauthSvc.RevokeToken(logoutToken)
+		if err := oauthSvc.RevokeToken(logoutToken); err != nil {
+			slog.Error("backchannel logout: failed to revoke logout token", "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "revocation_failed", "message": "logout token revocation failed"}})
+			return
+		}
 
 		// Extract session ID for back-channel notification.
 		sub := ""
@@ -1143,6 +1147,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				sid = s
 			}
 		}
+
+		// (#189 R74) register the terminated session so IntrospectToken
+		// (and any later sub/sid check) reports the tokens inactive.
+		oauthSvc.BackchannelLogout(sub, sid)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "logged_out",
@@ -1249,8 +1257,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		// Revoke all tokens for this subject/session.
 		sub, _ := claims["sub"].(string)
-		if sub != "" {
-			oauthSvc.BackchannelLogout(sub)
+		sid, _ := claims["sid"].(string)
+		if sub != "" || sid != "" {
+			oauthSvc.BackchannelLogout(sub, sid)
 		}
 
 		writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})

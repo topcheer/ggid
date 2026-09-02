@@ -34,8 +34,8 @@ func TestClientCredentials_PublicClient(t *testing.T) {
 
 	// SECURITY: public clients must be rejected for client_credentials.
 	_, err := svc.ClientCredentials(context.Background(), &ClientCredentialsRequest{
-		TenantID:     testTenantID,
-		ClientID:     "gcid_pub_cc",
+		TenantID: testTenantID,
+		ClientID: "gcid_pub_cc",
 	})
 	if err == nil {
 		t.Fatal("public client should be rejected for client_credentials")
@@ -212,16 +212,16 @@ func TestCreateAuthorizationCode_OIDCNonceRequired(t *testing.T) {
 	svc, clientRepo, _, _ := newTestOAuthService()
 
 	client := &domain.OAuthClient{
-		ID:           uuid.New(),
-		TenantID:     testTenantID,
-		ClientID:     "gcid_oidc_nonce",
-		Name:         "OIDC Nonce Test",
-		Type:         domain.ClientTypeConfidential,
-		GrantTypes:   []string{"authorization_code"},
+		ID:            uuid.New(),
+		TenantID:      testTenantID,
+		ClientID:      "gcid_oidc_nonce",
+		Name:          "OIDC Nonce Test",
+		Type:          domain.ClientTypeConfidential,
+		GrantTypes:    []string{"authorization_code"},
 		ResponseTypes: []string{"code", "id_token"},
-		RedirectURIs: []string{"https://app.example.com/cb"},
-		Scopes:       []string{"openid"},
-		Enabled:      true,
+		RedirectURIs:  []string{"https://app.example.com/cb"},
+		Scopes:        []string{"openid"},
+		Enabled:       true,
 	}
 	_ = clientRepo.CreateClient(context.Background(), client)
 
@@ -243,16 +243,16 @@ func TestCreateAuthorizationCode_PKCEEnforcedForPublicClient(t *testing.T) {
 	svc, clientRepo, _, _ := newTestOAuthService()
 
 	client := &domain.OAuthClient{
-		ID:           uuid.New(),
-		TenantID:     testTenantID,
-		ClientID:     "gcid_pkce_pub",
-		Name:         "PKCE Public",
-		Type:         domain.ClientTypePublic,
-		GrantTypes:   []string{"authorization_code"},
+		ID:            uuid.New(),
+		TenantID:      testTenantID,
+		ClientID:      "gcid_pkce_pub",
+		Name:          "PKCE Public",
+		Type:          domain.ClientTypePublic,
+		GrantTypes:    []string{"authorization_code"},
 		ResponseTypes: []string{"code"},
-		RedirectURIs: []string{"https://app.example.com/cb"},
-		Scopes:       []string{"openid"},
-		Enabled:      true,
+		RedirectURIs:  []string{"https://app.example.com/cb"},
+		Scopes:        []string{"openid"},
+		Enabled:       true,
 	}
 	_ = clientRepo.CreateClient(context.Background(), client)
 
@@ -408,7 +408,6 @@ func TestParseAccessToken_InvalidSigningMethod(t *testing.T) {
 // RevokeToken — empty token is a no-op
 // ---------------------------------------------------------------------------
 
-
 func TestRevokeToken_InvalidToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
@@ -505,7 +504,7 @@ func TestRotateClientSecret_WrongOldSecret(t *testing.T) {
 func TestBackchannelLogout_MarksSubject(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
-	svc.BackchannelLogout("user-123")
+	svc.BackchannelLogout("user-123", "")
 	// Verify it was stored.
 	_, ok := backchannelLogoutList.Load(fmt.Sprintf("ggid:backchannel_logout:%s", "user-123"))
 	if !ok {

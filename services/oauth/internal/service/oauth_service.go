@@ -1807,14 +1807,38 @@ var (
 
 // BackchannelLogout revokes all tokens for a subject (OIDC back-channel logout).
 // In production, this would also notify connected RPs via back-channel.
-func (s *OAuthService) BackchannelLogout(sub string) {
-	// Mark the subject as globally logged out — all future token
-	// validations for this sub will fail until a new session is created.
-	key := fmt.Sprintf("ggid:backchannel_logout:%s", sub)
-	backchannelLogoutList.Store(key, time.Now().Unix())
+func (s *OAuthService) BackchannelLogout(sub, sid string) {
+	// Mark the subject (and session, when known) as globally logged out —
+	// IntrospectToken consults these markers (IsSubjectLoggedOut) so resource
+	// servers using RFC 7662 introspection see active:false after a back-
+	// channel logout instead of trusting still-unexpired JWTs.
+	if sub != "" {
+		key := fmt.Sprintf("ggid:backchannel_logout:%s", sub)
+		backchannelLogoutList.Store(key, time.Now().Unix())
+	}
+	if sid != "" {
+		sidKey := fmt.Sprintf("ggid:backchannel_logout_sid:%s", sid)
+		backchannelLogoutList.Store(sidKey, time.Now().Unix())
+	}
 
 	// In a full implementation, this would iterate all registered client
 	// back-channel logout URIs and POST a logout_token to each.
+}
+
+// IsSubjectLoggedOut reports whether the subject or session was terminated
+// by a back-channel logout. Consulted by IntrospectToken (#189 R74).
+func (s *OAuthService) IsSubjectLoggedOut(sub, sid string) bool {
+	if sub != "" {
+		if _, ok := backchannelLogoutList.Load(fmt.Sprintf("ggid:backchannel_logout:%s", sub)); ok {
+			return true
+		}
+	}
+	if sid != "" {
+		if _, ok := backchannelLogoutList.Load(fmt.Sprintf("ggid:backchannel_logout_sid:%s", sid)); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseBackchannelLogoutToken parses the logout_token JWT (OIDC Back-Channel Logout).

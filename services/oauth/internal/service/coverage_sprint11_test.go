@@ -327,7 +327,7 @@ func TestCovSprint11_IssueSAMLToken(t *testing.T) {
 
 func TestCovSprint11_BackchannelLogout(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
-	svc.BackchannelLogout("user-cov-test")
+	svc.BackchannelLogout("user-cov-test", "")
 	key := "ggid:backchannel_logout:user-cov-test"
 	_, ok := backchannelLogoutList.Load(key)
 	if !ok {

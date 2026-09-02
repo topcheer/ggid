@@ -43,7 +43,7 @@ func (s *OAuthService) RPInitiatedLogout(req *RPInitiatedLogoutRequest) (*RPInit
 
 	// 2. Revoke the session (mark subject for backchannel logout).
 	if result.Subject != "" {
-		s.BackchannelLogout(result.Subject)
+		s.BackchannelLogout(result.Subject, "")
 		result.Revoked = true
 	}
 
@@ -120,18 +120,18 @@ func (s *OAuthService) BackchannelLogoutEndpoint(logoutToken string) error {
 
 	// Extract subject and revoke session.
 	sub := ""
+	sid := ""
 	if v, ok := claims["sub"].(string); ok {
 		sub = v
 	}
-	if sub == "" {
-		if sid, ok := claims["sid"].(string); ok {
-			sub = sid
-		}
+	if v, ok := claims["sid"].(string); ok {
+		sid = v
+	}
+	if sub == "" && sid == "" {
+		return nil
 	}
 
-	if sub != "" {
-		s.BackchannelLogout(sub)
-	}
+	s.BackchannelLogout(sub, sid)
 
 	return nil
 }

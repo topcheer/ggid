@@ -163,9 +163,13 @@ func TestBackchannelLogout_WithSessionID(t *testing.T) {
 		t.Fatalf("BackchannelLogoutEndpoint with sid: %v", err)
 	}
 
-	// Verify session-based key is set.
-	key := "ggid:backchannel_logout:" + sid
+	// (#189 R74) sid now registers under its own session-scoped key instead
+	// of masquerading as a sub.
+	key := "ggid:backchannel_logout_sid:" + sid
 	if _, seen := backchannelLogoutList.Load(key); !seen {
 		t.Fatal("session should be marked as logged out")
+	}
+	if !svc.IsSubjectLoggedOut("", sid) {
+		t.Fatal("sid logout must be consultable")
 	}
 }

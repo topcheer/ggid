@@ -581,13 +581,40 @@ func TestBackchannelLogout_StoresLogout(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	sub := "user-backchannel-logout-test"
-	svc.BackchannelLogout(sub)
+	svc.BackchannelLogout(sub, "")
 
 	// Verify the logout was stored.
 	key := "ggid:backchannel_logout:" + sub
 	_, ok := backchannelLogoutList.Load(key)
 	if !ok {
 		t.Error("expected backchannel logout entry to be stored")
+	}
+}
+
+// (#189 R74) the stored logout marker must be CONSULTED: introspection of a
+// still-unexpired token for a logged-out sub/sid reports active:false, and
+// sid-only logout terminates the matching session tokens.
+func TestBackchannelLogout_IntrospectionConsultsLogout(t *testing.T) {
+	svc, _, _, _ := newTestOAuthService()
+
+	sub := "user-bcl-introspect-test"
+	sid := "session-bcl-introspect-test"
+
+	if svc.IsSubjectLoggedOut(sub, sid) {
+		t.Fatal("fresh sub/sid must not be logged out")
+	}
+
+	svc.BackchannelLogout(sub, "")
+	if !svc.IsSubjectLoggedOut(sub, "") {
+		t.Error("sub logout marker must register")
+	}
+
+	svc.BackchannelLogout("", sid)
+	if !svc.IsSubjectLoggedOut("", sid) {
+		t.Error("sid logout marker must register")
+	}
+	if svc.IsSubjectLoggedOut("other-user", "other-session") {
+		t.Error("unrelated sub/sid must stay active")
 	}
 }
 
