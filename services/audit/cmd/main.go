@@ -336,10 +336,7 @@ func main() {
 				log.Printf("Audit Service: loaded %d alert rules from file", len(rules))
 				var notifier alerting.Notifier
 				if webhookURL := os.Getenv("ALERT_WEBHOOK_URL"); webhookURL != "" {
-					notifier = &alerting.WebhookNotifier{
-						URL:    webhookURL,
-						Secret: os.Getenv("ALERT_WEBHOOK_SECRET"),
-					}
+					notifier = alerting.NewWebhookNotifier(webhookURL, os.Getenv("ALERT_WEBHOOK_SECRET"))
 				}
 				alertEngine = alerting.NewAlertEngine(notifier)
 				for _, rule := range allRules {

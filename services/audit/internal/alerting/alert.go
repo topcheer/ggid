@@ -82,11 +82,25 @@ type WebhookNotifier struct {
 	client *http.Client
 }
 
+// NewWebhookNotifier builds a notifier with its HTTP client initialized
+// eagerly. (#199 R78 follow-up, R79): Notify now runs outside the engine
+// lock and is reached concurrently from the NATS and ITDR callbacks, so
+// the old lazy nil-check-and-assign on w.client was a genuine data race.
+func NewWebhookNotifier(url, secret string) *WebhookNotifier {
+	return &WebhookNotifier{
+		URL:    url,
+		Secret: secret,
+		client: &http.Client{Timeout: 10 * time.Second},
+	}
+}
+
 func (w *WebhookNotifier) Notify(ctx context.Context, alert *Alert, actions []AlertAction) error {
 	if w.URL == "" {
 		return nil
 	}
 	if w.client == nil {
+		// Zero-value fallback for notifiers built as struct literals in
+		// tests; production uses NewWebhookNotifier.
 		w.client = &http.Client{Timeout: 10 * time.Second}
 	}
 
