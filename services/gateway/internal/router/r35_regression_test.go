@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/ggid/ggid/services/gateway/internal/middleware"
 )
 
 func TestNewGuardedProxy_TransportParityWithBuildProxies(t *testing.T) {
@@ -50,6 +52,9 @@ func TestProtectedAppRouter_StripsAdminHeadersWithoutPolicy(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("GET", "/app/no-policy/x", nil)
+	// (#198 R77) /app/ requires a tenant claim - inject verified claims like
+	// the production JWTAuth chain does.
+	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{TenantID: "t-r35", Subject: "u1"}))
 	req.Header.Set("X-Is-Admin", "true")
 	req.Header.Set("X-User-Role", "admin")
 	req.Header.Set("X-Device-Trusted", "true")
@@ -79,6 +84,7 @@ func TestProtectedAppRouter_UpstreamErrorStatusCaptured(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("GET", "/app/failing/x", nil)
+	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{TenantID: "t-r35", Subject: "u1"}))
 	w := httptest.NewRecorder()
 	router.HandleRequest(w, req)
 

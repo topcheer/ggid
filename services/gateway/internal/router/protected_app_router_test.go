@@ -31,6 +31,9 @@ func TestProtectedAppRouter_AllowWithNoPolicy(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("GET", "/app/test-app/dashboard", nil)
+	// (#198 R77) the /app/ path now requires a tenant claim (fail-closed) -
+	// inject verified claims like the production JWTAuth chain does.
+	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{TenantID: "t-test", Subject: "u1"}))
 	w := httptest.NewRecorder()
 	handled := router.HandleRequest(w, req)
 
@@ -84,6 +87,7 @@ func TestProtectedAppRouter_StepupOnDeviceNotTrusted(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/app/secure/data", nil)
 	req.Header.Set("X-Device-Trusted", "false")
+	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{TenantID: "t-test", Subject: "u1"}))
 	w := httptest.NewRecorder()
 
 	router.HandleRequest(w, req)
@@ -181,5 +185,33 @@ func TestProtectedAppRouter_HotReload(t *testing.T) {
 	router.UnregisterApp("jenkins")
 	if _, ok := router.GetApp("jenkins"); ok {
 		t.Fatal("app should be unregistered")
+	}
+}
+
+// (#198 R77) a caller token WITHOUT a tenant claim must be rejected on the
+// protected-app path: the old guard skipped the cross-tenant check whenever
+// either side was empty, so a tid-less token could reach any tenant's app.
+func TestProtectedApp_TenantlessTokenRejected(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK) // must never be reached
+	}))
+	defer upstream.Close()
+
+	router := NewProtectedAppRouter()
+	router.RegisterApp(&ProtectedApp{
+		Slug: "internal-echo", UpstreamURL: upstream.URL, AuthMode: "jwt",
+		TenantID: "tenant-456",
+	})
+
+	req := httptest.NewRequest("GET", "/app/internal-echo/", nil)
+	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{
+		Subject: "user-123", Email: "a@example.com", // no TenantID
+		Roles:   []string{"admin"}, Scopes: []string{"openid"},
+	}))
+	w := httptest.NewRecorder()
+	router.HandleRequest(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("#198: tenant-less token must be denied with 403, got %d (body: %s)", w.Code, w.Body.String())
 	}
 }

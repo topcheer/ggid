@@ -189,8 +189,25 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	}
 
 	// SECURITY (R185): Verify app belongs to caller's tenant.
-	callerTenantID, _ := middleware.TenantIDFromRequest(req)
-	if app.TenantID != "" && callerTenantID != "" && app.TenantID != callerTenantID {
+	// SECURITY (#198 R77): fail closed on a tenant-less caller token. The
+	// old three-way condition skipped the cross-tenant check whenever EITHER
+	// side was empty - a token without a tid claim (legacy/service forms)
+	// could reach any tenant's app.
+	callerTenantID, hasTenantClaim := middleware.TenantIDFromRequest(req)
+	if !hasTenantClaim {
+		// The chain's tenant middleware is not the only authoritative
+		// source: signature-verified claims carry the same tid.
+		if claims := middleware.ClaimsFromContext(req.Context()); claims.TenantID != "" {
+			callerTenantID, hasTenantClaim = claims.TenantID, true
+		}
+	}
+	if !hasTenantClaim {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "tenant claim required for protected app access"})
+		return true
+	}
+	if app.TenantID != "" && app.TenantID != callerTenantID {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		json.NewEncoder(w).Encode(map[string]string{"error": "cross-tenant application access denied"})
