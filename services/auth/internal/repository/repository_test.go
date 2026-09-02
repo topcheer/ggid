@@ -3,6 +3,7 @@ package repository
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -352,3 +353,28 @@ func TestCredential_IsLocked(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// (#196 R77) TAP policy scan errors must NOT collapse into the default
+// policy: only pgx.ErrNoRows may. Any infra error (connection failure,
+// timeout, schema drift) previously returned the default whose empty
+// AllowedGroups means ALLOW-ALL - a silent fail-open.
+func TestTAPPolicy_ClassifyScanError_FailClosed(t *testing.T) {
+	tid := uuid.New()
+
+	// ErrNoRows -> default policy (documented allow-all default).
+	p, err := classifyPolicyScanError(pgx.ErrNoRows, tid)
+	if err != nil || p == nil || len(p.AllowedGroups) != 0 {
+		t.Fatalf("ErrNoRows must yield the default policy, got p=%v err=%v", p, err)
+	}
+
+	// Any other error -> error out (fail closed).
+	for _, e := range []error{
+		errors.New("connection refused"),
+		errors.New("timeout"),
+		pgx.ErrTooManyRows,
+	} {
+		if p, err := classifyPolicyScanError(e, tid); err == nil || p != nil {
+			t.Errorf("infra error %q must NOT become the default policy (got p=%v err=%v)", e, p, err)
+		}
+	}
+}

@@ -2,19 +2,21 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // TAPPolicy represents the tenant-wide Temporary Access Pass usage policy.
 type TAPPolicy struct {
-	TenantID       uuid.UUID `json:"tenant_id"`
-	AllowedGroups  []string  `json:"allowed_groups"`
-	MaxPerDay      int       `json:"max_per_day"`
-	TTLMinutes     int       `json:"ttl_minutes"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	TenantID      uuid.UUID `json:"tenant_id"`
+	AllowedGroups []string  `json:"allowed_groups"`
+	MaxPerDay     int       `json:"max_per_day"`
+	TTLMinutes    int       `json:"ttl_minutes"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // TAPPolicyRepository manages TAP policy config in PostgreSQL.
@@ -42,6 +44,18 @@ func (r *TAPPolicyRepository) EnsureSchema(ctx context.Context) error {
 	return err
 }
 
+// classifyPolicyScanError (#196 R77): only a genuinely absent row may fall
+// back to the default policy (whose empty AllowedGroups means ALLOW-ALL).
+// ANY other error (connection failure, timeout, schema drift) used to
+// collapse into that default - one transient DB failure silently disabled
+// the restrictive policy. Fail closed instead.
+func classifyPolicyScanError(err error, tenantID uuid.UUID) (*TAPPolicy, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &TAPPolicy{TenantID: tenantID, AllowedGroups: []string{}, MaxPerDay: 10, TTLMinutes: 15}, nil
+	}
+	return nil, err
+}
+
 func (r *TAPPolicyRepository) Get(ctx context.Context, tenantID uuid.UUID) (*TAPPolicy, error) {
 	if r.pool == nil {
 		return &TAPPolicy{TenantID: tenantID, AllowedGroups: []string{}, MaxPerDay: 10, TTLMinutes: 15}, nil
@@ -52,7 +66,7 @@ func (r *TAPPolicyRepository) Get(ctx context.Context, tenantID uuid.UUID) (*TAP
 	var p TAPPolicy
 	err := row.Scan(&p.TenantID, &p.AllowedGroups, &p.MaxPerDay, &p.TTLMinutes, &p.UpdatedAt)
 	if err != nil {
-		return &TAPPolicy{TenantID: tenantID, AllowedGroups: []string{}, MaxPerDay: 10, TTLMinutes: 15}, nil
+		return classifyPolicyScanError(err, tenantID)
 	}
 	return &p, nil
 }
@@ -74,19 +88,24 @@ func (r *TAPPolicyRepository) Upsert(ctx context.Context, p *TAPPolicy) error {
 }
 
 // IsGroupAllowed checks whether a group is permitted to use TAP.
-// Empty allowed_groups = allow all groups.
-func (r *TAPPolicyRepository) IsGroupAllowed(ctx context.Context, tenantID uuid.UUID, group string) bool {
+// Empty allowed_groups = allow all groups. Infrastructure errors are
+// returned to the caller (#196 R77) - the old `err != nil -> return true`
+// fail-open let DB degradation disable the group restriction entirely.
+func (r *TAPPolicyRepository) IsGroupAllowed(ctx context.Context, tenantID uuid.UUID, group string) (bool, error) {
 	p, err := r.Get(ctx, tenantID)
-	if err != nil || p == nil {
-		return true
+	if err != nil {
+		return false, err
+	}
+	if p == nil {
+		return false, nil
 	}
 	if len(p.AllowedGroups) == 0 {
-		return true
+		return true, nil
 	}
 	for _, g := range p.AllowedGroups {
 		if g == group {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

@@ -192,7 +192,8 @@ func TestTAP_NoTenant(t *testing.T) {
 // Test 9: IsGroupAllowed with nil pool returns true (allow all).
 func TestTAP_Policy_IsGroupAllowedNilPool(t *testing.T) {
 	repo := repository.NewTAPPolicyRepository(nil)
-	if !repo.IsGroupAllowed(reqWithTenantContext(httptest.NewRequest("GET", "/", nil), uuid.New()).Context(), uuid.New(), "any-group") {
-		t.Error("with nil pool, all groups should be allowed")
+	allowed, err := repo.IsGroupAllowed(reqWithTenantContext(httptest.NewRequest("GET", "/", nil), uuid.New()).Context(), uuid.New(), "any-group")
+	if err != nil || !allowed {
+		t.Errorf("with nil pool, all groups should be allowed (got allowed=%v err=%v)", allowed, err)
 	}
 }

@@ -107,7 +107,13 @@ func (h *Handler) tapIssue(w http.ResponseWriter, r *http.Request) {
 
 	// Check group policy.
 	if h.tapPolicyRepo != nil && req.GroupID != "" {
-		if !h.tapPolicyRepo.IsGroupAllowed(r.Context(), tc.TenantID, req.GroupID) {
+		allowed, err := h.tapPolicyRepo.IsGroupAllowed(r.Context(), tc.TenantID, req.GroupID)
+		if err != nil {
+			// SECURITY (#196 R77): infra failure must not become allow.
+			errors.WriteSimpleAPIError(w, http.StatusServiceUnavailable, "POLICY_UNAVAILABLE", "TAP policy check failed")
+			return
+		}
+		if !allowed {
 			errors.WriteSimpleAPIError(w, http.StatusForbidden, "POLICY_DENIED", "TAP not allowed for this group")
 			return
 		}
@@ -170,7 +176,13 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 
 	// Check group policy.
 	if h.tapPolicyRepo != nil && req.GroupID != "" {
-		if !h.tapPolicyRepo.IsGroupAllowed(r.Context(), tc.TenantID, req.GroupID) {
+		allowed, err := h.tapPolicyRepo.IsGroupAllowed(r.Context(), tc.TenantID, req.GroupID)
+		if err != nil {
+			// SECURITY (#196 R77): infra failure must not become allow.
+			errors.WriteSimpleAPIError(w, http.StatusServiceUnavailable, "POLICY_UNAVAILABLE", "TAP policy check failed")
+			return
+		}
+		if !allowed {
 			errors.WriteSimpleAPIError(w, http.StatusForbidden, "POLICY_DENIED", "TAP not allowed for this group")
 			return
 		}
