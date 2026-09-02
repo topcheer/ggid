@@ -1,10 +1,17 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ggidauth "github.com/ggid/ggid/pkg/auth"
+	"github.com/ggid/ggid/services/auth/internal/domain"
+	"github.com/ggid/ggid/services/auth/internal/service"
+	"github.com/google/uuid"
 )
 
 func TestInvalidateSessions_InvalidReason(t *testing.T) {
@@ -117,5 +124,46 @@ func TestInvalidateSessions_DefaultReason(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d", w.Code)
+	}
+}
+
+// invSessionRepo / invRefreshRepo: single-interface fakes for the 503 path.
+type invSessionRepo struct {
+	service.SessionRepo
+}
+
+func (f *invSessionRepo) ListActiveJTIForUser(ctx context.Context, tenantID, userID uuid.UUID) ([]domain.SessionJTI, error) {
+	return nil, nil
+}
+
+func (f *invSessionRepo) RevokeAllForUser(ctx context.Context, tenantID, userID, exceptSessionID uuid.UUID) error {
+	return errors.New("db down")
+}
+
+type invRefreshRepo struct {
+	service.RefreshTokenRepo
+}
+
+func (f *invRefreshRepo) RevokeAllForUser(ctx context.Context, tenantID, userID uuid.UUID) error {
+	return errors.New("db down")
+}
+
+// (#187 R74) total revocation failure must answer 503, not 200 - the old
+// 200-{partial} response let incident-response callers believe containment
+// succeeded while sessions+refresh all stayed alive.
+func TestInvalidateSessions_TotalFailure503(t *testing.T) {
+	mgr := service.NewSessionRevocationManager(&invSessionRepo{}, &invRefreshRepo{}, ggidauth.NewJTIBlocklist(nil), nil, nil)
+
+	req := httptest.NewRequest("POST", "/api/v1/auth/invalidate-sessions/550e8400-e29b-41d4-a716-446655440000",
+		strings.NewReader(`{"reason":"password_change"}`))
+	req.Header.Set("X-Tenant-ID", "550e8400-e29b-41d4-a716-446655440001")
+	req.Header.Set("X-Scopes", "tenant:admin")
+	w := httptest.NewRecorder()
+
+	h := &Handler{revocationMgr: mgr}
+	h.handleInvalidateSessions(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503 on total revocation failure, got %d (body: %s)", w.Code, w.Body.String())
 	}
 }

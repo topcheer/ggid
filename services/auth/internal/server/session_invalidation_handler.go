@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -97,8 +98,14 @@ func (h *Handler) handleInvalidateSessions(w http.ResponseWriter, r *http.Reques
 	if h.revocationMgr != nil {
 		result, err := h.revocationMgr.RevokeUser(r.Context(), tenantID, userID, req.Reason)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":  "partial",
+			// (#187 R74) RevokeUser only errors on TOTAL failure (both DB
+			// revocations dead) - sessions+refresh are all still alive.
+			// Answering 200 here let the incident-response caller believe
+			// containment succeeded while nothing was revoked.
+			slog.Error("session invalidation: total revocation failure",
+				"tenant_id", tenantID, "user_id", userID, "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status":  "failed",
 				"error":   "session revocation failed",
 				"user_id": userIDStr,
 			})

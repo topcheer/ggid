@@ -2,11 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
-	ggidauth "github.com/ggid/ggid/pkg/auth"
 	"github.com/ggid/ggid/pkg/audit"
+	ggidauth "github.com/ggid/ggid/pkg/auth"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -93,12 +94,17 @@ func (m *SessionRevocationManager) RevokeUser(ctx context.Context, tenantID, use
 	result.BlockedJTIs = blockedJTIs
 
 	// 3. Revoke all sessions in DB (RevokeAllForUser with exceptID=uuid.Nil = revoke ALL).
-	if err := m.sessionRepo.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil); err != nil {
+	sessionsErr := m.sessionRepo.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil)
+	if sessionsErr != nil {
 		slog.Error("SessionRevocationManager: failed to revoke sessions in DB",
-			"tenant_id", tenantID, "user_id", userID, "error", err)
-		// Don't return error — partial revocation is better than none.
+			"tenant_id", tenantID, "user_id", userID, "error", sessionsErr)
+		// (#187 R74) keep going - partial revocation is still worth attempting -
+		// but the count now reflects reality (0 on failure) instead of claiming
+		// the pre-revoke enumeration size as revoked.
 	}
-	result.SessionsRevoked = len(jtis)
+	if sessionsErr == nil {
+		result.SessionsRevoked = len(jtis)
+	}
 
 	// 3b. (#120 R50) Watermark: tokens minted between step 1's enumeration
 	// and step 3's blanket DB revoke were DB-revoked but never ZSET-listed
@@ -111,11 +117,24 @@ func (m *SessionRevocationManager) RevokeUser(ctx context.Context, tenantID, use
 	}
 
 	// 4. Revoke all refresh tokens in DB.
-	if err := m.refreshRepo.RevokeAllForUser(ctx, tenantID, userID); err != nil {
+	refreshErr := m.refreshRepo.RevokeAllForUser(ctx, tenantID, userID)
+	if refreshErr != nil {
 		slog.Error("SessionRevocationManager: failed to revoke refresh tokens",
-			"tenant_id", tenantID, "user_id", userID, "error", err)
+			"tenant_id", tenantID, "user_id", userID, "error", refreshErr)
 	}
-	result.RefreshRevoked = 1 // RevokeAllForUser doesn't return count; mark as attempted.
+	// (#187 R74) the old code hardcoded 1 here regardless of outcome - the
+	// incident-response caller read it as proof the refresh tokens died.
+	if refreshErr == nil {
+		result.RefreshRevoked = 1 // RevokeAllForUser doesn't return count; mark as attempted.
+	}
+
+	// (#187 R74) TOTAL failure must surface as an error: when BOTH DB
+	// revocations failed, sessions and refresh tokens are all still alive
+	// and the caller (password-change / posture-drop containment path)
+	// must not mistake the result for success.
+	if sessionsErr != nil && refreshErr != nil {
+		return result, fmt.Errorf("session revocation failed: sessions: %v, refresh: %v", sessionsErr, refreshErr)
+	}
 
 	// 5. Publish audit event.
 	if m.auditPublisher != nil {
