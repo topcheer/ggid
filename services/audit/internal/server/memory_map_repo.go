@@ -145,22 +145,25 @@ func (r *auditMemoryMapRepo) GetBranding(ctx context.Context, tenantID uuid.UUID
 }
 
 func (r *auditMemoryMapRepo) UpsertBranding(ctx context.Context, tenantID uuid.UUID, data map[string]any) error {
+	// (#194 R76) validation runs BEFORE the nil-pool shortcut so the
+	// in-memory/dev path rejects invalid branding just like the DB path
+	// (and the gate is unit-testable without a pool).
+	logo, _ := data["logo_url"].(string)
+	if u, err := url.Parse(logo); logo != "" && (err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
+		return fmt.Errorf("logo_url must be an absolute http(s) URL")
+	}
+	domain, _ := data["custom_domain"].(string)
+	css, _ := data["css"].(string)
+	if len(logo) > 2048 || len(domain) > 255 || len(css) > 65536 {
+		return fmt.Errorf("branding field exceeds length cap")
+	}
 	if r.pool == nil {
 		return nil
 	}
 	colors, _ := data["primary_color"].(string)
-	logo, _ := data["logo_url"].(string)
-	domain, _ := data["custom_domain"].(string)
-	css, _ := data["css"].(string)
 	// SECURITY (#194 R76): this third tenant_branding writer bypassed the
 	// identity-side validation gate - enforce the same core invariants here
 	// (scheme allowlist for the logo, bounded free text).
-	if u, err := url.Parse(logo); logo != "" && (err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
-		return fmt.Errorf("logo_url must be an absolute http(s) URL")
-	}
-	if len(logo) > 2048 || len(domain) > 255 || len(css) > 65536 {
-		return fmt.Errorf("branding field exceeds length cap")
-	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO tenant_branding (tenant_id, primary_color, logo_url, custom_domain, css, updated_at)
 		VALUES ($1, $2, $3, $4, $5, now())

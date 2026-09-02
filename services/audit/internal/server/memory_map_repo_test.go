@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -57,5 +58,31 @@ func TestAuditMemoryMapRepo_EnsureSchema_NilPool(t *testing.T) {
 	repo := newAuditMemoryMapRepo(nil)
 	if err := repo.EnsureSchema(context.Background()); err != nil {
 		t.Errorf("nil pool EnsureSchema should not error: %v", err)
+	}
+}
+
+// (#194 R76) audit's UpsertBranding is a tenant_branding writer and must
+// enforce the same core invariants as identity's gate (absolute http(s)
+// logo, length caps) - validation runs before the nil-pool shortcut so the
+// dev/in-memory path rejects invalid data too.
+func TestAuditMemoryMapRepo_UpsertBranding_RejectsInvalid(t *testing.T) {
+	repo := &auditMemoryMapRepo{pool: nil} // nil pool is fine: gate fires first
+
+	bad := []map[string]any{
+		{"logo_url": "javascript:alert(1)"},
+		{"logo_url": "data:text/html;base64,xxx"},
+		{"logo_url": "https://" + strings.Repeat("a", 3000) + ".example.com/l.png"},
+		{"custom_domain": strings.Repeat("d", 300)},
+		{"css": strings.Repeat("p{", 40000)},
+	}
+	for i, data := range bad {
+		if err := repo.UpsertBranding(context.Background(), uuid.New(), data); err == nil {
+			t.Errorf("case %d: expected validation error, got nil", i)
+		}
+	}
+	if err := repo.UpsertBranding(context.Background(), uuid.New(), map[string]any{
+		"primary_color": "#2563eb", "logo_url": "https://cdn.example.com/logo.png",
+	}); err != nil {
+		t.Errorf("valid branding rejected: %v", err)
 	}
 }
