@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // AgentType classifies the kind of AI agent.
@@ -182,17 +184,19 @@ func (s *OAuthService) agentLoadRedis(ctx context.Context, agentID uuid.UUID) (*
 		// keep serving the cached copy (availability) but renew the stamp
 		// so a down Redis does not turn every read into a failed probe.
 		if s.rdb != nil {
-			if data, err := s.rdb.Get(ctx, "agent:"+agentID.String()); err == nil {
-				if data == "" {
-					s.agentEvictLocal(agentID)
-					return nil, false
-				}
+			if data, err := s.rdb.Get(ctx, "agent:"+agentID.String()); err == nil && data != "" {
 				var reg AgentRegistration
 				if json.Unmarshal([]byte(data), &reg) == nil {
 					clone := reg
 					s.agentStoreRedis(ctx, &clone)
 					return &clone, true
 				}
+			} else if err == nil || errors.Is(err, goredis.Nil) {
+				// Key absent (deleted on another instance): real go-redis
+				// surfaces that as redis.Nil, the fake/legacy adapters as
+				// ("", nil). Either shape means evict.
+				s.agentEvictLocal(agentID)
+				return nil, false
 			} else {
 				agentMu.Lock()
 				agentCachedAt[agentID] = time.Now()

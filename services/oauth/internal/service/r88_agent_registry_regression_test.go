@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // agentRdbFake is a minimal RedisCmdable whose Get is scripted.
@@ -80,7 +81,20 @@ func TestAgentLoad_StaleCacheRechecksRedis(t *testing.T) {
 	agentMu.Unlock()
 
 	// Redis says the agent was deleted elsewhere -> local entry evicted.
-	svc.SetRedisClient(&agentRdbFake{get: func(string) (string, error) { return "", nil }})
+	// Both shapes must evict: legacy ("", nil) and real go-redis redis.Nil.
+	for _, miss := range []func(string) (string, error){
+		func(string) (string, error) { return "", nil },
+		func(string) (string, error) { return "", goredis.Nil },
+	} {
+		svc.SetRedisClient(&agentRdbFake{get: miss})
+		if _, ok := svc.agentLoadRedis(context.Background(), id); ok {
+			t.Fatal("#221: stale entry + Redis-reported deletion must return not-found")
+		}
+		agentMu.Lock()
+		agentStore[id] = &AgentRegistration{ID: id, Status: AgentStatusActive}
+		agentCachedAt[id] = time.Now().Add(-2 * agentCacheTTL) // stale again
+		agentMu.Unlock()
+	}
 	if _, ok := svc.agentLoadRedis(context.Background(), id); ok {
 		t.Fatal("#221: stale entry + Redis-reported deletion must return not-found")
 	}
