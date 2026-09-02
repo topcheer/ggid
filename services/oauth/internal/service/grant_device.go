@@ -199,6 +199,14 @@ func (s *OAuthService) ApproveDeviceCode(userCode string, userID uuid.UUID, tena
 		return fmt.Errorf("device code not found")
 	}
 
+	// SECURITY (#202 R79 hardening, sa-39): only a PENDING request may be
+	// approved. Replaying an Approve for an already-claimed (consumed)
+	// entry used to flip the status back to approved, theoretically
+	// reopening issuance for a third concurrent poll.
+	if info.Status != "pending" {
+		return fmt.Errorf("user_code already resolved")
+	}
+
 	if time.Now().After(info.ExpiresAt) {
 		delete(deviceCodeStore, deviceCode)
 		delete(userCodeIndex, userCode)
@@ -226,6 +234,14 @@ func (s *OAuthService) DenyDeviceCode(userCode string) error {
 	info, ok := deviceCodeStore[deviceCode]
 	if !ok {
 		return fmt.Errorf("device code not found")
+	}
+
+	// SECURITY (#202 R79 hardening, sa-39): only a PENDING request may be
+	// approved. Replaying an Approve for an already-claimed (consumed)
+	// entry used to flip the status back to approved, theoretically
+	// reopening issuance for a third concurrent poll.
+	if info.Status != "pending" {
+		return fmt.Errorf("user_code already resolved")
 	}
 
 	if time.Now().After(info.ExpiresAt) {

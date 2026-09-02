@@ -1593,3 +1593,32 @@ func TestPollDeviceToken_SingleUse_ConcurrentClaim(t *testing.T) {
 		t.Errorf("expected authorization_pending for consumed code, got '%s'", err.Error())
 	}
 }
+
+// (#202 R79 hardening, sa-39) Approve on an already-claimed (consumed)
+// device request must be refused - the old path flipped consumed back to
+// approved, theoretically reopening issuance.
+func TestApproveDeviceCode_AlreadyConsumed(t *testing.T) {
+	svc, _, _, _ := newTestOAuthService()
+
+	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
+		TenantID: testTenantID, ClientID: "device-client", Issuer: "https://test.ggid.dev",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeviceAuthorization: %v", err)
+	}
+	if err := svc.ApproveDeviceCode(resp.UserCode, uuid.New(), uuid.Nil); err != nil {
+		t.Fatalf("first approve: %v", err)
+	}
+	// Simulate the poll claiming the entry.
+	deviceCodeMu.Lock()
+	if info := deviceCodeStore[resp.DeviceCode]; info != nil {
+		info.Status = "consumed"
+	}
+	deviceCodeMu.Unlock()
+
+	if err := svc.ApproveDeviceCode(resp.UserCode, uuid.New(), uuid.Nil); err == nil {
+		t.Fatal("#202: approving an already-consumed request must fail")
+	} else if !strings.Contains(err.Error(), "already resolved") {
+		t.Errorf("expected 'already resolved', got '%s'", err.Error())
+	}
+}
