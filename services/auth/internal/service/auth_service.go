@@ -527,8 +527,14 @@ func (s *AuthService) ChangePassword(ctx context.Context, tenantID, userID uuid.
 
 	// SECURITY: Invalidate all existing sessions after password change.
 	// This ensures stolen sessions are terminated when a user changes their password.
+	// (#205 R80) match the #180/#71 ResetPassword treatment: the password HAS
+	// changed, so failing the request would mislead the user into retrying -
+	// but a failed revocation means stolen sessions SURVIVE, which the
+	// operator must see loudly. Same for the trusted-device clear below.
 	if s.sessionService != nil {
-		_ = s.sessionService.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil)
+		if err := s.sessionService.RevokeAllForUser(ctx, tenantID, userID, uuid.Nil); err != nil {
+			slog.Error("change_password: session revocation failed - existing sessions SURVIVE the password change", "tenant_id", tenantID, "user_id", userID, "error", err)
+		}
 	}
 	// SECURITY: Clear trusted devices — prevents MFA bypass after password change.
 	if s.rateLimiter != nil && s.rateLimiter.rdb != nil {
@@ -538,8 +544,13 @@ func (s *AuthService) ChangePassword(ctx context.Context, tenantID, userID uuid.
 		for iter.Next(ctx) {
 			keys = append(keys, iter.Val())
 		}
+		if err := iter.Err(); err != nil {
+			slog.Error("change_password: trusted-device scan failed - MFA bypass may SURVIVE the password change", "tenant_id", tenantID, "user_id", userID, "error", err)
+		}
 		if len(keys) > 0 {
-			s.rateLimiter.rdb.Del(ctx, keys...)
+			if err := s.rateLimiter.rdb.Del(ctx, keys...).Err(); err != nil {
+				slog.Error("change_password: trusted-device clear failed - MFA bypass may SURVIVE the password change", "tenant_id", tenantID, "user_id", userID, "keys", len(keys), "error", err)
+			}
 		}
 	}
 	return nil

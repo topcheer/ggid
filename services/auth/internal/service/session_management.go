@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/services/auth/internal/conf"
 	"github.com/ggid/ggid/services/auth/internal/domain"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 // SessionManagement provides advanced session features:
@@ -134,11 +137,19 @@ func (s *AuthService) BindFingerprintToSession(ctx context.Context, sessionID uu
 
 // VerifySessionFingerprint checks if the session's fingerprint matches.
 // Returns true if the fingerprint matches or if no fingerprint is bound.
+// SECURITY (#206 R80): only a genuinely unbound session (redis.Nil) may
+// pass. Any other Redis error (down, timeout, wrong db) fails CLOSED - the
+// old any-error-allows contract would disable fingerprint binding entirely
+// during a Redis outage once this primitive is wired at the gateway
+// (session-management-design.md Phase 4).
 func (s *AuthService) VerifySessionFingerprint(ctx context.Context, sessionID uuid.UUID, fingerprint string) bool {
 	key := fmt.Sprintf("ggid:session_fp:%s", sessionID)
 	stored, err := s.rateLimiter.rdb.Get(ctx, key).Result()
 	if err != nil {
-		return true // no fingerprint bound — allow
+		if stderrors.Is(err, redis.Nil) {
+			return true // no fingerprint bound — allow
+		}
+		return false // infrastructure error — fail closed
 	}
 	return stored == fingerprint
 }
@@ -153,6 +164,7 @@ func (s *AuthService) ForceLogout(ctx context.Context, tenantID, userID uuid.UUI
 
 	now := time.Now()
 	count := 0
+	failed := 0
 	for _, sess := range sessions {
 		if exceptSessionID != uuid.Nil && sess.ID == exceptSessionID {
 			continue
@@ -164,13 +176,29 @@ func (s *AuthService) ForceLogout(ctx context.Context, tenantID, userID uuid.UUI
 			continue
 		}
 		if err := s.sessionService.Revoke(ctx, sess.ID); err != nil {
+			// (#205 R80) a failed revocation must not be silently skipped:
+			// this is the admin incident-containment path - the caller
+			// needs to know containment is incomplete.
+			slog.Error("force_logout: session revoke failed - session SURVIVES the force logout",
+				"session_id", sess.ID, "error", err)
+			failed++
 			continue
 		}
-		// Also revoke refresh tokens for this session
-		_ = s.tokenService.RevokeAllForSession(ctx, sess.ID)
+		// Also revoke refresh tokens for this session. (#205 R80) If this
+		// fails the session row is revoked but the refresh tokens live on -
+		// count it as a failure so the response and audit event say so.
+		if err := s.tokenService.RevokeAllForSession(ctx, sess.ID); err != nil {
+			slog.Error("force_logout: refresh token revocation failed - tokens SURVIVE the session revoke",
+				"session_id", sess.ID, "error", err)
+			failed++
+			continue
+		}
 		count++
 	}
 
+	if failed > 0 {
+		return count, fmt.Errorf("force logout incomplete: revoked %d session(s), %d revocation(s) failed - see logs", count, failed)
+	}
 	return count, nil
 }
 
@@ -210,8 +238,15 @@ func (s *AuthService) EnforceSessionLimit(ctx context.Context, tenantID, userID 
 			}
 		}
 		if oldest != nil {
-			_ = s.sessionService.Revoke(ctx, oldest.ID)
-			_ = s.tokenService.RevokeAllForSession(ctx, oldest.ID)
+			// (#205 R80) MaxSessions enforcement is a security policy -
+			// failures must surface, not silently void the limit.
+			if err := s.sessionService.Revoke(ctx, oldest.ID); err != nil {
+				slog.Error("enforce_session_limit: session revoke failed - limit NOT enforced",
+					"session_id", oldest.ID, "error", err)
+			} else if err := s.tokenService.RevokeAllForSession(ctx, oldest.ID); err != nil {
+				slog.Error("enforce_session_limit: refresh token revocation failed",
+					"session_id", oldest.ID, "error", err)
+			}
 			active[oldestIdx] = active[len(active)-1]
 			active = active[:len(active)-1]
 		}
