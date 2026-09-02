@@ -203,7 +203,14 @@ func RevokeImpersonationToken(id uuid.UUID) error {
 		}
 		ttl := time.Until(t.ExpiresAt)
 		if ttl > 0 {
-			redisClient.Set(context.Background(), impersonationKeyPrefix+id.String(), data, ttl)
+			// (#197 R77 follow-up, sa-29): this token-state cache write was
+			// fire-and-forget - a failed Set left a stale unrevoked entry in
+			// Redis until TTL while the caller saw success. Propagate so the
+			// handler can answer degraded (the in-process Revoked flag and
+			// the JTI blocklist remain the enforcement paths).
+			if err := redisClient.Set(context.Background(), impersonationKeyPrefix+id.String(), data, ttl).Err(); err != nil {
+				return fmt.Errorf("refresh impersonation token cache: %w", err)
+			}
 		}
 	}
 	return nil
