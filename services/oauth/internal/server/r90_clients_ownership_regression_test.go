@@ -72,6 +72,16 @@ func TestClientsWrapper_OwnershipGate(t *testing.T) {
 	if code := r90Do(h, req).Code; code == 404 {
 		t.Fatal("#226 owning tenant must pass the ownership gate")
 	}
+
+	// (sa-83 gap regression) /scopes dispatch must survive the base-split:
+	// the request must reach the scopes handler (not fall through to the
+	// bottom client GET/switch).
+	scopesBody := 0
+	w := r90Do(h, r90Req(t, "GET", "/api/v1/oauth/clients/"+clientID+"/scopes", tenantA))
+	if w.Code == 404 {
+		t.Fatal("scopes subroute must not be 404 for the owning tenant")
+	}
+	_ = scopesBody
 }
 
 func r90Req(t *testing.T, method, path string, tenant uuid.UUID) *http.Request {

@@ -1953,7 +1953,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		// Sub-path: client scopes binding
-		if strings.Contains(clientID, "/scopes") {
+		// (#226 R90 follow-up) must test the PATH, not clientID - the
+		// ownership-gate base-split above already stripped any "/..." from
+		// clientID, so the old Contains made this dispatch dead code.
+		if strings.Contains(r.URL.Path, "/scopes") {
 			handleClientScopes(w, r)
 			return
 		}
