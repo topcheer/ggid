@@ -10,13 +10,14 @@ import (
 )
 
 // requireVerifiedAdmin reports whether the request carries a gateway-
-// verified admin identity (#164 R66). The gateway DELs client-supplied
-// X-Is-Admin/X-Scopes and re-sets them from the verified JWT, so on the
-// gateway path these headers are authoritative.
+// verified PLATFORM admin identity (#190 R75). The gateway DELs client-
+// supplied X-Is-Admin/X-Scopes and re-sets them from the verified JWT, so on
+// the gateway path these headers are authoritative. The old X-Is-Admin
+// fast path accepted tenant:admin too (the gateway sets X-Is-Admin:true for
+// BOTH platform:admin and tenant:admin) - a tenant administrator could then
+// rotate PLATFORM signing keys and read the all-tenant token event stream.
+// Only an exact platform:admin scope grants access here.
 func requireVerifiedAdmin(r *http.Request) bool {
-	if r.Header.Get("X-Is-Admin") == "true" {
-		return true
-	}
 	for _, s := range strings.Split(r.Header.Get("X-Scopes"), ",") {
 		if strings.TrimSpace(s) == "platform:admin" {
 			return true

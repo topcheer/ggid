@@ -20,11 +20,28 @@ func TestJWKSRotate_RequiresAdmin(t *testing.T) {
 
 func TestJWKSRotate_AdminAllowed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/jwks/rotate", strings.NewReader(`{}`))
-	req.Header.Set("X-Is-Admin", "true")
+	// (#190 R75) only an exact platform:admin scope grants access - the
+	// gateway sets X-Is-Admin:true for tenant:admin too, so the old
+	// X-Is-Admin fast path let a tenant administrator rotate PLATFORM keys.
+	req.Header.Set("X-Scopes", "openid,platform:admin")
 	w := httptest.NewRecorder()
 	handleJWKSRotateWithKP(w, req, nil)
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 for verified admin (nil kp reports disabled), got %d", w.Code)
+		t.Fatalf("expected 200 for verified platform admin (nil kp reports disabled), got %d", w.Code)
+	}
+}
+
+// (#190 R75) tenant:admin must NOT reach platform-level JWKS rotation:
+// the gateway sets X-Is-Admin:true for tenant:admin, so the old fast path
+// elevated tenant administrators to platform key rotation.
+func TestJWKSRotate_TenantAdminForbidden(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/jwks/rotate", strings.NewReader(`{}`))
+	req.Header.Set("X-Is-Admin", "true")
+	req.Header.Set("X-Scopes", "openid,tenant:admin")
+	w := httptest.NewRecorder()
+	handleJWKSRotateWithKP(w, req, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for tenant:admin (even with X-Is-Admin), got %d", w.Code)
 	}
 }
 
