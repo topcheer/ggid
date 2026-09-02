@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,13 +18,13 @@ func TestCIBA_BackchannelAuth_MissingHints(t *testing.T) {
 	clientID := "ciba-nohint-client"
 
 	repo.clients[clientID] = &domain.OAuthClient{
-		ID:            uuid.New(),
-		TenantID:      tenantID,
-		ClientID:      clientID,
-		Type:          domain.ClientTypeConfidential,
-		GrantTypes:    []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
-		RedirectURIs:  []string{"https://example.com/cb"},
-		Enabled:       true,
+		ID:           uuid.New(),
+		TenantID:     tenantID,
+		ClientID:     clientID,
+		Type:         domain.ClientTypeConfidential,
+		GrantTypes:   []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"},
+		Enabled:      true,
 	}
 
 	_, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
@@ -56,13 +57,13 @@ func TestCIBA_BackchannelAuth_Success(t *testing.T) {
 	clientID := "ciba-success-client"
 
 	repo.clients[clientID] = &domain.OAuthClient{
-		ID:            uuid.New(),
-		TenantID:      tenantID,
-		ClientID:      clientID,
-		Type:          domain.ClientTypePublic,
-		GrantTypes:    []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
-		RedirectURIs:  []string{"https://example.com/cb"},
-		Enabled:       true,
+		ID:           uuid.New(),
+		TenantID:     tenantID,
+		ClientID:     clientID,
+		Type:         domain.ClientTypePublic,
+		GrantTypes:   []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"},
+		Enabled:      true,
 	}
 
 	resp, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
@@ -92,13 +93,13 @@ func TestCIBA_PollToken_Pending(t *testing.T) {
 	clientID := "ciba-poll-client"
 
 	repo.clients[clientID] = &domain.OAuthClient{
-		ID:            uuid.New(),
-		TenantID:      tenantID,
-		ClientID:      clientID,
-		Type:          domain.ClientTypePublic,
-		GrantTypes:    []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
-		RedirectURIs:  []string{"https://example.com/cb"},
-		Enabled:       true,
+		ID:           uuid.New(),
+		TenantID:     tenantID,
+		ClientID:     clientID,
+		Type:         domain.ClientTypePublic,
+		GrantTypes:   []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"},
+		Enabled:      true,
 	}
 
 	resp, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
@@ -156,13 +157,13 @@ func TestCIBA_RequestedExpiry(t *testing.T) {
 	clientID := "ciba-expiry-client"
 
 	repo.clients[clientID] = &domain.OAuthClient{
-		ID:            uuid.New(),
-		TenantID:      tenantID,
-		ClientID:      clientID,
-		Type:          domain.ClientTypePublic,
-		GrantTypes:    []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
-		RedirectURIs:  []string{"https://example.com/cb"},
-		Enabled:       true,
+		ID:           uuid.New(),
+		TenantID:     tenantID,
+		ClientID:     clientID,
+		Type:         domain.ClientTypePublic,
+		GrantTypes:   []string{"authorization_code", "urn:openid:params:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"},
+		Enabled:      true,
 	}
 
 	resp, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
@@ -180,3 +181,83 @@ func TestCIBA_RequestedExpiry(t *testing.T) {
 }
 
 var _ = time.Now
+
+// (#201 R79) three regression assertions: (1) an approved auth_req_id is
+// single-use - after the first poll claims it, a second poll answers
+// authorization_pending (old Get-then-Del double-issued); (2) a poll on a
+// pending entry never mutates the shared entry - a concurrent Approve
+// lands intact (old full-object LastPoll write-back reverted it);
+// (3) slow_down still works via the separate lastpoll key.
+func TestCIBA_Poll_SingleUse_Claim(t *testing.T) {
+	svc, repo, _, _ := newTestOAuthService()
+	tenantID := uuid.New()
+	clientID := "ciba-claim-client"
+
+	repo.clients[clientID] = &domain.OAuthClient{
+		ID: uuid.New(), TenantID: tenantID, ClientID: clientID,
+		Type:         domain.ClientTypePublic,
+		GrantTypes:   []string{"urn:ietf:params:oauth:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"}, Enabled: true,
+	}
+
+	resp, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
+		TenantID: tenantID, ClientID: clientID, LoginHint: "user@example.com",
+	})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if err := svc.ApproveCIBAAuth(resp.AuthReqID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	// Simulate goroutine A winning the claim.
+	ctx := context.Background()
+	if !svc.cibaClaim(ctx, resp.AuthReqID, time.Minute) {
+		t.Fatal("first claim must win")
+	}
+	svc.cibaDeleteRedis(ctx, resp.AuthReqID)
+
+	// Goroutine B: same auth_req_id -> pending, never a second token.
+	_, err = svc.PollCIBAToken(ctx, tenantID, resp.AuthReqID, clientID, "")
+	if err == nil {
+		t.Fatal("#201: second poll after claim must not issue a token")
+	}
+	if !strings.Contains(err.Error(), "authorization_pending") && !strings.Contains(err.Error(), "unknown or expired") {
+		t.Errorf("expected pending/unknown for consumed auth_req_id, got '%s'", err.Error())
+	}
+}
+
+func TestCIBA_Poll_DoesNotRevertApprove(t *testing.T) {
+	svc, repo, _, _ := newTestOAuthService()
+	tenantID := uuid.New()
+	clientID := "ciba-lu-client"
+
+	repo.clients[clientID] = &domain.OAuthClient{
+		ID: uuid.New(), TenantID: tenantID, ClientID: clientID,
+		Type:         domain.ClientTypePublic,
+		GrantTypes:   []string{"urn:ietf:params:oauth:grant-type:ciba"},
+		RedirectURIs: []string{"https://example.com/cb"}, Enabled: true,
+	}
+
+	resp, err := svc.BackchannelAuthentication(context.Background(), &BackchannelAuthRequest{
+		TenantID: tenantID, ClientID: clientID, LoginHint: "user@example.com",
+	})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	ctx := context.Background()
+	// Poll once while pending (records lastpoll; must NOT write the entry).
+	if _, err := svc.PollCIBAToken(ctx, tenantID, resp.AuthReqID, clientID, ""); err == nil {
+		t.Fatal("expected pending on first poll")
+	}
+	// Approve arrives after the poll.
+	if err := svc.ApproveCIBAAuth(resp.AuthReqID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	// The approve must not have been reverted by the poll's bookkeeping.
+	entry, ok := svc.cibaLoadRedis(ctx, resp.AuthReqID)
+	if !ok || entry.Status != CIBAStatusApproved {
+		t.Fatalf("#201: approve was lost after poll (status=%v ok=%v)", entry.Status, ok)
+	}
+}

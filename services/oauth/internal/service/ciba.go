@@ -68,34 +68,99 @@ const (
 )
 
 var (
-	cibaStore sync.Map // authReqID -> cibaEntry (in-memory fallback)
+	cibaStore    sync.Map // authReqID -> cibaEntry (Redis-unavailable fallback)
+	cibaClaims   sync.Map // authReqID -> struct{} (in-memory single-use claim fallback, #201)
+	cibaLastPoll sync.Map // authReqID -> RFC3339 timestamp (in-memory slow_down fallback, #201)
 )
 
 // cibaStoreRedis stores a CIBA entry to Redis with TTL, falling back to in-memory.
 func (s *OAuthService) cibaStoreRedis(ctx context.Context, authReqID string, entry cibaEntry, ttl time.Duration) {
-	cibaStore.Store(authReqID, entry)
+	// (#201 R79) When Redis is present it is the system of record: do NOT
+	// also shadow the entry in the local sync.Map - with >1 replica a local
+	// copy goes permanently stale (approve on another instance is never
+	// observed here). The map is only a Redis-unavailable fallback.
 	if s.rdb != nil {
 		if data, err := json.Marshal(entry); err == nil {
-			s.rdb.Set(ctx, "ciba:session:"+authReqID, data, ttl)
+			if err := s.rdb.Set(ctx, "ciba:session:"+authReqID, data, ttl); err == nil {
+				return
+			}
 		}
 	}
+	cibaStore.Store(authReqID, entry)
 }
 
-// cibaLoadRedis loads a CIBA entry from Redis, falling back to in-memory.
+// cibaLoadRedis loads a CIBA entry: Redis first (system of record), local
+// map only as fallback (#201 R79 - the map previously shadowed Redis).
 func (s *OAuthService) cibaLoadRedis(ctx context.Context, authReqID string) (cibaEntry, bool) {
-	if val, ok := cibaStore.Load(authReqID); ok {
-		return val.(cibaEntry), true
-	}
 	if s.rdb != nil {
 		if data, err := s.rdb.Get(ctx, "ciba:session:"+authReqID); err == nil && data != "" {
 			var entry cibaEntry
 			if json.Unmarshal([]byte(data), &entry) == nil {
-				cibaStore.Store(authReqID, entry)
 				return entry, true
 			}
 		}
 	}
+	if val, ok := cibaStore.Load(authReqID); ok {
+		return val.(cibaEntry), true
+	}
 	return cibaEntry{}, false
+}
+
+// cibaClaim atomically claims the right to consume an approved CIBA entry
+// (#201 R79): exactly one concurrent poll wins and issues the token. SetNX
+// on Redis when available (cross-replica), LoadOrStore locally otherwise.
+func (s *OAuthService) cibaClaim(ctx context.Context, authReqID string, ttl time.Duration) bool {
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	if s.rdb != nil {
+		if ok, err := s.rdb.SetNX(ctx, "ciba:claimed:"+authReqID, "1", ttl); err == nil {
+			return ok
+		}
+		// Redis error: fall through to the in-memory guard (best effort).
+	}
+	_, alreadyClaimed := cibaClaims.LoadOrStore(authReqID, struct{}{})
+	return !alreadyClaimed
+}
+
+// cibaRecordPoll records the last-poll timestamp in a SEPARATE key so a
+// poll never writes the shared entry back (#201 R79: the old full-object
+// write-back of LastPoll could revert a concurrent Approve/Deny status
+// change - lost update).
+func (s *OAuthService) cibaRecordPoll(ctx context.Context, authReqID string, ttl time.Duration) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	if s.rdb != nil {
+		if err := s.rdb.Set(ctx, "ciba:lastpoll:"+authReqID, now, ttl); err == nil {
+			return
+		}
+	}
+	cibaLastPoll.Store(authReqID, now)
+}
+
+// cibaLastPollAt returns the recorded last-poll timestamp, if any.
+func (s *OAuthService) cibaLastPollAt(ctx context.Context, authReqID string) (time.Time, bool) {
+	var raw string
+	if s.rdb != nil {
+		if v, err := s.rdb.Get(ctx, "ciba:lastpoll:"+authReqID); err == nil && v != "" {
+			raw = v
+		}
+	}
+	if raw == "" {
+		if v, ok := cibaLastPoll.Load(authReqID); ok {
+			raw = v.(string)
+		}
+	}
+	if raw == "" {
+		return time.Time{}, false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts, true
 }
 
 // cibaDeleteRedis removes a CIBA entry from both Redis and in-memory.
@@ -218,14 +283,13 @@ func (s *OAuthService) PollCIBAToken(ctx context.Context, tenantID uuid.UUID, au
 		return nil, &CIBAError{Err: "expired_token", Desc: "auth_req_id has expired"}
 	}
 
-	// Check polling interval (slow_down).
-	if !entry.LastPoll.IsZero() && time.Since(entry.LastPoll) < time.Duration(cibaDefaultInterval)*time.Second {
+	// Check polling interval (slow_down). LastPoll lives in a separate key
+	// (#201 R79) - polls never write the shared entry back.
+	lastPollTTL := time.Until(entry.ExpiresAt)
+	if ts, ok := s.cibaLastPollAt(ctx, authReqID); ok && time.Since(ts) < time.Duration(cibaDefaultInterval)*time.Second {
 		return nil, &CIBAError{Err: "slow_down", Desc: "polling too fast"}
 	}
-
-	// Update last poll time.
-	entry.LastPoll = time.Now()
-	s.cibaStoreRedis(ctx, authReqID, entry, time.Until(entry.ExpiresAt))
+	s.cibaRecordPoll(ctx, authReqID, lastPollTTL)
 
 	// Check status.
 	switch entry.Status {
@@ -233,6 +297,12 @@ func (s *OAuthService) PollCIBAToken(ctx context.Context, tenantID uuid.UUID, au
 		return nil, &CIBAError{Err: "authorization_pending", Desc: "user has not yet responded"}
 
 	case CIBAStatusApproved:
+		// SECURITY (#201 R79): claim-before-issue. The old Get-then-Del let
+		// two concurrent polls both see approved and both issue tokens.
+		// Exactly one poll wins the claim; the loser answers pending.
+		if !s.cibaClaim(ctx, authReqID, lastPollTTL) {
+			return nil, &CIBAError{Err: "authorization_pending", Desc: "authorization request is being consumed"}
+		}
 		s.cibaDeleteRedis(ctx, authReqID)
 		// Issue access token for the resolved user.
 		scopes := strings.Fields(entry.Scope)
