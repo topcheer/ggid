@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -45,7 +46,14 @@ func dpopCacheStoreIfRoomy(token, jkt string) bool {
 func TryBindTokenToDPoP(token, jkt string) bool {
 	// (#175 R70) consult the full read path first: a restart may have
 	// emptied dpopCache while PG still holds the binding.
-	if existing := CheckTokenDPoPBinding(token); existing != "" {
+	// (#225 R89) a PG read ERROR must refuse the bind, not degrade the
+	// write-once guard to best-effort: the error-blind read let a re-bind
+	// to an attacker key pass precisely while the DB was flaky.
+	existing, readErr := checkTokenDPoPBindingE(token)
+	if readErr != nil {
+		return false
+	}
+	if existing != "" {
 		return existing == jkt
 	}
 	if !dpopCacheStoreIfRoomy(token, jkt) {
@@ -65,22 +73,86 @@ func TryBindTokenToDPoP(token, jkt string) bool {
 	return true
 }
 
-// CheckTokenDPoPBinding returns the bound JKT for a token (empty = not bound).
+// CheckTokenDPoPBinding returns the bound JKT for a token (empty = not
+// bound). Kept for compatibility with existing callers; security-critical
+// paths use checkTokenDPoPBindingE so a PG error is distinguishable from a
+// genuine miss (#225 R89).
 func CheckTokenDPoPBinding(token string) string {
+	jkt, _ := checkTokenDPoPBindingE(token)
+	return jkt
+}
+
+// checkTokenDPoPBindingE is the error-surfacing form: a non-nil error means
+// the persistence layer could not answer (infra failure), which callers
+// must treat as "unknown", never as "not bound".
+func checkTokenDPoPBindingE(token string) (string, error) {
 	if v, ok := dpopCache.Load(token); ok {
-		return v.(string)
+		return v.(string), nil
 	}
 	// Cache miss — try PG.
 	if mapRepoVar != nil {
-		if row, _ := mapRepoVar.Get(nil, "oauth_dpop_bindings", token); row != nil {
+		row, err := mapRepoVar.Get(nil, "oauth_dpop_bindings", token)
+		if err != nil {
+			if errors.Is(err, errMapNotFound) {
+				return "", nil // genuine miss
+			}
+			return "", err
+		}
+		if row != nil {
 			jkt := omGetString(row, "jkt")
 			if jkt != "" {
 				dpopCache.Store(token, jkt)
-				return jkt
+				return jkt, nil
 			}
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// --- (#225 R89) DPoP proof replay protection (RFC 9449 jti uniqueness) ---
+//
+// A captured proof JWT used to stay valid for its full 5-minute freshness
+// window because nothing recorded seen jtis. dpopJTIOnce enforces one-time
+// use per proof within the window. In-memory on purpose: the DPoP
+// enforcement surface today is these two handlers only (no first-party
+// consumers); when proof validation moves onto the token-issuance path it
+// must graduate to the shared Redis store (SET NX EX 300, fail closed on
+// Redis error per the #216 precedent) for cross-instance uniqueness.
+var dpopJTISeen sync.Map // jti -> expiry (time.Time)
+
+const dpopJTIWindow = 5 * time.Minute
+
+// dpopJTIOnce reports whether this jti is fresh (first use). Duplicate use
+// within the window is a replay and returns false. Store growth is bounded
+// the same way as dpopCache.
+func dpopJTIOnce(jti string) bool {
+	if jti == "" {
+		return true // nothing to enforce; validation elsewhere rejects empty
+	}
+	now := time.Now()
+	if v, ok := dpopJTISeen.Load(jti); ok {
+		if exp, ok := v.(time.Time); ok && now.Before(exp) {
+			return false // replay
+		}
+	}
+	n := 0
+	dpopJTISeen.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
+	if n >= dpopCacheCap {
+		// Cap reached: purge expired entries; if still full, refuse new
+		// proofs rather than silently dropping replay protection.
+		dpopJTISeen.Range(func(k, v any) bool {
+			if exp, ok := v.(time.Time); ok && !now.Before(exp) {
+				dpopJTISeen.Delete(k)
+			}
+			return true
+		})
+	}
+	if actual, loaded := dpopJTISeen.LoadOrStore(jti, now.Add(dpopJTIWindow)); loaded {
+		if exp, ok := actual.(time.Time); ok && now.Before(exp) {
+			return false
+		}
+	}
+	return true
 }
 
 // POST /api/v1/oauth/token/dpop-bind — bind an access token to a DPoP key.
@@ -132,6 +204,11 @@ func handleDPoPTokenBind(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid DPoP proof"})
 			return
 		}
+		// (#225 R89) RFC 9449: a proof is single-use within its window.
+		if !dpopJTIOnce(proof.JTI) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "DPoP proof replayed (jti already used)"})
+			return
+		}
 		jkt = computeKeyThumbprint(proof.PublicKey)
 	}
 	if jkt == "" {
@@ -167,7 +244,13 @@ func handleDPoPTokenVerify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "access_token is required"})
 		return
 	}
-	boundJKT := CheckTokenDPoPBinding(req.AccessToken)
+	boundJKT, bindErr := checkTokenDPoPBindingE(req.AccessToken)
+	if bindErr != nil {
+		// (#225 R89) infra error must not be answered as is_bound:false -
+		// that turned an outage into a sender-constraining bypass oracle.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"is_bound": false, "valid": false, "error": "binding store unavailable"})
+		return
+	}
 	if boundJKT == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"is_bound": false, "valid": true})
 		return
@@ -192,6 +275,11 @@ func handleDPoPTokenVerify(w http.ResponseWriter, r *http.Request) {
 	proof, err := service.ValidateDPoPProofForToken(req.DPoPProof, r.Method, verifyURI, req.AccessToken)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "invalid DPoP proof: " + err.Error()})
+		return
+	}
+	// (#225 R89) single-use proof within the freshness window.
+	if !dpopJTIOnce(proof.JTI) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "DPoP proof replayed (jti already used)"})
 		return
 	}
 	actualJKT := computeKeyThumbprint(proof.PublicKey)

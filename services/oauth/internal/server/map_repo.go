@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,9 +27,27 @@ func newOAuthMapRepo(pool *pgxpool.Pool) *oauthMapRepo {
 	return &oauthMapRepo{pool: pool, fallback: make(map[string]map[string]map[string]any)}
 }
 
+// errMapNotFound distinguishes a genuine MISS from an infrastructure
+// failure in Get (#225 R89): the DPoP binding path must fail closed on
+// infra errors but proceed normally on a miss, which the previous conflated
+// fmt.Errorf("not found") made impossible to tell apart.
+var errMapNotFound = errors.New("map repo: not found")
+
 // mapRepoVar is the package-level instance set during buildHandler init.
 // For tests without DB, init with nil pool (fallback map provides in-memory storage).
-var mapRepoVar = newOAuthMapRepo(nil)
+// oauthMapRepoAPI is the seam mapRepoVar is declared against (#225 R89):
+// the DPoP binding path must be testable against a failing store, which a
+// concrete *oauthMapRepo made impossible.
+type oauthMapRepoAPI interface {
+	EnsureSchema(ctx context.Context) error
+	Store(ctx context.Context, table, id string, data map[string]any) error
+	List(ctx context.Context, table string) ([]map[string]any, error)
+	ListByKey(ctx context.Context, table, key, value string, limit int) ([]map[string]any, error)
+	Get(ctx context.Context, table, id string) (map[string]any, error)
+	Delete(ctx context.Context, table, id string) error
+}
+
+var mapRepoVar oauthMapRepoAPI = newOAuthMapRepo(nil)
 
 func (r *oauthMapRepo) EnsureSchema(ctx context.Context) error {
 	if r.pool == nil {
@@ -240,7 +260,7 @@ func (r *oauthMapRepo) ListByKey(ctx context.Context, table, key, value string, 
 func (r *oauthMapRepo) Get(ctx context.Context, table, id string) (map[string]any, error) {
 	if r.pool == nil {
 		if r.fallback == nil {
-			return nil, fmt.Errorf("not found")
+			return nil, errMapNotFound
 		}
 		if !isValidIdentifier(table) {
 			return nil, fmt.Errorf("invalid table name")
@@ -254,7 +274,7 @@ func (r *oauthMapRepo) Get(ctx context.Context, table, id string) (map[string]an
 			}
 			return cp, nil
 		}
-		return nil, fmt.Errorf("not found")
+		return nil, errMapNotFound
 	}
 	if !isValidIdentifier(table) {
 		return nil, fmt.Errorf("invalid table name")
@@ -263,6 +283,9 @@ func (r *oauthMapRepo) Get(ctx context.Context, table, id string) (map[string]an
 	var created time.Time
 	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT data, created_at FROM %s WHERE id = $1`, table), id).Scan(&data, &created)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errMapNotFound
+		}
 		return nil, err
 	}
 	var m map[string]any

@@ -102,10 +102,14 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		if err := s.pool.QueryRow(ctx,
 			`SELECT COUNT(*) FROM mfa_devices WHERE tenant_id = $1 AND user_id = $2 AND enabled = true AND verified_at IS NOT NULL`,
 			tenantID, userID).Scan(&mfaCount); err != nil {
-			// SECURITY: Fail closed on DB error in production — never silently
-			// bypass MFA. In dev/test (table may not exist), log and treat as
-			// mfaCount=0 to avoid blocking all logins during setup.
-			if env := os.Getenv("GGID_ENV"); env != "" && env != "test" && env != "dev" {
+			// SECURITY (#223 R89): fail closed UNLESS GGID_ENV is explicitly
+			// test/dev - same default as internal_auth.go and totp.go. The
+			// old predicate (env != "" && ...) left every deployment with
+			// GGID_ENV unset - the factory default - silently skipping MFA
+			// on any DB error during login. mfa_devices has existed since
+			// migration 001, so the historical "table may not exist" reason
+			// for the dev carve-out is void.
+			if env := os.Getenv("GGID_ENV"); env != "test" && env != "dev" {
 				return nil, errors.New(errors.ErrInternal, "MFA check failed")
 			}
 		}

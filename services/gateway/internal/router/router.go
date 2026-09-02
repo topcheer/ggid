@@ -294,6 +294,13 @@ func (gw *Gateway) buildProxies() {
 			req.Header.Del("X-Real-IP")
 			// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
 			req.Header.Del("X-Forwarded-For")
+			// SECURITY (#224 R89): strip X-Forwarded-Host/X-Forwarded-Proto -
+			// oauth's discovery issuer override trusts them verbatim and the
+			// gateway never legitimately sets either, so a client-forged
+			// value poisoned the OIDC discovery endpoints' issuer/endpoint
+			// URLs per-response.
+			req.Header.Del("X-Forwarded-Host")
+			req.Header.Del("X-Forwarded-Proto")
 			if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 				req.Header.Set("X-Tenant-ID", tenantID)
 				// SECURITY: always overwrite client-provided tenant_id query param
@@ -1500,6 +1507,9 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		req.Header.Del("X-Real-IP")
 		// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
 		req.Header.Del("X-Forwarded-For")
+		// SECURITY (#224 R89): same identity hygiene as the primary Director.
+		req.Header.Del("X-Forwarded-Host")
+		req.Header.Del("X-Forwarded-Proto")
 		if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 			req.Header.Set("X-Tenant-ID", tenantID)
 			// Match the primary Director: unconditionally overwrite the
