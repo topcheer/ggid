@@ -138,8 +138,10 @@ func dpopJTIOnce(jti string) bool {
 	n := 0
 	dpopJTISeen.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
 	if n >= dpopCacheCap {
-		// Cap reached: purge expired entries; if still full, refuse new
-		// proofs rather than silently dropping replay protection.
+		// Cap reached: purge expired entries to make room. The
+		// LoadOrStore below still enforces single-use for live jtis even
+		// if the map stays near the cap (expired entries are lazily
+		// reclaimed on the next sweep).
 		dpopJTISeen.Range(func(k, v any) bool {
 			if exp, ok := v.(time.Time); ok && !now.Before(exp) {
 				dpopJTISeen.Delete(k)
@@ -213,6 +215,12 @@ func handleDPoPTokenBind(w http.ResponseWriter, r *http.Request) {
 	}
 	if jkt == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "dpop_jkt or dpop_proof is required"})
+		return
+	}
+	// (#225 R89) a binding-store read error must answer 503, not a 409
+	// "already bound" misdiagnosis (sa-78 completeness finding).
+	if _, bindErr := checkTokenDPoPBindingE(req.AccessToken); bindErr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "binding store unavailable"})
 		return
 	}
 	if !TryBindTokenToDPoP(req.AccessToken, jkt) { // (#175 R70) write-once: an already-bound token cannot be pointed at a different key
