@@ -248,9 +248,14 @@ func main() {
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
 	}
-	protectedMux := middleware.InternalAuthPaths(icfg,
+	// (#233 R93 tranche 3) non-/internal/ admin surfaces require the
+	// reserved gateway-relay signature. /api/v1/audit/usage stays under its
+	// own InternalAuthPaths gate (gateway-metering signs it with a service
+	// identity, not the relay identity) so it is whitelisted here and gated
+	// by the inner layer.
+	protectedMux := middleware.RelayAuthPathOnly(middlewareInternalAuthConfigWhitelisted(icfg))(middleware.InternalAuthPaths(icfg,
 		"/api/v1/audit/usage", // (#142 R58) ingest+query write billing data and are reachable on the service port
-	)(middleware.InternalAuthPathOnly(icfg)(mux))
+	)(middleware.InternalAuthPathOnly(icfg)(mux)))
 
 	httpServer := &http.Server{
 		Addr:           cfg.HTTPAddr,
@@ -433,4 +438,11 @@ func main() {
 		alertNc.Close()
 	}
 	log.Println("Audit Service: stopped")
+}
+
+// middlewareInternalAuthConfigWhitelisted copies icfg with the relay
+// whitelist (#233 R93 tranche 3) - health probes must stay unauthenticated.
+func middlewareInternalAuthConfigWhitelisted(icfg middleware.InternalAuthConfig) middleware.InternalAuthConfig {
+	icfg.Whitelist = []string{"/healthz", "/health", "/metrics", "/readyz", "/api/v1/audit/usage"}
+	return icfg
 }

@@ -138,10 +138,17 @@ func main() {
 	httpAPI.RegisterRoutes(mux)
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	protectedMux := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	// (#233 R93 tranche 2) non-/internal/ admin surfaces require the
+	// reserved gateway-relay signature (only the gateway can produce it);
+	// /internal/ keeps the service-identity InternalAuth gate.
+	protectedMux := middleware.RelayAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})(mux)
+		Whitelist:  []string{"/healthz", "/health", "/metrics", "/readyz"},
+	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+		Secret:     mwSecret,
+		PrevSecret: mwPrevSecret,
+	})(mux))
 
 	httpServer := &http.Server{
 		Addr:           cfg.HTTPAddr,

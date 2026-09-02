@@ -455,17 +455,23 @@ func main() {
 		go startSessionRevokeSubscriber(ctx, natsURL, revocationMgr)
 	}
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	internalMW := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	// (#233 R93 tranche 4) non-/internal/ surfaces require the reserved
+	// gateway-relay signature; /internal/ keeps its InternalAuth gate.
+	internalMW := middleware.RelayAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})
+		Whitelist:  []string{"/healthz", "/health", "/metrics", "/readyz"},
+	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+		Secret:     mwSecret,
+		PrevSecret: mwPrevSecret,
+	})(handler))
 
 	httpServer := &http.Server{
 		Addr:           cfg.Server.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
-			internalMW(handler).ServeHTTP(w, r)
+			internalMW.ServeHTTP(w, r)
 		}),
 		ReadTimeout:  cfg.Server.HTTP.ReadTimeout,
 		WriteTimeout: cfg.Server.HTTP.WriteTimeout,

@@ -177,7 +177,7 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 		rateLimiter:     middleware.NewTenantBucketLimiter(middleware.DefaultBucketRateLimitConfig()),
 		circuitRegistry: middleware.NewCircuitRegistry(middleware.DefaultCircuitConfig()),
 		appRouter:       NewProtectedAppRouter(),
-		// (#233 R93) relay signature secret: same INTERNAL_AUTH_SECRET the
+		// (#233 R93) relay signature secret: same GGID_INTERNAL_SECRET the
 		// backend services verify with (LoadInternalSecrets honors the
 		// current + previous pair for rotation).
 		internalSecret: func() []byte {
@@ -1488,8 +1488,16 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		originalDirector(req)
 		if requestID, ok := req.Context().Value(middleware.RequestIDKey).(string); ok {
 			req.Header.Set("X-Request-ID", requestID)
-			// (#170 R68) no internal signature on relayed traffic (same
-			// as the primary Director above).
+			// (#170 R68) no blanket "gateway" signature here; the relay
+			// signature is added below (#233 R93) - identical posture to
+			// the primary Director.
+		}
+		// (#233 R93, sa-95 GAP A1) this director serves the route-reload and
+		// admin-toggle proxies: without the relay signature, any route
+		// reload silently stripped the HMAC and RelayAuthPathOnly 403'd
+		// every /api/v1/* relay until restart.
+		if len(gw.internalSecret) > 0 {
+			pkgmiddleware.SignRelayRequest(req, gw.internalSecret)
 		}
 		// Security: always overwrite X-User-ID — set verified value from JWT,
 		// or clear any client-supplied value to prevent spoofing.
