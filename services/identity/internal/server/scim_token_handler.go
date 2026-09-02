@@ -38,7 +38,11 @@ func (h *HTTPHandler) handleSCIMTokens(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// SECURITY (R226 P1-5): Admin scope required for token mutations.
-	if r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut {
+	// SECURITY (#192 R75): GET too - the token LIST is tenant inventory
+	// (name/scopes/created_by/last_used_at per token) and must not be
+	// enumerable by any authenticated tenant user while create/revoke are
+	// admin-only (read/write authz asymmetry).
+	{
 		scopes := strings.Split(r.Header.Get("X-Scopes"), ",")
 		isAdmin := false
 		for _, s := range scopes {

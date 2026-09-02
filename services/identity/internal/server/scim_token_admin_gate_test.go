@@ -1,0 +1,46 @@
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/google/uuid"
+)
+
+// (#192 R75) the SCIM token LIST must not be enumerable by any authenticated
+// tenant user: the admin guard used to be method-conditional (POST/PUT/DELETE
+// only) while GET returned the tenant's full token inventory unauthenticated
+// by RBAC (read/write authz asymmetry).
+func TestSCIMTokenList_RequiresAdminScope(t *testing.T) {
+	h := &HTTPHandler{scimRepo: &scimTokenRepo{}} // nil pool ok: guard must fire before any query
+
+	cases := []struct {
+		name   string
+		method string
+		scopes string
+		want   int
+	}{
+		{"GET without admin scope", http.MethodGet, "openid,profile", http.StatusForbidden},
+		{"GET with tenant:admin", http.MethodGet, "openid,tenant:admin", http.StatusAccepted}, // passes the gate (503/200 from list path, never 403)
+		{"POST without admin scope", http.MethodPost, "openid,profile", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/v1/identity/scim/tokens", nil)
+			tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+			req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+			req.Header.Set("X-Scopes", tc.scopes)
+			req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+			w := httptest.NewRecorder()
+			h.handleSCIMTokens(w, req)
+			if tc.want == http.StatusForbidden && w.Code != http.StatusForbidden {
+				t.Fatalf("expected 403, got %d (body: %s)", w.Code, w.Body.String())
+			}
+			if tc.want != http.StatusForbidden && w.Code == http.StatusForbidden {
+				t.Fatalf("admin scope must pass the gate, got 403 (body: %s)", w.Body.String())
+			}
+		})
+	}
+}
