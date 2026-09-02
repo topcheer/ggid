@@ -262,6 +262,7 @@ func (gw *Gateway) buildProxies() {
 			// claims. Previously only X-User-ID was cleared — a client
 			// could spoof X-Scopes/X-User-Role/X-Is-Admin straight through
 			// to backend authorization checks.
+			req.Header.Del("X-User-Name")
 			req.Header.Del("X-Scopes")
 			req.Header.Del("X-User-Role")
 			req.Header.Del("X-User-Roles")
@@ -1471,6 +1472,7 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		// SECURITY (P0): same identity-header hygiene as the primary
 		// Director — this reload-built proxy must also strip
 		// client-supplied X-Scopes/X-User-Role/X-Is-Admin.
+		req.Header.Del("X-User-Name")
 		req.Header.Del("X-Scopes")
 		req.Header.Del("X-User-Role")
 		req.Header.Del("X-User-Roles")

@@ -242,10 +242,21 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 		revokedTokens.Store(tokenHash, getInt64Claim(claims, "exp"))
 		return true
 	}
+	// (#216 R86) SELECT EXISTS always returns exactly one row, so err != nil
+	// here is ALWAYS an infrastructure error (no ErrNoRows ambiguity) - the
+	// old fall-through returned false, violating the "fail-safe deny" ladder
+	// above and letting a revoked token introspect active:true / serve
+	// /userinfo claims during DB blips (the R83 #212 sibling that was missed).
+	// Fail closed: deny until the authoritative tier is readable again.
+	if err != nil {
+		slog.Error("oauth: revocation DB tier unavailable - fail-safe deny",
+			"jti", jti, "err", err)
+		return true
+	}
 	// (R18) Negative result: cache a short-TTL "neg" marker so the hot
 	// introspection path skips the JWT parse + DB EXISTS for the next 15s.
 	// Positive revocation overwrites the same key immediately.
-	if err == nil && s.rdb != nil {
+	if s.rdb != nil {
 		// (#46 R20) SetNX, not Set: a plain Set could clobber a positive
 		// marker written by a RevokeToken that committed between this
 		// request's DB read and this write (lost update -> revoked token

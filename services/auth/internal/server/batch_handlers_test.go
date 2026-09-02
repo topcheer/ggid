@@ -89,6 +89,7 @@ func TestBreakGlassHandler(t *testing.T) {
 	// Inject tenant context (required by DB-backed handler).
 	tc := &ggidtenant.Context{TenantID: uuid.New(), IsolationLevel: ggidtenant.IsolationShared}
 	req := httptest.NewRequest("GET", "/api/v1/auth/break-glass/history", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#217 R86) admin scope now required
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 	w := httptest.NewRecorder()
 	h.handleBreakGlass(w, req)
@@ -96,8 +97,9 @@ func TestBreakGlassHandler(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// Method not allowed
+	// Method not allowed (admin scope present so the #217 gate passes first)
 	req = httptest.NewRequest("POST", "/api/v1/auth/break-glass/history", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 	w = httptest.NewRecorder()
 	h.handleBreakGlass(w, req)

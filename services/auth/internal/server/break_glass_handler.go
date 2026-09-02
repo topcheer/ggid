@@ -23,7 +23,27 @@ func (h *Handler) SetBreakGlassRepo(repo *repository.BreakGlassRepository) {
 // handleBreakGlass routes break-glass endpoints.
 // GET  /api/v1/auth/break-glass/history — list records
 // POST /api/v1/auth/break-glass/activate — activate emergency access
+// hasAuthScope reports whether the gateway-injected X-Scopes header carries
+// the target scope (comma-separated, case-insensitive - same shape as the
+// org service's #94/#214 gate).
+func hasAuthScope(scopesHeader, target string) bool {
+	for _, s := range strings.Split(scopesHeader, ",") {
+		if strings.EqualFold(strings.TrimSpace(s), target) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
+	// (#217 R86) break-glass activation and its history are privileged
+	// operations on the compliance ledger - the gateway axes covered neither
+	// prefix, so any tenant member (incl. Viewer) could forge records.
+	scopes := r.Header.Get("X-Scopes")
+	if !hasAuthScope(scopes, "platform:admin") && !hasAuthScope(scopes, "tenant:admin") {
+		writeError(w, http.StatusForbidden, "admin scope required for break-glass operations")
+		return
+	}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/history"):
 		h.handleBreakGlassHistory(w, r)
@@ -100,18 +120,15 @@ func (h *Handler) handleBreakGlassActivate(w http.ResponseWriter, r *http.Reques
 		req.DurationMinutes = 60 // default 1h, max 8h
 	}
 
-	// Extract user ID from request body or JWT.
+	// (#217 R86) attribution integrity: the requester is ALWAYS the
+	// gateway-JWT-verified X-User-ID. The previous body user_id override let
+	// any caller forge records attributed to another user.
 	var requesterID uuid.UUID
-	if req.UserID != "" {
-		requesterID, err = uuid.Parse(req.UserID)
+	if uidStr := r.Header.Get("X-User-ID"); uidStr != "" {
+		requesterID, err = uuid.Parse(uidStr)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid user_id")
+			writeError(w, http.StatusBadRequest, "invalid user context")
 			return
-		}
-	} else {
-		// Try extracting from X-User-ID header (set by gateway JWT middleware).
-		if uidStr := r.Header.Get("X-User-ID"); uidStr != "" {
-			requesterID, _ = uuid.Parse(uidStr)
 		}
 	}
 	if requesterID == uuid.Nil {

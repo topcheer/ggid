@@ -34,6 +34,7 @@ CROSS JOIN (VALUES
     ('/api/v1/organizations'),
     ('/api/v1/org/'),
     ('/api/v1/departments'),
-    ('/api/v1/teams')
+    ('/api/v1/teams'),
+    ('/api/v1/auth/break-glass')
 ) AS t(prefix)
 ON CONFLICT (role_id, route_prefix) DO NOTHING;

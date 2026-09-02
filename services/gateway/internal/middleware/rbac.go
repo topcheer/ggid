@@ -60,6 +60,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/org/",                      // #214 R84: org alias (subpaths)
 	"/api/v1/departments",               // #214 R84: structural CRUD (in-service gate mirrors)
 	"/api/v1/teams",                     // #214 R84: structural CRUD (in-service gate mirrors)
+	"/api/v1/auth/break-glass",          // #217 R86: privileged-operation ledger (in-service gate mirrors)
 	// Paths rewritten to /api/v1/audit/* before proxying — must be
 	// listed here because RBAC check runs BEFORE the URL rewrite.
 	"/api/v1/access-reviews",   // → /api/v1/audit/access-reviews
