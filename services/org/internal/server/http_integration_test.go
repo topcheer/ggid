@@ -256,6 +256,7 @@ func TestOrgServer_CreateOrg(t *testing.T) {
 	body := `{"name":"Engineering","tenant_id":"` + testTenantID + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader(body))
 	req.Header.Set("X-Tenant-ID", testTenantID) // tenant now comes from the verified header (R13)
+	req.Header.Set("X-Scopes", "tenant:admin")  // (#214 R84) org creation requires admin scope
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -323,6 +324,7 @@ func TestOrgServer_CreateOrgInvalidJSON(t *testing.T) {
 	mux := newTestOrgMux()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader("not json"))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#214 R84) gate passes, body decode fails
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -334,16 +336,18 @@ func TestOrgServer_CreateOrgInvalidJSON(t *testing.T) {
 func TestOrgServer_CreateDepartment(t *testing.T) {
 	mux := newTestOrgMux()
 
-	// Create an org first
+	// Create an org first (#214 R84: org creation now requires admin scope)
 	orgBody := `{"name":"Platform","tenant_id":"` + testTenantID + `"}`
 	orgReq := httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader(orgBody))
+	orgReq.Header.Set("X-Scopes", "tenant:admin")
 	orgRR := httptest.NewRecorder()
 	mux.ServeHTTP(orgRR, orgReq)
 
-	// Create a department
+	// Create a department (same admin-scope requirement)
 	deptBody := `{"name":"Backend","org_id":"550e8400-e29b-41d4-a716-446655440001"}`
 	deptReq := httptest.NewRequest(http.MethodPost, "/api/v1/departments", strings.NewReader(deptBody))
 	deptReq.Header.Set("X-Tenant-ID", testTenantID)
+	deptReq.Header.Set("X-Scopes", "tenant:admin")
 	deptRR := httptest.NewRecorder()
 	mux.ServeHTTP(deptRR, deptReq)
 

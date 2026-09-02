@@ -178,6 +178,10 @@ func pruneTree(node *orgTreeNode, maxDepth, currentDepth int) {
 func (s *HTTPServer) handleOrgs(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		s.createOrg(w, r)
 	case http.MethodGet:
 		s.listOrgs(w, r)
@@ -293,6 +297,10 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, orgToJSON(org))
 	case http.MethodDelete:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		// SECURITY: verify org belongs to caller's tenant before delete (fail-closed)
 		org, err := s.orgSvc.Get(r.Context(), id)
 		if err != nil {
@@ -319,6 +327,10 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) updateOrg(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	// (#214 R84) structural mutation: admin scope required
+	if !s.requireOrgAdmin(w, r) {
+		return
+	}
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -350,6 +362,20 @@ func (s *HTTPServer) updateOrg(w http.ResponseWriter, r *http.Request, id uuid.U
 	writeJSON(w, http.StatusOK, orgToJSON(updated))
 }
 
+// requireOrgAdmin (#214 R84) gates structural/membership mutations behind
+// tenant:admin|platform:admin - the gateway admin-gate axes cover neither
+// the /api/v1/orgs alias nor departments/teams, so ownership alone let any
+// tenant member (incl. read-only Viewer) delete org units, rewrite
+// inheritance, and bulk-change membership. Mirrors org_role_binding (#94).
+func (s *HTTPServer) requireOrgAdmin(w http.ResponseWriter, r *http.Request) bool {
+	scopes := r.Header.Get("X-Scopes")
+	if !hasScope(scopes, "platform:admin") && !hasScope(scopes, "tenant:admin") {
+		writeJSONError(w, http.StatusForbidden, "admin scope required to modify org structure or membership")
+		return false
+	}
+	return true
+}
+
 func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, orgID uuid.UUID) {
 	// SECURITY: verify org belongs to caller's tenant before any operation
 	if !s.checkOrgOwnership(w, r, orgID) {
@@ -357,6 +383,10 @@ func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, or
 	}
 	switch r.Method {
 	case http.MethodPost:
+		// (#214 R84) membership mutation is an admin operation
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		var req struct {
 			UserID string `json:"user_id"`
 			Title  string `json:"title"`
@@ -579,6 +609,10 @@ func (s *HTTPServer) listOrgs(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleDepartments(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		s.createDept(w, r)
 	case http.MethodGet:
 		s.listDepts(w, r)
@@ -618,8 +652,16 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 		}
 		writeJSON(w, http.StatusOK, deptToJSON(dept))
 	case http.MethodPut:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		s.updateDept(w, r, id)
 	case http.MethodDelete:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		// SECURITY: verify dept's parent org belongs to caller's tenant before delete (fail-closed)
 		dept, err := s.deptSvc.Get(r.Context(), id)
 		if err != nil {
@@ -727,6 +769,10 @@ func (s *HTTPServer) listDepts(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleTeams(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		s.createTeam(w, r)
 	case http.MethodGet:
 		s.listTeams(w, r)
@@ -766,8 +812,16 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, teamToJSON(team))
 	case http.MethodPut:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		s.updateTeam(w, r, id)
 	case http.MethodDelete:
+		// (#214 R84) structural mutation: admin scope required
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		// SECURITY: verify team's parent org belongs to caller's tenant (fail-closed)
 		team, err := s.teamSvc.Get(r.Context(), id)
 		if err != nil {
@@ -1112,6 +1166,10 @@ func (s *HTTPServer) handleOrgMemberByID(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#214 R84) membership mutation is an admin operation
+	if !s.requireOrgAdmin(w, r) {
+		return
+	}
 
 	userID, err := uuid.Parse(userIDStr)
 	if err != nil {
@@ -1215,6 +1273,11 @@ func (s *HTTPServer) handleBulkAddMembers(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// (#214 R84) bulk membership mutation is an admin operation
+	if !s.requireOrgAdmin(w, r) {
+		return
+	}
+
 	// SECURITY: verify org belongs to caller's tenant
 	if !s.checkOrgOwnership(w, r, orgID) {
 		return
@@ -1293,6 +1356,11 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// (#214 R84) bulk membership mutation is an admin operation
+	if !s.requireOrgAdmin(w, r) {
+		return
+	}
+
 	if !s.checkOrgOwnership(w, r, orgID) {
 		return
 	}
@@ -1337,6 +1405,10 @@ var orgInheritance = struct {
 func (s *HTTPServer) handleOrgInherit(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, parentIDStr string) {
 	// SECURITY: verify caller's tenant before allowing inheritance modification.
 	if _, ok := s.requireTenant(w, r); !ok {
+		return
+	}
+	// (#214 R84) inheritance rewrite is a structural admin operation
+	if !s.requireOrgAdmin(w, r) {
 		return
 	}
 	switch r.Method {
@@ -1419,6 +1491,11 @@ func (s *HTTPServer) handleOrgInherit(w http.ResponseWriter, r *http.Request, or
 func (s *HTTPServer) handleMemberImport(w http.ResponseWriter, r *http.Request, orgID uuid.UUID) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	// (#214 R84) bulk membership mutation is an admin operation
+	if !s.requireOrgAdmin(w, r) {
 		return
 	}
 

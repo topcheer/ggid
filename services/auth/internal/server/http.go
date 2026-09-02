@@ -1433,15 +1433,17 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-authenticate: lookup credential and verify password
+	// Re-authenticate: lookup credential and verify password.
+	// (#215 R84) bind users.id natively - the old u.id::text = $1 column-side
+	// cast defeated every index (full users+credentials scan per request).
 	verified := false
-	if h.pool != nil {
+	if userUUID, perr := uuid.Parse(userID); perr == nil && h.pool != nil {
 		var storedHash string
 		err := h.pool.QueryRow(r.Context(),
 			`SELECT c.secret FROM credentials c
-		 JOIN users u ON u.id::text = $1 AND u.tenant_id = c.tenant_id
+		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
 		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
-			userID).Scan(&storedHash)
+			userUUID).Scan(&storedHash)
 		if err == nil && storedHash != "" {
 			match, _ := crypto.VerifyPassword(req.Password, storedHash)
 			verified = match
@@ -1533,14 +1535,15 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// (#215 R84) native UUID binding - column-side ::text cast seq-scanned.
 	verified := false
-	if h.pool != nil {
+	if userUUID, perr := uuid.Parse(userID); perr == nil && h.pool != nil {
 		var storedHash string
 		err := h.pool.QueryRow(r.Context(),
 			`SELECT c.secret FROM credentials c
-		 JOIN users u ON u.id::text = $1 AND u.tenant_id = c.tenant_id
+		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
 		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
-			userID).Scan(&storedHash)
+			userUUID).Scan(&storedHash)
 		if err == nil && storedHash != "" {
 			match, _ := crypto.VerifyPassword(req.Password, storedHash)
 			verified = match
@@ -1609,19 +1612,29 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// GDPR Art. 17: Purge backup codes for deleted user.
-		_, bcErr := h.pool.Exec(r.Context(),
-			`DELETE FROM backup_codes WHERE user_id::text = $1 AND tenant_id::text = $2`,
-			userID, tenantIDStr)
-		if bcErr != nil {
-			slog.Error("Account deletion: backup codes purge failed", "user_id", userID, "error", bcErr)
-		}
+		// (#215 R84) native UUID bindings - column-side ::text casts defeated
+		// idx backup_codes/mfa_devices tenant+user indexes.
+		if userUUID, perr := uuid.Parse(userID); perr == nil {
+			if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
+				_, bcErr := h.pool.Exec(r.Context(),
+					`DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+					userUUID, tenantUUID)
+				if bcErr != nil {
+					slog.Error("Account deletion: backup codes purge failed", "user_id", userID, "error", bcErr)
+				}
 
-		// GDPR Art. 17: Purge MFA devices for deleted user.
-		_, mfaErr := h.pool.Exec(r.Context(),
-			`DELETE FROM mfa_devices WHERE user_id::text = $1 AND tenant_id::text = $2`,
-			userID, tenantIDStr)
-		if mfaErr != nil {
-			slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				// GDPR Art. 17: Purge MFA devices for deleted user.
+				_, mfaErr := h.pool.Exec(r.Context(),
+					`DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+					userUUID, tenantUUID)
+				if mfaErr != nil {
+					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				}
+			} else {
+				slog.Error("Account deletion: invalid tenant id, purge skipped", "error", terr)
+			}
+		} else {
+			slog.Error("Account deletion: invalid user id, purge skipped", "error", perr)
 		}
 	}
 

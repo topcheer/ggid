@@ -205,10 +205,18 @@ func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tena
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to revoke consent"})
 		return
 	}
+	// (#215 R84) native UUID bindings - column-side ::text casts defeated
+	// the consent PK/tenant indexes; invalid ids keep the 404 not-found path.
+	consentUUID, cerr := uuid.Parse(consentID)
+	tenantUUID, terr := uuid.Parse(tenantID)
+	if cerr != nil || terr != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "consent not found or already revoked"})
+		return
+	}
 	tag, err := h.svc.Pool().Exec(r.Context(), `
 		UPDATE tenant_access_consents SET revoked_at = NOW()
-		WHERE id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
-		consentID, tenantID)
+		WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL`,
+		consentUUID, tenantUUID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to revoke"})
 		return

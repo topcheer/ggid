@@ -118,9 +118,18 @@ func (h *HTTPHandler) handleSelfServiceDevices(w http.ResponseWriter, r *http.Re
 		}
 		deviceID := pathParts[4]
 		tenantIDStr := r.Header.Get("X-Tenant-ID")
+		// (#215 R84) native UUID bindings - column-side ::text casts defeated
+		// the PK/user indexes. Invalid ids match nothing (204), as before.
+		devUUID, perr := uuid.Parse(deviceID)
+		userUUID, uerr := uuid.Parse(userIDStr)
+		tenantUUID, terr := uuid.Parse(tenantIDStr)
+		if perr != nil || uerr != nil || terr != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		tag, err := pool.Exec(r.Context(), `
-				DELETE FROM passkey_credentials WHERE id::text = $1 AND user_id::text = $2 AND tenant_id::text = $3`,
-			deviceID, userIDStr, tenantIDStr)
+				DELETE FROM passkey_credentials WHERE id = $1 AND user_id = $2 AND tenant_id = $3`,
+			devUUID, userUUID, tenantUUID)
 		if err != nil || tag.RowsAffected() == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -131,10 +140,16 @@ func (h *HTTPHandler) handleSelfServiceDevices(w http.ResponseWriter, r *http.Re
 
 	// GET: list user's registered devices (passkeys, etc.)
 	tenantIDStr := r.Header.Get("X-Tenant-ID")
+	userUUID, uerr := uuid.Parse(userIDStr)
+	tenantUUID, terr := uuid.Parse(tenantIDStr)
+	if uerr != nil || terr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"devices": []any{}})
+		return
+	}
 	rows, err := pool.Query(r.Context(), `
 		SELECT id::text, COALESCE(name, 'Unnamed Device'), created_at, COALESCE(last_used_at, created_at)
-		FROM passkey_credentials WHERE user_id::text = $1 AND tenant_id::text = $2 ORDER BY created_at DESC`,
-		userIDStr, tenantIDStr)
+		FROM passkey_credentials WHERE user_id = $1 AND tenant_id = $2 ORDER BY created_at DESC`,
+		userUUID, tenantUUID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"devices": []any{}})
 		return
@@ -472,11 +487,19 @@ func (h *HTTPHandler) handleSelfServiceSessions(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// (#215 R84) native UUID bindings - column-side ::text casts defeated
+	// idx_sessions_user (partial tenant_id,user_id).
+	userUUID, uerr := uuid.Parse(userIDStr)
+	tenantUUID, terr := uuid.Parse(r.Header.Get("X-Tenant-ID"))
+	if uerr != nil || terr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"sessions": []any{}})
+		return
+	}
 	rows, err := pool.Query(r.Context(), `
 		SELECT id::text, ip_address, user_agent, created_at, expires_at, revoked_at
-		FROM sessions WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL
+		FROM sessions WHERE user_id = $1 AND tenant_id = $2 AND revoked_at IS NULL
 		ORDER BY created_at DESC LIMIT 20`,
-		userIDStr, r.Header.Get("X-Tenant-ID"))
+		userUUID, tenantUUID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"sessions": []any{}})
 		return
