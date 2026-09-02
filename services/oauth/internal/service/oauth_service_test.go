@@ -68,6 +68,16 @@ func (m *mockClientRepo) UpdateClient(_ context.Context, _ uuid.UUID, clientID s
 	return existing, nil
 }
 
+// UpdateClientSecret (#228 R91) records the rotated hash like PG would.
+func (m *mockClientRepo) UpdateClientSecret(_ context.Context, _ uuid.UUID, clientID, newSecretHash string) error {
+	c, ok := m.clients[clientID]
+	if !ok {
+		return errors.NotFound("client", clientID)
+	}
+	c.ClientSecretHash = newSecretHash
+	return nil
+}
+
 func (m *mockClientRepo) DeleteClient(_ context.Context, _ uuid.UUID, clientID string) error {
 	delete(m.clients, clientID)
 	return nil

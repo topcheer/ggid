@@ -1547,10 +1547,12 @@ func (s *OAuthService) RotateClientSecret(ctx context.Context, tenantID uuid.UUI
 		return "", errors.Internal("hash client secret", err)
 	}
 
-	// 4. Update client with new secret hash.
-	client.ClientSecretHash = hash
-	_, err = s.clientRepo.UpdateClient(ctx, tenantID, clientID, client)
-	if err != nil {
+	// 4. Persist the rotated hash as a targeted single-column UPDATE
+	// (#228 R91): the old full-object UpdateClient (a) never SET
+	// client_secret_hash, so rotation silently no-opped on PG, and (b)
+	// wrote stale enabled/scopes/redirect_uris back, reverting concurrent
+	// admin changes.
+	if err := s.clientRepo.UpdateClientSecret(ctx, tenantID, clientID, hash); err != nil {
 		return "", err
 	}
 

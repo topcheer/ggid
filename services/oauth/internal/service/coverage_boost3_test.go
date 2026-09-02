@@ -25,6 +25,12 @@ func (m *errClientRepo3) CreateClient(context.Context, *domain.OAuthClient) erro
 func (m *errClientRepo3) GetClientByID(context.Context, uuid.UUID, string) (*domain.OAuthClient, error) {
 	return nil, m.err
 }
+func (m *errClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string) error {
+	return m.err
+}
+func (m *halfWorkingClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string) error {
+	return nil
+}
 func (m *errClientRepo3) ListClients(context.Context, uuid.UUID, int, int) ([]*domain.OAuthClient, int, error) {
 	return nil, 0, m.err
 }
@@ -269,7 +275,7 @@ func TestExchangeAuthorizationCode_PKCEVerifierMismatch3(t *testing.T) {
 	h2 := sha256.Sum256([]byte(v))
 	ch := base64.RawURLEncoding.EncodeToString(h2[:])
 	pc, err := svc.CreateAuthorizationCode(context.Background(), &AuthorizeRequest{TenantID: testTenantID, ClientID: "pkce3", RedirectURI: "https://app.example.com/cb", ResponseType: "code",
-		State:       "test-state", Scope: []string{"openid"}, CodeChallenge: ch, CodeChallengeMethod: "S256", UserID: uuid.New()})
+		State: "test-state", Scope: []string{"openid"}, CodeChallenge: ch, CodeChallengeMethod: "S256", UserID: uuid.New()})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

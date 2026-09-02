@@ -21,6 +21,15 @@ type testClientRepo struct {
 }
 
 func (m *testClientRepo) CreateClient(_ context.Context, _ *domain.OAuthClient) error { return nil }
+func (m *testClientRepo) UpdateClientSecret(_ context.Context, _ uuid.UUID, clientID, newHash string) error {
+	for _, c := range m.clients {
+		if c.ClientID == clientID {
+			c.ClientSecretHash = newHash
+			return nil
+		}
+	}
+	return nil
+}
 func (m *testClientRepo) GetClientByID(_ context.Context, _ uuid.UUID, clientID string) (*domain.OAuthClient, error) {
 	for _, c := range m.clients {
 		if c.ClientID == clientID {

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -82,27 +84,49 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/rotate-secret") && r.Method == http.MethodPost {
-		newSecret := uuid.New().String() + uuid.New().String()
-		graceExpiry := time.Now().UTC().Add(24 * time.Hour)
+		// (#228 R91) REAL rotation. The previous body fabricated the whole
+		// response: a uuid-concat "new_secret" no verification path accepts,
+		// no old-secret check, no persistence - the old (possibly
+		// compromised) secret stayed valid forever while answering 200
+		// "rotated", and a fabricated 24h grace period claimed the old
+		// secret remained valid. The old secret is now INVALID immediately.
+		oldSecret := ""
+		if r.Body != nil {
+			var body struct {
+				OldSecret string `json:"old_secret"`
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+				return
+			}
+			oldSecret = body.OldSecret
+		}
+		newSecret, rerr := oauthSvc.RotateClientSecret(tenant.WithContext(r.Context(), &tenant.Context{
+			TenantID:       callerTenantID,
+			IsolationLevel: tenant.IsolationShared,
+		}), callerTenantID, clientID, oldSecret)
+		if rerr != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": rerr.Error()}})
+			return
+		}
+		rotatedAt := time.Now().UTC()
 		status := &SecretStatus{
 			ClientID:      clientID,
 			CurrentSecret: newSecret[:8] + "****",
-			OldSecret:     "prev_****",
-			GracePeriod:   true,
-			GraceExpires:  &graceExpiry,
-			RotatedAt:     time.Now().UTC(),
+			OldSecret:     "invalidated",
+			GracePeriod:   false,
+			RotatedAt:     rotatedAt,
 		}
 		secretStatusMu.Lock()
 		secretStatuses[clientID] = status
 		secretStatusMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":                 "rotated",
-			"client_id":              clientID,
-			"new_secret":             newSecret,
-			"grace_period":           "24h",
-			"grace_expires":          graceExpiry.Format(time.RFC3339),
-			"old_secret_valid_until": graceExpiry.Format(time.RFC3339),
-			"rotated_at":             time.Now().UTC().Format(time.RFC3339),
+			"status":     "rotated",
+			"client_id":  clientID,
+			"new_secret": newSecret,
+			"note":       "the old secret is invalidated immediately; store the new secret now",
+			"rotated_at": rotatedAt.Format(time.RFC3339),
 		})
 		return
 	}

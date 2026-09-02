@@ -30,14 +30,14 @@ func BindTokenToDPoP(token, jkt string) {
 // grow the cache without bound.
 const dpopCacheCap = 100000
 
-func dpopCacheStoreIfRoomy(token, jkt string) bool {
+// (#229 R91) roominess check ONLY - the LoadOrStore in TryBindTokenToDPoP
+// must be the sole cache writer: this helper's unconditional Store let a
+// racing goroutine pre-clobber the entry so its own LoadOrStore passed
+// vacuously and the LAST writer won, defeating the #175 R70 write-once.
+func dpopCacheRoomy() bool {
 	n := 0
 	dpopCache.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
-	if n >= dpopCacheCap {
-		return false
-	}
-	dpopCache.Store(token, jkt)
-	return true
+	return n < dpopCacheCap
 }
 
 // TryBindTokenToDPoP binds token->jkt WRITE-ONCE. Returns false when the
@@ -56,12 +56,13 @@ func TryBindTokenToDPoP(token, jkt string) bool {
 	if existing != "" {
 		return existing == jkt
 	}
-	if !dpopCacheStoreIfRoomy(token, jkt) {
+	if !dpopCacheRoomy() {
 		return false
 	}
 	// LoadOrStore closes the concurrent-race window: if another goroutine
 	// bound a different jkt in between, the loser sees it here and bails
 	// WITHOUT persisting - the cache winner owns the PG write too.
+	// (#229 R91) it is the ONLY cache writer on this path.
 	if actual, loaded := dpopCache.LoadOrStore(token, jkt); loaded && actual != jkt {
 		if s, ok := actual.(string); !ok || s != jkt {
 			return false

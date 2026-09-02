@@ -63,6 +63,18 @@ func (r *MemoryClientRepository) ListClients(_ context.Context, _ uuid.UUID, pag
 	return all[offset:end], total, nil
 }
 
+// UpdateClientSecret (#228 R91) mirrors the PG targeted-column semantics.
+func (r *MemoryClientRepository) UpdateClientSecret(_ context.Context, _ uuid.UUID, clientID, newSecretHash string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.clients[clientID]
+	if !ok {
+		return ErrClientNotFound
+	}
+	c.ClientSecretHash = newSecretHash
+	return nil
+}
+
 func (r *MemoryClientRepository) UpdateClient(_ context.Context, _ uuid.UUID, clientID string, client *domain.OAuthClient) (*domain.OAuthClient, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

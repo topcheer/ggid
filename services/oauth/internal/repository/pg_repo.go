@@ -201,6 +201,25 @@ func (r *pgClientRepo) ListClients(ctx context.Context, tenantID uuid.UUID, page
 	return clients, total, nil
 }
 
+// UpdateClientSecret (#228 R91) targeted single-column UPDATE - never
+// reads back mutable fields, so no lost-update window and the rotated hash
+// actually reaches PG (the generic UpdateClient SET clause omits
+// client_secret_hash entirely).
+func (r *pgClientRepo) UpdateClientSecret(ctx context.Context, tenantID uuid.UUID, clientID, newSecretHash string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE oauth_clients
+		SET client_secret_hash = $3, updated_at = NOW()
+		WHERE client_id = $2 AND tenant_id = $1`,
+		tenantID, clientID, newSecretHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ggiderrors.NotFound("client", clientID)
+	}
+	return nil
+}
+
 func (r *pgClientRepo) UpdateClient(ctx context.Context, tenantID uuid.UUID, clientID string, client *domain.OAuthClient) (*domain.OAuthClient, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
