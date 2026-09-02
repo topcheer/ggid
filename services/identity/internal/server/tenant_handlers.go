@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -336,19 +337,15 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	query := `SELECT id::text, name, slug, plan::text, status::text, max_users, created_at, updated_at FROM tenants`
-	args := []interface{}{}
-	if !isPlatformAdmin {
-		// SECURITY: Filter to requester's tenant only (fail-closed if no header).
-		headerTID := r.Header.Get("X-Tenant-ID")
-		if headerTID == "" {
-			writeJSON(w, http.StatusOK, map[string]any{"tenants": []any{}, "count": 0})
-			return
-		}
-		query += ` WHERE id::text = $1`
-		args = append(args, headerTID)
+	// (#200 R78): the platform-admin branch used to return the ENTIRE
+	// tenants table - CIAM B2B self-registration grows it organically, so
+	// the response was O(all tenants) with no way to paginate.
+	query, args := buildTenantListQuery(isPlatformAdmin, r.Header.Get("X-Tenant-ID"), r.URL.Query().Get("page"), r.URL.Query().Get("page_size"))
+	if query == "" {
+		// SECURITY: non-admin without tenant header fails closed to empty.
+		writeJSON(w, http.StatusOK, map[string]any{"tenants": []any{}, "count": 0})
+		return
 	}
-	query += ` ORDER BY created_at DESC`
 
 	rows, err := h.svc.Pool().Query(r.Context(), query, args...)
 	if err != nil {
@@ -565,4 +562,44 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// buildTenantListQuery (#200 R78): SQL for tenantList. Platform admins get
+// paginated access to all tenants (LIMIT capped at 500, offset pagination);
+// everyone else is pinned to their own tenant (fail-closed on missing
+// header: returns empty query).
+func buildTenantListQuery(isPlatformAdmin bool, headerTID, pageStr, pageSizeStr string) (string, []interface{}) {
+	query := `SELECT id::text, name, slug, plan::text, status::text, max_users, created_at, updated_at FROM tenants`
+	args := []interface{}{}
+	if !isPlatformAdmin {
+		if headerTID == "" {
+			return "", nil
+		}
+		query += ` WHERE id::text = $1`
+		args = append(args, headerTID)
+	}
+	query += ` ORDER BY created_at DESC`
+	if isPlatformAdmin {
+		page := parseIntDefault(pageStr, 1)
+		pageSize := parseIntDefault(pageSizeStr, 100)
+		if pageSize > 500 {
+			pageSize = 500
+		}
+		args = append(args, pageSize, (page-1)*pageSize)
+		query += ` LIMIT $` + strconv.Itoa(len(args)-1) + ` OFFSET $` + strconv.Itoa(len(args))
+	}
+	return query, args
+}
+
+// parseIntDefault parses an integer query param, returning def when empty
+// or malformed (#200 R78).
+func parseIntDefault(v string, def int) int {
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
 }
