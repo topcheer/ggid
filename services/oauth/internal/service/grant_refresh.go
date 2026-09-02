@@ -91,18 +91,28 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// previously minted a fresh access+refresh pair). Legacy rows without
 	// session linkage (uuid.Nil) keep the previous behavior.
 	if record.SessionID != uuid.Nil {
+		var revokedAt *time.Time
+		var err error
 		if p := s.rlsPool(); p != nil {
 			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: req.TenantID})
-			var revokedAt *time.Time
-			err := rls.WithTenantQueryRow(tctx, p, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
-			if err == nil && revokedAt != nil {
-				slog.Warn("oauth: refresh rejected - session revoked", // (#26)
-					"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
-				s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
-				return nil, errors.Unauthenticated("session has been revoked")
-			} else if err != nil && err != pgx.ErrNoRows {
-				slog.Warn("oauth: session revocation check failed - failing open", "session_id", record.SessionID, "err", err)
-			}
+			err = rls.WithTenantQueryRow(tctx, p, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
+		} else if s.pool != nil {
+			// Test seam (line-699 pattern): fakes fall back to raw query.
+			err = s.pool.QueryRow(ctx, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
+		}
+		if err == nil && revokedAt != nil {
+			slog.Warn("oauth: refresh rejected - session revoked", // (#26)
+				"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
+			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+			return nil, errors.Unauthenticated("session has been revoked")
+		} else if err != nil && err != pgx.ErrNoRows {
+			// (#212 R83) sessions is a core table (001): an unreadable
+			// revocation check must not hand a possibly-revoked session a
+			// fresh 30-day token pair. Fail closed - the users lookup in
+			// this same grant already fails closed on infra errors.
+			slog.Error("oauth: session revocation check failed - refresh DENIED (fail closed)",
+				"session_id", record.SessionID, "err", err)
+			return nil, errors.Internal("session revocation check unavailable", err)
 		}
 	}
 
@@ -206,12 +216,26 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// the token the client actually holds. WHERE revoked_at IS NULL: a session
 	// revoked concurrently with this refresh stays revoked (no zombie jti).
 	if jti := jtiFromToken(accessToken); jti != "" && record.SessionID != uuid.Nil {
+		var jtiErr error
 		if p := s.rlsPool(); p != nil {
 			tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: req.TenantID})
-			if _, err := rls.WithTenantExec(tctx, p, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
-				record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
-				slog.Warn("oauth: failed to update session JTI on refresh - logout blocklist may miss the live token", "err", err)
-			}
+			_, jtiErr = rls.WithTenantExec(tctx, p, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
+				record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second))
+		} else if s.pool != nil {
+			// Test seam (line-699 pattern).
+			_, jtiErr = s.pool.Exec(ctx, `UPDATE sessions SET jti = $2, token_exp = $3 WHERE id = $1 AND revoked_at IS NULL`,
+				record.SessionID, jti, time.Now().Add(time.Duration(expiresIn)*time.Second))
+		}
+		if jtiErr != nil {
+			// (#213 R83) this write is what lets Logout's JTI blocklist
+			// target the token the client actually holds; skipping it on
+			// failure leaves the fresh access token un-blocklistable for its
+			// full TTL. Abort the grant: the old refresh token is already
+			// consumed, so the user re-authenticates - the same accepted
+			// stranding mode as a StoreRefreshToken failure below.
+			slog.Error("oauth: session JTI update failed - aborting refresh grant (logout blocklist integrity)",
+				"session_id", record.SessionID, "err", jtiErr)
+			return nil, errors.Internal("session jti update failed", jtiErr)
 		}
 	}
 

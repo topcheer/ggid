@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -14,10 +17,17 @@ import (
 // server map repo's EnsureSchema) so the /token-families API view and the
 // service-layer reuse detection read/write the same records.
 
+// familyStorePool is the pgx surface PGTokenFamilyStore needs - narrow so
+// tests can fake it (the constructor still only accepts real pools).
+type familyStorePool interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 // PGTokenFamilyStore implements service.TokenFamilyStore over
 // oauth_token_families (id = family_id, data = family record JSON).
 type PGTokenFamilyStore struct {
-	pool *pgxpool.Pool
+	pool familyStorePool
 }
 
 // NewPGTokenFamilyStore creates the store and ensures the table exists.
@@ -41,6 +51,13 @@ func (s *PGTokenFamilyStore) get(ctx context.Context, familyID string) (map[stri
 	var raw []byte
 	err := s.pool.QueryRow(ctx, `SELECT data FROM oauth_token_families WHERE id = $1`, familyID).Scan(&raw)
 	if err != nil {
+		// (#212 R83) "family not present yet" is a legitimate fresh-family
+		// case - everything else (conn failure, table missing, RLS) is an
+		// infrastructure error the caller must see so it never overwrites
+		// real history with a rebuilt-from-scratch record.
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	var m map[string]any
@@ -66,14 +83,26 @@ func (s *PGTokenFamilyStore) put(ctx context.Context, familyID string, data map[
 // same old token flags theft_detected (defense in depth alongside the
 // Used/Revoked check in the refresh flow).
 func (s *PGTokenFamilyStore) RegisterRotation(ctx context.Context, familyID, oldTokenID, newTokenID string) error {
-	existing, _ := s.get(ctx, familyID)
+	// (#212 R83) a failed read must NOT be treated as "new family": put()
+	// replaces the row wholesale, so a rebuilt empty record would wipe the
+	// rotation history and reset theft_detected.
+	existing, err := s.get(ctx, familyID)
+	if err != nil {
+		return fmt.Errorf("token family read failed, refusing to overwrite: %w", err)
+	}
 	data := familyRecordToJSONRepo(existing, familyID, oldTokenID, newTokenID, time.Now())
 	return s.put(ctx, familyID, data)
 }
 
 // MarkTheft flags the family and marks every member revoked.
 func (s *PGTokenFamilyStore) MarkTheft(ctx context.Context, familyID string) error {
-	existing, _ := s.get(ctx, familyID)
+	// (#212 R83) same guard as RegisterRotation - never overwrite a real
+	// record (with its member-revocation list) with one built from a failed
+	// read.
+	existing, err := s.get(ctx, familyID)
+	if err != nil {
+		return fmt.Errorf("token family read failed, refusing to overwrite: %w", err)
+	}
 	data := familyRecordMarkTheftRepo(existing, familyID, time.Now())
 	return s.put(ctx, familyID, data)
 }

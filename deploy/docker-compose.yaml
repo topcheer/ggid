@@ -147,7 +147,10 @@ services:
     environment:
       DATABASE_URL: "postgres://ggid:ggid@postgres:5432/ggid?sslmode=disable"
     ports:
-      - "8081:8080"
+      # (#211 R83) Loopback-only, mirroring the #9 oauth fix: the in-service
+      # admin gates trust gateway-injected headers (X-Scopes/X-User-ID) - a
+      # LAN-reachable direct path is zero-credential admin.
+      - "127.0.0.1:8081:8080"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/healthz"]
       interval: 5s
@@ -181,7 +184,7 @@ services:
       LDAP_USER_FILTER: "${LDAP_USER_FILTER:-(&(objectClass=inetOrgPerson)(cn=%s))}"
       LDAP_AUTO_PROVISION: "${LDAP_AUTO_PROVISION:-true}"
     ports:
-      - "9001:9001"
+      - "127.0.0.1:9001:9001" # (#211 R83) loopback-only, see identity note
     volumes:
       - ggid-configs:/configs
     healthcheck:
@@ -245,8 +248,8 @@ services:
       POLICY_GRPC_ADDR: ":9070"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
     ports:
-      - "8070:8070"
-      - "9070:9070"
+      - "127.0.0.1:8070:8070" # (#211 R83) loopback-only
+      - "127.0.0.1:9070:9070"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8070/healthz"]
       interval: 5s
@@ -274,8 +277,8 @@ services:
       ORG_GRPC_ADDR: ":9071"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
     ports:
-      - "8071:8071"
-      - "9071:9071"
+      - "127.0.0.1:8071:8071" # (#211 R83) loopback-only
+      - "127.0.0.1:9071:9071"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8071/healthz"]
       interval: 5s
@@ -306,8 +309,8 @@ services:
       AUDIT_GRPC_ADDR: ":9072"
       AUDIT_HASH_CHAIN_SECRET: "${AUDIT_HASH_CHAIN_SECRET:?AUDIT_HASH_CHAIN_SECRET is required}"
     ports:
-      - "8072:8072"
-      - "9072:9072"
+      - "127.0.0.1:8072:8072" # (#211 R83) loopback-only
+      - "127.0.0.1:9072:9072"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8072/healthz"]
       interval: 5s
