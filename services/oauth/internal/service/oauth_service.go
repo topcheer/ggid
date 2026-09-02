@@ -1835,6 +1835,23 @@ func (s *OAuthService) BackchannelLogout(sub, sid string) {
 	// IntrospectToken consults these markers (IsSubjectLoggedOut) so resource
 	// servers using RFC 7662 introspection see active:false after a back-
 	// channel logout instead of trusting still-unexpired JWTs.
+	// (#231 R92) markers go to the SHARED store when Redis is configured
+	// (TTL replaces the old 7-day sweep): on the shipped multi-replica
+	// shape a process-local sync.Map only marked the replica that received
+	// the logout_token, so introspection on the other replicas answered
+	// active:true for logged-out sessions, and every restart wiped all
+	// markers. The sync.Map remains the offline fallback, mirroring
+	// revokedTokens.
+	const bclTTL = 24 * time.Hour
+	ctx := context.Background()
+	if s.rdb != nil {
+		if sub != "" {
+			_ = s.rdb.Set(ctx, "ggid:backchannel_logout:"+sub, "1", bclTTL)
+		}
+		if sid != "" {
+			_ = s.rdb.Set(ctx, "ggid:backchannel_logout_sid:"+sid, "1", bclTTL)
+		}
+	}
 	if sub != "" {
 		key := fmt.Sprintf("ggid:backchannel_logout:%s", sub)
 		backchannelLogoutList.Store(key, time.Now().Unix())
@@ -1851,6 +1868,23 @@ func (s *OAuthService) BackchannelLogout(sub, sid string) {
 // IsSubjectLoggedOut reports whether the subject or session was terminated
 // by a back-channel logout. Consulted by IntrospectToken (#189 R74).
 func (s *OAuthService) IsSubjectLoggedOut(sub, sid string) bool {
+	// (#231 R92) consult the SHARED store first so markers written by any
+	// replica (and surviving restarts) are honored; fall back to the local
+	// map when Redis is not configured. A Redis read error falls back to
+	// the local map (same bounded fail-open posture as token revocation's
+	// in-memory fallback - introspection also consults JWT expiry).
+	if s.rdb != nil {
+		if sub != "" {
+			if v, err := s.rdb.Get(context.Background(), "ggid:backchannel_logout:"+sub); err == nil && v != "" {
+				return true
+			}
+		}
+		if sid != "" {
+			if v, err := s.rdb.Get(context.Background(), "ggid:backchannel_logout_sid:"+sid); err == nil && v != "" {
+				return true
+			}
+		}
+	}
 	if sub != "" {
 		if _, ok := backchannelLogoutList.Load(fmt.Sprintf("ggid:backchannel_logout:%s", sub)); ok {
 			return true

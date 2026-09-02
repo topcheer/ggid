@@ -2,11 +2,14 @@ package router
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -177,6 +180,28 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// mutex (data race) and two concurrent POSTs both passed the DB
 	// check, creating duplicate tenants/admins. Holding quickstartMu
 	// across check->create->flag-set makes bootstrap single-flight.
+	// (#230 R92) AUTHENTICATION GATE. This endpoint mints a platform-admin
+	// and was previously reachable unauthenticated from any network: the
+	// only defenses were the tenant-count check and a per-process flag.
+	// Now: (a) a BOOTSTRAP_TOKEN, when configured, must be presented via
+	// the X-Bootstrap-Token header (constant-time compare); (b) with no
+	// token configured, only loopback callers may bootstrap - the shipped
+	// bootstrap script reaches identity in-cluster (kubectl exec), so no
+	// legitimate remote flow needs the gateway path open.
+	token := os.Getenv("GGID_BOOTSTRAP_TOKEN")
+	if token != "" {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Bootstrap-Token")), []byte(token)) != 1 {
+			writeGatewayJSONError(w, http.StatusForbidden, "bootstrap token required")
+			return
+		}
+	} else {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+			writeGatewayJSONError(w, http.StatusForbidden, "bootstrap is only available from loopback; set GGID_BOOTSTRAP_TOKEN to enable remote bootstrap")
+			return
+		}
+	}
+
 	quickstartMu.Lock()
 	defer quickstartMu.Unlock()
 	if quickstartInitialized {
@@ -208,15 +233,27 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
 		return
 	}
-	if conn, err := pgx.Connect(r.Context(), dbURL); err == nil {
-		var tenantCount int
-		conn.QueryRow(r.Context(), "SELECT count(*) FROM tenants").Scan(&tenantCount)
+	// (#230 R92) DB check is FAIL-CLOSED: the previous `if err == nil`
+	// with no else treated a DB outage as "not initialized" - an
+	// unauthenticated caller could then resolve an existing tenant and
+	// register an attacker user with platform:admin while the DB was
+	// flapping. An unreachable or unreadable DB now refuses bootstrap.
+	conn, err := pgx.Connect(r.Context(), dbURL)
+	if err != nil {
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreachable; bootstrap refused")
+		return
+	}
+	var tenantCount int
+	if err := conn.QueryRow(r.Context(), "SELECT count(*) FROM tenants").Scan(&tenantCount); err != nil {
 		conn.Close(r.Context())
-		if tenantCount > 0 {
-			quickstartInitialized = true
-			writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
-			return
-		}
+		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreadable; bootstrap refused")
+		return
+	}
+	conn.Close(r.Context())
+	if tenantCount > 0 {
+		quickstartInitialized = true
+		writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
+		return
 	}
 
 	// Proceed with bootstrap (req already parsed and validated above)

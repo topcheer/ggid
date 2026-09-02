@@ -1442,8 +1442,12 @@ func guardedTransport(to config.RouteTimeout) *http.Transport {
 			Timeout:   to.Dial,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		ForceAttemptHTTP2:     false,
-		TLSHandshakeTimeout:   5 * time.Second,
+		ForceAttemptHTTP2:   false,
+		TLSHandshakeTimeout: 5 * time.Second,
+		// (#232 R92) parity with protected_app_router's transport: bound
+		// time-to-response-headers so a stalled backend cannot hold
+		// connections relying on ctx timeouts alone.
+		ResponseHeaderTimeout: 20 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
