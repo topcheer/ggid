@@ -40,6 +40,7 @@ func TestBootstrap_MissingFields(t *testing.T) {
 	gw := &Gateway{}
 	req := httptest.NewRequest("POST", "/api/v1/system/bootstrap",
 		strings.NewReader(`{"admin_username":"a"}`))
+	req.RemoteAddr = "127.0.0.1:60002" // #230 R92: bootstrap gate requires loopback or token
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
 	if w.Code != http.StatusBadRequest {
@@ -54,6 +55,7 @@ func TestBootstrap_CallsAuthService(t *testing.T) {
 	gw := &Gateway{}
 	req := httptest.NewRequest("POST", "/api/v1/system/bootstrap",
 		strings.NewReader(`{"admin_username":"admin","admin_email":"a@b.com","admin_password":"password123","tenant_name":"My Org"}`))
+	req.RemoteAddr = "127.0.0.1:60002" // #230 R92: bootstrap gate requires loopback or token
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
 	// Without a real identity service running (tenant creation fails and
@@ -82,6 +84,7 @@ func TestBootstrap_ShortPassword(t *testing.T) {
 	gw := &Gateway{}
 	req := httptest.NewRequest("POST", "/api/v1/system/bootstrap",
 		strings.NewReader(`{"admin_username":"a","admin_email":"a@b.com","admin_password":"short"}`))
+	req.RemoteAddr = "127.0.0.1:60002" // #230 R92: bootstrap gate requires loopback or token
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
 	if w.Code != http.StatusBadRequest {
@@ -128,6 +131,7 @@ func TestBootstrap_WithMockAuthService(t *testing.T) {
 
 	req := httptest.NewRequest("POST", "/api/v1/system/bootstrap",
 		strings.NewReader(`{"admin_username":"admin","admin_email":"a@b.com","admin_password":"password123","tenant_name":"My Org"}`))
+	req.RemoteAddr = "127.0.0.1:60002" // #230 R92: bootstrap gate requires loopback or token
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
 

@@ -169,6 +169,7 @@ func TestOAuthPKCEFlow_E2E(t *testing.T) {
 	bootstrapReq := httptest.NewRequest("POST", "/api/v1/system/bootstrap",
 		strings.NewReader(fmt.Sprintf(`{"admin_username":"%s","admin_email":"%s@test.com","admin_password":"FAKE_TEST_PW","tenant_name":"Test Org"}`, rndStr, rndStr)))
 	bootstrapReq.Header.Set("Content-Type", "application/json")
+	bootstrapReq.RemoteAddr = "127.0.0.1:60001" // #230 R92: bootstrap gate requires loopback or token
 	bw := httptest.NewRecorder()
 	// Reset bootstrap flag
 	quickstartInitialized = false

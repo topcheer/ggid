@@ -114,6 +114,7 @@ func TestE2E_Bootstrap_MissingFields(t *testing.T) {
 		bytes.NewBufferString(`{"admin_username":"a"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
+	req.RemoteAddr = "127.0.0.1:60000" // #230 R92: bootstrap gate requires loopback or token
 	handler.ServeHTTP(rr, req)
 	// Missing required fields → should not return 200
 	if rr.Code == http.StatusOK {
@@ -130,6 +131,7 @@ func TestE2E_Bootstrap_Complete(t *testing.T) {
 	body := `{"admin_username":"admin","admin_email":"admin@test.com","admin_password":"AdminPass@123","tenant_name":"Test Corp"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:60003" // #230 R92: bootstrap gate requires loopback or token
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 	// Bootstrap handler tries to connect to auth service internally (not via proxy),
