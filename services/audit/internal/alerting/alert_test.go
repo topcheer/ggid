@@ -167,3 +167,49 @@ func TestResetAfterFire(t *testing.T) {
 		t.Fatalf("expected still 1 alert after reset, got %d", len(notifier.alerts))
 	}
 }
+
+// (#199 R78) notifications must fire OUTSIDE the engine lock: the old code
+// called Notify synchronously under e.mu, so one slow webhook stalled the
+// serial NATS ingest callback and rule CRUD for all tenants. A blocking
+// notifier must not prevent ListRules from completing.
+func TestEvaluate_SlowNotifierDoesNotBlockRules(t *testing.T) {
+	release := make(chan struct{})
+	blocking := &blockingNotifier{release: release}
+	e := NewAlertEngine(blocking)
+	e.AddRule(&AlertRule{
+		ID: "r-slow", TenantID: "t1", Enabled: true, Threshold: 1, Window: time.Minute,
+		Condition: AlertCondition{Field: "event_type", Operator: "eq", Value: "login_failed"},
+	})
+
+	fired := make(chan []*Alert, 1)
+	go func() { fired <- e.Evaluate(context.Background(), &AlertEvent{TenantID: "t1", Fields: map[string]any{"event_type": "login_failed"}}) }()
+
+	// While the notifier blocks on the fired alert, rule administration
+	// (shared e.mu) must still succeed promptly.
+	listDone := make(chan struct{})
+	go func() { _ = e.ListRules("t1"); close(listDone) }()
+	select {
+	case <-listDone:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("#199: ListRules blocked behind a slow webhook notification - Notify is still under the engine lock")
+	}
+
+	// Unblock and verify the alert still fired.
+	close(release)
+	select {
+	case alerts := <-fired:
+		if len(alerts) != 1 {
+			t.Errorf("expected 1 fired alert, got %d", len(alerts))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Evaluate did not return after notifier release")
+	}
+}
+
+type blockingNotifier struct{ release chan struct{} }
+
+func (b *blockingNotifier) Notify(ctx context.Context, alert *Alert, actions []AlertAction) error {
+	<-b.release
+	return nil
+}

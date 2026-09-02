@@ -183,58 +183,76 @@ func (e *AlertEngine) ListRules(tenantID string) []*AlertRule {
 }
 
 // Evaluate checks an event against all rules. Returns any alerts fired.
+// SECURITY/PERF (#199 R78): notifications fire AFTER the engine lock is
+// released. The old code called notifier.Notify synchronously inside the
+// locked section - one unreachable webhook (10s HTTP timeout + blocking
+// DNS with no deadline) stalled the serial NATS ingest callback for every
+// audit event AND blocked rule CRUD (AddRule/RemoveRule/ListRules share
+// e.mu), for all tenants of this global engine.
 func (e *AlertEngine) Evaluate(ctx context.Context, event *AlertEvent) []*Alert {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
+	type notification struct {
+		alert   *Alert
+		actions []AlertAction
+	}
 	var fired []*Alert
-	now := time.Now()
+	var pending []notification
 
-	for _, rule := range e.rules {
-		if !rule.Enabled {
-			continue
-		}
-		if rule.TenantID != event.TenantID {
-			continue
-		}
-		if !matchesCondition(rule.Condition, event) {
-			continue
-		}
+	func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
 
-		// Track match timestamp
-		e.counts[rule.ID] = append(e.counts[rule.ID], now)
+		now := time.Now()
 
-		// Prune old matches outside window
-		windowStart := now.Add(-rule.Window)
-		filtered := e.counts[rule.ID][:0]
-		for _, ts := range e.counts[rule.ID] {
-			if ts.After(windowStart) {
-				filtered = append(filtered, ts)
+		for _, rule := range e.rules {
+			if !rule.Enabled {
+				continue
 			}
-		}
-		e.counts[rule.ID] = filtered
-
-		// Check threshold
-		if len(e.counts[rule.ID]) >= rule.Threshold {
-			alert := &Alert{
-				RuleID:   rule.ID,
-				RuleName: rule.Name,
-				TenantID: rule.TenantID,
-				Trigger:  fmt.Sprintf("%s %s %v", rule.Condition.Field, rule.Condition.Operator, rule.Condition.Value),
-				Count:    len(e.counts[rule.ID]),
-				FiredAt:  now,
+			if rule.TenantID != event.TenantID {
+				continue
 			}
-			fired = append(fired, alert)
+			if !matchesCondition(rule.Condition, event) {
+				continue
+			}
 
-			// Fire notifications
-			if e.notifier != nil {
-				if err := e.notifier.Notify(ctx, alert, rule.Actions); err != nil {
-					slog.Error("alert notification failed", "rule", rule.Name, "error", err)
+			// Track match timestamp
+			e.counts[rule.ID] = append(e.counts[rule.ID], now)
+
+			// Prune old matches outside window
+			windowStart := now.Add(-rule.Window)
+			filtered := e.counts[rule.ID][:0]
+			for _, ts := range e.counts[rule.ID] {
+				if ts.After(windowStart) {
+					filtered = append(filtered, ts)
 				}
 			}
+			e.counts[rule.ID] = filtered
 
-			// Reset counter after firing
-			e.counts[rule.ID] = nil
+			// Check threshold
+			if len(e.counts[rule.ID]) >= rule.Threshold {
+				alert := &Alert{
+					RuleID:   rule.ID,
+					RuleName: rule.Name,
+					TenantID: rule.TenantID,
+					Trigger:  fmt.Sprintf("%s %s %v", rule.Condition.Field, rule.Condition.Operator, rule.Condition.Value),
+					Count:    len(e.counts[rule.ID]),
+					FiredAt:  now,
+				}
+				fired = append(fired, alert)
+				pending = append(pending, notification{alert: alert, actions: rule.Actions})
+
+				// Reset counter after firing
+				e.counts[rule.ID] = nil
+			}
+		}
+	}()
+
+	// Fire notifications outside the lock: a slow/unreachable webhook
+	// target must not stall event evaluation or rule administration.
+	if e.notifier != nil {
+		for _, n := range pending {
+			if err := e.notifier.Notify(ctx, n.alert, n.actions); err != nil {
+				slog.Error("alert notification failed", "rule", n.alert.RuleName, "error", err)
+			}
 		}
 	}
 
