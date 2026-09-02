@@ -245,18 +245,20 @@ export default function OAuthClientsSettingsPage() {
       onConfirm: async () => {
         setRotating(clientId);
         try {
-          const result = await apiFetch<{ client_secret?: string }>(
+          // #228 R91: rotation verifies the old secret and returns the new
+          // secret ONCE as new_secret (the old PUT {rotate_secret:true}
+          // fallback never rotated anything and the API ignores that field).
+          const oldSecret = window.prompt(
+            "Enter the client's current secret (required to rotate):",
+          );
+          if (oldSecret === null) return;
+          const result = await apiFetch<{ new_secret?: string; client_secret?: string }>(
             `/api/v1/oauth/clients/${clientId}/rotate-secret`,
-            { method: "POST" },
-          ).catch(async () => {
-            // Fallback: some APIs use PUT to regenerate
-            return apiFetch<OAuthClient>(`/api/v1/oauth/clients/${clientId}`, {
-              method: "PUT",
-              body: JSON.stringify({ rotate_secret: true }),
-            });
-          });
-          if (result.client_secret) {
-            setNewSecret({ id: clientId, secret: result.client_secret });
+            { method: "POST", body: JSON.stringify({ old_secret: oldSecret }) },
+          );
+          const secret = result.new_secret ?? result.client_secret;
+          if (secret) {
+            setNewSecret({ id: clientId, secret });
             setShowSecret(true);
             setMsg(t("oauth.secretRotated"));
           }

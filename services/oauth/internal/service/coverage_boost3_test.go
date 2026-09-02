@@ -29,7 +29,7 @@ func (m *errClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, 
 	return m.err
 }
 func (m *halfWorkingClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string) error {
-	return nil
+	return m.updateErr
 }
 func (m *errClientRepo3) ListClients(context.Context, uuid.UUID, int, int) ([]*domain.OAuthClient, int, error) {
 	return nil, 0, m.err

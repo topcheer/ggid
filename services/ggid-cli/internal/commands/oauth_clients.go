@@ -181,7 +181,11 @@ func oauthClientsRotateSecret(ctx *Context, args []string) {
 		os.Exit(1)
 	}
 	output.PrintSuccess("Secret rotated for client: %s", args[0])
-	if newSecret := getStr(result, "client_secret"); newSecret != "" {
+	newSecret := getStr(result, "new_secret")
+	if newSecret == "" {
+		newSecret = getStr(result, "client_secret") // older servers
+	}
+	if newSecret != "" {
 		fmt.Printf("New secret: %s\n", newSecret)
 	}
 }

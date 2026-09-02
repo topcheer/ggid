@@ -24,6 +24,10 @@ type SecretStatus struct {
 
 var (
 	secretStatusMu sync.RWMutex
+	// (#228 R91) known limitation: process-local display metadata only
+	// (rotated_at, masked prefix). The authoritative state is the
+	// client_secret_hash column via UpdateClientSecret; after a restart or
+	// on another instance, /secret-status reports the default shape.
 	secretStatuses = make(map[string]*SecretStatus)
 )
 
