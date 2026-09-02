@@ -732,8 +732,15 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				// Authorization header so the forged token never reaches the
 				// backend, and record a failed-claims marker so downstream
 				// ExtractJWTClaims never falls back to trusting it.
+				// SECURITY (#188 R74): also clear the tenant/user identity the
+				// pre-auth TenantResolver derived from this same unverified token
+				// (or the raw header) — the Director must not re-inject a forged
+				// tenant as a trusted gateway value on public paths.
+				ctx := context.WithValue(r.Context(), claimsKey, JWTCClaims{})
+				ctx = context.WithValue(ctx, TenantIDKey, "")
+				ctx = context.WithValue(ctx, UserIDKey, "")
 				r.Header.Del("Authorization")
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey, JWTCClaims{})))
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 
@@ -782,8 +789,14 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				// SECURITY (R226 P0): signature/validation failure — strip the
 				// forged token before it reaches the backend and mark claims
 				// context as failed (ExtractJWTClaims is fail-closed).
+				// SECURITY (#188 R74): clear TenantResolver's unverified tenant
+				// too — the payload's tenant_id claim was read WITHOUT signature
+				// verification and must not survive as authoritative context.
+				ctx := context.WithValue(r.Context(), claimsKey, JWTCClaims{})
+				ctx = context.WithValue(ctx, TenantIDKey, "")
+				ctx = context.WithValue(ctx, UserIDKey, "")
 				r.Header.Del("Authorization")
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey, JWTCClaims{})))
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 
@@ -795,8 +808,12 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				}
 				// SECURITY (R226 P0): unparseable claims — same fail-closed
 				// handling as other validation failures.
+				// SECURITY (#188 R74): plus identity fail-clear (see above).
+				ctx := context.WithValue(r.Context(), claimsKey, JWTCClaims{})
+				ctx = context.WithValue(ctx, TenantIDKey, "")
+				ctx = context.WithValue(ctx, UserIDKey, "")
 				r.Header.Del("Authorization")
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey, JWTCClaims{})))
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 

@@ -52,11 +52,11 @@ func TestJWT_ValidToken(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 
 	tokenStr := signTestToken(t, priv, jwt.MapClaims{
-		"sub":        "user123",
-		"tenant_id":  "tenant-abc",
-		"iss":        "test-issuer",
-		"aud":        "test-audience",
-		"exp":        time.Now().Add(time.Hour).Unix(),
+		"sub":       "user123",
+		"tenant_id": "tenant-abc",
+		"iss":       "test-issuer",
+		"aud":       "test-audience",
+		"exp":       time.Now().Add(time.Hour).Unix(),
 	})
 
 	req := httptest.NewRequest("GET", "/api/v1/test", nil)
@@ -195,7 +195,7 @@ func TestJWT_MalformedToken(t *testing.T) {
 	_, jwks := setupTestJWKS(t)
 
 	tests := []struct {
-		name string
+		name  string
 		token string
 	}{
 		{"empty", ""},
@@ -430,4 +430,80 @@ func TestJWKS_LoadPublicKey(t *testing.T) {
 	}
 }
 
+// (#188 R74) TenantResolver derives a tenant from the UNVERIFIED JWT payload
+// (or the raw X-Tenant-ID header) before JWTAuth runs. When the token fails
+// validation on a public path (required=false), JWTAuth must CLEAR that
+// tenant so the proxy Director never re-injects a forged tenant as a trusted
+// gateway value. Regression: forged token + header must yield NO tenant
+// downstream; header-only (no token) keeps the designed login hint; a valid
+// token still injects its tenant.
+func TestJWT_PublicPathFailureClearsUnverifiedTenant(t *testing.T) {
+	priv, jwks := setupTestJWKS(t)
 
+	forgedTenant := "99999999-9999-9999-9999-999999999999"
+
+	// Forged token: payload claims tenant_id but signed with a DIFFERENT key.
+	otherPriv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	forged := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"sub":       "attacker",
+		"tenant_id": forgedTenant,
+		"iss":       "test-issuer",
+		"aud":       "test-audience",
+		"exp":       time.Now().Add(time.Hour).Unix(),
+	})
+	forgedStr, err := forged.SignedString(otherPriv)
+	if err != nil {
+		t.Fatalf("sign forged: %v", err)
+	}
+
+	var gotTenant string
+	var gotOK bool
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTenant, gotOK = TenantIDFromRequest(r)
+		w.WriteHeader(200)
+	})
+	chain := TenantResolver("")(JWTAuth(jwks, false, "test-issuer", "test-audience")(inner))
+
+	// Case 1: forged Authorization + client X-Tenant-ID header.
+	req := httptest.NewRequest("GET", "/api/v1/test", nil)
+	req.Header.Set("Authorization", "Bearer "+forgedStr)
+	req.Header.Set("X-Tenant-ID", forgedTenant)
+	w := httptest.NewRecorder()
+	chain.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("public path should pass through, got %d", w.Code)
+	}
+	if gotOK {
+		t.Errorf("#188: forged-JWT failure must clear tenant context, got tenant %q still set", gotTenant)
+	}
+	if h := req.Header.Get("Authorization"); h != "" {
+		t.Errorf("#188: forged Authorization must be stripped, got %q", h)
+	}
+
+	// Case 2: header-only (no Authorization) keeps the designed tenant hint
+	// (public login/resolve flows rely on it).
+	req2 := httptest.NewRequest("GET", "/api/v1/test", nil)
+	req2.Header.Set("X-Tenant-ID", forgedTenant)
+	w2 := httptest.NewRecorder()
+	chain.ServeHTTP(w2, req2)
+	if !gotOK || gotTenant != forgedTenant {
+		t.Errorf("header-only public request should keep tenant hint (designed behavior), got %q ok=%v", gotTenant, gotOK)
+	}
+
+	// Case 3: VALID token still injects its verified tenant.
+	validTenant := "77777777-7777-7777-7777-777777777777"
+	validStr := signTestToken(t, priv, jwt.MapClaims{
+		"sub":       "user123",
+		"tenant_id": validTenant,
+		"iss":       "test-issuer",
+		"aud":       "test-audience",
+		"exp":       time.Now().Add(time.Hour).Unix(),
+	})
+	req3 := httptest.NewRequest("GET", "/api/v1/test", nil)
+	req3.Header.Set("Authorization", "Bearer "+validStr)
+	w3 := httptest.NewRecorder()
+	chain.ServeHTTP(w3, req3)
+	if !gotOK || gotTenant != validTenant {
+		t.Errorf("valid token must inject verified tenant, got %q ok=%v", gotTenant, gotOK)
+	}
+}
