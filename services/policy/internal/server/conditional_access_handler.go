@@ -177,14 +177,26 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		if s.policyMap != nil {
 			// SECURITY: Verify policy belongs to caller's tenant before update.
 			callerTenantID := tenantIDFromHeader(r)
-			if existing, _ := s.policyMap.Get(r.Context(), "conditional_access_store", req.ID); existing != nil {
+			existing, _ := s.policyMap.Get(r.Context(), "conditional_access_store", req.ID)
+			if existing != nil {
 				if pmGetString(existing, "tenant_id") != callerTenantID.String() {
 					writeJSONError(w, http.StatusNotFound, "policy not found")
 					return
 				}
 			}
+			// (#210 R82 follow-up, sa-51) Store replaces the row wholesale;
+			// a PUT without an actions map (e.g. rename-only) must preserve
+			// the existing actions instead of wiping them to null - a null
+			// action fails closed to block at enforcement, so a rename would
+			// otherwise lock out every matching login.
+			actions := req.Actions
+			if actions == nil && existing != nil {
+				if am := pmGetMap(existing, "actions"); am != nil {
+					actions = am
+				}
+			}
 			update := map[string]any{"name": req.Name, "conditions": req.Conditions,
-				"actions": req.Actions, "priority": req.Priority, "tenant_id": callerTenantID.String()}
+				"actions": actions, "priority": req.Priority, "tenant_id": callerTenantID.String()}
 			if req.Enabled != nil {
 				update["enabled"] = *req.Enabled
 			}
