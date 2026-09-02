@@ -214,9 +214,9 @@ func TestBranding_Concurrency_Bug(t *testing.T) {
 	tenantID := uuid.New().String()
 
 	// Simulate concurrent updates (not really concurrent in this test)
-	req1 := &domain.TenantBranding{LogoURL: "url1"}
-	req2 := &domain.TenantBranding{LogoURL: "url2"}
-	req3 := &domain.TenantBranding{LogoURL: "url3"}
+	req1 := &domain.TenantBranding{LogoURL: "https://cdn1.example.com/logo.png"}
+	req2 := &domain.TenantBranding{LogoURL: "https://cdn2.example.com/logo.png"}
+	req3 := &domain.TenantBranding{LogoURL: "https://cdn3.example.com/logo.png"}
 
 	_, _ = bs.UpdateBranding(context.Background(), tenantID, req1)
 	_, _ = bs.UpdateBranding(context.Background(), tenantID, req2)
@@ -228,7 +228,7 @@ func TestBranding_Concurrency_Bug(t *testing.T) {
 	// BUG: Without transactions, concurrent updates could overwrite each other
 	// The last write wins (which is expected), but there's no version checking
 
-	if branding.LogoURL != "url3" {
+	if branding.LogoURL != "https://cdn3.example.com/logo.png" {
 		t.Errorf("Expected url3, got %s", branding.LogoURL)
 	}
 

@@ -15,6 +15,7 @@ import (
 	"github.com/ggid/ggid/pkg/pii"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
+	"github.com/ggid/ggid/services/identity/internal/service"
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -194,6 +195,16 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 
 	// 6. Store branding if provided
 	if req.Branding != nil {
+		// SECURITY (#194 R76): this direct INSERT bypassed the BrandingStore
+		// validation gate - enforce the same invariants here.
+		if err := service.ValidateBranding(&domain.TenantBranding{
+			PrimaryColor: req.Branding.PrimaryColor,
+			LogoURL:      req.Branding.LogoURL,
+			CustomDomain: req.CustomDomain,
+		}); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		_, _ = pool.Exec(ctx,
 			`INSERT INTO tenant_branding (tenant_id, primary_color, logo_url, custom_domain)
 			 VALUES ($1, $2, $3, $4)
@@ -311,6 +322,20 @@ func (h *HTTPHandler) handleTenantBranding(w http.ResponseWriter, r *http.Reques
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&branding); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		// SECURITY (#194 R76): validate before BOTH sinks (DB INSERT and the
+		// in-memory fallback) - neither was checked before.
+		if err := service.ValidateBranding(&domain.TenantBranding{
+			PrimaryColor: branding.PrimaryColor,
+			LogoURL:      branding.LogoURL,
+			CustomDomain: branding.CustomDomain,
+		}); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(branding.CSS) > 65536 {
+			writeJSONError(w, http.StatusBadRequest, "css exceeds 64KB")
 			return
 		}
 		// Try DB first

@@ -79,6 +79,11 @@ func validateBrandingURL(field, v string) error {
 
 var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
+// ValidateBranding is the exported entry (#194 R76 follow-up, sa-25): the
+// CIAM handlers write tenant_branding via their own INSERTs and must enforce
+// the same gate as the admin PUT path.
+func ValidateBranding(b *domain.TenantBranding) error { return validateBranding(b) }
+
 // validateBranding enforces field-level invariants shared by every write path.
 func validateBranding(b *domain.TenantBranding) error {
 	if err := validateBrandingURL("logo_url", b.LogoURL); err != nil {
