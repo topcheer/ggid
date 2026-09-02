@@ -1933,6 +1933,25 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			return
 		}
 
+		// (#226 R90) CHOKEPOINT ownership gate for every subresource under
+		// /clients/{id}/... : branding/lifecycle/versioning/usage-policy/
+		// deprecation/consent-screen/events/migrate/scopes/health/analytics
+		// were all keyed on the bare client_id with no tenant check (only
+		// rotate-secret verified ownership), so an admin of tenant A could
+		// read/overwrite tenant B's client metadata (incl. the stored
+		// login/consent branding). One check here covers every subroute;
+		// rotate-secret re-checks harmlessly.
+		if baseID, _, found := strings.Cut(clientID, "/"); found || strings.Contains(clientID, "/") {
+			clientID = baseID
+		}
+		if oauthSvc != nil {
+			owned, ocErr := oauthSvc.GetClientForAuth(ctx, clientID)
+			if ocErr != nil || owned == nil || owned.TenantID != tenantID {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "client not found"}})
+				return
+			}
+		}
+
 		// Sub-path: client scopes binding
 		if strings.Contains(clientID, "/scopes") {
 			handleClientScopes(w, r)

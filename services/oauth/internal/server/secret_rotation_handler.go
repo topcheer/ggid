@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/oauth/internal/service"
 	"github.com/google/uuid"
 )
@@ -44,7 +45,19 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "service unavailable"})
 		return
 	}
-	client, err := oauthSvc.GetClientForAuth(r.Context(), clientID)
+	// (#226 R90) GetClient reads tenant.FromContext - the raw r.Context()
+	// never carries one (the wrapper's ctx is not propagated), so this
+	// lookup used to fail "missing tenant context" -> 404 for EVERYONE,
+	// making secret rotation a full denial (fail-closed, but broken).
+	callerTenantID, perr := uuid.Parse(callerTenant)
+	if perr != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "forbidden", "message": "invalid tenant context"}})
+		return
+	}
+	client, err := oauthSvc.GetClientForAuth(tenant.WithContext(r.Context(), &tenant.Context{
+		TenantID:       callerTenantID,
+		IsolationLevel: tenant.IsolationShared,
+	}), clientID)
 	if err != nil || client == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "client not found"})
 		return

@@ -733,9 +733,14 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 		log.Printf("CAP: pool nil, skipping")
 		return "allow", ""
 	}
+	// (#227 R90) filter on the REAL tenant_id UUID column (idx_cond_access_
+	// tenant, migration 026) instead of data->>'tenant_id': the JSONB form
+	// cannot use the index, so every password login seq-scanned the shared
+	// policy table. Behavior-identical: the policy Store populates the
+	// column from the same payload value on every write.
 	rows, err := s.pool.Query(ctx, `
 		SELECT data FROM conditional_access_store
-		WHERE data->>'tenant_id' = $1 AND (data->>'enabled')::bool = true
+		WHERE tenant_id = $1::uuid AND (data->>'enabled')::bool = true
 		ORDER BY (data->>'priority')::int ASC NULLS LAST`, tenantID.String())
 	if err != nil {
 		// (#210 R82) the policy store is unreadable. Degrade to allow BUT
