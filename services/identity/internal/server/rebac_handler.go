@@ -13,6 +13,16 @@ import (
 // GET    /api/v1/identity/tuples — list tuples (filter by namespace/object/relation/subject)
 // DELETE /api/v1/identity/tuples — delete tuple
 func (h *HTTPHandler) handleReBACTuples(w http.ResponseWriter, r *http.Request) {
+	// SECURITY (#207 R81): tuples ARE the authorization data - writing or
+	// deleting them is a privilege primitive, admin-only. Reads (list) stay
+	// open to authenticated tenant users. Mirrors the did/secret-broker
+	// in-service gate family (#87/#106); the gateway prefix entry is the
+	// outer layer, this is the inner one for directly-routed muxes.
+	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) &&
+		!sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		h.rebacWriteTuple(w, r)

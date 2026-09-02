@@ -53,6 +53,8 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/identity/devices/",         // Device posture management
 	"/api/v1/identity/secret-broker/",   // #87 R39: ztb_ credential minting + grant listing is admin-only
 	"/api/v1/identity/did/",             // #106 R45: DID registry mutation/listing is admin-only (in-service gate mirrors)
+	"/api/v1/identity/tuples",           // #207 R81: ReBAC tuple writes are a privilege primitive (in-service gate mirrors)
+	"/api/v1/access-requests/",          // #208 R81: IGA request resolution is an admin decision (in-service gate mirrors)
 	// Paths rewritten to /api/v1/audit/* before proxying — must be
 	// listed here because RBAC check runs BEFORE the URL rewrite.
 	"/api/v1/access-reviews",   // → /api/v1/audit/access-reviews

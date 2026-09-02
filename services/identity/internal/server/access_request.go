@@ -12,6 +12,23 @@ import (
 )
 
 // tenantFromContext extracts the tenant UUID from the request context.
+// verifiedUserID derives the acting user from the gateway-set X-User-ID
+// header (re-derived from the verified JWT by the proxy director; client
+// copies are stripped upstream). Empty or unparseable fails closed (#208).
+func verifiedUserID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	raw := strings.TrimSpace(r.Header.Get("X-User-ID"))
+	if raw == "" {
+		writeJSONError(w, http.StatusForbidden, "missing verified user identity")
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, "invalid verified user identity")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
 func tenantFromContext(ctx context.Context) uuid.UUID {
 	tc, err := ggidtenant.FromContext(ctx)
 	if err != nil || tc == nil {
@@ -121,17 +138,16 @@ func (h *HTTPHandler) approveAccessRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		ApproverID string `json:"approver_id"`
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+	// SECURITY (#208 R81): resolving an access request is an admin decision,
+	// and the approver identity must come from the VERIFIED JWT subject
+	// (gateway-derived X-User-ID), never from the request body - the old
+	// path let any authenticated tenant user forge the approver of record.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
-	approverID, err := uuid.Parse(body.ApproverID)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid approver_id")
+	approverID, ok2 := verifiedUserID(w, r)
+	if !ok2 {
 		return
 	}
 
@@ -162,18 +178,21 @@ func (h *HTTPHandler) denyAccessRequest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// SECURITY (#208 R81): same as approve - admin scope + verified subject.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	approverID, ok2 := verifiedUserID(w, r)
+	if !ok2 {
+		return
+	}
 	var body struct {
-		ApproverID   string `json:"approver_id"`
 		DenialReason string `json:"denial_reason"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	approverID, err := uuid.Parse(body.ApproverID)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid approver_id")
 		return
 	}
 

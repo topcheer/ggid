@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -210,6 +211,14 @@ func (h *HTTPHandler) handleTenantQuota(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"quota": quota, "usage": usage})
 	case http.MethodPut, http.MethodPost:
+		// SECURITY (#209 R81, latent): quota writes are the abuse-control
+		// layer - tenant:admin may only edit their OWN tenant; only
+		// platform:admin may edit any. Unrouted at the gateway today, but
+		// the OpenAPI documents the path: gate before routing ever lands.
+		if !quotaWriteAllowed(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required (platform:admin for cross-tenant)")
+			return
+		}
 		var req struct {
 			Plan           string `json:"plan"`
 			MaxUsers       int    `json:"max_users"`
@@ -260,4 +269,29 @@ func (h *HTTPHandler) handleTenantQuota(w http.ResponseWriter, r *http.Request) 
 
 func (h *HTTPHandler) SetQuotaRepo(repo *quotaRepo) {
 	h.quotaRepo = repo
+}
+
+// quotaWriteAllowed enforces (#209 R81): platform:admin may write any
+// tenant's quota; tenant:admin only their own (tc.TenantID from the
+// gateway-verified context); everyone else 403.
+func quotaWriteAllowed(r *http.Request) bool {
+	scopes := r.Header.Get("X-Scopes")
+	isPlatform, isTenant := false, false
+	for _, sc := range strings.Split(scopes, ",") {
+		switch strings.TrimSpace(sc) {
+		case "platform:admin":
+			isPlatform = true
+		case "tenant:admin":
+			isTenant = true
+		}
+	}
+	if isPlatform {
+		return true
+	}
+	if !isTenant {
+		return false
+	}
+	target := strings.TrimPrefix(r.URL.Path, "/api/v1/quotas/")
+	tc, err := ggidtenant.FromContext(r.Context())
+	return err == nil && tc != nil && tc.TenantID.String() == target
 }
