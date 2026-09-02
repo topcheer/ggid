@@ -48,6 +48,22 @@ func (h *HTTPHandler) dgClassifications(w http.ResponseWriter, r *http.Request) 
 		if dc.CrossBorder == "" {
 			dc.CrossBorder = "allowed"
 		}
+		// SECURITY (#203 R79): allowlist the enum values. Any stored value
+		// the evaluator does not recognize falls into its fail-open
+		// default branch (log-only), so a typo'd 'Core' or 'restricted'
+		// silently disabled block/mask enforcement for that resource.
+		switch dc.Classification {
+		case "general", "important", "core":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "classification must be one of: general, important, core")
+			return
+		}
+		switch dc.CrossBorder {
+		case "allowed", "prohibited", "conditional":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "cross_border must be one of: allowed, prohibited, conditional")
+			return
+		}
 		if err := h.dataGovRepo.CreateClassification(r.Context(), &dc); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed")
 			return

@@ -1,8 +1,12 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -58,6 +62,53 @@ func TestEvaluateDLP_DefaultLogGeneral(t *testing.T) {
 func TestDLPRepo_NilPool(t *testing.T) {
 	repo := newDLPRepo(nil)
 	policies, err := repo.List(nil, uuid.Nil)
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if len(policies) != 0 { t.Error("nil pool should return empty") }
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if len(policies) != 0 {
+		t.Error("nil pool should return empty")
+	}
+}
+
+// (#203 R79) a stored classification the evaluator does not recognize must
+// NOT silently fail open. Before the fix, 'Core' (wrong case) or
+// 'restricted' hit the default branch and returned log-only - enforcement
+// silently disabled. Now the default is fail-closed (block), while the
+// legitimate 'general' tier keeps its log-only behavior.
+func TestEvaluateDLP_UnknownClassificationFailsClosed(t *testing.T) {
+	for _, cls := range []string{"Core", "restricted", " pii ", ""} {
+		result := EvaluateDLP([]*DLPPolicy{}, "export", "audit_events", cls, "viewer")
+		if !result.Matched || result.Action != "block" {
+			t.Errorf("#203: classification %q must fail closed (block), got matched=%v action=%s", cls, result.Matched, result.Action)
+		}
+	}
+	// The valid 'general' tier stays log-only.
+	if r := EvaluateDLP([]*DLPPolicy{}, "export", "audit_events", "general", "viewer"); r.Matched {
+		t.Errorf("general must remain log-only, got action=%s", r.Action)
+	}
+}
+
+// (#203 R79) write-path allowlist: an unknown classification/cross_border
+// is rejected 400 BEFORE the repo is touched (handler constructed with a
+// nil repo - reaching the store would panic, proving validation fires).
+func TestDataGov_ClassificationAllowlist(t *testing.T) {
+	h := &HTTPHandler{} // dataGovRepo nil on purpose
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/data-governance/classifications",
+		strings.NewReader(`{"resource_type":"doc","resource_id":"d1","classification":"Core"}`))
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
+	w := httptest.NewRecorder()
+	h.handleDataGovernance(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("#203: 'Core' must be rejected 400, got %d (body %s)", w.Code, w.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/identity/data-governance/classifications",
+		strings.NewReader(`{"resource_type":"doc","resource_id":"d1","cross_border":"sometimes"}`))
+	req2 = req2.WithContext(ggidtenant.WithContext(req2.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
+	w2 := httptest.NewRecorder()
+	h.handleDataGovernance(w2, req2)
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("#203: bad cross_border must be rejected 400, got %d", w2.Code)
+	}
 }

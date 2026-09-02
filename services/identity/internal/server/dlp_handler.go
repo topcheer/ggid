@@ -212,8 +212,14 @@ func EvaluateDLP(policies []*DLPPolicy, trigger, resourceType, dataClassificatio
 			return &DLPTestResult{Matched: false, Action: "log", DataClassification: "important"}
 		}
 		return &DLPTestResult{Matched: true, Action: "mask", Reason: "important data PII masking", DataClassification: "important"}
+	case "general":
+		return &DLPTestResult{Matched: false, Action: "log", DataClassification: "general"}
 	default:
-		return &DLPTestResult{Matched: false, Action: "log"}
+		// SECURITY (#203 R79): a stored classification the evaluator does
+		// not recognize must NOT silently fail open. Values outside the
+		// allowlist can only predate this validation (or bypass it) - treat
+		// them as the most protective tier and say so.
+		return &DLPTestResult{Matched: true, Action: "block", Reason: "unrecognized classification treated as core (fail-closed)", DataClassification: dataClassification}
 	}
 }
 
