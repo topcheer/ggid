@@ -946,6 +946,12 @@ type mockRoleRepoWithPerms struct {
 	rolePerms map[uuid.UUID][]*domain.Permission
 }
 
+
+// (#191 R75) batched variant: default no-op for base mock; WithPerms adds data.
+func (m *mockRoleRepo) GetRolePermissionsByRole(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) (map[uuid.UUID][]*domain.Permission, error) {
+	return map[uuid.UUID][]*domain.Permission{}, nil
+}
+
 func (m *mockRoleRepoWithPerms) GetRolePermissions(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) ([]*domain.Permission, error) {
 	if m.permErr != nil {
 		return nil, m.permErr
@@ -1147,5 +1153,54 @@ func TestGetEffectivePermissions_MultipleChildren(t *testing.T) {
 	}
 	if len(perms) != 1 {
 		t.Fatalf("expected 1 perm for child1 (own only), got %d", len(perms))
+	}
+}
+
+// countingBatchRepo counts batched roundtrips for the #191 regression: the
+// aggregation handlers used to call GetRolePermissions 2x per role (~1001
+// sequential queries for 500 roles); GetPermissionsForRoles must collapse
+// that to one batched call per tenant.
+type countingBatchRepo struct {
+	mockRoleRepo
+	batchCalls int
+}
+
+func (m *countingBatchRepo) GetRolePermissionsByRole(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) (map[uuid.UUID][]*domain.Permission, error) {
+	m.batchCalls++
+	result := make(map[uuid.UUID][]*domain.Permission, len(roleIDs))
+	for _, rid := range roleIDs {
+		result[rid] = []*domain.Permission{{ID: uuid.New(), Key: "read"}}
+	}
+	return result, nil
+}
+
+func TestGetPermissionsForRoles_SingleRoundtripPerTenant(t *testing.T) {
+	t1, t2 := uuid.New(), uuid.New()
+	roles := make([]*domain.Role, 0, 10)
+	for i := 0; i < 5; i++ {
+		roles = append(roles, &domain.Role{ID: uuid.New(), TenantID: t1})
+		roles = append(roles, &domain.Role{ID: uuid.New(), TenantID: t2})
+	}
+	repo := &countingBatchRepo{}
+	svc := NewRoleService(repo, &mockPermRepo{}, nil)
+
+	perms, err := svc.GetPermissionsForRoles(context.Background(), roles)
+	if err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
+	if len(perms) != 10 {
+		t.Fatalf("expected 10 role buckets, got %d", len(perms))
+	}
+	if repo.batchCalls != 2 {
+		t.Errorf("#191: expected exactly 2 batched roundtrips (one per tenant) for 10 roles in 2 tenants, got %d", repo.batchCalls)
+	}
+
+	// Empty input: zero roundtrips.
+	repo.batchCalls = 0
+	if _, err := svc.GetPermissionsForRoles(context.Background(), nil); err != nil {
+		t.Fatalf("empty roles: %v", err)
+	}
+	if repo.batchCalls != 0 {
+		t.Errorf("empty input must not hit the repo, got %d calls", repo.batchCalls)
 	}
 }

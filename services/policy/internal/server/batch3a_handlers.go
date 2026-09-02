@@ -183,11 +183,14 @@ func (s *HTTPServer) handlePolicyRecommendations(w http.ResponseWriter, r *http.
 	}
 	// Query real roles to compute recommendations.
 	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	// (#191 R75) one batched query instead of 2-per-role (~1001 sequential
+	// roundtrips for a 500-role sweep).
+	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
 	recommendations := []map[string]any{}
 	// Detect roles with zero permissions (candidates for cleanup).
 	for _, role := range allRoles {
-		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
-		if err == nil && len(perms) == 0 {
+		perms := permsByRole[role.ID]
+		if len(perms) == 0 {
 			recommendations = append(recommendations, map[string]any{
 				"id":                   uuid.New().String(),
 				"type":                 "cleanup",
@@ -214,11 +217,9 @@ func (s *HTTPServer) handleRiskScoreSummary(w http.ResponseWriter, r *http.Reque
 	highRisk := 0
 	mediumRisk := 0
 	lowRisk := 0
+	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
 	for _, role := range allRoles {
-		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
-		if err != nil {
-			continue
-		}
+		perms := permsByRole[role.ID]
 		switch {
 		case len(perms) > 10:
 			highRisk++
@@ -284,12 +285,10 @@ func (s *HTTPServer) handleRoleMiningAnalysis(w http.ResponseWriter, r *http.Req
 	}
 	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
 	// Find roles with identical permission sets.
+	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
 	permSets := map[string][]map[string]any{}
 	for _, role := range allRoles {
-		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
-		if err != nil {
-			continue
-		}
+		perms := permsByRole[role.ID]
 		hash := ""
 		permKeys := []string{}
 		for _, p := range perms {
@@ -352,9 +351,10 @@ func (s *HTTPServer) handleRolesHierarchy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
 	hierarchy := []map[string]any{}
 	for _, role := range allRoles {
-		perms, _ := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
+		perms := permsByRole[role.ID]
 		permKeys := []string{}
 		for _, p := range perms {
 			permKeys = append(permKeys, p.Key)

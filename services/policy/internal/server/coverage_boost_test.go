@@ -35,6 +35,17 @@ type testRoleRepo struct {
 	listErr        error
 }
 
+// (#191 R75) batched variant backed by the same rolePerms map.
+func (m *testRoleRepo) GetRolePermissionsByRole(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) (map[uuid.UUID][]*domain.Permission, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	result := make(map[uuid.UUID][]*domain.Permission, len(roleIDs))
+	for _, rid := range roleIDs {
+		result[rid] = m.rolePerms[rid]
+	}
+	return result, nil
+}
+
 func (m *testRoleRepo) Create(_ context.Context, r *domain.Role) error {
 	if m.createErr != nil {
 		return m.createErr

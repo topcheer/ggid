@@ -37,6 +37,9 @@ type RoleRepo interface {
 	GrantPermissions(ctx context.Context, roleID uuid.UUID, addIDs []uuid.UUID, conditions map[string]any) error
 	RevokePermissions(ctx context.Context, roleID uuid.UUID, permIDs []uuid.UUID) error
 	GetRolePermissions(ctx context.Context, roleIDs []uuid.UUID, tenantID uuid.UUID) ([]*domain.Permission, error)
+	// (#191 R75) per-role bucketed batch - one roundtrip per tenant instead
+	// of two per role.
+	GetRolePermissionsByRole(ctx context.Context, roleIDs []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID][]*domain.Permission, error)
 }
 
 // PermRepo provides permission persistence operations.
@@ -457,6 +460,33 @@ func (s *RoleService) GetRolePermissions(ctx context.Context, roleID uuid.UUID) 
 		return nil, err
 	}
 	return s.roleRepo.GetRolePermissions(ctx, []uuid.UUID{roleID}, role.TenantID)
+}
+
+// GetPermissionsForRoles (#191 R75) returns permissions bucketed per role
+// in O(#tenants) roundtrips instead of 2-per-role - the aggregation handlers
+// (recommendations / risk summary / role mining / hierarchy / access-path)
+// used to issue ~1001 sequential queries for a 500-role tenant sweep.
+func (s *RoleService) GetPermissionsForRoles(ctx context.Context, roles []*domain.Role) (map[uuid.UUID][]*domain.Permission, error) {
+	result := make(map[uuid.UUID][]*domain.Permission, len(roles))
+	if len(roles) == 0 {
+		return result, nil
+	}
+	// Group role IDs by their owning tenant (roles come from ListRoles, which
+	// may span tenants when called with uuid.Nil).
+	byTenant := map[uuid.UUID][]uuid.UUID{}
+	for _, role := range roles {
+		byTenant[role.TenantID] = append(byTenant[role.TenantID], role.ID)
+	}
+	for tenantID, ids := range byTenant {
+		bucketed, err := s.roleRepo.GetRolePermissionsByRole(ctx, ids, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		for rid, perms := range bucketed {
+			result[rid] = perms
+		}
+	}
+	return result, nil
 }
 
 // GetEffectivePermissions returns all permissions that a role effectively has,

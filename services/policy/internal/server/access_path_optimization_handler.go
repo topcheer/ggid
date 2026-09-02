@@ -39,12 +39,10 @@ func (s *HTTPServer) handleAccessPathOptimization(w http.ResponseWriter, r *http
 
 	findings := []optimizationFinding{}
 	if len(allRoles) >= 2 {
+		permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
 		permSets := map[string][]string{}
 		for _, role := range allRoles {
-			perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
-			if err != nil {
-				continue
-			}
+			perms := permsByRole[role.ID]
 			hash := ""
 			for _, p := range perms {
 				hash += p.Key + ","
