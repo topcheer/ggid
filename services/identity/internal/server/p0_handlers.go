@@ -1,14 +1,50 @@
 package server
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	neturl "net/url"
 	"strings"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
+
+// validateAuditWebhookURL (#195 R76) mirrors the audit service's SSRF gate
+// (alert_webhook_handler.go validateWebhookURL): only http(s), no loopback /
+// private / link-local / unspecified targets. Identity's webhook create used
+// to INSERT audit_webhooks rows with no URL check and no secret - rows that
+// the audit delivery engine then refuses to send (fail-closed on empty
+// secret), i.e. dead-on-arrival fake webhooks.
+func validateAuditWebhookURL(rawURL string) error {
+	u, err := neturl.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("an absolute URL is required")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("only http/https URLs allowed")
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return fmt.Errorf("localhost URLs not allowed")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			return fmt.Errorf("internal network URLs not allowed")
+		}
+	}
+	if len(rawURL) > 2048 {
+		return fmt.Errorf("URL exceeds 2048 characters")
+	}
+	return nil
+}
 
 // KB-259: SuspendTenant / ActivateTenant
 // POST /api/v1/tenants/{id}/suspend
@@ -326,21 +362,52 @@ func (h *HTTPHandler) handleWebhookCRUD(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "url is required")
 			return
 		}
+		// SECURITY (#195 R76): entry validation + generated secret, aligned
+		// with the audit service's own creator (event subscription / alert
+		// webhook handlers). The row previously carried no secret (audit's
+		// engine fail-closed on empty secret = silent dead webhook) and
+		// skipped the SSRF URL check entirely.
+		if err := validateAuditWebhookURL(req.URL); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(req.Events) > 32 {
+			writeJSONError(w, http.StatusBadRequest, "too many events (max 32)")
+			return
+		}
+		for _, ev := range req.Events {
+			if len(ev) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "event names must be at most 64 characters")
+				return
+			}
+		}
+		// Generate a one-time-visible signing secret; store only its SHA-256
+		// (same hashing scheme as the audit creators).
+		rawSecret := make([]byte, 32)
+		if _, err := rand.Read(rawSecret); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to generate webhook secret")
+			return
+		}
+		secret := hex.EncodeToString(rawSecret)
+		h := sha256.Sum256([]byte(secret))
+		secretHash := hex.EncodeToString(h[:])
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
 		}
 		var whID string
 		err := pool.QueryRow(r.Context(), `
-			INSERT INTO audit_webhooks (tenant_id, url, events, enabled)
-			VALUES ($1, $2, $3, $4) RETURNING id::text`,
-			tenantIDStr, req.URL, req.Events, enabled).Scan(&whID)
+			INSERT INTO audit_webhooks (tenant_id, url, events, secret, enabled)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
+			tenantIDStr, req.URL, req.Events, secretHash, enabled).Scan(&whID)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create webhook"})
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id": whID, "url": req.URL, "events": req.Events, "enabled": enabled,
+			// Returned once so the receiver can be configured; never listed again.
+			"secret": secret,
 		})
 
 	case http.MethodDelete:
