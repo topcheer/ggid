@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ggid/ggid/services/identity/internal/domain"
@@ -147,6 +148,9 @@ func TestGetBranding_InvalidTenantID_Bug(t *testing.T) {
 }
 
 // BUG 6: UpdateBranding doesn't validate input
+// (#194 R76) FIXED: this test used to document the no-validation bug; the
+// bug it warned about ("No input validation in UpdateBranding") is now
+// closed - invalid color/URL are rejected at the service gate.
 func TestUpdateBranding_NoValidation_Bug(t *testing.T) {
 	bs := NewBrandingStore(nil)
 	tenantID := uuid.New().String()
@@ -157,21 +161,10 @@ func TestUpdateBranding_NoValidation_Bug(t *testing.T) {
 		LogoURL:      "not-a-url",   // Invalid URL
 	}
 
-	updated, err := bs.UpdateBranding(context.Background(), tenantID, req)
-	if err != nil {
-		t.Fatalf("UpdateBranding failed: %v", err)
+	_, err := bs.UpdateBranding(context.Background(), tenantID, req)
+	if err == nil {
+		t.Fatal("invalid color/URL must now be rejected by the #194 validation gate")
 	}
-
-	// BUG: Invalid values are accepted without validation
-	if updated.PrimaryColor != "not-a-color" {
-		t.Error("Invalid color was accepted")
-	}
-
-	if updated.LogoURL != "not-a-url" {
-		t.Error("Invalid URL was accepted")
-	}
-
-	t.Log("BUG WARNING: No input validation in UpdateBranding")
 }
 
 // BUG 7: GetBranding with non-existent tenant returns default
@@ -260,4 +253,41 @@ func TestBranding_NoCaching_Bug(t *testing.T) {
 	}
 
 	t.Log("BUG WARNING: No caching for frequently accessed branding data")
+}
+
+// (#194 R76) branding fields were persisted verbatim on both write paths -
+// no scheme/length/enum/radius checks. Validation now gates UpdateBranding.
+func TestUpdateBranding_RejectsInvalidFields(t *testing.T) {
+	store := &BrandingStore{inMemory: map[string]*domain.TenantBranding{}} // db nil -> in-memory path
+
+	cases := []struct {
+		name string
+		b    domain.TenantBranding
+	}{
+		{"javascript: logo_url", domain.TenantBranding{LogoURL: "javascript:alert(1)"}},
+		{"data: favicon_url", domain.TenantBranding{FaviconURL: "data:text/html;base64,xxx"}},
+		{"oversized logo_url", domain.TenantBranding{LogoURL: "https://ok.example/" + strings.Repeat("a", 3000)}},
+		{"bad primary_color", domain.TenantBranding{PrimaryColor: "blue"}},
+		{"negative border_radius", domain.TenantBranding{BorderRadius: -4}},
+		{"huge border_radius", domain.TenantBranding{BorderRadius: 999}},
+		{"bad default_mode enum", domain.TenantBranding{DefaultMode: "neon"}},
+		{"oversized font_family", domain.TenantBranding{FontFamily: strings.Repeat("f", 300)}},
+		{"oversized custom_domain", domain.TenantBranding{CustomDomain: strings.Repeat("d", 300)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.UpdateBranding(context.Background(), "t1", &tc.b); err == nil {
+				t.Errorf("expected validation error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// Valid config still passes.
+	ok := domain.TenantBranding{
+		LogoURL: "https://cdn.example.com/logo.png", PrimaryColor: "#2563eb",
+		BorderRadius: 8, DefaultMode: "light", FontFamily: "Inter", EmailTemplate: "default",
+	}
+	if _, err := store.UpdateBranding(context.Background(), "t1", &ok); err != nil {
+		t.Fatalf("valid branding rejected: %v", err)
+	}
 }

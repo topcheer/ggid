@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"sync"
 	"time"
 
@@ -54,8 +56,72 @@ func (bs *BrandingStore) GetBranding(ctx context.Context, tenantID string) (*dom
 	return &b, nil
 }
 
+// validateBrandingURL accepts only http(s) URLs of bounded length (#194 R76).
+// Branding fields were previously persisted verbatim on both write paths
+// (admin PUT and CIAM self-registration), allowing javascript:/data: URLs and
+// unbounded strings (a 1MB body -> 1MB per JSONB column).
+func validateBrandingURL(field, v string) error {
+	if v == "" {
+		return nil // optional
+	}
+	if len(v) > 2048 {
+		return fmt.Errorf("%s exceeds 2048 characters", field)
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s must be an absolute http(s) URL", field)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s must use http or https scheme (got %q)", field, u.Scheme)
+	}
+	return nil
+}
+
+var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// validateBranding enforces field-level invariants shared by every write path.
+func validateBranding(b *domain.TenantBranding) error {
+	if err := validateBrandingURL("logo_url", b.LogoURL); err != nil {
+		return err
+	}
+	if err := validateBrandingURL("favicon_url", b.FaviconURL); err != nil {
+		return err
+	}
+	for _, c := range []struct{ name, v string }{
+		{"primary_color", b.PrimaryColor}, {"accent_color", b.AccentColor}, {"secondary_color", b.SecondaryColor},
+	} {
+		if c.v == "" {
+			continue
+		}
+		if !hexColorRe.MatchString(c.v) {
+			return fmt.Errorf("%s must be a hex color like #2563eb", c.name)
+		}
+	}
+	if b.BorderRadius < 0 || b.BorderRadius > 24 {
+		return fmt.Errorf("border_radius must be between 0 and 24 (got %d)", b.BorderRadius)
+	}
+	if b.DefaultMode != "" && b.DefaultMode != "light" && b.DefaultMode != "dark" {
+		return fmt.Errorf("default_mode must be light or dark (got %q)", b.DefaultMode)
+	}
+	if len(b.FontFamily) > 255 {
+		return fmt.Errorf("font_family exceeds 255 characters")
+	}
+	if len(b.CustomDomain) > 255 {
+		return fmt.Errorf("custom_domain exceeds 255 characters")
+	}
+	if len(b.EmailTemplate) > 64 {
+		return fmt.Errorf("email_template exceeds 64 characters")
+	}
+	return nil
+}
+
 // UpdateBranding creates or updates branding config for a tenant in DB.
 func (bs *BrandingStore) UpdateBranding(ctx context.Context, tenantID string, req *domain.TenantBranding) (*domain.TenantBranding, error) {
+	// SECURITY (#194 R76): validate BEFORE persisting (shared gate for the
+	// admin PUT path and the CIAM self-registration path).
+	if err := validateBranding(req); err != nil {
+		return nil, fmt.Errorf("invalid branding: %w", err)
+	}
 	req.TenantID = tenantID
 	req.UpdatedAt = time.Now()
 
