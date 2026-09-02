@@ -738,7 +738,13 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 		WHERE data->>'tenant_id' = $1 AND (data->>'enabled')::bool = true
 		ORDER BY (data->>'priority')::int ASC NULLS LAST`, tenantID.String())
 	if err != nil {
-		log.Printf("CAP: query error for tenant %s: %v", tenantID.String(), err)
+		// (#210 R82) the policy store is unreadable. Degrade to allow BUT
+		// loudly: the users-table lookups on this same pool fail the login
+		// outright during a real outage, so this branch is reachable mainly
+		// on unmigrated deployments where blocking every login would turn a
+		// missing optional table into a total outage.
+		slog.Error("CAP: policy query error - conditional access NOT enforced for this login",
+			"tenant_id", tenantID.String(), "error", err)
 		return "allow", ""
 	}
 	defer rows.Close()
@@ -808,8 +814,18 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 				slog.Info("CAP: policy matched user", "policy", p.Name, "user", maskUser(username), "action", act)
 				return act, p.Name
 			}
-			slog.Info("CAP: policy matched but not blocking", "policy", p.Name, "user", maskUser(username), "action", act)
-			return "allow", ""
+			if act == "allow" {
+				slog.Info("CAP: policy matched but not blocking", "policy", p.Name, "user", maskUser(username), "action", act)
+				return "allow", ""
+			}
+			// (#210 R82) fail closed: a MATCHED policy with an unrecognized
+			// action (typo like "Block"/"requrie_mfa", legacy corruption) must
+			// not silently downgrade to allow - the admin configured a
+			// control and it would vanish without a trace. Block with the
+			// policy name so the login failure names the culprit.
+			slog.Error("CAP: policy matched with UNRECOGNIZED action - failing closed to block",
+				"policy", p.Name, "user", maskUser(username), "action", act)
+			return "block", p.Name
 		}
 	}
 	slog.Info("CAP: no policies matched", "user", maskUser(username), "tenant", tenantID.String())

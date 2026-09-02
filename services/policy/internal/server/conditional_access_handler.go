@@ -70,6 +70,14 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 				actionStr = a
 			}
 		}
+		// SECURITY (#210 R82): the action drives login-time enforcement in
+		// the oauth password grant. An unknown value must never be stored -
+		// the enforcement side fails closed on it (blocking logins), so a
+		// typo has to be rejected at the door instead.
+		if !validCAPAction(actionStr) {
+			writeJSONError(w, http.StatusBadRequest, "action must be one of: block, deny, require_mfa, allow")
+			return
+		}
 		// SECURITY: Force tenant_id from caller context, ignore request body value.
 		callerTenantID := tenantIDFromHeader(r)
 		if callerTenantID == uuid.Nil {
@@ -153,6 +161,18 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		if req.ID == "" {
 			writeJSONError(w, http.StatusBadRequest, "id is required")
 			return
+		}
+		// SECURITY (#210 R82): same allowlist as POST - the PUT replaces the
+		// actions map wholesale, so its action value is validated too.
+		if req.Actions != nil {
+			act := ""
+			if a, ok := req.Actions["action"].(string); ok {
+				act = a
+			}
+			if !validCAPAction(act) {
+				writeJSONError(w, http.StatusBadRequest, "action must be one of: block, deny, require_mfa, allow")
+				return
+			}
 		}
 		if s.policyMap != nil {
 			// SECURITY: Verify policy belongs to caller's tenant before update.
@@ -258,6 +278,12 @@ func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[strin
 				actStr = a
 			}
 		}
+		// (#210 R82) never propagate an unrecognized action verbatim to the
+		// /evaluate consumer - normalize fail-closed, mirroring the oauth
+		// password-grant enforcement.
+		if !validCAPAction(actStr) {
+			actStr = "block"
+		}
 		conds := pmGetMap(row, "conditions")
 		if len(conds) == 0 {
 			return actStr, &ConditionalAccessPolicy{
@@ -289,6 +315,17 @@ func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[strin
 // Note: currently always returns "allow" — policies are loaded from DB at request time.
 func EvaluateConditionalAccess(tenantID string, ctx map[string]any) (action string, matchedPolicy *ConditionalAccessPolicy) {
 	return "allow", nil
+}
+
+// validCAPAction (#210 R82) is the conditional-access action allowlist.
+// Enforcement (oauth password grant) recognizes exactly these; anything
+// else stored would fail closed there, so writes are rejected here.
+func validCAPAction(a string) bool {
+	switch a {
+	case "block", "deny", "require_mfa", "allow":
+		return true
+	}
+	return false
 }
 
 // --- policy map helpers ---
