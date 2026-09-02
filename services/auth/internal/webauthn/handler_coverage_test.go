@@ -57,6 +57,7 @@ func TestFinishRegistrationV2_SaveError(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, body)
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.finishRegistration(rr, req)
 	// CreateCredential will fail (fake attestation), producing 400.
 	// This exercises the session lookup + user build paths with store.
@@ -355,6 +356,7 @@ func TestListCredentialsV2_WithTransports(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.listCredentials(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "Hardware Key")
@@ -416,6 +418,7 @@ func TestFinishRegistrationV2_WithStore(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr+"&name=MyKey", body)
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.finishRegistration(rr, req)
 	// Fake attestation → CreateCredential fails → 400.
 	// But store paths and buildWebAuthnUser with store are exercised.
@@ -433,6 +436,7 @@ func TestBeginRegistrationV2_StoreErr(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/begin?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.beginRegistration(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "challenge")
@@ -481,13 +485,17 @@ func TestGetTenantAndUserV2_AllBranches(t *testing.T) {
 		name        string
 		tenant      string
 		userIDParam string
+		authHeader  string // X-User-ID; empty means absent (#234 R93 fail-closed)
 		wantErr     bool
 	}{
-		{"success", testTenantIDStr, testUserIDStr, false},
-		{"missing tenant", "", testUserIDStr, true},
-		{"invalid tenant", "garbage", testUserIDStr, true},
-		{"missing user_id", testTenantIDStr, "", true},
-		{"invalid user_id", testTenantIDStr, "not-uuid", true},
+		{"success", testTenantIDStr, testUserIDStr, testUserIDStr, false},
+		{"missing tenant", "", testUserIDStr, testUserIDStr, true},
+		{"invalid tenant", "garbage", testUserIDStr, testUserIDStr, true},
+		{"missing user_id", testTenantIDStr, "", testUserIDStr, false}, // header backfills
+		{"invalid user_id", testTenantIDStr, "not-uuid", "not-uuid", true},
+		// (#234 R93) absent authenticated context must fail closed.
+		{"missing auth header fails closed", testTenantIDStr, testUserIDStr, "", true},
+		{"query differs from auth subject", testTenantIDStr, testUserIDStr, "22222222-2222-2222-2222-222222222222", true},
 	}
 
 	for _, tc := range tests {
@@ -499,6 +507,9 @@ func TestGetTenantAndUserV2_AllBranches(t *testing.T) {
 			req := newReq(http.MethodPost, target, "")
 			if tc.tenant != "" {
 				req.Header.Set("X-Tenant-ID", tc.tenant)
+			}
+			if tc.authHeader != "" {
+				req.Header.Set("X-User-ID", tc.authHeader)
 			}
 
 			_, _, _, err := getTenantAndUser(req)
@@ -561,6 +572,7 @@ func TestFinishRegistrationV2_StoreGetByUserErr(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, body)
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.finishRegistration(rr, req)
 	t.Logf("status=%d, body=%s", rr.Code, rr.Body.String())
 }

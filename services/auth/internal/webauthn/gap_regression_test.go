@@ -31,6 +31,7 @@ func TestWebAuthn_BeginRegistration_returnsChallenge(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/webauthn/register/begin?user_id="+userID.String(), nil)
 	req.Header.Set("X-Tenant-ID", tenantID.String())
+	req.Header.Set("X-User-ID", userID.String()) // #234 R93: authenticated context required
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -131,6 +132,7 @@ func TestWebAuthn_ListCredentials(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet,
 		"/api/v1/webauthn/credentials?user_id="+userID.String(), nil)
 	req.Header.Set("X-Tenant-ID", tenantID.String())
+	req.Header.Set("X-User-ID", userID.String()) // #234 R93: authenticated context required
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 

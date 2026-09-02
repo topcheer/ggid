@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/posture"
 	"github.com/ggid/ggid/pkg/shutdown"
 	"github.com/ggid/ggid/pkg/sysconfig"
@@ -176,6 +177,13 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 		rateLimiter:     middleware.NewTenantBucketLimiter(middleware.DefaultBucketRateLimitConfig()),
 		circuitRegistry: middleware.NewCircuitRegistry(middleware.DefaultCircuitConfig()),
 		appRouter:       NewProtectedAppRouter(),
+		// (#233 R93) relay signature secret: same INTERNAL_AUTH_SECRET the
+		// backend services verify with (LoadInternalSecrets honors the
+		// current + previous pair for rotation).
+		internalSecret: func() []byte {
+			cur, _ := pkgmiddleware.LoadInternalSecrets()
+			return cur
+		}(),
 	}
 	gw.buildProxies()
 	gw.buildHealthChecker()
@@ -310,6 +318,16 @@ func (gw *Gateway) buildProxies() {
 				req.URL.RawQuery = q.Encode()
 				// Inject into JSON body for POST/PUT/PATCH requests
 				injectTenantIntoBody(req, tenantID, gw.maxBodySize())
+			}
+			// (#233 R93) sign every RELAYED request with the reserved relay
+			// identity, method+path-bound. Unlike the #170 blanket "gateway"
+			// signature, InternalAuth REJECTS this identity outright - it can
+			// only ever satisfy RelayAuthPathOnly gates on non-/internal/
+			// admin surfaces, where it proves the request transited this
+			// gateway (JWT-verified, identity headers re-derived) instead of
+			// a direct in-cluster port call with forged headers.
+			if len(gw.internalSecret) > 0 {
+				pkgmiddleware.SignRelayRequest(req, gw.internalSecret)
 			}
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {

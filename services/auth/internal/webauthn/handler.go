@@ -504,22 +504,22 @@ func getTenantAndUser(r *http.Request) (context.Context, uuid.UUID, uuid.UUID, e
 		return nil, uuid.Nil, uuid.Nil, fmt.Errorf("missing or invalid X-Tenant-ID")
 	}
 
-	// P0 Security: user_id must match the authenticated identity (JWT sub).
-	// Admins cannot enroll passkeys for other users — the private key lives
-	// on the user's own device and cannot be created by anyone else.
+	// P0 Security (#234 R93): user_id must match the authenticated identity
+	// (JWT sub). Admins cannot enroll passkeys for other users — the private
+	// key lives on the user's own device and cannot be created by anyone
+	// else. The check FAILS CLOSED: a missing X-User-ID used to skip the
+	// comparison entirely and trust the query parameter as the identity —
+	// combined with direct service-port access that was a
+	// register-attacker-passkey-for-any-user primitive.
 	userIDStr := r.URL.Query().Get("user_id")
 	authUserID := r.Header.Get("X-User-ID")
-	if authUserID != "" {
-		if userIDStr != "" && userIDStr != authUserID {
-			return nil, uuid.Nil, uuid.Nil, fmt.Errorf("cannot register passkey for another user")
-		}
-		if userIDStr == "" {
-			userIDStr = authUserID
-		}
+	if authUserID == "" {
+		return nil, uuid.Nil, uuid.Nil, fmt.Errorf("missing authenticated user context")
 	}
-	if userIDStr == "" {
-		return nil, uuid.Nil, uuid.Nil, fmt.Errorf("user_id is required")
+	if userIDStr != "" && userIDStr != authUserID {
+		return nil, uuid.Nil, uuid.Nil, fmt.Errorf("cannot register passkey for another user")
 	}
+	userIDStr = authUserID
 
 	userID, err := uuid.Parse(userIDStr)
 	if err != nil {
@@ -1008,7 +1008,13 @@ func (h *Handler) listCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userIDStr := r.URL.Query().Get("user_id")
+	// (#234 R93) fail-closed: derive the caller from the verified header
+	// only; the query parameter may refine but never override identity.
+	userIDStr := r.Header.Get("X-User-ID")
+	if q := r.URL.Query().Get("user_id"); q != "" && q != userIDStr {
+		writeError(w, http.StatusForbidden, "cannot list another user's credentials")
+		return
+	}
 	if userIDStr == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"credentials": []any{}})
 		return

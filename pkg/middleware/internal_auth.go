@@ -120,6 +120,14 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 				deny(w, r, "reserved internal service identity")
 				return
 			}
+			// (#233 R93) gateway-relay is the identity the gateway signs
+			// RELAYED tenant traffic with (RelayAuthPathOnly below). It may
+			// never satisfy an InternalAuth gate: that would recreate the
+			// #170 confused deputy in the other direction.
+			if service == RelayServiceName {
+				deny(w, r, "reserved relay identity")
+				return
+			}
 
 			ts, err := strconv.ParseInt(tsStr, 10, 64)
 			if err != nil {
@@ -260,4 +268,74 @@ func InternalAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handle
 			authMW(next).ServeHTTP(w, r)
 		})
 	}
+}
+
+// RelayServiceName is the internal identity the gateway signs every relayed
+// (proxied) request with (#233 R93). It is reserved: InternalAuth rejects it,
+// and only RelayAuthPathOnly accepts it.
+const RelayServiceName = "gateway-relay"
+
+// RelayAuthPathOnly gates NON-/internal/ paths with the relay signature: the
+// request must carry a valid HMAC for identity RelayServiceName, bound to its
+// method+path (#233 R93). /internal/ paths pass through untouched (they stay
+// under InternalAuthPathOnly with service-specific identities). When no
+// secret is configured it is a no-op (dev mode), matching InternalAuthPathOnly.
+func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
+	if len(cfg.Secret) == 0 {
+		cfg.Secret = LoadInternalSecret()
+	}
+	if len(cfg.Secret) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	if cfg.ReplayWindow <= 0 {
+		cfg.ReplayWindow = defaultReplayWindow
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, path := range cfg.Whitelist {
+				if r.URL.Path == path || strings.HasPrefix(r.URL.Path, path) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			if strings.Contains(r.URL.Path, "/internal/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			service := r.Header.Get(InternalAuthHeaderService)
+			tsStr := r.Header.Get(InternalAuthHeaderTimestamp)
+			sigHex := r.Header.Get(InternalAuthHeaderSignature)
+			if service != RelayServiceName || tsStr == "" || sigHex == "" {
+				deny(w, r, "missing relay auth headers")
+				return
+			}
+			ts, err := strconv.ParseInt(tsStr, 10, 64)
+			if err != nil {
+				deny(w, r, "invalid timestamp")
+				return
+			}
+			now := time.Now().Unix()
+			if now-ts > cfg.ReplayWindow || ts-now > cfg.ReplayWindow {
+				deny(w, r, "timestamp outside replay window")
+				return
+			}
+			reqID := r.Header.Get("X-Request-ID")
+			payload := service + "|" + tsStr + "|" + reqID + "|" + r.Method + "|" + r.URL.Path
+			if !verifyHMAC(cfg.Secret, payload, sigHex) {
+				if len(cfg.PrevSecret) > 0 && verifyHMAC(cfg.PrevSecret, payload, sigHex) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				deny(w, r, "invalid relay signature")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// SignRelayRequest signs an outbound RELAYED request with the reserved relay
+// identity (#233 R93) - used by the gateway proxy director.
+func SignRelayRequest(req *http.Request, secret []byte) {
+	SignInternalRequest(req, RelayServiceName, secret)
 }

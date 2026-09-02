@@ -328,6 +328,12 @@ func TestBeginRegistration_Errors(t *testing.T) {
 			if tc.tenant != "" {
 				req.Header.Set("X-Tenant-ID", tc.tenant)
 			}
+			// (#234 R93) authenticated context: only the "missing user_id"
+			// case relies on the absent header; every other case sets it so
+			// the failure under test is the one the table names.
+			if tc.name != "missing user_id" {
+				req.Header.Set("X-User-ID", testUserIDStr)
+			}
 			h.beginRegistration(rr, req)
 			assertStatus(t, rr, tc.want)
 		})
@@ -339,6 +345,7 @@ func TestBeginRegistration_Success(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/begin?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.beginRegistration(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "challenge")
@@ -367,6 +374,7 @@ func TestBeginRegistration_WithStore(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/begin?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.beginRegistration(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 }
@@ -382,6 +390,7 @@ func TestFinishRegistration_Errors(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := newReq(http.MethodGet, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, "")
 		req.Header.Set("X-Tenant-ID", testTenantIDStr)
+		req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 		h.finishRegistration(rr, req)
 		assertStatus(t, rr, http.StatusMethodNotAllowed)
 	})
@@ -405,6 +414,7 @@ func TestFinishRegistration_Errors(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, "not-json")
 		req.Header.Set("X-Tenant-ID", testTenantIDStr)
+		req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 		h.finishRegistration(rr, req)
 		assertStatus(t, rr, http.StatusBadRequest)
 		assertBodyContains(t, rr, "invalid credential creation response")
@@ -414,6 +424,7 @@ func TestFinishRegistration_Errors(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, "")
 		req.Header.Set("X-Tenant-ID", testTenantIDStr)
+		req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 		h.finishRegistration(rr, req)
 		assertStatus(t, rr, http.StatusBadRequest)
 		assertBodyContains(t, rr, "invalid credential creation response")
@@ -424,6 +435,7 @@ func TestFinishRegistration_Errors(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, body)
 		req.Header.Set("X-Tenant-ID", testTenantIDStr)
+		req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 		h.finishRegistration(rr, req)
 		assertStatus(t, rr, http.StatusBadRequest)
 		assertBodyContains(t, rr, "session expired or not found")
@@ -437,6 +449,7 @@ func TestFinishRegistration_InvalidAttestation(t *testing.T) {
 	beginRR := httptest.NewRecorder()
 	beginReq := newReq(http.MethodPost, "/api/v1/webauthn/register/begin?user_id="+testUserIDStr, "")
 	beginReq.Header.Set("X-Tenant-ID", testTenantIDStr)
+	beginReq.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.beginRegistration(beginRR, beginReq)
 	assertStatus(t, beginRR, http.StatusOK)
 
@@ -448,6 +461,7 @@ func TestFinishRegistration_InvalidAttestation(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodPost, "/api/v1/webauthn/register/finish?user_id="+testUserIDStr, body)
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.finishRegistration(rr, req)
 	assertStatus(t, rr, http.StatusBadRequest)
 	assertBodyContains(t, rr, "verify attestation")
@@ -619,6 +633,7 @@ func TestListCredentials_NilStore(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.listCredentials(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "credentials")
@@ -630,6 +645,7 @@ func TestListCredentials_InvalidUserID(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id=bad", "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", "bad") // #234 R93
 	h.listCredentials(rr, req)
 	assertStatus(t, rr, http.StatusBadRequest)
 	assertBodyContains(t, rr, "invalid user_id")
@@ -641,6 +657,7 @@ func TestListCredentials_StoreError(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.listCredentials(rr, req)
 	// Store error returns empty list, not an error status.
 	assertStatus(t, rr, http.StatusOK)
@@ -669,6 +686,7 @@ func TestListCredentials_WithCreds(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id="+testUserIDStr, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.listCredentials(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "My Passkey")
@@ -681,6 +699,7 @@ func TestListCredentials_EmptyCreds(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := newReq(http.MethodGet, "/api/v1/webauthn/credentials?user_id="+testUserID2Str, "")
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
+	req.Header.Set("X-User-ID", testUserID2Str) // #234 R93
 	h.listCredentials(rr, req)
 	assertStatus(t, rr, http.StatusOK)
 	assertBodyContains(t, rr, "credentials")

@@ -174,10 +174,22 @@ func main() {
 	httpAPI.RegisterRoutes(mux)
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	protectedMux := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	// (#233 R93) NON-/internal/ admin surfaces previously had zero
+	// in-service authz: InternalAuthPathOnly only gates /internal/, so any
+	// in-cluster caller could dial the HTTP port directly with forged
+	// X-Scopes/X-User-ID/X-Tenant-ID headers (delegation minting trusted
+	// them raw). RelayAuthPathOnly requires the reserved gateway-relay
+	// signature on every non-internal path - only the gateway (which has
+	// JWT-verified the caller and re-derived the identity headers) can
+	// produce it. /internal/ keeps its service-identity InternalAuth gate.
+	relayMux := middleware.RelayAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})(mux)
+		Whitelist:  []string{"/healthz", "/health", "/metrics", "/readyz"},
+	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+		Secret:     mwSecret,
+		PrevSecret: mwPrevSecret,
+	})(mux))
 
 	httpServer := &http.Server{
 		Addr:           cfg.HTTPAddr,
@@ -201,7 +213,7 @@ func main() {
 					_, _ = w.Write([]byte(`{"error":"internal server error"}`))
 				}
 			}()
-			protectedMux.ServeHTTP(w, r)
+			relayMux.ServeHTTP(w, r)
 		}),
 	}
 
