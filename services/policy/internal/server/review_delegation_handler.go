@@ -50,7 +50,7 @@ func (s *HTTPServer) handleReviewDelegation(w http.ResponseWriter, r *http.Reque
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -66,6 +66,25 @@ func (s *HTTPServer) handleReviewDelegation(w http.ResponseWriter, r *http.Reque
 		expiresAt := req.ExpiresAt
 		if expiresAt == "" {
 			expiresAt = time.Now().UTC().Add(7 * 24 * time.Hour).Format(time.RFC3339)
+		} else {
+			// (#237 R94) validate at WRITE time: the auto-expiry check on
+			// read silently swallows RFC3339 parse errors, so an unparsable
+			// value kept the delegation active forever. Fail closed here
+			// and cap the duration (90 days) - validate-on-read is the
+			// fail-open anti-pattern.
+			exp, perr := time.Parse(time.RFC3339, expiresAt)
+			if perr != nil {
+				writeJSONError(w, http.StatusBadRequest, "expires_at must be RFC3339")
+				return
+			}
+			if !exp.After(time.Now().UTC()) {
+				writeJSONError(w, http.StatusBadRequest, "expires_at must be in the future")
+				return
+			}
+			if exp.After(time.Now().UTC().Add(90 * 24 * time.Hour)) {
+				writeJSONError(w, http.StatusBadRequest, "expires_at may not exceed 90 days")
+				return
+			}
 		}
 
 		// SECURITY: Record caller's tenant to isolate delegation records.

@@ -2,9 +2,9 @@ package server
 
 import (
 	"context"
-	"errors"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -153,6 +153,21 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// SECURITY (#235 R94): the POST sibling requires an admin scope; this
+	// status endpoint exposed the same data with no scope check at all.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	// SECURITY (#235 R94): tenant context validated BEFORE the nil-repo
+	// early return so the fail-closed posture holds even in repo-less
+	// (dev/skeleton) configurations.
+	tc, terr := ggidtenant.FromContext(r.Context())
+	if terr != nil || tc.TenantID == uuid.Nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+
 	if h.importJobRepo == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"jobs": []any{}, "count": 0})
 		return
@@ -171,8 +186,9 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusNotFound, "job not found")
 		return
 	}
-	// SECURITY: verify job belongs to caller's tenant
-	if tc, e := ggidtenant.FromContext(r.Context()); e == nil && tc.TenantID != uuid.Nil && job.TenantID != tc.TenantID {
+	// SECURITY (#235 R94): ownership comparison (tenant context was
+	// validated fail-closed above, before the nil-repo early return).
+	if job.TenantID != tc.TenantID {
 		writeJSONError(w, http.StatusNotFound, "job not found")
 		return
 	}

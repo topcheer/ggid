@@ -133,6 +133,8 @@ func TestImportAsyncStatus_NotFound(t *testing.T) {
 	h := &HTTPHandler{importJobRepo: nil}
 
 	req := httptest.NewRequest("GET", "/api/v1/identity/users/import-async/nonexistent", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")                                                              // #235 R94
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: uuid.New()})) // #235 R94
 	w := httptest.NewRecorder()
 	h.handleImportAsyncStatus(w, req)
 
@@ -160,12 +162,12 @@ func TestImportAsyncList_NoTenant(t *testing.T) {
 // TestImportJobStruct verifies JSON serialization of ImportJob.
 func TestImportJobStruct(t *testing.T) {
 	job := ImportJob{
-		ID:     "imp-test-123",
-		Format: "json",
-		Status: "completed",
-		Total:  100,
+		ID:       "imp-test-123",
+		Format:   "json",
+		Status:   "completed",
+		Total:    100,
 		Imported: 95,
-		Failed: 5,
+		Failed:   5,
 		Errors: []ImportRowError{
 			{Row: 3, Username: "bad", Error: "duplicate username"},
 		},
@@ -222,11 +224,11 @@ func TestValidateRecords_AllValid(t *testing.T) {
 // TestValidateRecords_Mixed validates a mix of valid and invalid records.
 func TestValidateRecords_Mixed(t *testing.T) {
 	records := []ImportUserRecord{
-		{Username: "alice", Email: "alice@example.com", Password: "password123"},     // valid
-		{Username: "", Email: "bad@example.com", Password: "password123"},             // missing username
-		{Username: "charlie", Email: "invalid-email", Password: "password123"},        // bad email
-		{Username: "dave", Email: "dave@example.com", Password: "short"},              // short password
-		{Username: "eve", Email: "eve@example.com", Password: "password789"},          // valid
+		{Username: "alice", Email: "alice@example.com", Password: "password123"}, // valid
+		{Username: "", Email: "bad@example.com", Password: "password123"},        // missing username
+		{Username: "charlie", Email: "invalid-email", Password: "password123"},   // bad email
+		{Username: "dave", Email: "dave@example.com", Password: "short"},         // short password
+		{Username: "eve", Email: "eve@example.com", Password: "password789"},     // valid
 	}
 	report := validateRecords(records)
 	if report.Total != 5 {

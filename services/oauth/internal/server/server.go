@@ -26,6 +26,8 @@ import (
 	"math/big"
 	"mime"
 	"net"
+
+	"google.golang.org/grpc"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,6 +61,8 @@ import (
 type Server struct {
 	cfg        *conf.Config
 	httpSrv    *http.Server
+	grpcSrv    *grpc.Server // (#236 R94) stopped on shutdown; previously leaked until process exit
+	grpcLis    net.Listener
 	oauthSvc   *service.OAuthService
 	pool       *pgxpool.Pool
 	stopTicker func()
@@ -342,7 +346,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Start gRPC server if address is configured.
 	if grpcAddr := os.Getenv("OAUTH_GRPC_ADDR"); grpcAddr != "" {
-		_, _, gerr := s.startGRPCServer(grpcAddr)
+		gsrv, glis, gerr := s.startGRPCServer(grpcAddr)
+		s.grpcSrv, s.grpcLis = gsrv, glis
 		if gerr != nil {
 			log.Printf("OAuth gRPC: failed to start on %s: %v (continuing HTTP-only)", grpcAddr, gerr)
 		}
@@ -357,6 +362,22 @@ func (s *Server) Run(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = s.httpSrv.Shutdown(shutdownCtx)
+		// (#236 R94) stop the gRPC server BEFORE closing the pool it
+		// serves from - previously the Serve goroutine and listener leaked
+		// until process exit, serving against a closed pool (all-in-one
+		// shape sets OAUTH_GRPC_ADDR).
+		if s.grpcSrv != nil {
+			done := make(chan struct{})
+			go func() { s.grpcSrv.GracefulStop(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				s.grpcSrv.Stop()
+			}
+		}
+		if s.grpcLis != nil {
+			_ = s.grpcLis.Close()
+		}
 		if s.pool != nil {
 			s.pool.Close()
 		}
