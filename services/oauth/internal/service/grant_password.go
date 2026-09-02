@@ -95,8 +95,10 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		return nil, errors.New(errors.ErrInternal, "database not configured")
 	}
 
+	// (#220 R87) hoisted to function scope: the require_mfa CAP branch below
+	// used to re-run this exact COUNT after it was already computed here.
+	var mfaCount int
 	if s.pool != nil {
-		var mfaCount int
 		if err := s.pool.QueryRow(ctx,
 			`SELECT COUNT(*) FROM mfa_devices WHERE tenant_id = $1 AND user_id = $2 AND enabled = true AND verified_at IS NOT NULL`,
 			tenantID, userID).Scan(&mfaCount); err != nil {
@@ -150,11 +152,8 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 				return nil, errors.New(errors.ErrUnauthenticated, "invalid backup code")
 			}
 		}
-		var mfaVerified int
-		s.pool.QueryRow(ctx,
-			`SELECT COUNT(*) FROM mfa_devices WHERE tenant_id = $1 AND user_id = $2 AND enabled = true AND verified_at IS NOT NULL`,
-			tenantID, userID).Scan(&mfaVerified)
-		if mfaVerified == 0 {
+		// (#220 R87) reuse the mfaCount computed above - identical query.
+		if mfaCount == 0 {
 			return nil, errors.New(errors.ErrUnauthenticated,
 				fmt.Sprintf("mfa required by policy but no verified device: %s", capPolicy))
 		}
@@ -237,7 +236,9 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	}
 
 	if contains(filteredScopes, "offline_access") {
-		if client, err := s.clientRepo.GetClientByID(ctx, tenantID, req.ClientID); err == nil && client.SupportsGrantType("refresh_token") {
+		// (#220 R87) reuse the client fetched at grant entry - the previous
+		// re-fetch of the same (tenantID, req.ClientID) was a pure extra RTT.
+		if client != nil && client.SupportsGrantType("refresh_token") {
 			refreshPlain, err := s.issueRefreshTokenRecord(ctx, tenantID, client.ID, userID, sessionID, filteredScopes, "")
 			if err != nil {
 				return nil, err

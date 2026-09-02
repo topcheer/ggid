@@ -47,7 +47,7 @@ func (r *rlsRepo) EnableRLS(ctx context.Context, table string) error {
 		ALTER TABLE IF EXISTS %s FORCE ROW LEVEL SECURITY;
 		DROP POLICY IF EXISTS tenant_isolation ON %s;
 		CREATE POLICY tenant_isolation ON %s
-			USING (tenant_id::text = current_setting('app.tenant_id', true));
+			USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 	`, table, table, table, table))
 	return err
 }

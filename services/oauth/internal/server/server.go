@@ -2574,12 +2574,48 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method not allowed"}})
 			return
 		}
+		// (#218 R87) agent registration is an admin operation and the
+		// registry identity is NEVER body-controllable: derive tenant from
+		// the gateway-verified X-Tenant-ID and owner from X-User-ID, and
+		// bound allowed_scopes to a subset of the caller's own scopes
+		// (wildcard rejected) - the delegationCreate pattern.
+		if !hasAdminScopeHeader(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required to register agents"})
+			return
+		}
+		tenantID, err := uuid.Parse(r.Header.Get("X-Tenant-ID"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid X-Tenant-ID header required"})
+			return
+		}
+		ownerID, err := uuid.Parse(r.Header.Get("X-User-ID"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid X-User-ID header required"})
+			return
+		}
 		var req service.AgentRegistration
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid JSON body"}})
 			return
 		}
+		req.TenantID = tenantID   // body value ignored
+		req.OwnerUserID = ownerID // body value ignored
+		callerScopes := map[string]bool{}
+		for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+			callerScopes[strings.TrimSpace(sc)] = true
+		}
+		bounded := req.AllowedScopes[:0]
+		for _, sc := range req.AllowedScopes {
+			sc = strings.TrimSpace(sc)
+			if sc == "" || sc == "*" {
+				continue // wildcard never registrable
+			}
+			if callerScopes[sc] {
+				bounded = append(bounded, sc)
+			}
+		}
+		req.AllowedScopes = bounded
 		agent, err := oauthSvc.RegisterAgent(r.Context(), &req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
