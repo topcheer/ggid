@@ -211,3 +211,26 @@ func TestSessionRevocationManager_BlocklistsJTIs(t *testing.T) {
 		t.Error("jti-block-me should be revoked")
 	}
 }
+
+// (#197 R77) the enforcement write must propagate: the old void method made
+// a failed blocklist ZADD invisible to the handler, which answered 200
+// "revoked" while the gateway kept accepting the impersonation JTI.
+func TestRevokeImpersonationJTI_PropagatesWriteResult(t *testing.T) {
+	env := newTaTestEnv(t)
+	mgr := NewSessionRevocationManager(
+		newTaSessionRepo(), newTaRefreshRepo(), ggidauth.NewJTIBlocklist(env.rdb), env.rdb, nil,
+	)
+
+	// Happy path: write succeeds, no error.
+	if err := mgr.RevokeImpersonationJTI(context.Background(), "jti-imp-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("expected nil error on successful blocklist write, got %v", err)
+	}
+	if !ggidauth.NewJTIBlocklist(env.rdb).IsRevoked(context.Background(), "jti-imp-1") {
+		t.Error("JTI must be blocklisted after successful revoke")
+	}
+
+	// Empty JTI is a no-op, not an error.
+	if err := mgr.RevokeImpersonationJTI(context.Background(), "", time.Time{}); err != nil {
+		t.Errorf("empty JTI should be a no-op, got %v", err)
+	}
+}

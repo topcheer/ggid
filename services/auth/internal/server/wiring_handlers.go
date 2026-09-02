@@ -435,7 +435,11 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := service.RevokeImpersonationToken(parseUUIDSafe(req.TokenID)); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		// (#197 companion, R77): this is a server-side failure (token store
+		// lookup / marshal) - the input was already validated - so 500, not
+		// 400 (a 400 tells clients the grant is permanently bad and to
+		// discard state).
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
 		return
 	}
 	// Push JTI to Redis ZSET so the gateway CAECheck middleware blocks the token.
@@ -444,7 +448,15 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 	if h.revocationMgr != nil && tok != nil {
 		// Access the JTI blocklist through the revocation manager.
 		// The JTI is the token ID string.
-		h.revocationMgr.RevokeImpersonationJTI(r.Context(), req.TokenID, tok.ExpiresAt)
+		// SECURITY (#197 R77): if the ENFORCEMENT write fails we must not
+		// report plain success - the token stays valid at the gateway while
+		// the admin believes it was revoked.
+		if err := h.revocationMgr.RevokeImpersonationJTI(r.Context(), req.TokenID, tok.ExpiresAt); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "revocation-degraded", "error": "token revoked in-process but gateway blocklist write failed - retry",
+			})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
