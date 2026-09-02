@@ -1074,6 +1074,10 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 	}
 	switch r.Method {
 	case http.MethodPost:
+		// (#214 R84 follow-up, sa-59) role assignment is a privilege mutation
+		if !s.requireOrgAdmin(w, r) {
+			return
+		}
 		var req struct {
 			RoleID string `json:"role_id"`
 		}
@@ -1129,6 +1133,10 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 func (s *HTTPServer) handleOrgRoleByID(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, roleIDStr string) {
 	// SECURITY (R20 P1): Verify org belongs to caller's tenant.
 	if !s.checkOrgOwnership(w, r, orgID) {
+		return
+	}
+	// (#214 R84 follow-up, sa-59) role removal is a privilege mutation
+	if !s.requireOrgAdmin(w, r) {
 		return
 	}
 	if r.Method != http.MethodDelete {

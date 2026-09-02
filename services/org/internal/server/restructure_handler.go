@@ -17,6 +17,10 @@ func (s *HTTPServer) handleOrgRestructure(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#214 R84 follow-up, sa-59) structural mutation: admin scope required
+	if !s.requireOrgAdmin(w, r) {
+		return
+	}
 
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 4 {
