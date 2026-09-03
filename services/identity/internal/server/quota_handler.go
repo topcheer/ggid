@@ -147,6 +147,12 @@ func (r *quotaRepo) ClaimUsage(ctx context.Context, tenantID, metric string, lim
 	if r.pool == nil {
 		return true, nil
 	}
+	// (sa-147) a limit < 1 must refuse even the very first unit: the plain
+	// INSERT arm below bypasses the ON CONFLICT WHERE for tenants with no
+	// usage row yet (an explicit max_users=0 quota row would allow 1 user).
+	if limit < 1 {
+		return false, nil
+	}
 	// The INSERT arm covers the first unit (value 1 <= any sane limit >= 1);
 	// the ON CONFLICT arm only bumps when the result stays within the limit,
 	// otherwise the statement returns zero rows.
