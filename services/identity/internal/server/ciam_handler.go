@@ -149,9 +149,14 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 	if adminName == "" {
 		adminName = req.Admin.Email
 	}
+	// (#255 R103 GAP-1, follow-up to 865f4e6f1) full emails are no longer
+	// valid usernames (charset rule); derive the local part instead of
+	// breaking every B2B self-registration with a swallowed error and an
+	// orphan tenant.
+	adminUsername := deriveUsernameFromEmail(req.Admin.Email)
 	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
 		TenantID:    tenantID,
-		Username:    req.Admin.Email,
+		Username:    adminUsername,
 		Email:       req.Admin.Email,
 		Password:    req.Admin.Password,
 		DisplayName: adminName,
