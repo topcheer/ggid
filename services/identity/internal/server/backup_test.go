@@ -1,6 +1,8 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -15,23 +17,37 @@ func TestBackupRepo_NilPool(t *testing.T) {
 	}
 }
 
-func TestBackupRepo_TriggerNilPool(t *testing.T) {
+// (#246 R98) TriggerBackup must fail honestly - it previously fabricated
+// Status:"completed" with a fake s3:// location on every call.
+func TestBackupRepo_TriggerNotImplemented(t *testing.T) {
 	repo := newBackupRepo(nil)
 	backup, err := repo.TriggerBackup(nil, "test-tenant", "full")
-	if err != nil {
-		t.Fatalf("nil pool should not error: %v", err)
+	if err == nil {
+		t.Fatal("TriggerBackup must return an error until a real backup engine exists")
 	}
-	if backup.Type != "full" {
-		t.Error("type mismatch")
+	if backup != nil {
+		t.Fatal("TriggerBackup must not synthesize a record")
 	}
-	if backup.Status != "completed" {
-		t.Error("should be completed")
+}
+
+// (#246 R98) the trigger/verify/restore handlers must return 501, never a
+// fabricated completed/verified/initiated status.
+func TestBackupHandlers_NotImplemented501(t *testing.T) {
+	h := &HTTPHandler{}
+	w := httptest.NewRecorder()
+	h.handleBackupTrigger(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/trigger", nil))
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("trigger must 501, got %d", w.Code)
 	}
-	if !backup.Encrypted {
-		t.Error("should be encrypted")
+	w2 := httptest.NewRecorder()
+	h.handleBackupVerify(w2, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/x/verify", nil))
+	if w2.Code != http.StatusNotImplemented {
+		t.Fatalf("verify must 501, got %d", w2.Code)
 	}
-	if backup.Location == "" {
-		t.Error("should have location")
+	w3 := httptest.NewRecorder()
+	h.handleBackupRestore(w3, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/x/restore", nil))
+	if w3.Code != http.StatusNotImplemented {
+		t.Fatalf("restore must 501, got %d", w3.Code)
 	}
 }
 

@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -113,25 +113,13 @@ func (r *backupRepo) MarkVerified(ctx context.Context, tenantID, id string) erro
 	return err
 }
 
-// TriggerBackup simulates running a backup (pg_dump + encrypt + upload).
+// TriggerBackup is NOT IMPLEMENTED: no backup engine (pg_dump + encrypt +
+// upload) exists yet. It previously fabricated Status:"completed" records
+// with a fake s3:// location and size 0 on every call - a permanently green
+// DR dashboard with zero restorable backups (#246 R98). Fail honestly until
+// a real engine lands.
 func (r *backupRepo) TriggerBackup(ctx context.Context, tenantID, backupType string) (*BackupRecord, error) {
-	now := time.Now().UTC()
-	b := &BackupRecord{
-		ID: uuid.New().String(), TenantID: tenantID, Type: backupType,
-		Status: "running", Encrypted: true,
-		StartedAt: now,
-	}
-	r.Create(ctx, b)
-
-	// In production: execute pg_dump, encrypt with AES-256-GCM, upload to S3.
-	// For now, mark as completed with simulated size.
-	location := fmt.Sprintf("s3://ggid-backups/%s/%s.dump", backupType, b.ID)
-	r.MarkCompleted(ctx, tenantID, b.ID, 0, location)
-	b.Status = "completed"
-	b.Location = location
-	b.CompletedAt = &now
-
-	return b, nil
+	return nil, errors.New("backup engine not implemented")
 }
 
 // --- HTTP Handlers ---
@@ -160,15 +148,11 @@ func (h *HTTPHandler) handleBackupTrigger(w http.ResponseWriter, r *http.Request
 	if t := r.URL.Query().Get("type"); t != "" {
 		backupType = t
 	}
-	tenantID := r.Header.Get("X-Tenant-ID")
-	var backup *BackupRecord
-	if h.backupRepo != nil {
-		backup, _ = h.backupRepo.TriggerBackup(r.Context(), tenantID, backupType)
-	}
-	if backup == nil {
-		backup = &BackupRecord{ID: uuid.New().String(), Type: backupType, Status: "completed"}
-	}
-	writeJSON(w, http.StatusOK, backup)
+	// (#246 R98) honest failure: the backup engine is not implemented. The
+	// old path fabricated a completed record (fake s3:// location, size 0)
+	// on every request - admins relied on backups that never existed.
+	_ = backupType
+	writeJSONError(w, http.StatusNotImplemented, "backup engine not implemented")
 }
 
 func (h *HTTPHandler) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
@@ -182,11 +166,10 @@ func (h *HTTPHandler) handleBackupVerify(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusBadRequest, "backup id required")
 		return
 	}
-	tenantID := r.Header.Get("X-Tenant-ID")
-	if h.backupRepo != nil {
-		h.backupRepo.MarkVerified(r.Context(), tenantID, id)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "verified", "id": id, "verified_at": time.Now().UTC()})
+	// (#246 R98) verifying a backup requires an actual integrity check; the
+	// old path flipped a DB flag it never checked and returned unconditional
+	// "verified".
+	writeJSONError(w, http.StatusNotImplemented, "backup verification not implemented")
 }
 
 func (h *HTTPHandler) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
@@ -200,12 +183,9 @@ func (h *HTTPHandler) handleBackupRestore(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "backup id required")
 		return
 	}
-	// In production: download from S3, decrypt, pg_restore.
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "restore_initiated", "id": id,
-		"message":      "restore job started — check status endpoint",
-		"initiated_at": time.Now().UTC(),
-	})
+	// (#246 R98) honest failure: restore was a stub that returned
+	// "restore_initiated" for any id without doing anything.
+	writeJSONError(w, http.StatusNotImplemented, "backup restore not implemented")
 }
 
 func (h *HTTPHandler) SetBackupRepo(repo *backupRepo) {
