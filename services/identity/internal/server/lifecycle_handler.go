@@ -160,6 +160,11 @@ func (h *HTTPHandler) handleLifecyclePreview(ctx context.Context, userID uuid.UU
 	// Load rules from PG.
 	var applicableRules []*LifecycleRule
 	if h.identityPolicyMap != nil {
+		// (#266 R108) tenant predicate for the newly-live table.
+		tenantIDStr := ""
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+			tenantIDStr = tc.TenantID.String()
+		}
 		rows, _ := h.identityPolicyMap.List(r.Context(), "lifecycle_rules_store")
 		for _, row := range rows {
 			rl := &LifecycleRule{
@@ -167,6 +172,13 @@ func (h *HTTPHandler) handleLifecyclePreview(ctx context.Context, userID uuid.UU
 				Name:    getString(row, "name"),
 				Trigger: getString(row, "trigger"),
 				Enabled: getBool(row, "enabled"),
+			}
+			// (#266 R108) this List went live with the allowlist fix - it
+			// lacked the tenant predicate its sibling at the GET handler has
+			// (R17 P1); without this, enabling the table would have exposed
+			// other tenants' rule names and triggers.
+			if getString(row, "tenant_id") != tenantIDStr {
+				continue
 			}
 			if !rl.Enabled {
 				continue

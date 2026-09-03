@@ -29,6 +29,15 @@ var allowedTables = map[string]bool{
 	"identity_attribute_history": true,
 	"identity_templates":         true,
 	"identity_delegations":       true,
+	// (#266 R108) the four below were created by EnsureSchema but missing
+	// from this allowlist: Store silently returned nil (handlers reported
+	// success while nothing was written) and List returned empty - the
+	// fabricated-persistence family. Enabled together with tenant binding
+	// at every Store site and tenant-scoped reads (see the handlers).
+	"scim_targets":          true,
+	"scim_sync_log":         true,
+	"lifecycle_rules_store": true,
+	"identity_did_registry": true,
 }
 
 func validTable(table string) bool {

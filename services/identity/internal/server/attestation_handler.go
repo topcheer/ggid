@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -43,10 +44,21 @@ func (h *HTTPHandler) handleAttest(ctx context.Context, userID uuid.UUID, w http
 		ExpiresAt: now.Add(time.Duration(req.ExpiryDays) * 24 * time.Hour),
 	}
 	if h.identityPolicyMap != nil {
-		h.identityPolicyMap.Store(r.Context(), "identity_attestations", a.ID, map[string]any{
+		// (#264 R108) tenant-bound write: the old Store never recorded the
+		// tenant, and the pending list had no tenant predicate - tenant A's
+		// admin saw every tenant's pending attestations.
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil {
+			writeJSONError(w, http.StatusBadRequest, "tenant context required")
+			return
+		}
+		if err := h.identityPolicyMap.StoreWithTenant(r.Context(), "identity_attestations", a.ID, tc.TenantID, map[string]any{
 			"user_id": a.UserID, "status": a.Status,
 			"requested_at": a.RequestedAt, "expires_at": a.ExpiresAt,
-		})
+		}); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist attestation")
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"status": "requested", "attestation_id": a.ID,
@@ -61,7 +73,13 @@ func (h *HTTPHandler) handleAttestationPending(w http.ResponseWriter, r *http.Re
 	}
 	var result []map[string]any
 	if h.identityPolicyMap != nil {
-		rows, _ := h.identityPolicyMap.List(r.Context(), "identity_attestations")
+		// (#264 R108) tenant-scoped list (was: platform-wide).
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil {
+			writeJSONError(w, http.StatusBadRequest, "tenant context required")
+			return
+		}
+		rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "identity_attestations", tc.TenantID)
 		for _, row := range rows {
 			if getString(row, "status") == "pending" {
 				result = append(result, row)

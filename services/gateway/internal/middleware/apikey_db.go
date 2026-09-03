@@ -2,9 +2,9 @@ package middleware
 
 import (
 	"context"
-	stderrors "errors"
 	"crypto/sha256"
 	"encoding/hex"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -48,9 +48,32 @@ func NewDBAPIKeyValidator(ctx context.Context, dbURL string) *DBAPIKeyValidator 
 	if err != nil {
 		return nil
 	}
-	return &DBAPIKeyValidator{
+	v := &DBAPIKeyValidator{
 		pool: pool,
 		ttl:  5 * time.Second,
+	}
+	// (#265 R108) eviction janitor: the TTL was only checked on Load, so
+	// expired entries (and, before this fix, attacker-planted negative
+	// entries) were never removed - the map grew without bound and
+	// Invalidate/InvalidateAll degraded to O(map).
+	go v.janitor()
+	return v
+}
+
+// janitor evicts expired cache entries. Only positive (verified-key)
+// entries are cached now; their number is bounded by live API keys, but
+// expired entries still need reclaiming so revocations do not leak memory.
+func (v *DBAPIKeyValidator) janitor() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		v.cache.Range(func(k, val any) bool {
+			if ck, ok := val.(*cachedKey); ok && now.Sub(ck.cachedAt) >= v.ttl {
+				v.cache.Delete(k)
+			}
+			return true
+		})
 	}
 }
 
@@ -95,8 +118,12 @@ func (v *DBAPIKeyValidator) Validate(ctx context.Context, key string) (string, s
 	).Scan(&tenantID, &storedHash, &scopes, &status, &expiresAt)
 
 	if stderrors.Is(err, pgx.ErrNoRows) {
-		// P2-5: Cache negative result to prevent repeated Argon2id DoS
-		v.cache.Store(keyHash, &cachedKey{keyID: keyID, status: "not_found", cachedAt: time.Now()})
+		// (#265 R108) no negative caching: the lookup key is attacker-
+		// controlled (any self-chosen UUID passes parseAPIKeyID), so every
+		// unique bogus key used to insert a PERMANENT entry into a map with
+		// no eviction - unauthenticated unbounded memory growth. The DB miss
+		// is a cheap PK-indexed SELECT with no Argon2id cost, so nothing of
+		// value is lost by re-querying.
 		return "", "", nil, fmt.Errorf("invalid api key")
 	}
 	if err != nil {
