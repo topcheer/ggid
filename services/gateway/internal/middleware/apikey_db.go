@@ -23,7 +23,9 @@ import (
 // lookup: ggid_sk_<uuid>_<random_secret>. The validator extracts the UUID,
 // fetches the stored hash, and verifies the full secret via Argon2id.
 //
-// Results are cached for 30s per key ID to reduce DB load.
+// Verified keys are cached for 5s keyed by SHA-256 of the full key (not
+// the key ID); a janitor evicts expired entries (#265 R108). Negative
+// results are not cached.
 type DBAPIKeyValidator struct {
 	pool  *pgxpool.Pool
 	cache sync.Map // keyID string → *cachedKey

@@ -99,6 +99,12 @@ func (h *HTTPHandler) handleSCIMSyncTarget(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#266 R108) admin gate on the sync trigger too - sa-155 caught this
+	// endpoint missing the gate its sibling endpoints got.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	targetID := strings.TrimPrefix(r.URL.Path, "/api/v1/scim/sync/")
 	if targetID == "" {
 		writeJSONError(w, http.StatusBadRequest, "target id required")
