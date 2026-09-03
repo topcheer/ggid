@@ -230,6 +230,11 @@ func (r *authMemoryMapRepo) EnsureSchema(ctx context.Context) error {
 		CREATE TABLE IF NOT EXISTS auth_device_fingerprints_json (
 			id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now()
 		);
+		-- (#253 R102) EnforceDeviceFPCap filters/sorts on these JSONB
+		-- expressions per registration; without the expression index every
+		-- call was a double full-table scan of an attacker-inflatable table.
+		CREATE INDEX IF NOT EXISTS idx_devfp_user_last_seen
+			ON auth_device_fingerprints_json ((data->>'user_id'), (data->>'last_seen') DESC);
 		CREATE TABLE IF NOT EXISTS auth_encryption_keys_json (
 			id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now()
 		);

@@ -27,13 +27,38 @@ func NewCredentialRepository(db *pgxpool.Pool) *CredentialRepository {
 
 // FindByIDentifier looks up a credential by tenant + identifier (username or email).
 func (r *CredentialRepository) FindByIDentifier(ctx context.Context, tenantID uuid.UUID, identifier string) (*domain.Credential, error) {
+	// (#253 R102) rewritten as UNION arms so each lower() predicate can use
+	// its expression index (062): an OR-join across two tables is evaluated
+	// as a post-join filter and defeats every index - the unauthenticated
+	// login / forgot-password path filter-scanned the tenant's credentials
+	// per attempt. Arms are de-duplicated by UNION and each is an index
+	// lookup on idx_credentials_tenant_lower_identifier /
+	// idx_users_tenant_lower_email / idx_users_tenant_lower_username.
 	row := r.db.QueryRow(ctx, `
-		SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
-		       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
-		FROM credentials c
-		LEFT JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
-		WHERE c.tenant_id = $1 AND c.type = 'password'
-		  AND (lower(c.identifier) = lower($2) OR lower(u.email) = lower($2) OR lower(u.username) = lower($2)) -- (#250 R100) case-insensitive identifier match
+		SELECT id, tenant_id, user_id, type, identifier, secret, metadata,
+		       enabled, failed_attempts, locked_until, created_at, updated_at, last_used_at
+		FROM (
+			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			FROM credentials c
+			WHERE c.tenant_id = $1 AND c.type = 'password'
+			  AND lower(c.identifier) = lower($2)
+			UNION
+			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			FROM credentials c
+			JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
+			WHERE c.tenant_id = $1 AND c.type = 'password'
+			  AND lower(u.email) = lower($2)
+			UNION
+			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			FROM credentials c
+			JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
+			WHERE c.tenant_id = $1 AND c.type = 'password'
+			  AND lower(u.username) = lower($2)
+			LIMIT 1
+		) m
 		LIMIT 1`,
 		tenantID, identifier,
 	)
