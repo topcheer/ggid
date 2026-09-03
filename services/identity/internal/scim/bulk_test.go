@@ -495,6 +495,39 @@ func TestHandleBulk_PatchUser_ActiveFalse_LocksUser(t *testing.T) {
 	}
 }
 
+// (#282 R114) regression: an expired/canceled context must mark remaining
+// ops 408 (honest per-op status, RFC 7644) instead of running the whole
+// serial batch invisibly past the gateway response window.
+func TestHandleBulk_DeadlineExceeded_MarksRemainingOps(t *testing.T) {
+	h := newBulkTestHandler()
+	body := `{
+		"Operations": [
+			{"method": "POST", "path": "/Users", "bulkId": "a", "data": {"userName": "dl1", "emails": [{"value": "dl1@test.com"}]}},
+			{"method": "POST", "path": "/Users", "bulkId": "b", "data": {"userName": "dl2", "emails": [{"value": "dl2@test.com"}]}}
+		]
+	}`
+	req := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(body))
+	req.Header.Set("X-Tenant-ID", testTenantID)
+	w := httptest.NewRecorder()
+
+	ctx, cancel := context.WithCancel(bulkTestCtx())
+	cancel() // simulate the 15s bulk deadline having passed
+	h.HandleBulk(ctx, w, req)
+
+	var resp BulkResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Operations) != 2 {
+		t.Fatalf("expected 2 per-op statuses, got %d", len(resp.Operations))
+	}
+	for _, op := range resp.Operations {
+		if op.Status != "408" {
+			t.Errorf("op %s: expected 408 (not attempted), got %s", op.BulkID, op.Status)
+		}
+	}
+}
+
 func TestHandleBulk_PatchUser_NotFound(t *testing.T) {
 	h := newBulkTestHandler()
 	body := `{

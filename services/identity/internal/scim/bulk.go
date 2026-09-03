@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/ggid/ggid/services/identity/internal/domain"
 
@@ -78,10 +79,39 @@ func (h *Handler) HandleBulk(ctx context.Context, w http.ResponseWriter, r *http
 		failOnErrors = *req.FailOnErrors
 	}
 
+	// (#282 R114) deadline aligned to the gateway's effective boundary
+	// (min(ResponseHeaderTimeout 20s, TimeoutMiddleware 30s) = 20s): the
+	// loop is serial with no per-op ctx check and response headers are
+	// only written after it finishes, so any bulk exceeding the boundary
+	// got 502/504 with ZERO per-op status while completed deletes+quota
+	// releases persisted (RFC 7644 per-op contract lost + retry
+	// amplification). 15s leaves headroom under the 20s header deadline
+	// so the partial response reaches the client.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
 	responses := make([]BulkOperationResponse, 0, len(req.Operations))
 	errorCount := 0
 
-	for _, op := range req.Operations {
+	for i, op := range req.Operations {
+		if err := ctx.Err(); err != nil {
+			// Mark every remaining op honestly (RFC 7644 allows per-op
+			// status) instead of aborting the whole batch invisibly.
+			for _, rem := range req.Operations[i:] {
+				payload, _ := json.Marshal(ErrorResponse{
+					Schemas: []string{scimErrSchema},
+					Detail:  "operation not attempted: bulk deadline exceeded",
+					Status:  "408",
+				})
+				responses = append(responses, BulkOperationResponse{
+					Method:   rem.Method,
+					BulkID:   rem.BulkID,
+					Status:   "408",
+					Response: payload,
+				})
+			}
+			break
+		}
 		resp, err := h.executeBulkOp(ctx, op)
 		if err != nil {
 			errorCount++
