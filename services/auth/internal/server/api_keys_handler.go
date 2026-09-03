@@ -267,8 +267,9 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := repo.UpdateStatus(r.Context(), tc.TenantID, keyID, "revoked"); err != nil {
-			slog.Error("api_keys: revoke failed", "error", err)
-			writeError(w, http.StatusInternalServerError, "failed to revoke api key")
+			// (sa-151) 0 rows = unknown/tenant-mismatch/already-revoked:
+			// 404 without decrementing the quota counter.
+			writeError(w, http.StatusNotFound, "api key not found or already revoked")
 			return
 		}
 		// (#263 R107) a revoked key no longer counts against the quota -

@@ -135,12 +135,23 @@ func (r *apiKeyRepo) FindForKeyValidation(ctx context.Context, id uuid.UUID) (*A
 }
 
 // UpdateStatus sets the status of an API key (e.g. "revoked", "active").
+// (#263 R107 follow-up, sa-151) zero rows affected (unknown id, tenant
+// mismatch, or already-revoked) returns NotFound - the revoke handler
+// decrements the quota counter on success, so a no-op revoke must not look
+// like one (repeat-revoking the same id would decrement api_key_count
+// unboundedly - the fail-open direction).
 func (r *apiKeyRepo) UpdateStatus(ctx context.Context, tenantID, id uuid.UUID, status string) error {
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE api_keys SET status = $3 WHERE id = $1 AND tenant_id = $2`,
 		id, tenantID, status,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("api key %s: not found or already revoked", id)
+	}
+	return nil
 }
 
 // Rotate generates a new hash for an existing key, replacing key_hash and resetting status to active.
