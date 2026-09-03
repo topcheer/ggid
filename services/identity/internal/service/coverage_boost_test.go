@@ -866,8 +866,9 @@ func TestProvisionFromLDAP_NonStringAttr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProvisionFromLDAP failed: %v", err)
 	}
-	if user.Username != result.ExternalID {
-		t.Errorf("expected username to fallback to ExternalID, got '%s'", user.Username)
+	// (#258 R104) ExternalID fallback is charset-sanitized now.
+	if want := sanitizeLDAPUsername(result.ExternalID); user.Username != want {
+		t.Errorf("expected sanitized ExternalID fallback username '%s', got '%s'", want, user.Username)
 	}
 }
 

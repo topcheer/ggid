@@ -373,6 +373,16 @@ func (s *IdentityService) UnlinkExternalIdentity(ctx context.Context, userID, id
 
 // --- JIT Provisioning for LDAP ---
 
+// isNotFound reports whether err is the repo's "row absent" sentinel rather
+// than an infrastructure failure - the fail-closed lookups in
+// ProvisionFromLDAP must treat absent as "continue" and everything else as
+// abort (#258 R104 follow-up: treating NotFound as failure made every
+// first-time LDAP provisioning impossible).
+func isNotFound(err error) bool {
+	ge, ok := gerr.AsGGIDError(err)
+	return ok && ge.Code == gerr.ErrNotFound
+}
+
 // sanitizeLDAPUsername (#258 R104) enforces the #255 username charset rule
 // on IdP-controlled attributes: strip disallowed runes, fall back to the
 // derived local part of the mail attribute when nothing survives, and
@@ -403,7 +413,7 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 
 	// Check if already linked.
 	existing, err := s.repo.FindExternalIdentity(ctx, tc.TenantID, "ldap", result.ExternalID)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		return nil, fmt.Errorf("ldap provision: find external identity: %w", err)
 	}
 	if existing != nil {
@@ -421,6 +431,14 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 	}
 	username = sanitizeLDAPUsername(username)
 	email := strings.ToLower(strings.TrimSpace(getStringAttr(result.Attributes, "mail")))
+	if username == "" && email != "" {
+		// (#258 follow-up) all runes were disallowed - fall back to the
+		// sanitized mail local part instead of inserting an empty username.
+		username = sanitizeLDAPUsername(strings.SplitN(email, "@", 2)[0])
+	}
+	if username == "" {
+		return nil, gerr.InvalidArgument("ldap provision: no usable username attribute")
+	}
 	if email != "" && (len(email) > 320 || !strings.Contains(email, "@")) {
 		// An unusable mail attribute must not be stored as a verified
 		// address; drop it rather than persist garbage (#258).
@@ -434,7 +452,7 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 	// Check for duplicate username or email within the tenant (fail-closed
 	// on lookup errors, #258 - previously `existing, _ :=` swallowed them).
 	dupeUser, err := s.repo.GetUserByUsername(ctx, tc.TenantID, username)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		return nil, fmt.Errorf("ldap provision: username dupe check: %w", err)
 	}
 	if dupeUser != nil {
@@ -442,7 +460,7 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 	}
 	if email != "" {
 		dupeUser, err = s.repo.GetUserByEmail(ctx, tc.TenantID, email)
-		if err != nil {
+		if err != nil && !isNotFound(err) {
 			return nil, fmt.Errorf("ldap provision: email dupe check: %w", err)
 		}
 		if dupeUser != nil {

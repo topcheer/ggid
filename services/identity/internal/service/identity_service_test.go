@@ -748,8 +748,11 @@ func TestProvisionFromLDAP_FallbackUsername(t *testing.T) {
 		t.Fatalf("ProvisionFromLDAP failed: %v", err)
 	}
 
-	if user.Username != result.ExternalID {
-		t.Errorf("expected fallback username '%s', got '%s'", result.ExternalID, user.Username)
+	// (#258 R104) the ExternalID fallback is now charset-sanitized (raw
+	// "CN=users,DC=corp,DC=local" re-opened the #255 namespace hole) -
+	// expect the sanitized form.
+	if want := "cnusersdccorpdclocal"; user.Username != want {
+		t.Errorf("expected sanitized fallback username '%s', got '%s'", want, user.Username)
 	}
 }
 
