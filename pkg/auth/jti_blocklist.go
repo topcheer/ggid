@@ -99,16 +99,25 @@ func (b *JTIBlocklist) SetRevokedBefore(ctx context.Context, tenantID, userID st
 }
 
 // RevokedBefore returns the recorded watermark, if any.
-func (b *JTIBlocklist) RevokedBefore(ctx context.Context, tenantID, userID string) (time.Time, bool) {
+// SECURITY (#238 R95): fail-closed on Redis errors, aligned with IsRevoked -
+// a missing key is "no watermark" (redis.Nil => ok=false, err=nil), but a
+// real Redis failure is surfaced as err so callers can refuse the request.
+// Previously every Get error was treated as "no watermark", silently
+// disabling the CAE revocation layer for ALL tokens during Redis outages.
+func (b *JTIBlocklist) RevokedBefore(ctx context.Context, tenantID, userID string) (time.Time, bool, error) {
 	if b.rdb == nil {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	key := fmt.Sprintf("ggid:revoked_before:%s:%s", tenantID, userID)
 	v, err := b.rdb.Get(ctx, key).Int64()
 	if err != nil {
-		return time.Time{}, false // missing key or Redis error: no watermark
+		if errors.Is(err, redis.Nil) {
+			return time.Time{}, false, nil // no watermark recorded
+		}
+		log.Printf("jti blocklist: watermark redis error, fail-closed: %v", err)
+		return time.Time{}, false, fmt.Errorf("revoked-before watermark get: %w", err)
 	}
-	return time.Unix(v, 0).UTC(), true
+	return time.Unix(v, 0).UTC(), true, nil
 }
 
 // IsRevoked checks if a jti is in the blocklist. O(1), ~0.3ms.

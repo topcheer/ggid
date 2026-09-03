@@ -3,11 +3,13 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/oauth/internal/service"
 	"github.com/google/uuid"
@@ -111,7 +113,22 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 			IsolationLevel: tenant.IsolationShared,
 		}), callerTenantID, clientID, oldSecret)
 		if rerr != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": rerr.Error()}})
+			// (#239 R95) classify by GGIDError code; never echo the raw
+			// error (repo/driver details are server-log only).
+			if ge, ok := ggiderrors.AsGGIDError(rerr); ok {
+				switch ge.Code {
+				case ggiderrors.ErrUnauthenticated:
+					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": ge.Message}})
+				case ggiderrors.ErrNotFound:
+					writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": ge.Message}})
+				default:
+					slog.Error("rotate-secret failed", "client_id", clientID, "error", rerr)
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "secret rotation failed"}})
+				}
+				return
+			}
+			slog.Error("rotate-secret failed", "client_id", clientID, "error", rerr)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "secret rotation failed"}})
 			return
 		}
 		rotatedAt := time.Now().UTC()

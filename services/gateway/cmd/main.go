@@ -138,7 +138,7 @@ func main() {
 		func(ctx context.Context, jti string) bool {
 			return jtiBL.IsRevoked(ctx, jti)
 		},
-		func(ctx context.Context, tenantID, userID string) (time.Time, bool) {
+		func(ctx context.Context, tenantID, userID string) (time.Time, bool, error) {
 			return jtiBL.RevokedBefore(ctx, tenantID, userID)
 		},
 	))

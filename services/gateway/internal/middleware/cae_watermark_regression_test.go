@@ -21,8 +21,8 @@ func TestCAECheckWatermark_RevokeRace(t *testing.T) {
 	wm := time.Now().UTC()
 	mw := CAECheckWatermark(
 		func(ctx context.Context, jti string) bool { return false }, // ZSET: not listed
-		func(ctx context.Context, tenant, user string) (time.Time, bool) {
-			return wm, true // watermark recorded
+		func(ctx context.Context, tenant, user string) (time.Time, bool, error) {
+			return wm, true, nil // watermark recorded
 		})
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 
@@ -47,8 +47,8 @@ func TestCAECheckWatermark_RevokeRace(t *testing.T) {
 func TestCAECheckWatermark_NoWatermarkFallsBackToZSET(t *testing.T) {
 	mw := CAECheckWatermark(
 		func(ctx context.Context, jti string) bool { return true },
-		func(ctx context.Context, tenant, user string) (time.Time, bool) {
-			return time.Time{}, false
+		func(ctx context.Context, tenant, user string) (time.Time, bool, error) {
+			return time.Time{}, false, nil
 		})
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)

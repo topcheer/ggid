@@ -940,12 +940,19 @@ func CAECheck(isRevoked func(ctx context.Context, jti string) bool) func(http.Ha
 // minted token escaped the blocklist for its full TTL. Tokens with
 // iat <= the user's watermark are rejected regardless of JTI.
 func CAECheckWatermark(isRevoked func(ctx context.Context, jti string) bool,
-	revokedBefore func(ctx context.Context, tenantID, userID string) (time.Time, bool)) func(http.Handler) http.Handler {
+	revokedBefore func(ctx context.Context, tenantID, userID string) (time.Time, bool, error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := ClaimsFromContext(r.Context())
 			if claims.Subject != "" && claims.IssuedAt > 0 {
-				if wm, ok := revokedBefore(r.Context(), claims.TenantID, claims.Subject); ok {
+				wm, ok, werr := revokedBefore(r.Context(), claims.TenantID, claims.Subject)
+				if werr != nil {
+					// (#238 R95) fail-closed: Redis outage must not disable
+					// the revocation watermark layer for all tokens.
+					writeUnauthorized(w, "revocation check unavailable")
+					return
+				}
+				if ok {
 					if time.Unix(claims.IssuedAt, 0).UTC().Compare(wm) <= 0 {
 						writeUnauthorized(w, "session revoked (CAE)")
 						return

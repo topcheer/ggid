@@ -1553,7 +1553,11 @@ func (s *OAuthService) RotateClientSecret(ctx context.Context, tenantID uuid.UUI
 	// wrote stale enabled/scopes/redirect_uris back, reverting concurrent
 	// admin changes.
 	if err := s.clientRepo.UpdateClientSecret(ctx, tenantID, clientID, hash); err != nil {
-		return "", err
+		// (#239 R95) classify like steps 1-3: the raw pgx error previously
+		// reached the handler, which echoed it to the client as a 401
+		// "unauthenticated" message (internal host:port/SQL disclosure and
+		// DB-outage misreported as a credentials problem).
+		return "", errors.Internal("persist rotated secret", err)
 	}
 
 	return newSecret, nil
