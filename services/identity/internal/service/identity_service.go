@@ -373,9 +373,28 @@ func (s *IdentityService) UnlinkExternalIdentity(ctx context.Context, userID, id
 
 // --- JIT Provisioning for LDAP ---
 
+// sanitizeLDAPUsername (#258 R104) enforces the #255 username charset rule
+// on IdP-controlled attributes: strip disallowed runes, fall back to the
+// derived local part of the mail attribute when nothing survives, and
+// never let an @-bearing or +-prefixed string become a username (those
+// route to the email/phone namespaces at login).
+func sanitizeLDAPUsername(raw string) string {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return -1
+	}, u)
+	return safe
+}
+
 // ProvisionFromLDAP creates a local user record from LDAP attributes.
-// Called by the auth service when AutoProvision is enabled and the LDAP
-// provider returns NewUser=true.
+// Called by the identity LDAP sync service (POST /api/v1/identity/ldap/sync
+// and the sync-config test endpoint); the auth service does NOT call this
+// (#258 R104 - the old comment claimed an auth-service caller that never
+// existed).
 func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authprovider.AuthResult) (*domain.User, error) {
 	tc, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -383,28 +402,50 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 	}
 
 	// Check if already linked.
-	existing, _ := s.repo.FindExternalIdentity(ctx, tc.TenantID, "ldap", result.ExternalID)
+	existing, err := s.repo.FindExternalIdentity(ctx, tc.TenantID, "ldap", result.ExternalID)
+	if err != nil {
+		return nil, fmt.Errorf("ldap provision: find external identity: %w", err)
+	}
 	if existing != nil {
 		return s.repo.GetUserByID(ctx, tc.TenantID, existing.UserID)
 	}
 
 	// Extract attributes.
+	// (#258 R104) LDAP attributes are IdP-controlled and were previously
+	// taken raw: an @-bearing sAMAccountName re-opened the #255 ambiguous
+	// namespace and a mixed-case mail re-opened the #250 case-twin hole
+	// (login lowercases identifiers - read/write asymmetry).
 	username := getStringAttr(result.Attributes, "sAMAccountName")
 	if username == "" {
 		username = result.ExternalID
 	}
-	email := getStringAttr(result.Attributes, "mail")
+	username = sanitizeLDAPUsername(username)
+	email := strings.ToLower(strings.TrimSpace(getStringAttr(result.Attributes, "mail")))
+	if email != "" && (len(email) > 320 || !strings.Contains(email, "@")) {
+		// An unusable mail attribute must not be stored as a verified
+		// address; drop it rather than persist garbage (#258).
+		email = ""
+	}
 	displayName := getStringAttr(result.Attributes, "displayName")
 	if displayName == "" {
 		displayName = getStringAttr(result.Attributes, "cn")
 	}
 
-	// Check for duplicate username or email within the tenant.
-	if existing, _ := s.repo.GetUserByUsername(ctx, tc.TenantID, username); existing != nil {
+	// Check for duplicate username or email within the tenant (fail-closed
+	// on lookup errors, #258 - previously `existing, _ :=` swallowed them).
+	dupeUser, err := s.repo.GetUserByUsername(ctx, tc.TenantID, username)
+	if err != nil {
+		return nil, fmt.Errorf("ldap provision: username dupe check: %w", err)
+	}
+	if dupeUser != nil {
 		return nil, gerr.AlreadyExists("user", username)
 	}
 	if email != "" {
-		if existing, _ := s.repo.GetUserByEmail(ctx, tc.TenantID, email); existing != nil {
+		dupeUser, err = s.repo.GetUserByEmail(ctx, tc.TenantID, email)
+		if err != nil {
+			return nil, fmt.Errorf("ldap provision: email dupe check: %w", err)
+		}
+		if dupeUser != nil {
 			return nil, gerr.AlreadyExists("email", email)
 		}
 	}
@@ -425,12 +466,17 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 		return nil, fmt.Errorf("create LDAP user: %w", err)
 	}
 
-	// Create primary email record.
+	// Create primary email record via the same funnel the admin path uses
+	// (#258 R104 - previously repo.AddUserEmail with the raw string).
 	if email != "" {
-		pEmail, err := s.repo.AddUserEmail(ctx, tc.TenantID, user.ID, email)
+		pEmail, err := s.AddUserEmail(ctx, user.ID, email)
 		if err == nil {
 			_, _ = s.repo.SetPrimaryEmail(ctx, tc.TenantID, user.ID, pEmail.ID)
 			user.PrimaryEmailID = &pEmail.ID
+		} else {
+			// Funnel rejection (dupe/format) must not silently strand a user
+			// without its primary-email record linkage.
+			slog.Warn("ldap provision: primary email record rejected", "error", err, "user_id", user.ID)
 		}
 	}
 

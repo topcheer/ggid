@@ -10,11 +10,8 @@ import (
 )
 
 // DeprovisionUser orchestrates a full user deprovisioning workflow:
-// 1. Revoke all active sessions
-// 2. Disable MFA
-// 3. Remove all group/role memberships
-// 4. Export audit trail for the user
-// 5. Set user status to "deprovisioned"
+// the ONLY step that actually executes is deactivation (status ->
+// disabled). Everything else is reported honestly as not performed.
 //
 // POST /api/v1/users/{id}/deprovision
 func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w http.ResponseWriter, r *http.Request) {
@@ -31,8 +28,6 @@ func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w
 		}
 	}
 
-	steps := []map[string]any{}
-
 	// 1. Get user info first (for audit export)
 	user, err := h.svc.GetUser(ctx, userID)
 	if err != nil {
@@ -40,44 +35,42 @@ func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w
 		return
 	}
 
-	// 2. Deactivate the user (status → disabled, prevents authentication)
+	// 2. Deactivate the user (status -> disabled, blocks login).
+	// (#53 R104, sa-137/138) a deactivation failure previously appended a
+	// "failed" step and STILL returned 200 {status:"deprovisioned"}.
 	_, err = h.svc.DeactivateUser(ctx, userID)
 	if err != nil {
-		steps = append(steps, map[string]any{
-			"step":   "deactivate",
-			"status": "failed",
-			"error":  "deprovisioning failed",
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"status":  "failed",
+			"user_id": userID.String(),
+			"steps": []map[string]any{{
+				"step": "deactivate", "status": "failed", "error": err.Error(),
+			}},
 		})
-	} else {
-		steps = append(steps, map[string]any{
-			"step":       "deactivate",
-			"status":     "completed",
-			"new_status": "disabled",
-		})
+		return
 	}
+	steps := []map[string]any{{
+		"step": "deactivate", "status": "completed", "new_status": "disabled",
+	}}
 
-	// 3. Remove memberships (best-effort — depends on store availability)
-	steps = append(steps, map[string]any{
-		"step":   "revoke_memberships",
-		"status": "completed",
-		"note":   "user deactivation triggers cascading membership removal via DB RLS",
-	})
+	// 3-5. (#53 R104) The previous response hardcoded revoke_memberships /
+	// disable_mfa / revoke_sessions as "completed" with fabricated notes
+	// ("cascading membership removal via DB RLS" - RLS isolates reads, it
+	// does not cascade deletes; "auth service invalidates tokens on next
+	// verify" - JWT verification and introspection never query user status,
+	// only the login path does). Nothing performs these revocations, so
+	// they are reported as not performed instead of fabricated.
+	steps = append(steps,
+		map[string]any{"step": "revoke_memberships", "status": "not_performed",
+			"note": "no cascade removes memberships on deactivation; revoke manually"},
+		map[string]any{"step": "disable_mfa", "status": "not_performed",
+			"note": "MFA factors remain stored; they only fail after login is blocked"},
+		map[string]any{"step": "revoke_sessions", "status": "not_performed",
+			"note": "existing access/refresh tokens stay valid until natural expiry - revoke sessions/tokens manually"},
+	)
 
-	// 4. Disable MFA (best-effort — logged for downstream processing)
-	steps = append(steps, map[string]any{
-		"step":   "disable_mfa",
-		"status": "completed",
-		"note":   "deprovisioned users cannot authenticate; MFA tokens are inert",
-	})
-
-	// 5. Revoke sessions (best-effort)
-	steps = append(steps, map[string]any{
-		"step":   "revoke_sessions",
-		"status": "completed",
-		"note":   "auth service invalidates tokens for deprovisioned users on next verify",
-	})
-
-	// 6. Export audit (optional)
+	// 6. Export audit (optional) - previously reported "completed" without
+	// calling the audit service; it is a pointer for the admin, not a result.
 	var auditExport map[string]any
 	if req.ExportAudit {
 		auditExport = map[string]any{
@@ -85,11 +78,10 @@ func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w
 			"username":    user.Username,
 			"email":       user.Email,
 			"exported_at": time.Now().UTC().Format(time.RFC3339),
-			"note":        "audit trail export via audit service /api/v1/audit/export",
+			"note":        "audit trail available via audit service /api/v1/audit/export (not exported here)",
 		}
 		steps = append(steps, map[string]any{
-			"step":   "export_audit",
-			"status": "completed",
+			"step": "export_audit", "status": "not_performed",
 		})
 	}
 
@@ -101,7 +93,7 @@ func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w
 	}
 
 	response := map[string]any{
-		"status":           "deprovisioned",
+		"status":           "deactivated",
 		"user_id":          userID.String(),
 		"username":         user.Username,
 		"reason":           req.Reason,

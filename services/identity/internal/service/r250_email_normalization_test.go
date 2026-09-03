@@ -99,3 +99,23 @@ func TestAddUserEmail_Normalizes(t *testing.T) {
 		t.Fatal("#256 AddUserEmail must reject a string without @")
 	}
 }
+
+// (#258 R104) regression: LDAP-provisioned usernames go through the same
+// charset rule as every other creation path (raw sAMAccountName previously
+// re-opened the #255 ambiguous namespace).
+func TestSanitizeLDAPUsername(t *testing.T) {
+	cases := map[string]string{
+		"bob.smith":    "bob.smith",    // already safe
+		"Bob.Smith":    "bob.smith",    // lowercased
+		"bob@evil.com": "bobevil.com", // @ stripped (removed)
+		"  alice  ":    "alice",        // trimmed
+		"+15551234567": "15551234567",    // '+' stripped
+		"bob smith":    "bobsmith",     // space stripped
+		"%%":           "",             // nothing survives
+	}
+	for raw, want := range cases {
+		if got := sanitizeLDAPUsername(raw); got != want {
+			t.Errorf("sanitizeLDAPUsername(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
