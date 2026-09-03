@@ -778,20 +778,22 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reset failed login counter on success.
+	// Reset failed login counter on credential success.
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 		h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, req.Username)
 	}
-	h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, true, "")
+	// (#272 R110 sa-163 follow-up) the success attempt record is DEFERRED
+	// until after MFA resolution: the trail is a Redis ZADD (append, not
+	// upsert), so recording success here and a corrective false entry
+	// later left BOTH in the trail for 30 days - a 403-rejected login
+	// counted as one success AND one failure by any success-tallying
+	// consumer.
 
 	// If MFA is required, the code MUST be provided - hard fail otherwise.
 	// BUG FIX: Previously, missing code returned success with mfa_required=true (soft fail),
 	// allowing attackers to proceed without MFA.
 	if mfaRequired {
 		if req.MFACode == "" {
-			// (#272 R110) the success attempt record written above was
-			// premature - overwrite it with the true outcome so the trail
-			// does not misreport MFA-rejected logins as successful.
 			h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "mfa_required")
 			writeError(w, http.StatusForbidden, "MFA required")
 			return
@@ -810,6 +812,10 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			mfaRequired = false // MFA verified
 		}
 	}
+
+	// (#272 R110) full success (credentials + MFA resolved) - recorded
+	// exactly once, after all rejection paths have returned.
+	h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, true, "")
 
 	// Audit.
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
