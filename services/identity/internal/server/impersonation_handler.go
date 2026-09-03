@@ -395,10 +395,23 @@ func (h *HTTPHandler) impersonateEnd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session_id required"})
 		return
 	}
+	// SECURITY (#241 R96): ending an impersonation session is a privileged
+	// act - previously the UPDATE had only WHERE id=$1, so any authenticated
+	// user of any tenant could terminate any in-progress session platform
+	// wide after learning its UUID from the active-list endpoint.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	if callerTenant == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+		return
+	}
 
 	tag, err := h.svc.Pool().Exec(r.Context(), `
 		UPDATE impersonation_sessions SET ended_at = NOW()
-		WHERE id::text = $1 AND ended_at IS NULL`, req.SessionID)
+		WHERE id::text = $1 AND tenant_id::text = $2 AND ended_at IS NULL`, req.SessionID, callerTenant)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to end session"})
 		return
@@ -413,6 +426,12 @@ func (h *HTTPHandler) impersonateEnd(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) impersonateActive(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: Filter to caller's tenant only.
+	// SECURITY (#241 R96): the list exposes live session IDs (the key the
+	// end endpoint acts on) plus impersonator/target/reason/IP - admin only.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})

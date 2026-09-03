@@ -53,6 +53,13 @@ func (h *Handler) handleBiometricEnroll(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "user_id and template are required")
 		return
 	}
+	// SECURITY (#242 R96): bind enrollment to the authenticated caller -
+	// body user_id was verbatim, allowing enroll-as-victim.
+	caller, ok := h.deviceFPCaller(r)
+	if !ok || (caller != req.UserID && !hasAdminScope(r)) {
+		writeError(w, http.StatusForbidden, "cannot enroll biometrics for another user")
+		return
+	}
 	if req.DeviceType == "" {
 		req.DeviceType = "fingerprint"
 	}
@@ -61,6 +68,12 @@ func (h *Handler) handleBiometricEnroll(w http.ResponseWriter, r *http.Request) 
 	rawTemplate, err := base64.StdEncoding.DecodeString(req.TemplateB64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid template encoding")
+		return
+	}
+	// (#242 R96) cap the template: the 1MB body cap was the only bound, so
+	// each enroll permanently retained ~1MB in the global map + PG.
+	if len(rawTemplate) > 64<<10 {
+		writeError(w, http.StatusBadRequest, "template too large (max 64KB)")
 		return
 	}
 	encTemplate, err := encryptAESGCM(bioKey, rawTemplate)
@@ -122,6 +135,15 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.UserID == "" || req.TemplateB64 == "" {
 		writeError(w, http.StatusBadRequest, "user_id and template are required")
+		return
+	}
+	// SECURITY (#242 R96): verify must authenticate the caller and only
+	// confirm the caller's own template - an unauthenticated verify paired
+	// with enroll-as-victim would confirm an attacker template as the
+	// victim's factor.
+	vcaller, vok := h.deviceFPCaller(r)
+	if !vok || (vcaller != req.UserID && !hasAdminScope(r)) {
+		writeError(w, http.StatusForbidden, "cannot verify biometrics for another user")
 		return
 	}
 

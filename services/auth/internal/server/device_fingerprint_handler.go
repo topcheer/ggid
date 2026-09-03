@@ -2,11 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -27,6 +29,48 @@ var (
 	deviceFPRegistry   = make(map[string]*DeviceFingerprint)
 )
 
+// deviceFPCaller resolves the authenticated caller (#240 R96): the
+// gateway-set X-User-ID (JWT-derived, stripped from clients), falling back
+// to the JWT sub. Fail-closed: without an authenticated identity the
+// register/list endpoints refuse rather than trusting body/query user_id.
+func (h *Handler) deviceFPCaller(r *http.Request) (string, bool) {
+	if uid := r.Header.Get("X-User-ID"); uid != "" {
+		return uid, true
+	}
+	authHeader := r.Header.Get("Authorization")
+	tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+	if tokenStr == "" || tokenStr == authHeader {
+		return "", false
+	}
+	claims := jwt.MapClaims{}
+	if _, err := jwt.ParseWithClaims(tokenStr, claims, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+		}
+		return h.authSvc.PublicKey(), nil
+	}); err != nil {
+		return "", false
+	}
+	sub, _ := claims["sub"].(string)
+	return sub, sub != ""
+}
+
+// deviceFPTarget returns the user_id the request may act on: the caller's
+// own, unless the caller carries an admin scope AND names another user.
+func (h *Handler) deviceFPTarget(r *http.Request, requested string) (string, bool) {
+	caller, ok := h.deviceFPCaller(r)
+	if !ok {
+		return "", false
+	}
+	if requested != "" && requested != caller {
+		if !hasAdminScope(r) {
+			return "", false
+		}
+		return requested, true
+	}
+	return caller, true
+}
+
 // POST /api/v1/auth/devices/register — register device fingerprint
 // GET /api/v1/auth/devices/list?user_id=X — list user's devices
 func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request) {
@@ -43,13 +87,24 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if req.UserID == "" {
-			writeError(w, http.StatusBadRequest, "user_id required")
+		// (#240 R96) bind the registration to the authenticated caller;
+		// body user_id may only name another user for admins.
+		userID, ok := h.deviceFPTarget(r, req.UserID)
+		if !ok {
+			writeError(w, http.StatusForbidden, "cannot register devices for another user")
 			return
+		}
+		// (#240 R96) cap attacker-influenced fields so the registry key and
+		// the stored row stay bounded.
+		for _, f := range []string{req.UserAgent, req.Screen, req.Timezone, req.PluginsHash} {
+			if len(f) > 512 {
+				writeError(w, http.StatusBadRequest, "field too long")
+				return
+			}
 		}
 
 		// Check if this fingerprint already exists (same user + same hash)
-		fpKey := req.UserID + ":" + req.PluginsHash + ":" + req.UserAgent
+		fpKey := userID + ":" + req.PluginsHash + ":" + req.UserAgent
 		now := time.Now().UTC()
 
 		// Try PG first for existing fingerprint
@@ -84,7 +139,7 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 			return
 		}
 		fp := &DeviceFingerprint{
-			ID: uuid.New().String(), UserID: req.UserID, UserAgent: req.UserAgent,
+			ID: uuid.New().String(), UserID: userID, UserAgent: req.UserAgent,
 			Screen: req.Screen, Timezone: req.Timezone, PluginsHash: req.PluginsHash,
 			FirstSeen: now, LastSeen: now, SessionCount: 1,
 		}
@@ -106,9 +161,11 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.Method == http.MethodGet {
-		userID := r.URL.Query().Get("user_id")
-		if userID == "" {
-			writeError(w, http.StatusBadRequest, "user_id required")
+		// (#240 R96) ownership: query user_id may only name the caller
+		// (admins may query others); identity fails closed.
+		userID, ok := h.deviceFPTarget(r, r.URL.Query().Get("user_id"))
+		if !ok {
+			writeError(w, http.StatusForbidden, "cannot list devices for another user")
 			return
 		}
 
