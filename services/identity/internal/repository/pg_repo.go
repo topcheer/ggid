@@ -422,7 +422,19 @@ RETURNING %s`
 // see (and gate on) soft-deleted users; the previous fetch 404'd on them,
 // making the whole restore flow dead in production.
 func (r *pgRepo) GetUserByIDAnyStatus(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error) {
-	row := r.pool.QueryRow(ctx,
+	// sa-183: RLS is ENABLEd + FORCEd on users (mig 036/061) and pool-level
+	// reads never set app.tenant_id - a raw pool.QueryRow returns 0 rows
+	// under non-superuser roles, making restore dead in production again.
+	// Mirror the sibling read pattern (tx + setTenantRLS).
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "begin tx", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := setTenantRLS(ctx, tx, tenantID); err != nil {
+		return nil, err
+	}
+	row := tx.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s FROM users WHERE id = $1 AND tenant_id = $2`, userColumns),
 		id, tenantID)
 	user, err := scanUser(row)
@@ -432,6 +444,7 @@ func (r *pgRepo) GetUserByIDAnyStatus(ctx context.Context, tenantID, id uuid.UUI
 		}
 		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "get user", err)
 	}
+	tx.Commit(ctx)
 	return user, nil
 }
 

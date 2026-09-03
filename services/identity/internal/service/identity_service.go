@@ -11,6 +11,7 @@ import (
 	"github.com/ggid/ggid/pkg/authprovider"
 	"github.com/ggid/ggid/pkg/crypto"
 	gerr "github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/pkg/rls"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/ggid/ggid/services/identity/internal/repository"
@@ -310,7 +311,10 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 	}
 	if pool := s.Pool(); pool != nil {
 		var n int
-		if qerr := pool.QueryRow(ctx,
+		// sa-183: credentials is RLS-covered (mig 047) - a raw pool read
+		// never sets app.tenant_id and reports 'no credentials' under
+		// non-superuser roles; use the RLS-aware query helper.
+		if qerr := rls.WithTenantQueryRow(ctx, pool,
 			`SELECT count(*) FROM credentials WHERE user_id = $1 AND tenant_id = $2`,
 			id, tc.TenantID).Scan(&n); qerr == nil && n == 0 {
 			return nil, gerr.New(gerr.ErrFailedPrecondition,

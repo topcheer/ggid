@@ -54,7 +54,7 @@ func (m *mockRepo) GetUserByIDAnyStatus(_ context.Context, _ uuid.UUID, id uuid.
 	if u, ok := m.users[id]; ok {
 		return u, nil
 	}
-	return nil, nil
+	return nil, gerr.NotFound("user", id.String())
 }
 
 // (#283 R115) conditional deleted->active flip owned by the repo.
