@@ -298,7 +298,10 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 	if err != nil {
 		return nil, gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
 	}
-	current, err := s.repo.GetUserByID(ctx, tc.TenantID, id)
+	// (#283 R115) GetUserByID filters deleted rows - it 404'd on exactly
+	// the users restore exists for, making the whole flow dead in
+	// production (the gate+claim below only ever ran in mock tests).
+	current, err := s.repo.GetUserByIDAnyStatus(ctx, tc.TenantID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +335,22 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 			return nil, gerr.New(gerr.ErrResourceExhausted, "user quota exceeded for this tenant; free quota before restoring")
 		}
 	}
-	return s.repo.SetUserStatus(ctx, tc.TenantID, id, domain.UserStatusActive)
+	// (#283 R115) the flip itself is a conditional UPDATE owned by the
+	// repo (status='deleted' predicate + RowsAffected) so a concurrent
+	// double-restore or a racing admin activate cannot both win; on a
+	// flip failure after a successful claim, release the unit back
+	// (mirror of CreateUser's compensate, closes the R113 no-compensation
+	// gap sa-181 flagged).
+	user, err := s.repo.RestoreDeletedUser(ctx, tc.TenantID, id)
+	if err != nil {
+		if s.quota != nil {
+			if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+				slog.Warn("RestoreUser: claim compensation failed (usage overcounts)", "tenant_id", tc.TenantID, "user_id", id, "error", relErr)
+			}
+		}
+		return nil, err
+	}
+	return user, nil
 }
 
 // LockUser locks a user account.

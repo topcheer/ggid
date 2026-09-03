@@ -20,6 +20,10 @@ type UserRepository interface {
 
 	CreateUser(ctx context.Context, user *domain.User) error
 	GetUserByID(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error)
+	// (#283 R115) restore-path fetch: includes soft-deleted rows.
+	GetUserByIDAnyStatus(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error)
+	// (#283 R115) sole owner of the deleted->active flip.
+	RestoreDeletedUser(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error)
 	GetUserByUsername(ctx context.Context, tenantID uuid.UUID, username string) (*domain.User, error)
 	GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*domain.User, error)
 	UpdateUser(ctx context.Context, tenantID, id uuid.UUID, input *domain.UpdateUserInput) (*domain.User, error)

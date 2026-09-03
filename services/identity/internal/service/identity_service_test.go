@@ -6,28 +6,28 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/authprovider"
+	"github.com/ggid/ggid/pkg/crypto"
 	gerr "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
-	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // mockRepo is a configurable in-memory mock for UserRepository.
 type mockRepo struct {
-	users             map[uuid.UUID]*domain.User
-	emails            map[uuid.UUID]*domain.UserEmail
+	users              map[uuid.UUID]*domain.User
+	emails             map[uuid.UUID]*domain.UserEmail
 	externalIdentities []*domain.ExternalIdentity
 	verificationTokens []*domain.EmailVerificationToken
 	// errors to return (nil = success)
-	createUserErr       error
-	findExternalErr     error
-	createEmailErr      error
-	setPrimaryEmailErr  error
-	createTokenErr      error
-	consumeTokenErr     error
-	linkExtIdentityErr  error
+	createUserErr      error
+	findExternalErr    error
+	createEmailErr     error
+	setPrimaryEmailErr error
+	createTokenErr     error
+	consumeTokenErr    error
+	linkExtIdentityErr error
 }
 
 func newMockRepo() *mockRepo {
@@ -47,6 +47,27 @@ func (m *mockRepo) CreateUser(_ context.Context, user *domain.User) error {
 	user.UpdatedAt = time.Now()
 	m.users[user.ID] = user
 	return nil
+}
+
+// (#283 R115) restore-path fetch: no deleted filter.
+func (m *mockRepo) GetUserByIDAnyStatus(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
+	if u, ok := m.users[id]; ok {
+		return u, nil
+	}
+	return nil, nil
+}
+
+// (#283 R115) conditional deleted->active flip owned by the repo.
+func (m *mockRepo) RestoreDeletedUser(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
+	u, ok := m.users[id]
+	if !ok {
+		return nil, gerr.NotFound("user", id.String())
+	}
+	if u.Status != domain.UserStatusDeleted {
+		return nil, gerr.New(gerr.ErrFailedPrecondition, "user is not in the deleted state")
+	}
+	u.Status = domain.UserStatusActive
+	return u, nil
 }
 
 func (m *mockRepo) GetUserByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
@@ -622,9 +643,9 @@ func TestVerifyEmail_AlreadyConsumed(t *testing.T) {
 	tokenHash := hashTokenSHA256(plainToken)
 	now := time.Now()
 	repo.verificationTokens = append(repo.verificationTokens, &domain.EmailVerificationToken{
-		ID:        uuid.New(),
-		UserID:    uuid.New(),
-		TokenHash: tokenHash,
+		ID:         uuid.New(),
+		UserID:     uuid.New(),
+		TokenHash:  tokenHash,
 		ConsumedAt: &now,
 	})
 

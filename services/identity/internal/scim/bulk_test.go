@@ -45,6 +45,21 @@ func (m *bulkMockRepo) CreateUser(_ context.Context, user *domain.User) error {
 	m.users[user.ID] = user
 	return nil
 }
+func (m *bulkMockRepo) GetUserByIDAnyStatus(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
+	if u, ok := m.users[id]; ok {
+		return u, nil
+	}
+	return nil, nil
+}
+
+func (m *bulkMockRepo) RestoreDeletedUser(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
+	if u, ok := m.users[id]; ok {
+		u.Status = domain.UserStatusActive
+		return u, nil
+	}
+	return nil, nil
+}
+
 func (m *bulkMockRepo) GetUserByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
 	u, ok := m.users[id]
 	if !ok {

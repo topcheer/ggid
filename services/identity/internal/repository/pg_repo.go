@@ -201,13 +201,20 @@ func (r *pgRepo) getUserByColumn(ctx context.Context, tenantID uuid.UUID, where,
 	return user, nil
 }
 
+// (#284 R115) username/email previously absent from this UPDATE: the
+// #279 SCIM write-back mapping was dead code - a PUT changing userName
+// returned 200 with an etag computed from the unchanged row (RFC 7644
+// silent data loss + IdP sync retry amplification). Both columns now
+// persist; UNIQUE(tenant_id,username) violations map to a conflict error.
 const updateUserSQL = `
 UPDATE users SET
-    phone = COALESCE($3, phone),
-    display_name = COALESCE($4, display_name),
-    avatar_url = COALESCE($5, avatar_url),
-    locale = COALESCE($6, locale),
-    timezone = COALESCE($7, timezone),
+    username = COALESCE($3, username),
+    email = COALESCE($4, email),
+    phone = COALESCE($5, phone),
+    display_name = COALESCE($6, display_name),
+    avatar_url = COALESCE($7, avatar_url),
+    locale = COALESCE($8, locale),
+    timezone = COALESCE($9, timezone),
     updated_at = NOW()
 WHERE id = $2 AND tenant_id = $1 AND deleted_at IS NULL
 RETURNING %s`
@@ -224,12 +231,16 @@ func (r *pgRepo) UpdateUser(ctx context.Context, tenantID, id uuid.UUID, input *
 	}
 
 	query := fmt.Sprintf(updateUserSQL, userColumns)
-	row := tx.QueryRow(ctx, query, tenantID, id, input.Phone, input.DisplayName,
-		input.AvatarURL, input.Locale, input.Timezone)
+	row := tx.QueryRow(ctx, query, tenantID, id, input.Username, input.Email,
+		input.Phone, input.DisplayName, input.AvatarURL, input.Locale, input.Timezone)
 	user, err := scanUser(row)
 	if err != nil {
 		if isNoRows(err) {
 			return nil, ggiderrors.NotFound("user", id.String())
+		}
+		if isDuplicateKey(err) {
+			return nil, ggiderrors.New(ggiderrors.ErrAlreadyExists,
+				"username or email already taken in this tenant")
 		}
 		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "update user", err)
 	}
@@ -406,6 +417,55 @@ UPDATE users SET status = $3, updated_at = NOW()
 WHERE id = $2 AND tenant_id = $1 AND deleted_at IS NULL
 RETURNING %s`
 
+// GetUserByIDAnyStatus is the restore-path fetch: unlike GetUserByID it
+// does NOT filter deleted rows (#283 R115) - RestoreUser must be able to
+// see (and gate on) soft-deleted users; the previous fetch 404'd on them,
+// making the whole restore flow dead in production.
+func (r *pgRepo) GetUserByIDAnyStatus(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error) {
+	row := r.pool.QueryRow(ctx,
+		fmt.Sprintf(`SELECT %s FROM users WHERE id = $1 AND tenant_id = $2`, userColumns),
+		id, tenantID)
+	user, err := scanUser(row)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, ggiderrors.NotFound("user", id.String())
+		}
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "get user", err)
+	}
+	return user, nil
+}
+
+// RestoreDeletedUser is the ONLY owner of the deleted->active flip
+// (#283 R115): conditional UPDATE so a concurrent double-restore or a
+// racing activate cannot both win; zero rows = not in the deleted state.
+func (r *pgRepo) RestoreDeletedUser(ctx context.Context, tenantID, id uuid.UUID) (*domain.User, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "begin tx", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if err := setTenantRLS(ctx, tx, tenantID); err != nil {
+		return nil, err
+	}
+
+	row := tx.QueryRow(ctx, fmt.Sprintf(`
+UPDATE users SET status = 'active', updated_at = NOW(), deleted_at = NULL
+WHERE id = $2 AND tenant_id = $1 AND status = 'deleted'
+RETURNING %s`, userColumns), tenantID, id)
+	user, err := scanUser(row)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, ggiderrors.New(ggiderrors.ErrFailedPrecondition, "user is not in the deleted state")
+		}
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "restore user", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "commit restore", err)
+	}
+	return user, nil
+}
+
 func (r *pgRepo) SetUserStatus(ctx context.Context, tenantID, id uuid.UUID, status domain.UserStatus) (*domain.User, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -420,11 +480,19 @@ func (r *pgRepo) SetUserStatus(ctx context.Context, tenantID, id uuid.UUID, stat
 	// When restoring to active, also clear deleted_at so the user is fully
 	// un-deleted. Without this, status=active + deleted_at!=NULL causes
 	// cleanup scripts to delete their credentials again.
+	//
+	// (#283 R115) the active branch previously had NO predicate and no
+	// RowsAffected guard: any setStatus(active) call (admin unlock /
+	// activate / PUT status:active) silently UN-DELETED a cascade-deleted
+	// user - bypassing the #276 half-orphan gate and the #261 re-claim,
+	// and a delete->activate loop repeatedly drained user_count. The
+	// deleted->active flip is now exclusively owned by RestoreUser below;
+	// this path refuses deleted users.
 	query := fmt.Sprintf(setUserStatusSQL, userColumns)
 	if status == domain.UserStatusActive {
 		query = fmt.Sprintf(`
 UPDATE users SET status = $3, updated_at = NOW(), deleted_at = NULL
-WHERE id = $2 AND tenant_id = $1
+WHERE id = $2 AND tenant_id = $1 AND status <> 'deleted'
 RETURNING %s`, userColumns)
 	}
 	row := tx.QueryRow(ctx, query, tenantID, id, string(status))

@@ -15,22 +15,22 @@ import (
 // when no error is injected, preserving correct internal state.
 type errorInjectRepo struct {
 	*mockRepo
-	listEmailsErr        error
-	listEmailsEmpty      bool
-	createUserErr2       error
-	addEmailErr2         error
-	setPrimaryEmailErr2  error
-	createTokenErr2      error
-	consumeTokenErr2     error
-	updateUserErr        error
-	deleteUserErr        error
-	listUsersErr         error
-	setStatusErr         error
-	removeEmailErr       error
-	getUserByEmailIDErr  error
-	listExtIdentityErr   error
-	findExtIdentityErr2  error
-	linkExtIdentityErr2  error
+	listEmailsErr       error
+	listEmailsEmpty     bool
+	createUserErr2      error
+	addEmailErr2        error
+	setPrimaryEmailErr2 error
+	createTokenErr2     error
+	consumeTokenErr2    error
+	updateUserErr       error
+	deleteUserErr       error
+	listUsersErr        error
+	setStatusErr        error
+	removeEmailErr      error
+	getUserByEmailIDErr error
+	listExtIdentityErr  error
+	findExtIdentityErr2 error
+	linkExtIdentityErr2 error
 }
 
 func newErrorInjectRepo() *errorInjectRepo {
@@ -424,6 +424,23 @@ func TestRestoreUser_Success(t *testing.T) {
 	}
 	if user.Status != domain.UserStatusActive {
 		t.Errorf("expected status active, got %s", user.Status)
+	}
+}
+
+// (#283 R115) restore refuses a user not in the deleted state.
+func TestRestoreUser_NotDeleted_Rejected(t *testing.T) {
+	repo := newMockRepo()
+	svc := NewIdentityService(repo)
+
+	userID := uuid.New()
+	repo.users[userID] = &domain.User{
+		ID:       userID,
+		Username: "activeuser",
+		Status:   domain.UserStatusActive,
+	}
+
+	if _, err := svc.RestoreUser(testCtx(testTenantID), userID); err == nil {
+		t.Fatal("expected restore of an active user to be rejected, got nil error")
 	}
 }
 
