@@ -188,11 +188,24 @@ func (h *HTTPHandler) handleConsentRegistry(w http.ResponseWriter, r *http.Reque
 		status := r.URL.Query().Get("status")
 		var records []*ConsentRecord
 		if h.consentRepo != nil {
-			records, _ = h.consentRepo.List(r.Context(), tenantID, userID, status)
+			var err error
+			records, err = h.consentRepo.List(r.Context(), tenantID, userID, status)
+			if err != nil {
+				// (#280 R113) an empty consent history served as 200 is a
+				// dishonest success on a privacy/compliance surface - a
+				// data-subject request or audit must not read 'zero grants
+				// on file' when the store is merely unreachable.
+				writeJSONError(w, http.StatusInternalServerError, "failed to list consent records")
+				return
+			}
 			// Migration window: pre-fix records were stored with tenant_id
 			// = uuid.Nil — merge the caller's legacy records so they don't
 			// silently disappear.
-			legacy, _ := h.consentRepo.List(r.Context(), uuid.Nil, userID, status)
+			legacy, lerr := h.consentRepo.List(r.Context(), uuid.Nil, userID, status)
+			if lerr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list consent records")
+				return
+			}
 			records = append(records, legacy...)
 		}
 		if records == nil {

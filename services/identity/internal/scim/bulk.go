@@ -180,12 +180,36 @@ func (h *Handler) bulkReplaceUser(ctx context.Context, op BulkOperationRequest) 
 			fmt.Errorf("invalid user data: %w", err)
 	}
 
+	// (#279 R113) a PUT (RFC 7644 full replace) previously persisted ONLY
+	// displayName and returned 200 - userName/emails were silently dropped
+	// and the etag was manufactured from a no-op write-back.
 	input := &domain.UpdateUserInput{
 		DisplayName: &scimUser.DisplayName,
 	}
+	if scimUser.UserName != "" {
+		u := scimUser.UserName
+		input.Username = &u
+	}
+	if len(scimUser.Emails) > 0 && scimUser.Emails[0].Value != "" {
+		e := scimUser.Emails[0].Value
+		input.Email = &e
+	}
 	user, err := h.svc.UpdateUser(ctx, userID, input)
 	if err != nil {
-		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "404"}, err
+		// (#279) honest per-op status: not every UpdateUser failure is
+		// 'user not found' - conflicts/validation are not 404.
+		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
+	}
+	// active toggle mirrors the single-op PATCH contract (LockUser/UnlockUser).
+	if scimUser.Active {
+		if user.Status != domain.UserStatusActive {
+			user, err = h.svc.UnlockUser(ctx, userID)
+		}
+	} else if user.Status == domain.UserStatusActive {
+		user, err = h.svc.LockUser(ctx, userID)
+	}
+	if err != nil {
+		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
 	}
 
 	return BulkOperationResponse{
@@ -230,11 +254,35 @@ func (h *Handler) bulkPatchUser(ctx context.Context, op BulkOperationRequest) (B
 		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "400"}, err
 	}
 
-	// Write back display name if changed
+	// Write back changed attributes. (#279 R113) previously ONLY
+	// displayName was persisted, the UpdateUser error was discarded, and a
+	// PATCH active:false (SCIM-driven deprovisioning) was a silent no-op
+	// returning 200 - while the single-op PATCH handler honors active via
+	// LockUser/UnlockUser (handler.go).
 	patchedUser := PatchedAttrsToSCIMUser(patched)
 	if patchedUser.DisplayName != "" && patchedUser.DisplayName != user.DisplayName {
 		dn := patchedUser.DisplayName
-		user, _ = h.svc.UpdateUser(ctx, userID, &domain.UpdateUserInput{DisplayName: &dn}) //nolint:staticcheck // SA4006: return value intentionally discarded
+		if user, err = h.svc.UpdateUser(ctx, userID, &domain.UpdateUserInput{DisplayName: &dn}); err != nil {
+			return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
+		}
+	}
+	if patchedUser.UserName != "" && patchedUser.UserName != user.Username {
+		un := patchedUser.UserName
+		if _, err = h.svc.UpdateUser(ctx, userID, &domain.UpdateUserInput{Username: &un}); err != nil {
+			return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
+		}
+	}
+	// active toggle - PatchedAttrsToSCIMUser maps it; honor the contract.
+	if patchedUser.Active {
+		if user.Status != domain.UserStatusActive {
+			if user, err = h.svc.UnlockUser(ctx, userID); err != nil {
+				return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
+			}
+		}
+	} else if user.Status == domain.UserStatusActive {
+		if user, err = h.svc.LockUser(ctx, userID); err != nil {
+			return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "500"}, err
+		}
 	}
 
 	return BulkOperationResponse{

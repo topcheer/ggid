@@ -264,7 +264,23 @@ func (s *IdentityService) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
 	}
-	return s.repo.DeleteUser(ctx, tc.TenantID, id)
+	if err := s.repo.DeleteUser(ctx, tc.TenantID, id); err != nil {
+		return err
+	}
+	// (#261 follow-up, R113) release the user_count unit: the ONLY decrement
+	// in the codebase was CreateUser's compensate() - every successful
+	// delete permanently leaked a unit (create+delete cycles exhausted
+	// max_users while live users went to zero; SCIM bulk DELETE accelerated
+	// it). Safe now that RestoreUser re-claims symmetrically below - the
+	// r110 W2 note (restore-without-reclaim undercount) is closed by that
+	// pairing. Best-effort: a release failure logs loudly rather than
+	// failing the already-committed delete.
+	if s.quota != nil {
+		if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+			slog.Warn("DeleteUser: quota unit release failed (usage now overcounts)", "tenant_id", tc.TenantID, "user_id", id, "error", relErr)
+		}
+	}
+	return nil
 }
 
 // RestoreUser restores a soft-deleted user (status → active).
@@ -296,6 +312,24 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 			id, tc.TenantID).Scan(&n); qerr == nil && n == 0 {
 			return nil, gerr.New(gerr.ErrFailedPrecondition,
 				"user was cascade-deleted with no credentials remaining; reset the user's password first to re-provision")
+		}
+	}
+	// (#261 follow-up, R113) re-claim the unit released at delete time -
+	// DeleteUser decremented, so restoring without re-claiming would
+	// undercount usage (the r110 W2 scenario). Claimed BEFORE the status
+	// flip so a quota-full tenant gets a clean 429 refusal instead of an
+	// un-counted active user.
+	if s.quota != nil {
+		limit, qerr := s.quota.ClaimLimit(ctx, tc.TenantID.String(), "user_count")
+		if qerr != nil {
+			return nil, gerr.New(gerr.ErrInternal, "quota service unavailable")
+		}
+		ok, qerr := s.quota.ClaimUsage(ctx, tc.TenantID.String(), "user_count", limit)
+		if qerr != nil {
+			return nil, gerr.New(gerr.ErrInternal, "quota service unavailable")
+		}
+		if !ok {
+			return nil, gerr.New(gerr.ErrResourceExhausted, "user quota exceeded for this tenant; free quota before restoring")
 		}
 	}
 	return s.repo.SetUserStatus(ctx, tc.TenantID, id, domain.UserStatusActive)

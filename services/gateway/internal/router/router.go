@@ -748,7 +748,9 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if prefix == "/api/v1/mfa" || prefix == "/api/v1/tokens" || prefix == "/api/v1/login-security" ||
 		prefix == "/api/v1/password-history" || prefix == "/api/v1/delegation" ||
 		prefix == "/api/v1/account-linking" || prefix == "/api/v1/consent" ||
-		prefix == "/api/v1/notifications" || prefix == "/api/v1/introspection" ||
+		// (#281 R113) notifications now routes to identity - the auth
+		// rewrite broke both /log and /rules subpaths (404).
+		prefix == "/api/v1/introspection" ||
 		prefix == "/api/v1/device-bindings" ||
 		prefix == "/api/v1/api-keys" || prefix == "/api/v1/access-keys" ||
 		prefix == "/api/v1/sessions" {
