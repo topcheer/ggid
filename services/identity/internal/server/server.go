@@ -242,6 +242,9 @@ func New(cfg *conf.Config) (*Server, error) {
 		log.Printf("Quota schema ensure error (non-fatal): %v", err)
 	}
 	httpHandler.SetQuotaRepo(qRepo)
+	// (#270 R110) the service-level claimer covers ALL create paths (REST,
+	// SCIM single/bulk, CSV import) - the handler-only claim covered 1 of 4.
+	identitySvc.SetQuotaClaimer(qRepo)
 
 	// Secrets Management (Vault/KMS/env).
 	sRepo := newSecretRepo(pool)

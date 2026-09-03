@@ -722,6 +722,18 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.authSvc.IsAccountLocked(r.Context(), tc.TenantID, req.Username) {
+			// (#272 R110) the locked path previously recorded nothing - a
+			// lockout-period credential-stuffing campaign was invisible to
+			// the attempt trail consumed by risk tooling.
+			h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "account_locked")
+			if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
+				event := audit.NewEvent("user.login", "locked", tc.TenantID, uuid.Nil)
+				event.ActorName = req.Username
+				event.IPAddress = ip
+				if h.auditPublisher != nil {
+					h.auditPublisher.PublishAsync(event)
+				}
+			}
 			writeJSON(w, http.StatusLocked, map[string]any{
 				"error":       "account locked",
 				"locked":      true,
@@ -777,7 +789,10 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 	// allowing attackers to proceed without MFA.
 	if mfaRequired {
 		if req.MFACode == "" {
-			// MFA required but not provided - reject with proper error
+			// (#272 R110) the success attempt record written above was
+			// premature - overwrite it with the true outcome so the trail
+			// does not misreport MFA-rejected logins as successful.
+			h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "mfa_required")
 			writeError(w, http.StatusForbidden, "MFA required")
 			return
 		}
@@ -786,6 +801,9 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			if err := h.authSvc.MFAService().VerifyUserCode(r.Context(), tc.TenantID, userID, req.MFACode); err != nil {
 				// SECURITY: record failed MFA attempt for brute-force protection.
 				_ = h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username)
+				// (#272 R110) also write the attempt trail (was counter-only
+				// - MFA brute-force never appeared in login attempts).
+				h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "mfa_failed")
 				writeError(w, http.StatusUnauthorized, "invalid MFA code")
 				return
 			}

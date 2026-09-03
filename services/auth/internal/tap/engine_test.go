@@ -42,7 +42,7 @@ func TestEngine_Issue_NilPool(t *testing.T) {
 	engine := NewEngine(nil)
 	ctx := context.Background()
 
-	code, record, err := engine.Issue(ctx, "user-1", "admin-1", "passkey re-enroll", 15*time.Minute)
+	code, record, err := engine.Issue(ctx, "", "user-1", "admin-1", "passkey re-enroll", 15*time.Minute)
 	if err != nil {
 		t.Fatalf("Issue failed: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestEngine_Verify_NilPool(t *testing.T) {
 
 func TestEngine_ListUserTAPs_NilPool(t *testing.T) {
 	engine := NewEngine(nil)
-	records, err := engine.ListUserTAPs(context.Background(), "user-1")
+	records, err := engine.ListUserTAPs(context.Background(), "", "user-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestEngine_EnsureSchema_NilPool(t *testing.T) {
 
 func TestEngine_Issue_DefaultTTL(t *testing.T) {
 	engine := NewEngine(nil)
-	_, record, _ := engine.Issue(context.Background(), "u1", "a1", "", 0)
+	_, record, _ := engine.Issue(context.Background(), "", "u1", "a1", "", 0)
 	if record.ExpiresAt.Sub(record.CreatedAt) < 14*time.Minute || record.ExpiresAt.Sub(record.CreatedAt) > 16*time.Minute {
 		t.Fatalf("expected ~15min TTL, got %v", record.ExpiresAt.Sub(record.CreatedAt))
 	}

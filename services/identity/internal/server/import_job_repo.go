@@ -263,12 +263,10 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 		}
 	}
 
-	// (#157 R64) account for the users that were actually created.
-	if imported > 0 && h.quotaRepo != nil {
-		if err := h.quotaRepo.IncrementUsage(ctx, tenantID.String(), "user_count", imported); err != nil {
-			slog.Warn("quota usage increment failed after import", "job_id", jobID, "count", imported, "error", err)
-		}
-	}
+	// (#270 R110) the post-import usage increment is GONE: each created
+	// row now claims its user_count unit inside IdentityService.CreateUser
+	// (the old check-then-act pattern here both raced and, with the service
+	// claim in place, would have double-counted every imported user).
 
 	// Mark job as complete.
 	if err := repo.Complete(ctx, jobID, imported, failed, importErrors); err != nil {

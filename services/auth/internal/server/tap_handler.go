@@ -157,7 +157,7 @@ func (h *Handler) tapIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, rec, err := h.tapEngine.Issue(r.Context(), req.UserID, "admin", req.Reason, ttl)
+	code, rec, err := h.tapEngine.Issue(r.Context(), tc.TenantID.String(), req.UserID, "admin", req.Reason, ttl)
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusInternalServerError, "INTERNAL", "failed to issue TAP")
 		return
@@ -240,7 +240,7 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 
 	resp := tapBatchResponse{}
 	for _, uid := range req.UserIDs {
-		code, rec, err := h.tapEngine.Issue(r.Context(), uid, "admin", req.Reason, ttl)
+		code, rec, err := h.tapEngine.Issue(r.Context(), tc.TenantID.String(), uid, "admin", req.Reason, ttl)
 		if err != nil {
 			resp.Errors = append(resp.Errors, tapBatchError{UserID: uid, Error: "failed to issue TAP code"})
 			continue
@@ -266,9 +266,14 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 // --- Audit Log ---
 
 func (h *Handler) tapAudit(w http.ResponseWriter, r *http.Request) {
-	_, err := tenant.FromContext(r.Context())
+	tc, err := tenant.FromContext(r.Context())
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
+		return
+	}
+	// (#271 R110) admin gate + tenant-scoped read (was: any tenant, any
+	// user UUID, platform-wide history).
+	if !tapRequiresAdmin(w, r) {
 		return
 	}
 
@@ -283,7 +288,7 @@ func (h *Handler) tapAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	records, err := h.tapEngine.ListUserTAPs(r.Context(), userID)
+	records, err := h.tapEngine.ListUserTAPs(r.Context(), tc.TenantID.String(), userID)
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusInternalServerError, "INTERNAL", "failed to retrieve TAP audit")
 		return
@@ -322,6 +327,11 @@ func (h *Handler) tapUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	tc, err := tenant.FromContext(r.Context())
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
+		return
+	}
+	// (#271 R110) policy rewrite is an admin operation, same as minting -
+	// #268 gated the mint arms but missed this one.
+	if !tapRequiresAdmin(w, r) {
 		return
 	}
 
@@ -366,9 +376,13 @@ func (h *Handler) tapUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 // --- List User TAPs ---
 
 func (h *Handler) tapListUser(w http.ResponseWriter, r *http.Request, userID string) {
-	_, err := tenant.FromContext(r.Context())
+	tc, err := tenant.FromContext(r.Context())
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
+		return
+	}
+	// (#271 R110) admin gate + tenant scope (was platform-wide by user id).
+	if !tapRequiresAdmin(w, r) {
 		return
 	}
 
@@ -377,7 +391,7 @@ func (h *Handler) tapListUser(w http.ResponseWriter, r *http.Request, userID str
 		return
 	}
 
-	records, err := h.tapEngine.ListUserTAPs(r.Context(), userID)
+	records, err := h.tapEngine.ListUserTAPs(r.Context(), tc.TenantID.String(), userID)
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusInternalServerError, "INTERNAL", "failed to list TAPs")
 		return

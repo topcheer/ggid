@@ -21,7 +21,22 @@ import (
 // IdentityService implements the core identity management operations.
 type IdentityService struct {
 	repo repository.UserRepository
+	// (#270 R110) quota enforcement lives here, not in the REST handler:
+	// SCIM single, SCIM bulk, and CSV import call CreateUser directly and
+	// previously bypassed user_count entirely (3 of 4 create paths).
+	quota QuotaClaimer
 }
+
+// QuotaClaimer is the quota surface the service needs (implemented by the
+// server package's quota repo).
+type QuotaClaimer interface {
+	ClaimLimit(ctx context.Context, tenantID, metric string) (int, error)
+	ClaimUsage(ctx context.Context, tenantID, metric string, limit int) (bool, error)
+	IncrementUsage(ctx context.Context, tenantID, metric string, delta int) error
+}
+
+// SetQuotaClaimer wires the quota repo; nil disables enforcement (tests).
+func (s *IdentityService) SetQuotaClaimer(q QuotaClaimer) { s.quota = q }
 
 // NewIdentityService creates a new IdentityService.
 func NewIdentityService(repo repository.UserRepository) *IdentityService {
@@ -99,6 +114,26 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		input.Locale = "en"
 	}
 
+	// (#270 R110) claim a user_count unit for EVERY creation path (REST,
+	// SCIM single/bulk, CSV import) before the row exists; fail-closed on
+	// quota read errors, 429-mappable refusal, -1 compensation if any
+	// later step fails (mirrors the old REST-handler ordering).
+	if s.quota != nil {
+		limit, qerr := s.quota.ClaimLimit(ctx, tc.TenantID.String(), "user_count")
+		if qerr != nil {
+			slog.Error("CreateUser: quota limit read failed (fail-closed)", "error", qerr, "tenant_id", tc.TenantID)
+			return nil, gerr.New(gerr.ErrInternal, "quota service unavailable")
+		}
+		ok, qerr := s.quota.ClaimUsage(ctx, tc.TenantID.String(), "user_count", limit)
+		if qerr != nil {
+			slog.Error("CreateUser: quota claim failed (fail-closed)", "error", qerr, "tenant_id", tc.TenantID)
+			return nil, gerr.New(gerr.ErrInternal, "quota service unavailable")
+		}
+		if !ok {
+			return nil, gerr.New(gerr.ErrResourceExhausted, "user quota exceeded for this tenant")
+		}
+	}
+
 	user := &domain.User{
 		ID:            uuid.New(),
 		TenantID:      tc.TenantID,
@@ -113,7 +148,16 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		PasswordHash:  hash,
 	}
 
+	compensate := func() {
+		if s.quota != nil {
+			if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+				slog.Warn("quota claim release failed", "tenant_id", tc.TenantID, "error", relErr)
+			}
+		}
+	}
+
 	if err := s.repo.CreateUser(ctx, user); err != nil {
+		compensate()
 		return nil, err
 	}
 
@@ -126,6 +170,7 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 			ON CONFLICT DO NOTHING
 		`, tc.TenantID, user.ID, input.Username, hash); err != nil {
 			slog.Error("CreateUser: failed to create credential record", "error", err, "user_id", user.ID)
+			compensate()
 			return nil, fmt.Errorf("failed to create credential: %w", err)
 		}
 	}
@@ -133,12 +178,14 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	// Create the primary email record.
 	pEmail, err := s.repo.AddUserEmail(ctx, tc.TenantID, user.ID, input.Email)
 	if err != nil {
+		compensate()
 		return nil, err
 	}
 
 	// Set as primary.
 	_, err = s.repo.SetPrimaryEmail(ctx, tc.TenantID, user.ID, pEmail.ID)
 	if err != nil {
+		compensate()
 		return nil, err
 	}
 

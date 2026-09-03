@@ -50,6 +50,9 @@ func (e *Engine) EnsureSchema(ctx context.Context) error {
 			used_at TIMESTAMPTZ,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
+		-- (#271 R110) tenant binding: the table had no tenant_id and
+		-- ListUserTAPs no predicate - any tenant read any user's history.
+		ALTER TABLE temporary_access_passes ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
 		CREATE INDEX IF NOT EXISTS idx_tap_user ON temporary_access_passes(user_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_tap_code_hash ON temporary_access_passes(code_hash) WHERE used_at IS NULL;
 	`)
@@ -58,7 +61,7 @@ func (e *Engine) EnsureSchema(ctx context.Context) error {
 
 // Issue creates a new TAP for a user.
 // Returns the plaintext code (only shown once) and the record.
-func (e *Engine) Issue(ctx context.Context, userID, issuedBy, reason string, ttl time.Duration) (string, *TAPRecord, error) {
+func (e *Engine) Issue(ctx context.Context, tenantID, userID, issuedBy, reason string, ttl time.Duration) (string, *TAPRecord, error) {
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
 	}
@@ -78,8 +81,8 @@ func (e *Engine) Issue(ctx context.Context, userID, issuedBy, reason string, ttl
 
 	if e.pool != nil {
 		_, err := e.pool.Exec(ctx,
-			`INSERT INTO temporary_access_passes (id, user_id, code_hash, issued_by, reason, expires_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			record.ID, record.UserID, record.CodeHash, record.IssuedBy, record.Reason, record.ExpiresAt, record.CreatedAt)
+			`INSERT INTO temporary_access_passes (id, tenant_id, user_id, code_hash, issued_by, reason, expires_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			record.ID, tenantID, record.UserID, record.CodeHash, record.IssuedBy, record.Reason, record.ExpiresAt, record.CreatedAt)
 		if err != nil {
 			return "", nil, fmt.Errorf("persist TAP: %w", err)
 		}
@@ -120,13 +123,16 @@ func (e *Engine) Verify(ctx context.Context, code string) (*TAPRecord, error) {
 }
 
 // ListUserTAPs returns TAP history for a user (admin view).
-func (e *Engine) ListUserTAPs(ctx context.Context, userID string) ([]TAPRecord, error) {
+// (#271 R110) tenant-scoped: was WHERE user_id only - cross-tenant read.
+// Rows written before the tenant_id column (default ”) are invisible to
+// every tenant (fail-closed direction).
+func (e *Engine) ListUserTAPs(ctx context.Context, tenantID, userID string) ([]TAPRecord, error) {
 	if e.pool == nil {
 		return nil, nil
 	}
 	rows, err := e.pool.Query(ctx,
 		`SELECT id, user_id, code_hash, issued_by, reason, expires_at, used_at, created_at
-		FROM temporary_access_passes WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`, userID)
+		FROM temporary_access_passes WHERE user_id = $1 AND tenant_id = $2 ORDER BY created_at DESC LIMIT 50`, userID, tenantID)
 	if err != nil {
 		return nil, err
 	}

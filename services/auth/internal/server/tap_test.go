@@ -107,6 +107,7 @@ func TestTAP_UpdatePolicy(t *testing.T) {
 
 	body := `{"allowed_groups":["admins","ops"],"max_per_day":20,"ttl_minutes":30}`
 	req := httptest.NewRequest("PUT", "/api/v1/auth/tap/policy", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#271 R110) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -202,6 +203,7 @@ func TestTAP_AuditQuery(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/tap/audit?user_id=user-123", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#271 R110) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
