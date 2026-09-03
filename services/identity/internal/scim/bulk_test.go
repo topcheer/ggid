@@ -50,7 +50,7 @@ func (m *bulkMockRepo) GetUserByIDAnyStatus(_ context.Context, _ uuid.UUID, id u
 		return u, nil
 	}
 	return nil, nil
-}
+} // bulk harness never fetches missing users; keep lenient
 
 func (m *bulkMockRepo) RestoreDeletedUser(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domain.User, error) {
 	if u, ok := m.users[id]; ok {
