@@ -2383,8 +2383,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					return
 				}
 			}
+			// (#252 R101) the delete failure was only Warn'd before an
+			// unconditional 200 {status:revoked} - users believed consent
+			// was withdrawn while the record lived on.
 			if err := mapRepoVar.Delete(r.Context(), "oauth_consents", consentID); err != nil {
-				slog.Warn("consent delete failed", "error", err, "consent_id", consentID)
+				slog.Error("consent delete failed", "error", err, "consent_id", consentID)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "error": "consent record delete failed"})
+				return
 			}
 		}
 
@@ -2395,8 +2400,12 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			engine := consent.NewEngine(pool)
 			result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, scope)
 			if err != nil {
-				slog.Warn("consent cascade failed", "error", err, "user_id", userID, "scope", scope)
-				cascadeResult = map[string]any{"status": "revoked", "cascade": "failed"}
+				// (#252 R101) this branch is live now: the cascade
+				// aggregates revocation failures instead of reporting a
+				// success-shaped result while tokens stay live.
+				slog.Error("consent cascade failed", "error", err, "user_id", userID, "scope", scope)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "failed", "error": "token/session revocation failed; consent remains withdrawn but active sessions may persist"})
+				return
 			} else {
 				cascadeResult = map[string]any{
 					"status":            "revoked",

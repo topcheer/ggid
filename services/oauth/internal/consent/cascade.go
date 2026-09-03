@@ -3,6 +3,7 @@ package consent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -82,8 +83,17 @@ func (e *Engine) WithdrawCascade(ctx context.Context, userID, tenantID, scope st
 		ExecutedAt:  time.Now(),
 	}
 
+	// (#252 R101) every step's error is now aggregated - the old code
+	// swallowed all of them and ALWAYS returned nil, so the handler's
+	// failure branch was dead code and users were told "completed" while
+	// tokens/sessions stayed live.
+	var errs []error
+
 	// 1. Revoke OAuth tokens containing that scope.
-	tokens, _ := e.revokeTokensForScope(ctx, userID, tenantID, scope)
+	tokens, err := e.revokeTokensForScope(ctx, userID, tenantID, scope)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("revoke tokens for scope: %w", err))
+	}
 	result.AffectedTokens = len(tokens)
 	for _, tok := range tokens {
 		result.Actions = append(result.Actions, CascadeAction{
@@ -93,7 +103,10 @@ func (e *Engine) WithdrawCascade(ctx context.Context, userID, tenantID, scope st
 	}
 
 	// 2. Invalidate sessions where scope was granted.
-	sessions := e.invalidateSessions(ctx, userID, tenantID, scope)
+	sessions, err := e.invalidateSessions(ctx, userID, tenantID, scope)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("invalidate sessions: %w", err))
+	}
 	result.AffectedSessions = len(sessions)
 	for _, sess := range sessions {
 		result.Actions = append(result.Actions, CascadeAction{
@@ -102,15 +115,13 @@ func (e *Engine) WithdrawCascade(ctx context.Context, userID, tenantID, scope st
 		})
 	}
 
-	// 3. Notify downstream SCIM apps.
-	apps := e.notifySCIMApps(ctx, userID, scope)
-	result.NotifiedApps = len(apps)
-	for _, app := range apps {
-		result.Actions = append(result.Actions, CascadeAction{
-			Type: "notify_app", Target: app, Status: "ok",
-			Detail: "SCIM deactivate notification sent",
-		})
-	}
+	// 3. Notify downstream SCIM apps - HONEST: no SCIM notifier is wired.
+	// (#252 R101) the old helper returned hardcoded app names and every
+	// response claimed N apps notified - a fabricated contract.
+	result.Actions = append(result.Actions, CascadeAction{
+		Type: "notify_app", Status: "skipped",
+		Detail: "SCIM downstream notification not configured",
+	})
 
 	// 4. Audit trail.
 	result.Actions = append(result.Actions, CascadeAction{
@@ -119,7 +130,7 @@ func (e *Engine) WithdrawCascade(ctx context.Context, userID, tenantID, scope st
 	})
 
 	e.persistResult(ctx, result)
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 // GDPRErase processes GDPR Art. 17 right to erasure.
@@ -132,8 +143,15 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 		ExecutedAt:  time.Now(),
 	}
 
+	// (#252 R101) aggregate errors so failures surface instead of
+	// reporting a success-shaped result.
+	var errs []error
+
 	// 1. Revoke all tokens.
-	tokens := e.revokeAllTokens(ctx, userID, tenantID)
+	tokens, err := e.revokeAllTokens(ctx, userID, tenantID)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("revoke all tokens: %w", err))
+	}
 	result.AffectedTokens = len(tokens)
 	result.Actions = append(result.Actions, CascadeAction{
 		Type: "revoke_all_tokens", Status: "ok",
@@ -141,7 +159,10 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	})
 
 	// 2. Revoke all sessions.
-	sessions := e.revokeAllSessions(ctx, userID, tenantID)
+	sessions, err := e.revokeAllSessions(ctx, userID, tenantID)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("revoke all sessions: %w", err))
+	}
 	result.AffectedSessions = len(sessions)
 	result.Actions = append(result.Actions, CascadeAction{
 		Type: "revoke_all_sessions", Status: "ok",
@@ -210,7 +231,7 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	}
 
 	e.persistResult(ctx, result)
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 // GetCascadeLog returns recent cascade actions.
@@ -267,24 +288,22 @@ func (e *Engine) revokeTokensForScope(ctx context.Context, userID, tenantID, sco
 	return tokens, rows.Err()
 }
 
-func (e *Engine) invalidateSessions(ctx context.Context, userID, tenantID, scope string) []string {
+func (e *Engine) invalidateSessions(ctx context.Context, userID, tenantID, scope string) ([]string, error) {
 	if e.pool == nil {
-		return []string{"sess_mock_1"}
+		return []string{"sess_mock_1"}, nil
 	}
 	// SECURITY: Use json.Marshal to safely encode scope into JSONB array,
 	// preventing injection of " or \ characters that could break JSON or add extra scopes.
 	scopeJSON, err := json.Marshal([]string{scope})
 	if err != nil {
-		slog.Error("consent cascade: failed to marshal scope", "error", err)
-		return nil
+		return nil, fmt.Errorf("marshal scope: %w", err)
 	}
 	// SECURITY (R93 P1): Include tenant_id in WHERE to enforce tenant isolation.
 	rows, err := e.pool.Query(ctx,
 		`UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND metadata->'scopes' @> $3::jsonb RETURNING id::text`,
 		tenantID, userID, scopeJSON)
 	if err != nil {
-		slog.Error("consent cascade: invalidateSessions query failed", "error", err, "user_id", userID)
-		return nil
+		return nil, fmt.Errorf("invalidate sessions query: %w", err)
 	}
 	defer rows.Close()
 	var sessions []string
@@ -296,48 +315,45 @@ func (e *Engine) invalidateSessions(ctx context.Context, userID, tenantID, scope
 		}
 		sessions = append(sessions, id)
 	}
-	if err := rows.Err(); err != nil {
-		slog.Error("consent cascade: rows iteration error", "error", err)
-	}
-	return sessions
+	return sessions, rows.Err()
 }
 
+// notifySCIMApps is intentionally unimplemented: no SCIM notifier is wired
+// (#252 R101). It previously fabricated app names reported as notified.
 func (e *Engine) notifySCIMApps(ctx context.Context, userID, scope string) []string {
-	slog.Info("consent cascade: SCIM notification", "user", userID, "scope", scope)
-	return []string{"app_salesforce", "app_slack"}
+	return nil
 }
 
-func (e *Engine) revokeAllTokens(ctx context.Context, userID, tenantID string) []string {
+func (e *Engine) revokeAllTokens(ctx context.Context, userID, tenantID string) ([]string, error) {
 	if e.pool == nil {
-		return []string{"all_tokens_revoked"}
+		return []string{"all_tokens_revoked"}, nil
 	}
 	// SECURITY (R93 P1): Include tenant_id to enforce tenant isolation.
 	ct, err := e.pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND tenant_id = $1 AND user_id = $2`, tenantID, userID)
 	if err != nil {
-		slog.Error("consent cascade: revokeAllTokens failed", "error", err, "user_id", userID)
-		return nil
+		return nil, fmt.Errorf("revoke all tokens: %w", err)
 	}
 	count := ct.RowsAffected()
-	return make([]string, count)
+	return make([]string, count), nil
 }
 
-func (e *Engine) revokeAllSessions(ctx context.Context, userID, tenantID string) []string {
+func (e *Engine) revokeAllSessions(ctx context.Context, userID, tenantID string) ([]string, error) {
 	if e.pool == nil {
-		return []string{"all_sessions_revoked"}
+		return []string{"all_sessions_revoked"}, nil
 	}
 	// SECURITY (R93 P1): Include tenant_id to enforce tenant isolation.
 	ct, err := e.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`, tenantID, userID)
 	if err != nil {
-		slog.Error("consent cascade: revokeAllSessions failed", "error", err, "user_id", userID)
-		return nil
+		return nil, fmt.Errorf("revoke all sessions: %w", err)
 	}
 	count := ct.RowsAffected()
-	return make([]string, count)
+	return make([]string, count), nil
 }
 
+// scimDeactivate is intentionally unimplemented (#252 R101): the old body
+// fabricated a success string.
 func (e *Engine) scimDeactivate(ctx context.Context, userID string) []string {
-	slog.Info("GDPR erase: SCIM deactivate", "user", userID)
-	return []string{"scim_apps_deactivated"}
+	return nil
 }
 
 func (e *Engine) persistResult(ctx context.Context, result *CascadeResult) {

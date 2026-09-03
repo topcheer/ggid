@@ -89,3 +89,47 @@ func TestWithdrawCascade_ScopePropagation(t *testing.T) {
 		t.Fatalf("expected scope admin.write, got %s", result.Scope)
 	}
 }
+
+// (#252 R101) regression: the cascade must not fabricate success - SCIM
+// notification is unwired, so no "ok" notify_app action may appear, and
+// helper signatures must propagate errors (compile-time enforced by the
+// ([]string, error) returns; the aggregation itself runs on every call).
+func TestWithdrawCascade_NilPool_HonestSCIM(t *testing.T) {
+	engine := NewEngine(nil)
+	result, err := engine.WithdrawCascade(context.Background(), "user-1", "t1", "profile.read")
+	if err != nil {
+		t.Fatalf("nil-pool cascade must stay error-free (mock mode), got %v", err)
+	}
+	if result.NotifiedApps != 0 {
+		t.Fatalf("#252 no SCIM notifier is wired - NotifiedApps must be 0, got %d", result.NotifiedApps)
+	}
+	for _, a := range result.Actions {
+		if a.Type == "notify_app" && a.Status == "ok" {
+			t.Fatal("#252 notify_app must never report ok - no notifier is wired")
+		}
+	}
+	skipped := false
+	for _, a := range result.Actions {
+		if a.Type == "notify_app" && a.Status == "skipped" {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatal("#252 expected an honest skipped notify_app action")
+	}
+}
+
+// (#252 R101) GDPRErase nil-pool path must stay mock-successful but never
+// fabricate SCIM deactivation.
+func TestGDPRErase_NilPool_NoFabricatedSCIM(t *testing.T) {
+	engine := NewEngine(nil)
+	result, err := engine.GDPRErase(context.Background(), "user-1", "t1")
+	if err != nil {
+		t.Fatalf("nil-pool GDPR erase must stay error-free (mock mode), got %v", err)
+	}
+	for _, a := range result.Actions {
+		if a.Type == "notify_app" && a.Status == "ok" {
+			t.Fatal("#252 GDPR erase must not report SCIM apps as notified")
+		}
+	}
+}
