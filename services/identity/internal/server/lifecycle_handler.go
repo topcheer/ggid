@@ -71,6 +71,41 @@ func (h *HTTPHandler) handleLifecycleRules(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "trigger must be joiner, mover, or leaver")
 			return
 		}
+		// (#269 R109) schema validation: conditions/actions were persisted
+		// verbatim (arbitrary depth/size JSONB now that the table went live
+		// in #266) - the action-type whitelist existed only in a comment.
+		if len(req.Name) > 255 {
+			writeJSONError(w, http.StatusBadRequest, "name must be at most 255 characters")
+			return
+		}
+		if len(req.Actions) > 50 {
+			writeJSONError(w, http.StatusBadRequest, "at most 50 actions per rule")
+			return
+		}
+		for _, a := range req.Actions {
+			switch a.Type {
+			case "assign_role", "revoke_access", "notify_manager":
+			default:
+				writeJSONError(w, http.StatusBadRequest, "invalid action type: "+a.Type+" (allowed: assign_role, revoke_access, notify_manager)")
+				return
+			}
+		}
+		if len(req.Conditions) > 20 {
+			writeJSONError(w, http.StatusBadRequest, "at most 20 conditions per rule")
+			return
+		}
+		for k, v := range req.Conditions {
+			if len(k) > 100 {
+				writeJSONError(w, http.StatusBadRequest, "condition keys must be at most 100 characters")
+				return
+			}
+			switch v.(type) {
+			case string, bool, float64, int, nil:
+			default:
+				writeJSONError(w, http.StatusBadRequest, "condition values must be scalars (string, number, or boolean): "+k)
+				return
+			}
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled

@@ -141,8 +141,13 @@ func (r *apiKeyRepo) FindForKeyValidation(ctx context.Context, id uuid.UUID) (*A
 // like one (repeat-revoking the same id would decrement api_key_count
 // unboundedly - the fail-open direction).
 func (r *apiKeyRepo) UpdateStatus(ctx context.Context, tenantID, id uuid.UUID, status string) error {
+	// (#267 R109) IS DISTINCT FROM: PostgreSQL counts MATCHED rows in
+	// RowsAffected even when the value does not change, so without this
+	// predicate a revoked->revoked update returned 1 row and the revoke
+	// handler decremented the quota counter on every repeat-revoke
+	// (walking tenant_usage below zero and re-minting keys past the limit).
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE api_keys SET status = $3 WHERE id = $1 AND tenant_id = $2`,
+		UPDATE api_keys SET status = $3 WHERE id = $1 AND tenant_id = $2 AND status IS DISTINCT FROM $3`,
 		id, tenantID, status,
 	)
 	if err != nil {

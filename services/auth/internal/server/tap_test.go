@@ -24,8 +24,9 @@ func TestTAP_Issue(t *testing.T) {
 	h := newTestHandlerWithTAP()
 	tid := uuid.New()
 
-	body := `{"user_id":"user-123","reason":"onboarding"}`
+	body := `{"user_id":"9db944f0afa8449d8b4b2e08718bd188","reason":"onboarding","ttl_minutes":30}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/tap", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#268 R109) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -51,8 +52,9 @@ func TestTAP_BatchIssue(t *testing.T) {
 	h := newTestHandlerWithTAP()
 	tid := uuid.New()
 
-	body := `{"user_ids":["user-1","user-2","user-3"],"reason":"bulk onboarding"}`
+	body := `{"user_ids":["9db944f0afa8449d8b4b2e08718bd188","9c83f14cddd34ed69d167450fa6d9d54","467f9c4c1d864c4c9eb910dca1a44345"],"reason":"bulk onboarding","ttl_minutes":30}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/tap/batch", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#268 R109) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -130,8 +132,9 @@ func TestTAP_IssueValidation(t *testing.T) {
 	h := newTestHandlerWithTAP()
 	tid := uuid.New()
 
-	body := `{"reason":"test"}`
+	body := `{"reason":"test","ttl_minutes":30}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/tap", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#268 R109) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -149,6 +152,7 @@ func TestTAP_BatchValidation(t *testing.T) {
 
 	body := `{"user_ids":[]}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/tap/batch", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#268 R109) admin gate
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -156,6 +160,39 @@ func TestTAP_BatchValidation(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// (#268 R109) validation shapes: non-UUID user_id, TTL floor/ceiling.
+func TestTAP_IssueValidationShapes(t *testing.T) {
+	h := newTestHandlerWithTAP()
+	tid := uuid.New()
+	valid := uuid.New().String()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"non-uuid user_id", `{"user_id":"admin","ttl_minutes":30}`},
+		{"ttl below floor", `{"user_id":"` + valid + `","ttl_minutes":0}`},
+		{"ttl above ceiling", `{"user_id":"` + valid + `","ttl_minutes":1441}`},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("POST", "/api/v1/auth/tap", bytes.NewBufferString(tc.body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		req = reqWithTenantContext(req, tid)
+		w := httptest.NewRecorder()
+		h.handleTAP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d: %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+	// No admin scope: 403 before any validation.
+	req := httptest.NewRequest("POST", "/api/v1/auth/tap", bytes.NewBufferString(`{"user_id":"`+valid+`","ttl_minutes":30}`))
+	req = reqWithTenantContext(req, tid)
+	w := httptest.NewRecorder()
+	h.handleTAP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("no-scope: expected 403, got %d", w.Code)
 	}
 }
 

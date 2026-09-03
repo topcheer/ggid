@@ -85,12 +85,27 @@ func (h *Handler) handleTAP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tapRequiresAdmin (#268 R109): minting an access-bypass code is an admin
+// operation - the handler previously checked only tenant context, so any
+// authenticated tenant user could mint TAP codes for arbitrary user ids.
+func tapRequiresAdmin(w http.ResponseWriter, r *http.Request) bool {
+	scopes := r.Header.Get("X-Scopes")
+	if !hasAuthScope(scopes, "platform:admin") && !hasAuthScope(scopes, "tenant:admin") {
+		errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "admin scope required")
+		return false
+	}
+	return true
+}
+
 // --- Single Issue ---
 
 func (h *Handler) tapIssue(w http.ResponseWriter, r *http.Request) {
 	tc, err := tenant.FromContext(r.Context())
 	if err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
+		return
+	}
+	if !tapRequiresAdmin(w, r) {
 		return
 	}
 
@@ -102,6 +117,19 @@ func (h *Handler) tapIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UserID == "" {
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "user_id is required")
+		return
+	}
+	// (#268 R109) user_id is the identity a TAP code redeems as - it must
+	// be a real user reference, not free text (was non-empty-only).
+	if _, uerr := uuid.Parse(req.UserID); uerr != nil {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "user_id must be a valid UUID")
+		return
+	}
+	// (#268 R109) TTL floor AND ceiling: only the floor existed, so a
+	// 190-year "temporary" pass persisted (values near MaxInt64 overflowed
+	// the duration negative and silently became 15min - uneven, not safe).
+	if req.TTLMin < 1 || req.TTLMin > 1440 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "ttl_minutes must be between 1 and 1440")
 		return
 	}
 
@@ -158,6 +186,9 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
 		return
 	}
+	if !tapRequiresAdmin(w, r) {
+		return
+	}
 
 	var req tapBatchRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -172,6 +203,14 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 	if len(req.UserIDs) > 100 {
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "max 100 users per batch")
 		return
+	}
+	// (#268 R109) every element must be a UUID (batch previously validated
+	// nothing per element).
+	for _, uid := range req.UserIDs {
+		if _, uerr := uuid.Parse(uid); uerr != nil {
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "user_ids entries must be valid UUIDs")
+			return
+		}
 	}
 
 	// Check group policy.
@@ -188,10 +227,11 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ttl := time.Duration(req.TTLMin) * time.Minute
-	if ttl <= 0 {
-		ttl = 15 * time.Minute
+	if req.TTLMin < 1 || req.TTLMin > 1440 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "ttl_minutes must be between 1 and 1440")
+		return
 	}
+	ttl := time.Duration(req.TTLMin) * time.Minute
 
 	if h.tapEngine == nil {
 		writeJSON(w, http.StatusOK, []interface{}{})

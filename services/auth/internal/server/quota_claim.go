@@ -61,9 +61,13 @@ func (h *Handler) quotaClaimAPIKey(ctx context.Context, tenantID string, limit i
 // the fail-closed direction (the tenant loses one slot of headroom, never
 // gains one), so a release failure is logged, not fatal.
 func (h *Handler) quotaReleaseAPIKey(ctx context.Context, tenantID string) {
+	// (#267 R109) WHERE value > 0: the release is defensive against the
+	// counter going negative (fail-open direction) even if a future caller
+	// double-releases.
 	if _, err := h.pool.Exec(ctx,
 		`INSERT INTO tenant_usage (tenant_id,metric,value,updated_at) VALUES ($1,'api_key_count',-1,now())
-		 ON CONFLICT (tenant_id,metric) DO UPDATE SET value=tenant_usage.value-1, updated_at=now()`,
+		 ON CONFLICT (tenant_id,metric) DO UPDATE SET value=tenant_usage.value-1, updated_at=now()
+		 WHERE tenant_usage.value > 0`,
 		tenantID); err != nil {
 		slog.Warn("quota claim release failed", "tenant_id", tenantID, "error", err)
 	}
