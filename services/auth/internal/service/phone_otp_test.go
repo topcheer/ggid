@@ -26,6 +26,9 @@ func (m *mockCredRepoExpiration) Create(ctx context.Context, c *domain.Credentia
 func (m *mockCredRepoExpiration) UpdateFailedAttempts(ctx context.Context, id uuid.UUID, attempts int, lockedUntil *time.Time) error {
 	return nil
 }
+func (m *mockCredRepoExpiration) RecordFailedAttempt(ctx context.Context, id uuid.UUID, maxAttempts int, lockSeconds float64) error {
+	return nil
+}
 func (m *mockCredRepoExpiration) UpdateSecret(ctx context.Context, tenantID, id uuid.UUID, secret string) error { return nil }
 func (m *mockCredRepoExpiration) AddToHistory(ctx context.Context, tenantID, userID uuid.UUID, secret string) error {
 	return nil

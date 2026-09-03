@@ -60,6 +60,20 @@ func (m *taCredRepo) Create(_ context.Context, c *domain.Credential) error {
 	return nil
 }
 
+func (m *taCredRepo) RecordFailedAttempt(_ context.Context, id uuid.UUID, maxAttempts int, lockSeconds float64) error {
+	for _, c := range m.byIdentifier {
+		if c.ID == id {
+			c.FailedAttempts++
+			if c.FailedAttempts >= maxAttempts {
+				until := time.Now().Add(time.Duration(lockSeconds * float64(time.Second)))
+				c.LockedUntil = &until
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 func (m *taCredRepo) UpdateFailedAttempts(_ context.Context, id uuid.UUID, attempts int, lockedUntil *time.Time) error {
 	for _, c := range m.byIdentifier {
 		if c.ID == id {

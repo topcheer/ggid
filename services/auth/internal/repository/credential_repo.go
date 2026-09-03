@@ -34,31 +34,38 @@ func (r *CredentialRepository) FindByIDentifier(ctx context.Context, tenantID uu
 	// per attempt. Arms are de-duplicated by UNION and each is an index
 	// lookup on idx_credentials_tenant_lower_identifier /
 	// idx_users_tenant_lower_email / idx_users_tenant_lower_username.
+	// (#255 R103) deterministic precedence: exact identifier arm first,
+	// then email, then username - the old form had no ORDER BY, so when a
+	// username case-insensitively equals another user's email the pick
+	// between the two accounts' credentials was arbitrary.
 	row := r.db.QueryRow(ctx, `
 		SELECT id, tenant_id, user_id, type, identifier, secret, metadata,
 		       enabled, failed_attempts, locked_until, created_at, updated_at, last_used_at
 		FROM (
 			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
-			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at,
+			       0 AS prec
 			FROM credentials c
 			WHERE c.tenant_id = $1 AND c.type = 'password'
 			  AND lower(c.identifier) = lower($2)
 			UNION
 			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
-			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at,
+			       1 AS prec
 			FROM credentials c
 			JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
 			WHERE c.tenant_id = $1 AND c.type = 'password'
 			  AND lower(u.email) = lower($2)
 			UNION
 			SELECT c.id, c.tenant_id, c.user_id, c.type, c.identifier, c.secret, c.metadata,
-			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at
+			       c.enabled, c.failed_attempts, c.locked_until, c.created_at, c.updated_at, c.last_used_at,
+			       2 AS prec
 			FROM credentials c
 			JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
 			WHERE c.tenant_id = $1 AND c.type = 'password'
 			  AND lower(u.username) = lower($2)
-			LIMIT 1
 		) m
+		ORDER BY prec
 		LIMIT 1`,
 		tenantID, identifier,
 	)
@@ -118,6 +125,26 @@ func (r *CredentialRepository) UpdateFailedAttempts(ctx context.Context, id uuid
 		q = `UPDATE credentials SET failed_attempts = failed_attempts + 1, locked_until = $2, updated_at = NOW() WHERE id = $1`
 	}
 	_, err := r.db.Exec(ctx, q, id, lockedUntil)
+	return err
+}
+
+// RecordFailedAttempt (#254 R103) increments the failure counter AND makes
+// the lock decision in one statement. The old flow computed lockedUntil on a
+// stale in-memory credential copy (RegisterFailedAttempt) and passed it to
+// the atomic +1: N concurrent failures all read the same count, each decided
+// "below threshold", each wrote locked_until=NULL - the DB count crossed the
+// threshold with the lock never set (check-then-act race). Here the CASE
+// evaluates against the row's own pre-increment count, so every racing
+// caller reaches a consistent decision.
+func (r *CredentialRepository) RecordFailedAttempt(ctx context.Context, id uuid.UUID, maxAttempts int, lockSeconds float64) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE credentials
+		SET failed_attempts = failed_attempts + 1,
+		    locked_until = CASE WHEN failed_attempts + 1 >= $2
+		        THEN NOW() + make_interval(secs => $3::double precision)
+		        ELSE locked_until END,
+		    updated_at = NOW()
+		WHERE id = $1`, id, maxAttempts, lockSeconds)
 	return err
 }
 

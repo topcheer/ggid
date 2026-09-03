@@ -59,6 +59,16 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	// across the twins.
 	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
 
+	// SECURITY (#255 R103): username charset. Self-registration always
+	// validated ([a-zA-Z0-9_.-]); the admin/SCIM/JIT/bulk paths funnel
+	// here with length-only checks, so a username like "bob@evil.com" (=
+	// another user's email) or "+15551234567" (phone-routed) made
+	// FindByIDentifier resolve indeterminately across accounts and
+	// login_orchestrator misclassify the identifier permanently.
+	if strings.ContainsAny(input.Username, "@ \t\n\r") || strings.HasPrefix(input.Username, "+") || strings.ContainsFunc(input.Username, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, gerr.InvalidArgument("username must not contain '@', whitespace, control characters, or a leading '+'")
+	}
+
 	// Check for existing username or email.
 	if existing, _ := s.repo.GetUserByUsername(ctx, tc.TenantID, input.Username); existing != nil {
 		return nil, gerr.AlreadyExists("user", "")
@@ -137,6 +147,12 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 }
 
 // GetUser retrieves a user by ID.
+// GetUserByUsername wraps the repo lookup (used by the JIT fallback to
+// detect username collisions before appending a hash suffix, #255 R103).
+func (s *IdentityService) GetUserByUsername(ctx context.Context, tenantID uuid.UUID, username string) (*domain.User, error) {
+	return s.repo.GetUserByUsername(ctx, tenantID, username)
+}
+
 func (s *IdentityService) GetUser(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	tc, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -288,13 +304,23 @@ func (s *IdentityService) AddUserEmail(ctx context.Context, userID uuid.UUID, em
 		return nil, gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
 	}
 
-	// Check for duplicate email for this user.
+	// SECURITY (#256 R103): the same funnel as CreateUser - this path took
+	// raw strings (no length/format/normalization) and SetPrimaryEmail (plus
+	// the sync_primary_email DB trigger) copied them verbatim back into
+	// users.email, re-opening the case-twin hole #250 closed.
+	email = strings.ToLower(strings.TrimSpace(email))
+	if len(email) > 320 || !strings.Contains(email, "@") || len(email) < 3 {
+		return nil, gerr.InvalidArgument("invalid email")
+	}
+
+	// Check for duplicate email for this user (case-insensitive to match the
+	// normalized storage form).
 	existingEmails, err := s.repo.ListUserEmails(ctx, tc.TenantID, userID)
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range existingEmails {
-		if e.Email == email {
+		if strings.EqualFold(e.Email, email) {
 			return nil, gerr.AlreadyExists("email", email)
 		}
 	}

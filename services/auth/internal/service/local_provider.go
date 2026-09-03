@@ -52,9 +52,10 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds authprovider.Cre
 
 	match, err := crypto.VerifyPassword(creds.Password, cred.Secret)
 	if err != nil || !match {
-		// Increment failed attempts and persist
-		cred.RegisterFailedAttempt(p.policy.MaxAttempts, p.policy.LockDuration)
-		_ = p.credRepo.UpdateFailedAttempts(ctx, cred.ID, cred.FailedAttempts, cred.LockedUntil)
+		// Increment failed attempts and persist. (#254 R103) the lock
+		// decision now happens inside the SQL statement - computing it on
+		// this stale in-memory copy let concurrent failures defer the lock.
+		_ = p.credRepo.RecordFailedAttempt(ctx, cred.ID, p.policy.MaxAttempts, p.policy.LockDuration.Seconds())
 		return nil, ErrInvalidCredentials
 	}
 

@@ -15,6 +15,8 @@ type CredentialRepo interface {
 	FindByUserID(ctx context.Context, tenantID, userID uuid.UUID) (*domain.Credential, error)
 	Create(ctx context.Context, c *domain.Credential) error
 	UpdateFailedAttempts(ctx context.Context, id uuid.UUID, attempts int, lockedUntil *time.Time) error
+	// RecordFailedAttempt (#254 R103): atomic increment + lock decision.
+	RecordFailedAttempt(ctx context.Context, id uuid.UUID, maxAttempts int, lockSeconds float64) error
 	UpdateSecret(ctx context.Context, tenantID, id uuid.UUID, secret string) error
 	AddToHistory(ctx context.Context, tenantID, userID uuid.UUID, secret string) error
 	GetHistory(ctx context.Context, tenantID, userID uuid.UUID, limit int) ([]domain.CredentialHistoryEntry, error)

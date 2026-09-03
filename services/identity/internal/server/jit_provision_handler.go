@@ -1,6 +1,10 @@
 package server
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
+
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -68,7 +72,33 @@ func (h *HTTPHandler) handleJITProvision(ctx context.Context, w http.ResponseWri
 		return
 	}
 	if req.Username == "" {
-		req.Username = req.Email
+		// (#255 R103) derive the username from the email LOCAL PART - the
+		// old fallback used the full email, which CreateUser now rejects
+		// (username charset) because an @-bearing username collides with
+		// the email namespace in credential lookup.
+		local := req.Email
+		if i := strings.Index(local, "@"); i > 0 {
+			local = local[:i]
+		}
+		local = strings.ToLower(strings.TrimSpace(local))
+		// keep only charset-safe runes; fall back if nothing survives
+		safe := strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+				return r
+			}
+			return -1
+		}, local)
+		if safe == "" {
+			safe = "user"
+		}
+		req.Username = safe
+		// Collision with an existing tenant username: suffix with a short
+		// hash of the email so JIT stays deterministic and non-failing.
+		if existing, _ := h.svc.GetUserByUsername(r.Context(), tenantID, req.Username); existing != nil {
+			sum := sha256.Sum256([]byte(req.Email))
+			req.Username = fmt.Sprintf("%s-%x", safe, sum[:3])
+		}
 	}
 
 	// Check existing by email.

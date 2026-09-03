@@ -23,6 +23,9 @@ type r250FakeRepo struct {
 }
 
 func (f *r250FakeRepo) Pool() *pgxpool.Pool { return nil }
+func (f *r250FakeRepo) ListUserEmails(ctx context.Context, t, uid uuid.UUID) ([]*domain.UserEmail, error) {
+	return nil, nil
+}
 func (f *r250FakeRepo) GetUserByUsername(ctx context.Context, t uuid.UUID, u string) (*domain.User, error) {
 	return nil, nil
 }
@@ -58,5 +61,41 @@ func TestCreateUser_NormalizesEmail(t *testing.T) {
 	}
 	if repo.addedMail != "alice@corp.com" {
 		t.Fatalf("#250 the primary email record must carry the normalized form, got %q", repo.addedMail)
+	}
+}
+
+// (#255 R103) regression: usernames that collide with the email/phone
+// namespaces must be rejected at the CreateUser boundary (the admin/SCIM/
+// JIT/bulk funnel previously had length-only checks).
+func TestCreateUser_RejectsAmbiguousUsername(t *testing.T) {
+	repo := &r250FakeRepo{}
+	svc := NewIdentityService(repo)
+	ctx := ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: uuid.New()})
+	for _, bad := range []string{"bob@evil.com", "+15551234567", "bob smith", "bob\tx"} {
+		if _, err := svc.CreateUser(ctx, &domain.CreateUserInput{
+			Username: bad, Email: "ok@x.com", Password: "Passw0rd!Passw0rd!",
+		}); err == nil {
+			t.Fatalf("username %q must be rejected", bad)
+		}
+	}
+}
+
+// (#256 R103) regression: AddUserEmail applies the same normalization funnel
+// as CreateUser - raw strings were copied verbatim into user_emails and then
+// back into users.email by SetPrimaryEmail/the sync trigger, re-opening the
+// #250 case-twin hole.
+func TestAddUserEmail_Normalizes(t *testing.T) {
+	repo := &r250FakeRepo{}
+	svc := NewIdentityService(repo)
+	ctx := ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: uuid.New()})
+	// r250FakeRepo.AddUserEmail records the string it receives.
+	if _, err := svc.AddUserEmail(ctx, uuid.New(), "  Alice@Corp.COM  "); err != nil {
+		t.Fatalf("add failed: %v", err)
+	}
+	if repo.addedMail != "alice@corp.com" {
+		t.Fatalf("#256 AddUserEmail must normalize, got %q", repo.addedMail)
+	}
+	if _, err := svc.AddUserEmail(ctx, uuid.New(), "no-at-sign"); err == nil {
+		t.Fatal("#256 AddUserEmail must reject a string without @")
 	}
 }
