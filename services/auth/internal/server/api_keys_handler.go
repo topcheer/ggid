@@ -162,8 +162,29 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 			expiresAt = &t
 		}
 
+		// (#263 R107) quota claim BEFORE the insert: api_key_count was
+		// advertised (MaxAPIKeys, default 5) but enforced nowhere - a tenant
+		// could mint unlimited keys regardless of plan. Atomic conditional
+		// UPSERT (same pattern as #261's user_count claim); insert failure
+		// releases the reserved unit.
+		limit, qerr := h.quotaAPIKeyLimit(r.Context(), tc.TenantID.String())
+		if qerr != nil {
+			writeError(w, http.StatusServiceUnavailable, "quota service unavailable")
+			return
+		}
+		ok, qerr := h.quotaClaimAPIKey(r.Context(), tc.TenantID.String(), limit)
+		if qerr != nil {
+			writeError(w, http.StatusServiceUnavailable, "quota service unavailable")
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusTooManyRequests, "API key quota exceeded for this tenant")
+			return
+		}
+
 		rec, err := repo.CreateWithID(r.Context(), tc.TenantID, keyID, req.Name, secret, req.Scopes, expiresAt)
 		if err != nil {
+			h.quotaReleaseAPIKey(r.Context(), tc.TenantID.String())
 			slog.Error("api_keys: create failed", "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to create api key")
 			return
@@ -250,6 +271,10 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to revoke api key")
 			return
 		}
+		// (#263 R107) a revoked key no longer counts against the quota -
+		// decrement so the slot is honestly reusable (was one of the
+		// never-decremented residuals of the check-then-act era).
+		h.quotaReleaseAPIKey(r.Context(), tc.TenantID.String())
 
 		// Audit: API key revoked
 		h.publishAuditEvent("api_key.delete", "success", tc.TenantID, uuid.Nil)
