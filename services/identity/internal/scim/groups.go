@@ -153,12 +153,23 @@ func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
 		DisplayName string            `json:"displayName"`
 		Members     []SCIMGroupMember `json:"members"`
 	}
+	// (#278 R112) match the sibling SCIM arms (handler.go/bulk.go all cap
+	// at 10MB); this arm previously decoded raw r.Body.
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.DisplayName == "" {
 		writeSCIMError(w, http.StatusBadRequest, "displayName is required")
+		return
+	}
+	if len(req.DisplayName) > 255 {
+		writeSCIMError(w, http.StatusBadRequest, "displayName exceeds 255 characters")
+		return
+	}
+	if len(req.Members) > 10000 {
+		writeSCIMError(w, http.StatusBadRequest, "members exceeds 10000 entries")
 		return
 	}
 
@@ -242,8 +253,14 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 			Value any    `json:"value"`
 		} `json:"Operations"`
 	}
+	// (#278 R112) body limit matching sibling arms (was raw r.Body).
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalid PATCH body")
+		return
+	}
+	if len(patch.Operations) > 1000 {
+		writeSCIMError(w, http.StatusBadRequest, "Operations exceeds 1000 entries")
 		return
 	}
 

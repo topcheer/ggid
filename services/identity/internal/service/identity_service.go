@@ -148,7 +148,29 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		PasswordHash:  hash,
 	}
 
+	// (#277 R112) rollback is both-stores: on any post-claim failure the
+	// users row must be removed too, else a ghost ACTIVE user holds the
+	// UNIQUE(tenant_id,username) slot (retries get AlreadyExists forever,
+	// with a live credential row) while the quota unit was released -
+	// AddUserEmail failure is a COMMON path (user_emails email is GLOBALLY
+	// unique across tenants).
+	userCommitted := false
 	compensate := func() {
+		if userCommitted {
+			if pool := s.Pool(); pool != nil {
+				// rows this function may have written after the users row
+				// (the users table has no FK cascade - DeleteUser does its
+				// own 15-table sweep, mirror the touched subset here).
+				if _, delErr := pool.Exec(ctx, `
+					DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2;
+					DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2;
+					DELETE FROM users WHERE id = $1 AND tenant_id = $2;
+				`, user.ID, tc.TenantID); delErr != nil {
+					slog.Error("CreateUser: ghost-user rollback failed (quota released but user row remains)",
+						"user_id", user.ID, "tenant_id", tc.TenantID, "error", delErr)
+				}
+			}
+		}
 		if s.quota != nil {
 			if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
 				slog.Warn("quota claim release failed", "tenant_id", tc.TenantID, "error", relErr)
@@ -160,6 +182,7 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		compensate()
 		return nil, err
 	}
+	userCommitted = true
 
 	// Also create a credential record in the credentials table so the auth
 	// service can authenticate this user (auth queries credentials, not users).
@@ -237,8 +260,37 @@ func (s *IdentityService) DeleteUser(ctx context.Context, id uuid.UUID) error {
 }
 
 // RestoreUser restores a soft-deleted user (status → active).
+//
+// (#276 R112) DeleteUser hard-deletes 15 child tables in its transaction;
+// blindly flipping status back to active produced a half-orphaned ACTIVE
+// user with no credentials/roles/emails that could never log in while
+// every caller got a 200. Restore is therefore gated: the user must be in
+// the deleted state, and the credential row must still exist (otherwise
+// the admin must use the password-reset flow to re-provision before the
+// account is usable - restoring without it would recreate the silent
+// login-impossible state).
 func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domain.User, error) {
-	return s.setStatus(ctx, id, domain.UserStatusActive)
+	tc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
+	}
+	current, err := s.repo.GetUserByID(ctx, tc.TenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.Status != domain.UserStatusDeleted {
+		return nil, gerr.InvalidArgument("user is not in the deleted state")
+	}
+	if pool := s.Pool(); pool != nil {
+		var n int
+		if qerr := pool.QueryRow(ctx,
+			`SELECT count(*) FROM credentials WHERE user_id = $1 AND tenant_id = $2`,
+			id, tc.TenantID).Scan(&n); qerr == nil && n == 0 {
+			return nil, gerr.New(gerr.ErrFailedPrecondition,
+				"user was cascade-deleted with no credentials remaining; reset the user's password first to re-provision")
+		}
+	}
+	return s.repo.SetUserStatus(ctx, tc.TenantID, id, domain.UserStatusActive)
 }
 
 // LockUser locks a user account.
