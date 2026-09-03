@@ -814,21 +814,34 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		}
 	}
 
-	// (#157 R64) quota enforcement: creation paths never checked limits -
-	// quotas were display-only and usage never incremented. Fail CLOSED on
-	// quota read errors (a swallowed error used to mean 'unlimited').
-	if h.quotaRepo != nil {
-		if tc, e := ggidtenant.FromContext(ctx); e == nil {
-			allowed, _, qerr := h.quotaRepo.CheckQuota(ctx, tc.TenantID.String(), "user_count")
-			if qerr != nil {
-				writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
-				return
-			}
-			if !allowed {
-				writeJSONError(w, http.StatusTooManyRequests, "user quota exceeded for this tenant")
-				return
-			}
+	// (#157 R64) quota enforcement / (#261 R106) atomic claim: the old
+	// CheckQuota-then-create-then-increment sequence was check-then-act on
+	// the denormalized tenant_usage counter - concurrent creates all passed
+	// at remaining=1, and the post-response increment was best-effort (a
+	// failure permanently undercounted). ClaimUsage reserves the unit in
+	// ONE statement BEFORE the user is created; a create failure
+	// compensates by releasing the claim.
+	var qtc *ggidtenant.Context
+	if t, e := ggidtenant.FromContext(ctx); e == nil {
+		qtc = t
+	}
+	claimed := false
+	if h.quotaRepo != nil && qtc != nil {
+		limit, qerr := h.quotaRepo.ClaimLimit(ctx, qtc.TenantID.String(), "user_count")
+		if qerr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
+			return
 		}
+		ok, qerr := h.quotaRepo.ClaimUsage(ctx, qtc.TenantID.String(), "user_count", limit)
+		if qerr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
+			return
+		}
+		if !ok {
+			writeJSONError(w, http.StatusTooManyRequests, "user quota exceeded for this tenant")
+			return
+		}
+		claimed = true
 	}
 
 	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
@@ -841,22 +854,24 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		Timezone:    req.Timezone,
 	})
 	if err != nil {
+		if claimed {
+			// (#261) release the reserved unit - the user was not created.
+			if relErr := h.quotaRepo.IncrementUsage(ctx, qtc.TenantID.String(), "user_count", -1); relErr != nil {
+				slog.Warn("quota claim release failed", "tenant_id", qtc.TenantID, "error", relErr)
+			}
+		}
 		writeServiceError(w, err)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, userToJSON(user))
 
-	// Audit event: user created + usage accounting (#157 R64 - the usage
-	// table used to stay at zero forever because nothing incremented it).
-	if tc, e := ggidtenant.FromContext(ctx); e == nil {
-		if h.quotaRepo != nil {
-			if err := h.quotaRepo.IncrementUsage(ctx, tc.TenantID.String(), "user_count", 1); err != nil {
-				slog.Warn("quota usage increment failed", "tenant_id", tc.TenantID, "error", err)
-			}
-		}
+	// Audit event: user created (#157 R64 - the usage table used to stay at
+	// zero forever because nothing incremented it; the increment itself is
+	// now the pre-create ClaimUsage from #261).
+	if qtc != nil {
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
-		h.publishAuditEvent("user.create", "success", "user", user.ID, tc.TenantID, actorID)
+		h.publishAuditEvent("user.create", "success", "user", user.ID, qtc.TenantID, actorID)
 	}
 }
 

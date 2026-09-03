@@ -29,6 +29,13 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 			writeJSONError(w, http.StatusForbidden, "tenant context required")
 			return
 		}
+		// (#262 R106) admin gate: this route sits outside the gateway admin
+		// prefixes - previously any authenticated user could forge
+		// delegation rows for arbitrary user UUIDs (same class as #259).
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			DelegatedTo string   `json:"delegated_to"`
 			Scope       []string `json:"scope"`
@@ -40,18 +47,60 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if req.DelegatedTo == "" {
-			writeJSONError(w, http.StatusBadRequest, "delegated_to required")
+		// (#262 R106) target must be a real user reference, not free text.
+		if _, err := uuid.Parse(req.DelegatedTo); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "delegated_to must be a valid user UUID")
 			return
 		}
-		now := time.Now().UTC()
-		end, _ := time.Parse(time.RFC3339, req.EndDate)
-		if end.IsZero() {
-			end = now.Add(7 * 24 * time.Hour)
+		// (#262 R106) scope whitelist (#87 R39 pattern): free-text scopes let
+		// callers invent whatever a lenient downstream check might match.
+		validDelegationScopes := map[string]bool{"support": true, "audit": true, "full": true}
+		if len(req.Scope) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "scope required (support|audit|full)")
+			return
 		}
-		start, _ := time.Parse(time.RFC3339, req.StartDate)
-		if start.IsZero() {
-			start = now
+		for _, sc := range req.Scope {
+			if !validDelegationScopes[sc] {
+				writeJSONError(w, http.StatusBadRequest, "invalid scope: "+sc+" (allowed: support, audit, full)")
+				return
+			}
+		}
+		// (#262 R106) dates: parse errors were silently discarded (a malformed
+		// end_date silently became +7d while the caller believed their value
+		// applied); past end dates were persisted as status:active forever;
+		// 9999 end dates made delegations permanent (the exact hole #87 R39
+		// fixed for impersonation consent). EndDate is now REQUIRED, must be
+		// in the future, bounded by maxDelegationLifetime, and after start.
+		const maxDelegationLifetime = 30 * 24 * time.Hour
+		now := time.Now().UTC()
+		if req.EndDate == "" {
+			writeJSONError(w, http.StatusBadRequest, "end_date required (RFC3339)")
+			return
+		}
+		end, err := time.Parse(time.RFC3339, req.EndDate)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "end_date must be RFC3339")
+			return
+		}
+		if !end.After(now) {
+			writeJSONError(w, http.StatusBadRequest, "end_date must be in the future")
+			return
+		}
+		if end.After(now.Add(maxDelegationLifetime)) {
+			writeJSONError(w, http.StatusBadRequest, "end_date exceeds the maximum delegation lifetime (30d)")
+			return
+		}
+		start := now
+		if req.StartDate != "" {
+			start, err = time.Parse(time.RFC3339, req.StartDate)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "start_date must be RFC3339")
+				return
+			}
+		}
+		if !end.After(start) {
+			writeJSONError(w, http.StatusBadRequest, "end_date must be after start_date")
+			return
 		}
 		d := &Delegation{ID: "dlg-" + uuid.New().String()[:8], DelegatedTo: req.DelegatedTo, Scope: req.Scope, StartDate: start, EndDate: end, Status: "active", CreatedAt: now}
 		if h.identityPolicyMap != nil {
@@ -70,6 +119,7 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 			return
 		}
 		var result []map[string]any
+		now := time.Now().UTC()
 		if h.identityPolicyMap != nil {
 			rows, _ := h.identityPolicyMap.List(r.Context(), "identity_delegations")
 			for _, row := range rows {
@@ -78,6 +128,13 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 				}
 				if tid := getString(row, "tenant_id"); tid != "" && tid != callerTenant {
 					continue
+				}
+				// (#262 R106) expired delegations previously stayed "active"
+				// forever - report the derived status instead of the stale one.
+				if endStr := getString(row, "end_date"); endStr != "" {
+					if end, err := time.Parse(time.RFC3339, endStr); err == nil && !end.After(now) {
+						row["status"] = "expired"
+					}
 				}
 				result = append(result, row)
 			}

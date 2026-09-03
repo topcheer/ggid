@@ -137,6 +137,53 @@ func (r *quotaRepo) IncrementUsage(ctx context.Context, tenantID, metric string,
 	return err
 }
 
+// ClaimUsage (#261 R106) atomically reserves one unit of a metric: the
+// increment and the limit comparison happen in ONE statement, so N
+// concurrent creators at remaining=1 cannot all pass (the old
+// CheckQuota-then-create-then-increment sequence raced and left the
+// counter permanently wrong whenever the trailing increment failed).
+// Returns (claimed, err); claimed=false means the tenant is at its limit.
+func (r *quotaRepo) ClaimUsage(ctx context.Context, tenantID, metric string, limit int) (bool, error) {
+	if r.pool == nil {
+		return true, nil
+	}
+	// The INSERT arm covers the first unit (value 1 <= any sane limit >= 1);
+	// the ON CONFLICT arm only bumps when the result stays within the limit,
+	// otherwise the statement returns zero rows.
+	rows, err := r.pool.Query(ctx,
+		`INSERT INTO tenant_usage (tenant_id,metric,value,updated_at) VALUES ($1,$2,1,now())
+		 ON CONFLICT (tenant_id,metric) DO UPDATE SET value=tenant_usage.value+1, updated_at=now()
+		 WHERE tenant_usage.value + 1 <= $3
+		 RETURNING value`,
+		tenantID, metric, limit)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	claimed := rows.Next()
+	return claimed, rows.Err()
+}
+
+// ClaimLimit returns the configured limit for a metric (fail-closed on
+// read errors) - ClaimUsage needs it up front because the claim IS the
+// check.
+func (r *quotaRepo) ClaimLimit(ctx context.Context, tenantID, metric string) (int, error) {
+	quota, err := r.GetQuota(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("quota read failed: %w", err)
+	}
+	switch metric {
+	case "user_count":
+		return quota.MaxUsers, nil
+	case "api_key_count":
+		return quota.MaxAPIKeys, nil
+	case "session_count":
+		return quota.MaxSessions, nil
+	default:
+		return 0, fmt.Errorf("untracked metric: %s", metric)
+	}
+}
+
 // CheckQuota verifies if a resource creation is within limits.
 // Returns (allowed, remaining, error).
 func (r *quotaRepo) CheckQuota(ctx context.Context, tenantID, metric string) (bool, int, error) {
