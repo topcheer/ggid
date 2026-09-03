@@ -265,17 +265,28 @@ func New(cfg *conf.Config) (*Server, error) {
 	httpHandler.SetIdentityPolicyMapRepo(ipmRepo)
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	internalMW := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	// (#233 R93 tranche 5 / #R99 F2) InternalAuthPathOnly gates only
+	// /internal/ paths, and identity registers none - a permanent no-op.
+	// Every authorization decision in this service trusts gateway-injected
+	// headers (X-Scopes/X-User-ID/X-Tenant-ID), so direct port access with
+	// forged headers bypassed ALL admin gates. Require the gateway relay
+	// signature like auth/audit/org/policy (#233); whitelist only the
+	// health/metrics probes and the public tenants/resolve endpoint.
+	internalMW := middleware.RelayAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})
+		Whitelist:  identityRelayWhitelist,
+	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+		Secret:     mwSecret,
+		PrevSecret: mwPrevSecret,
+	})(httpHandler))
 
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
-			internalMW(httpHandler).ServeHTTP(w, r)
+			internalMW.ServeHTTP(w, r)
 		}),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
@@ -325,3 +336,10 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 }
+
+// identityRelayWhitelist lists the paths served WITHOUT the gateway relay
+// signature: health/metrics probes plus the public tenants/resolve
+// endpoint. Everything else (all /api/v1/* authorization surfaces trusting
+// X-Scopes/X-User-ID/X-Tenant-ID) MUST stay relay-gated - regression-tested
+// in r233_identity_relay_wiring_test.go.
+var identityRelayWhitelist = []string{"/healthz", "/health", "/metrics", "/readyz", "/api/v1/tenants/resolve"}

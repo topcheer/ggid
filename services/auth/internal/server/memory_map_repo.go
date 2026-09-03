@@ -534,5 +534,11 @@ func (r *authMemoryMapRepo) CleanupExpired(ctx context.Context) (int64, error) {
 			total += ct.RowsAffected()
 		}
 	}
+	// (#249 R99) device fingerprints are append-mostly (attacker-rotatable
+	// key components) and were never trimmed - age-bound them so the table
+	// cannot grow without limit.
+	if ct, err := r.pool.Exec(ctx, `DELETE FROM auth_device_fingerprints_json WHERE created_at < now() - interval '90 days'`); err == nil {
+		total += ct.RowsAffected()
+	}
 	return total, nil
 }

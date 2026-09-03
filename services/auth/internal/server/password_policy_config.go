@@ -17,6 +17,13 @@ import (
 // PUT saves at the specified scope
 
 func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Request) {
+	// SECURITY (#247 R99): ALL policy writes are admin-gated, before any DB
+	// dependency - the #158 instance fix left the tenant-scope path open to
+	// any tenant user weakening their tenant's whole password policy.
+	if r.Method == http.MethodPut && !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required to modify password policy")
+		return
+	}
 	pool := h.getPool()
 	if pool == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
@@ -96,14 +103,8 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 			scope = hierarchy.ScopeInstance
 		}
 
-		// SECURITY (#158 R64): the admin-scope check used to sit only inside
-		// the body.TenantID branch - a tenant caller could PUT {"scope":
-		// "instance"} (or omit scope entirely, defaulting to instance) and
-		// rewrite the WHOLE-INSTANCE password policy with no admin check.
-		if scope == hierarchy.ScopeInstance && !hasAdminScope(r) {
-			writeError(w, http.StatusForbidden, "admin scope required for instance-level password policy")
-			return
-		}
+		// (#158/#247) admin gate enforced at handler entry - scope dispatch
+		// below only decides WHERE the policy lands.
 
 		var tenantID *uuid.UUID
 		if body.TenantID != "" {

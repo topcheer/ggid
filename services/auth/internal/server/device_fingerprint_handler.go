@@ -107,6 +107,15 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 		fpKey := userID + ":" + req.PluginsHash + ":" + req.UserAgent
 		now := time.Now().UTC()
 
+		// (#249 R99) per-user device cap: fpKey includes attacker-rotatable
+		// pluginsHash/UserAgent, so key dedup alone allowed unlimited rows
+		// per user. Evict the stalest beyond 20.
+		deviceFPRegistryMu.Lock()
+		if count := countUserFP(userID); count >= 20 {
+			evictOldestFP(userID)
+		}
+		deviceFPRegistryMu.Unlock()
+
 		// Try PG first for existing fingerprint
 		if h.memMapRepo != nil {
 			if row, _ := h.memMapRepo.GetJSON(r.Context(), "auth_device_fingerprints_json", fpKey); row != nil {
@@ -203,4 +212,34 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 
 	_ = strings.TrimSpace
 	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+// countUserFP counts the caller's registered devices. Caller holds
+// deviceFPRegistryMu.
+func countUserFP(userID string) int {
+	n := 0
+	for _, fp := range deviceFPRegistry {
+		if fp.UserID == userID {
+			n++
+		}
+	}
+	return n
+}
+
+// evictOldestFP removes the least-recently-seen device of the user. Caller
+// holds deviceFPRegistryMu.
+func evictOldestFP(userID string) {
+	var oldestKey string
+	var oldest time.Time
+	for k, fp := range deviceFPRegistry {
+		if fp.UserID != userID {
+			continue
+		}
+		if oldestKey == "" || fp.LastSeen.Before(oldest) {
+			oldestKey, oldest = k, fp.LastSeen
+		}
+	}
+	if oldestKey != "" {
+		delete(deviceFPRegistry, oldestKey)
+	}
 }

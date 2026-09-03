@@ -64,11 +64,12 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/agents",                    // #218 R87: agent-identity registry writes (in-service gate mirrors)
 	// Paths rewritten to /api/v1/audit/* before proxying — must be
 	// listed here because RBAC check runs BEFORE the URL rewrite.
-	"/api/v1/access-reviews",   // → /api/v1/audit/access-reviews
-	"/api/v1/gateway/",         // Gateway admin: routes/middleware info + reload (prevents topology leak + DoS)
-	"/api/v1/activity",         // → /api/v1/audit/activity
-	"/api/v1/exports",          // → /api/v1/audit/exports
-	"/api/v1/providers/config", // Provider config CRUD (admin only; /status stays public)
+	"/api/v1/access-reviews",            // → /api/v1/audit/access-reviews
+	"/api/v1/gateway/",                  // Gateway admin: routes/middleware info + reload (prevents topology leak + DoS)
+	"/api/v1/activity",                  // → /api/v1/audit/activity
+	"/api/v1/exports",                   // → /api/v1/audit/exports
+	"/api/v1/providers/config",          // Provider config CRUD (admin only; /status stays public)
+	"/api/v1/providers/password-policy", // (#247 R99) tenant-wide password policy writes
 	// Additional admin paths (merged from former isAdminOnlyPath list — R139 fix)
 	"/api/v1/api-keys",    // API key management
 	"/api/v1/access-keys", // Access key management

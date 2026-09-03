@@ -285,10 +285,22 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	})
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
-	protectedHandler := middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+	// (#233 R93 tranche 5 / #R99 F2) InternalAuthPathOnly was a permanent
+	// no-op here (zero /internal/ routes). Direct port access with forged
+	// X-Scopes/X-User-ID headers bypassed every admin gate (fapi config,
+	// client management). Require the gateway relay signature like the other
+	// services (#233). Whitelist: health/metrics + the OIDC/SAML protocol
+	// endpoints that envoy/nginx legitimately front DIRECTLY to this service
+	// (deploy/envoy/ggid-envoy.yaml routes /oauth here without the gateway);
+	// admin surfaces live under /api/v1/oauth/* and stay relay-gated.
+	protectedHandler := middleware.RelayAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})(wrappedHandler)
+		Whitelist:  oauthRelayWhitelist,
+	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
+		Secret:     mwSecret,
+		PrevSecret: mwPrevSecret,
+	})(wrappedHandler))
 
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
@@ -3623,4 +3635,14 @@ func validateConsentToken(token, clientID, userID, scope string) bool {
 	})
 	_, loaded := usedConsentTokens.LoadOrStore(token, time.Unix(expiresAt, 0))
 	return !loaded
+}
+
+// oauthRelayWhitelist lists the paths served WITHOUT the gateway relay
+// signature: health/metrics probes plus the OIDC/SAML protocol endpoints
+// that envoy/nginx front directly to this service. Admin surfaces live
+// under /api/v1/oauth/* and MUST stay relay-gated - regression-tested in
+// r233_oauth_relay_wiring_test.go.
+var oauthRelayWhitelist = []string{
+	"/healthz", "/health", "/metrics", "/readyz",
+	"/oauth/", "/.well-known/", "/saml/",
 }

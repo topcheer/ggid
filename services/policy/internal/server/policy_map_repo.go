@@ -108,7 +108,10 @@ func (r *policyMapRepo) List(ctx context.Context, table string) ([]map[string]an
 	if !isValidIdentifier(table) {
 		return nil, fmt.Errorf("invalid table name")
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC`, table))
+	// (#248 R99) bound the scan: these list endpoints run on request paths and
+	// several backing tables (scim_sync_log, identity_attestations, ...) grow
+	// monotonically with no cleanup - an unbounded scan is a DoS lever.
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC LIMIT 200`, table))
 	if err != nil {
 		return nil, err
 	}
