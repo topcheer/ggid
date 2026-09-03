@@ -32,7 +32,7 @@ func TestNotificationRepo_NilPool(t *testing.T) {
 	if len(rules) != 0 {
 		t.Error("nil pool should return empty")
 	}
-	log, err := repo.ListLog(nil, 10)
+	log, err := repo.ListLog(nil, "", 10) // (#275 R111) tenant-scoped
 	if err != nil {
 		t.Fatalf("nil pool should not error: %v", err)
 	}

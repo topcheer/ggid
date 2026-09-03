@@ -1435,6 +1435,15 @@ func (h *HTTPHandler) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "empty CSV")
 		return
 	}
+	// (#273 R111) row cap: each row runs Argon2id (~30-60ms CPU) serially
+	// in this one request goroutine - a 10MB body of ~35-byte rows was
+	// 100k+ rows = 1-4 CPU-hours per request, starving logins (same
+	// Argon2id pool) on the shared service. Larger imports must use the
+	// async path (/api/v1/identity/users/import-async).
+	if len(lines) > 2000 {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "CSV exceeds 2000 rows; use the async import endpoint (/api/v1/identity/users/import-async)")
+		return
+	}
 
 	// Skip header row if it looks like a header.
 	startIdx := 0

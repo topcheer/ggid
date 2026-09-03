@@ -292,6 +292,17 @@ func sbHasAdminScope(scopes string) bool {
 	return false
 }
 
+// sbScopeListed reports whether a single (gateway-injected) scope appears
+// verbatim in the comma-separated list (#274 R111).
+func sbScopeListed(scopes, target string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		if strings.TrimSpace(sc) == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *HTTPHandler) handleSecretBroker(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	// (#87 R39) SECURITY: the secret broker mints HMAC-signed ztb_

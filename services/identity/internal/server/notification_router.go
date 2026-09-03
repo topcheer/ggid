@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
 // NotificationChannel defines a delivery channel.
@@ -43,6 +45,7 @@ type NotificationLogEntry struct {
 	Subject  string    `json:"subject"`
 	Status   string    `json:"status"` // sent, failed, escalated
 	SentAt   time.Time `json:"sent_at"`
+	TenantID string    `json:"tenant_id"`
 }
 
 // notificationRepo manages notification rules + log in PG.
@@ -70,6 +73,8 @@ func (r *notificationRepo) EnsureSchema(ctx context.Context) error {
 			subject TEXT, status TEXT DEFAULT 'sent',
 			sent_at TIMESTAMPTZ DEFAULT now()
 		);
+		-- (#275 R111) tenant binding: the log was platform-wide readable.
+		ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
 		CREATE INDEX IF NOT EXISTS idx_notif_log_sent ON notification_log(sent_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_notif_rules_tenant ON notification_rules(tenant_id);
 	`)
@@ -137,11 +142,14 @@ func (r *notificationRepo) LogNotification(ctx context.Context, entry *Notificat
 		entry.ID = uuid.New().String()
 	}
 	r.pool.Exec(ctx,
-		`INSERT INTO notification_log (rule,severity,channel,subject,status) VALUES ($1,$2,$3,$4,$5)`,
-		entry.Rule, entry.Severity, entry.Channel, entry.Subject, entry.Status)
+		`INSERT INTO notification_log (rule,severity,channel,subject,status,tenant_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+		entry.Rule, entry.Severity, entry.Channel, entry.Subject, entry.Status, entry.TenantID)
 }
 
-func (r *notificationRepo) ListLog(ctx context.Context, limit int) ([]*NotificationLogEntry, error) {
+// (#275 R111) tenant-scoped: was a platform-wide read (no WHERE at all).
+// Rows written before the tenant_id column (default ”) are invisible to
+// every tenant (fail-closed).
+func (r *notificationRepo) ListLog(ctx context.Context, tenantID string, limit int) ([]*NotificationLogEntry, error) {
 	if r.pool == nil {
 		return []*NotificationLogEntry{}, nil
 	}
@@ -149,7 +157,7 @@ func (r *notificationRepo) ListLog(ctx context.Context, limit int) ([]*Notificat
 		limit = 50
 	}
 	rows, err := r.pool.Query(ctx,
-		`SELECT id,rule,severity,channel,subject,status,sent_at FROM notification_log ORDER BY sent_at DESC LIMIT $1`, limit)
+		`SELECT id,rule,severity,channel,subject,status,sent_at FROM notification_log WHERE tenant_id = $2 ORDER BY sent_at DESC LIMIT $1`, limit, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -205,13 +213,19 @@ func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Req
 		}
 		rule.Enabled = true
 		rule.CreatedAt = time.Now().UTC()
-		rule.TenantID = r.Header.Get("X-Tenant-ID")
+		// (#275 R111) gateway-derived context, not the raw client header.
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+			rule.TenantID = tc.TenantID.String()
+		}
 		if h.notificationRepo != nil {
 			h.notificationRepo.CreateRule(r.Context(), &rule)
 		}
 		writeJSON(w, http.StatusCreated, rule)
 	case http.MethodGet:
-		tenantID := r.Header.Get("X-Tenant-ID")
+		tenantID := ""
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+			tenantID = tc.TenantID.String()
+		}
 		var rules []*NotificationRule
 		if h.notificationRepo != nil {
 			rules, _ = h.notificationRepo.ListRules(r.Context(), tenantID)
@@ -230,9 +244,20 @@ func (h *HTTPHandler) handleNotificationLog(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	tc, err := ggidtenant.FromContext(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "tenant context required")
+		return
+	}
+	// (#275 R111) admin gate: the route sits outside every gateway admin
+	// prefix, so the in-service gate is the only protection.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	var log []*NotificationLogEntry
 	if h.notificationRepo != nil {
-		log, _ = h.notificationRepo.ListLog(r.Context(), 50)
+		log, _ = h.notificationRepo.ListLog(r.Context(), tc.TenantID.String(), 50)
 	}
 	if log == nil {
 		log = []*NotificationLogEntry{}

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
 // --- Tenant Access Consent ---
@@ -331,22 +333,51 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
+	// (#274 R111) the start arm missed the gate its siblings (end :395 /
+	// active :431) got in #241 R96 - previously ANY authenticated user
+	// could open an impersonation session row.
+	scopes := r.Header.Get("X-Scopes")
+	isPlatformAdmin := sbScopeListed(scopes, "platform:admin")
+	if !isPlatformAdmin && !sbScopeListed(scopes, "tenant:admin") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 
 	tenantUUID, err := uuid.Parse(req.TenantID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant_id"})
 		return
 	}
+	// (#274 R111) the target tenant came from the request body unchecked -
+	// a tenant-A admin could open sessions in tenant B's namespace. Only
+	// platform:admin may target a tenant other than the caller's own.
+	if !isPlatformAdmin {
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr != nil || tc.TenantID != tenantUUID {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-tenant impersonation requires platform:admin"})
+			return
+		}
+	}
 
-	// Check for active consent
+	// Check for active consent. (#274 R111) the role-class 'platform_admin'
+	// grant is only consumable by an actual platform:admin caller - it
+	// previously matched ANY caller that passed the (then absent) gate.
 	var consentID string
 	var scope string
-	err = h.svc.Pool().QueryRow(r.Context(), `
-		SELECT id::text, scope FROM tenant_access_consents
-		WHERE tenant_id = $1 AND granted_to IN ('platform_admin', $2)
-		  AND revoked_at IS NULL
-		  AND (expires_at IS NULL OR expires_at > NOW())
-		ORDER BY created_at DESC LIMIT 1`, tenantUUID, impersonatorStr).Scan(&consentID, &scope)
+	if isPlatformAdmin {
+		err = h.svc.Pool().QueryRow(r.Context(), `
+			SELECT id::text, scope FROM tenant_access_consents
+			WHERE tenant_id = $1 AND granted_to IN ('platform_admin', $2)
+			  AND revoked_at IS NULL
+			  AND (expires_at IS NULL OR expires_at > NOW())
+			ORDER BY created_at DESC LIMIT 1`, tenantUUID, impersonatorStr).Scan(&consentID, &scope)
+	} else {
+		err = h.svc.Pool().QueryRow(r.Context(), `
+			SELECT id::text, scope FROM tenant_access_consents
+			WHERE tenant_id = $1 AND granted_to = $2
+			  AND revoked_at IS NULL
+			  AND (expires_at IS NULL OR expires_at > NOW())
+			ORDER BY created_at DESC LIMIT 1`, tenantUUID, impersonatorStr).Scan(&consentID, &scope)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":   "no active consent for this tenant",
