@@ -450,6 +450,51 @@ func TestHandleBulk_PatchUser(t *testing.T) {
 	}
 }
 
+// (#279 R113) regression: a bulk PATCH active:false is SCIM-driven
+// deprovisioning - it was previously a silent no-op returning 200 while
+// the single-op PATCH honored active. Must lock the account.
+func TestHandleBulk_PatchUser_ActiveFalse_LocksUser(t *testing.T) {
+	h := newBulkTestHandler()
+	createBody := `{
+		"Operations": [{
+			"method": "POST", "path": "/Users", "bulkId": "c",
+			"data": {"userName": "depuser", "emails": [{"value": "dep@test.com"}], "displayName": "D"}
+		}]
+	}`
+	reqC := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(createBody))
+	reqC.Header.Set("X-Tenant-ID", testTenantID)
+	wC := httptest.NewRecorder()
+	h.handleBulk(wC, reqC)
+	var respC BulkResponse
+	json.Unmarshal(wC.Body.Bytes(), &respC)
+	userID := strings.TrimPrefix(respC.Operations[0].Location, "/scim/v2/Users/")
+
+	patchBody := `{
+		"Operations": [{
+			"method": "PATCH", "path": "/Users/` + userID + `", "bulkId": "p",
+			"data": {"Operations": [{"op": "replace", "path": "active", "value": false}]}
+		}]
+	}`
+	reqP := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(patchBody))
+	reqP.Header.Set("X-Tenant-ID", testTenantID)
+	wP := httptest.NewRecorder()
+	h.handleBulk(wP, reqP)
+
+	var respP BulkResponse
+	json.Unmarshal(wP.Body.Bytes(), &respP)
+	if respP.Operations[0].Status != "200" {
+		t.Errorf("expected 200, got %s: %s", respP.Operations[0].Status, wP.Body.String())
+	}
+	uid := uuid.MustParse(userID)
+	got, err := h.svc.GetUser(bulkTestCtx(), uid)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if got.Status == domain.UserStatusActive {
+		t.Errorf("bulk PATCH active:false must lock the user, status still %s", got.Status)
+	}
+}
+
 func TestHandleBulk_PatchUser_NotFound(t *testing.T) {
 	h := newBulkTestHandler()
 	body := `{
