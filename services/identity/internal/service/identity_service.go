@@ -3,8 +3,9 @@ package service
 
 import (
 	"context"
-	"log/slog"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/pkg/authprovider"
@@ -49,6 +50,14 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	if len(input.Username) > 255 || len(input.Email) > 320 || len(input.DisplayName) > 255 || len(input.Phone) > 32 || len(input.Locale) > 10 || len(input.Timezone) > 64 {
 		return nil, gerr.InvalidArgument("input field exceeds maximum length")
 	}
+
+	// SECURITY (#250 R100): normalize the email at the single write boundary
+	// every creation path funnels through (direct, JIT, SCIM, registration).
+	// Emails were stored verbatim while the UNIQUE(tenant_id,email) is
+	// case-sensitive - User@x.com and user@x.com became two accounts and the
+	// exact-match lookups (password reset, JIT, social bind) split identity
+	// across the twins.
+	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
 
 	// Check for existing username or email.
 	if existing, _ := s.repo.GetUserByUsername(ctx, tc.TenantID, input.Username); existing != nil {

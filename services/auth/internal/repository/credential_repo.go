@@ -3,9 +3,9 @@ package repository
 
 import (
 	"context"
-	stderrors "errors"
 	"database/sql"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -33,7 +33,7 @@ func (r *CredentialRepository) FindByIDentifier(ctx context.Context, tenantID uu
 		FROM credentials c
 		LEFT JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
 		WHERE c.tenant_id = $1 AND c.type = 'password'
-		  AND (c.identifier = $2 OR u.email = $2 OR u.username = $2)
+		  AND (lower(c.identifier) = lower($2) OR lower(u.email) = lower($2) OR lower(u.username) = lower($2)) -- (#250 R100) case-insensitive identifier match
 		LIMIT 1`,
 		tenantID, identifier,
 	)

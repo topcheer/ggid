@@ -348,7 +348,7 @@ func (h *Handler) jitProvisionUser(ctx context.Context, tenantID uuid.UUID, info
 	if h.pool != nil && info.Email != "" && info.EmailVerified {
 		var userIDStr string
 		err := h.pool.QueryRow(ctx,
-			`SELECT id::text FROM users WHERE email = $1 AND tenant_id = $2`,
+			`SELECT id::text FROM users WHERE lower(email) = lower($1) AND tenant_id = $2 -- (#250 R100)`,
 			info.Email, tenantID).Scan(&userIDStr)
 		if err == nil {
 			userID, _ := uuid.Parse(userIDStr)

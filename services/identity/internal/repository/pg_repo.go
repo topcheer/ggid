@@ -171,7 +171,9 @@ func (r *pgRepo) GetUserByUsername(ctx context.Context, tenantID uuid.UUID, user
 }
 
 func (r *pgRepo) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*domain.User, error) {
-	return r.getUserByColumn(ctx, tenantID, "email = $1", email)
+	// (#250 R100) case-insensitive match: legacy rows may hold mixed case
+	// and callers may pass either variant - lower() on both sides.
+	return r.getUserByColumn(ctx, tenantID, "lower(email) = lower($1)", email)
 }
 
 func (r *pgRepo) getUserByColumn(ctx context.Context, tenantID uuid.UUID, where, value string) (*domain.User, error) {

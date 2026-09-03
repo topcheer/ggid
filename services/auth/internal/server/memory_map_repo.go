@@ -522,6 +522,21 @@ func (r *authMemoryMapRepo) GetJSON(ctx context.Context, table, id string) (map[
 	return m, nil
 }
 
+// EnforceDeviceFPCap trims a user's fingerprint rows in PG to the newest
+// `cap` devices (#251 R100). The in-memory registry cap (#249) never reached
+// the durable table: countUserFP counted the map only and evictOldestFP
+// deleted map entries only, so the PG deployment (the source of truth when
+// configured) kept unbounded per-user rows.
+func (r *authMemoryMapRepo) EnforceDeviceFPCap(ctx context.Context, userID string, cap int) error {
+	if r.pool == nil {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `DELETE FROM auth_device_fingerprints_json
+WHERE data->>'user_id' = $1
+  AND id NOT IN (SELECT id FROM auth_device_fingerprints_json WHERE data->>'user_id' = $1 ORDER BY data->>'last_seen' DESC LIMIT $2)`, userID, cap)
+	return err
+}
+
 // CleanupExpired deletes rows past their expires_at timestamp.
 func (r *authMemoryMapRepo) CleanupExpired(ctx context.Context) (int64, error) {
 	if r.pool == nil {

@@ -124,6 +124,9 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 				row["last_seen"] = now
 				row["session_count"] = sessionCount
 				h.memMapRepo.StoreJSON(r.Context(), "auth_device_fingerprints_json", fpKey, row)
+				// (#251 R100) enforce the per-user cap in the DURABLE store -
+				// the map-only cap never bounded this table.
+				_ = h.memMapRepo.EnforceDeviceFPCap(r.Context(), userID, 20)
 				row["last_seen"] = now
 				writeJSON(w, http.StatusOK, map[string]any{"status": "existing", "device": row})
 				return
@@ -161,6 +164,8 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 				"screen": fp.Screen, "timezone": fp.Timezone, "plugins_hash": fp.PluginsHash,
 				"first_seen": fp.FirstSeen, "last_seen": fp.LastSeen, "session_count": fp.SessionCount,
 			})
+			// (#251 R100) same durable cap on the insert path.
+			_ = h.memMapRepo.EnforceDeviceFPCap(r.Context(), userID, 20)
 		}
 
 		writeJSON(w, http.StatusCreated, map[string]any{
