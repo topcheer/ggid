@@ -156,7 +156,23 @@ func (h *HTTPHandler) handleJMLOrchestrate(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	run.Status = "completed"
+	// (#285 R116) 'completed' despite failed revoke phases: only fatal
+	// failures (create/disable_account) marked the run failed - a leaver
+	// run with revoke_sessions+revoke_roles both failing reported a
+	// successful offboarding while sessions/roles SURVIVED. Any failed
+	// phase now surfaces in the top-level state machine.
+	anyFailed := false
+	for i := range run.Phases {
+		if run.Phases[i].Status == "failed" {
+			anyFailed = true
+			slog.Warn("JML orchestrate: phase failed", "run_id", run.ID, "phase", run.Phases[i].Name, "message", run.Phases[i].Message)
+		}
+	}
+	if anyFailed {
+		run.Status = "completed_with_errors"
+	} else {
+		run.Status = "completed"
+	}
 	completed := time.Now().UTC()
 	run.CompletedAt = &completed
 
@@ -267,22 +283,22 @@ func (h *HTTPHandler) executeJMLPhaseDirect(tenantID, userID uuid.UUID, trigger,
 		// Verify user exists (skip check if pool unavailable — handled by caller).
 		return jmlPhaseResult{status: "success", message: "user account verified"}
 
+	// (#285 R116) mutating phases previously returned fabricated
+	// "success" here without performing anything (same class as the
+	// #53 R104 deprovision fix) - they now report not performed
+	// honestly. Production always wires the JML engine (server.go), so
+	// this fallback only runs under degraded/test construction.
 	case "assign_role":
-		// Would call policy service; log as success in fallback mode.
-		slog.Info("JML orchestrate: assign_role (fallback)", "user_id", userID)
-		return jmlPhaseResult{status: "success"}
+		return jmlPhaseResult{status: "not_performed", message: "lifecycle engine not wired; role assignment skipped"}
 
 	case "disable_account":
-		slog.Info("JML orchestrate: disable_account (fallback)", "user_id", userID)
-		return jmlPhaseResult{status: "success"}
+		return jmlPhaseResult{status: "not_performed", message: "lifecycle engine not wired; account disable skipped"}
 
 	case "revoke_sessions":
-		slog.Info("JML orchestrate: revoke_sessions (fallback)", "user_id", userID)
-		return jmlPhaseResult{status: "success"}
+		return jmlPhaseResult{status: "not_performed", message: "lifecycle engine not wired; session revocation skipped"}
 
 	case "revoke_roles":
-		slog.Info("JML orchestrate: revoke_roles (fallback)", "user_id", userID)
-		return jmlPhaseResult{status: "success"}
+		return jmlPhaseResult{status: "not_performed", message: "lifecycle engine not wired; role revocation skipped"}
 
 	case "provision_apps", "mfa_enroll_guide", "access_review_trigger", "notify_manager", "recalc_permissions", "archive_audit":
 		// These are notification/orchestration phases — success in fallback.

@@ -314,9 +314,19 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 		// sa-183: credentials is RLS-covered (mig 047) - a raw pool read
 		// never sets app.tenant_id and reports 'no credentials' under
 		// non-superuser roles; use the RLS-aware query helper.
-		if qerr := rls.WithTenantQueryRow(ctx, pool,
+		//
+		// (#286 R116) the gate previously refused only on
+		// qerr==nil && n==0 - a real query error (pool exhausted,
+		// transient disconnect, ctx cancel) fell through to claim+flip
+		// and revived a credential-less half-orphan during exactly the
+		// degraded-DB conditions that fail the read. Fail closed.
+		qerr := rls.WithTenantQueryRow(ctx, pool,
 			`SELECT count(*) FROM credentials WHERE user_id = $1 AND tenant_id = $2`,
-			id, tc.TenantID).Scan(&n); qerr == nil && n == 0 {
+			id, tc.TenantID).Scan(&n)
+		if qerr != nil {
+			return nil, gerr.New(gerr.ErrInternal, "credential gate unavailable; refusing to restore")
+		}
+		if n == 0 {
 			return nil, gerr.New(gerr.ErrFailedPrecondition,
 				"user was cascade-deleted with no credentials remaining; reset the user's password first to re-provision")
 		}
