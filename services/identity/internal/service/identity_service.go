@@ -158,16 +158,24 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	compensate := func() {
 		if userCommitted {
 			if pool := s.Pool(); pool != nil {
-				// rows this function may have written after the users row
+				// Rows this function may have written after the users row
 				// (the users table has no FK cascade - DeleteUser does its
 				// own 15-table sweep, mirror the touched subset here).
-				if _, delErr := pool.Exec(ctx, `
-					DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2;
-					DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2;
-					DELETE FROM users WHERE id = $1 AND tenant_id = $2;
-				`, user.ID, tc.TenantID); delErr != nil {
-					slog.Error("CreateUser: ghost-user rollback failed (quota released but user row remains)",
-						"user_id", user.ID, "tenant_id", tc.TenantID, "error", delErr)
+				// One statement per Exec: pgx's default extended protocol
+				// REJECTS multi-statement Execs that carry bind args
+				// ("cannot insert multiple commands into a prepared
+				// statement") - a combined sweep would silently fail at
+				// every production invocation (sa-171).
+				sweep := []string{
+					`DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2`,
+					`DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2`,
+					`DELETE FROM users WHERE id = $1 AND tenant_id = $2`,
+				}
+				for _, q := range sweep {
+					if _, delErr := pool.Exec(ctx, q, user.ID, tc.TenantID); delErr != nil {
+						slog.Error("CreateUser: ghost-user rollback step failed (quota released but row remains)",
+							"query", q, "user_id", user.ID, "tenant_id", tc.TenantID, "error", delErr)
+					}
 				}
 			}
 		}
