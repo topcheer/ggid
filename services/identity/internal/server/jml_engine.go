@@ -215,7 +215,12 @@ func (e *JMLEngine) executeAction(action LifecycleAction, event LifecycleEvent, 
 // callPolicyAssignRole calls the policy service internal API to assign a role.
 func (e *JMLEngine) callPolicyAssignRole(tenantID, userID uuid.UUID, roleIDStr string) error {
 	if e.policyURL == "" {
-		return nil // dev mode: no policy service configured
+		// (#260 R105) honest failure instead of fabricated success: nothing
+		// is configured (SetPolicyURL has no caller repo-wide), so reporting
+		// the role as assigned would be a fabricated mutation record - and
+		// the moment wiring lands this same path becomes real privilege
+		// escalation if the caller gate is ever loosened.
+		return fmt.Errorf("policy service not configured: role assignment not performed")
 	}
 	roleID, err := uuid.Parse(roleIDStr)
 	if err != nil {
@@ -241,7 +246,8 @@ func (e *JMLEngine) callPolicyAssignRole(tenantID, userID uuid.UUID, roleIDStr s
 // callPolicyRevokeAll revokes all roles for a user.
 func (e *JMLEngine) callPolicyRevokeAll(tenantID, userID uuid.UUID) error {
 	if e.policyURL == "" {
-		return nil
+		// (#260 R105) honest failure - see callPolicyAssignRole.
+		return fmt.Errorf("policy service not configured: role revocation not performed")
 	}
 	body, _ := json.Marshal(map[string]any{
 		"user_id":   userID.String(),

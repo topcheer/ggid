@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -33,6 +34,19 @@ type CampaignRequest struct {
 }
 
 func (h *HTTPHandler) handleAccessReviewCampaigns(w http.ResponseWriter, r *http.Request) {
+	// (#259 R105) admin gate: this path sits outside the gateway admin
+	// prefixes, so the in-service gate is the ONLY authorization - any
+	// authenticated user could previously create campaigns and read every
+	// tenant's campaigns (List had no tenant predicate).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tc, terr := ggidtenant.FromContext(r.Context())
+	if terr != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing tenant context")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req CampaignRequest
@@ -67,7 +81,7 @@ func (h *HTTPHandler) handleAccessReviewCampaigns(w http.ResponseWriter, r *http
 			ItemsTotal:         0,
 			ItemsReviewed:      0,
 		}
-		// Persist to PG.
+		// Persist to PG (tenant-bound, #259).
 		if h.identityPolicyMap != nil {
 			data := map[string]any{
 				"campaign_name": camp.CampaignName, "scope": camp.Scope,
@@ -75,7 +89,10 @@ func (h *HTTPHandler) handleAccessReviewCampaigns(w http.ResponseWriter, r *http
 				"reminders_enabled": camp.RemindersEnabled, "auto_revoke_on_expiry": camp.AutoRevokeOnExpiry,
 				"status": camp.Status, "created_at": camp.CreatedAt,
 			}
-			h.identityPolicyMap.Store(r.Context(), "review_campaigns_store", camp.CampaignID, data)
+			if err := h.identityPolicyMap.StoreWithTenant(r.Context(), "review_campaigns_store", camp.CampaignID, tc.TenantID, data); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist campaign")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -83,7 +100,7 @@ func (h *HTTPHandler) handleAccessReviewCampaigns(w http.ResponseWriter, r *http
 	case http.MethodGet:
 		var campaigns []AccessReviewCampaign
 		if h.identityPolicyMap != nil {
-			rows, _ := h.identityPolicyMap.List(r.Context(), "review_campaigns_store")
+			rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "review_campaigns_store", tc.TenantID)
 			for _, row := range rows {
 				camp := AccessReviewCampaign{
 					CampaignID:   getString(row, "id"),

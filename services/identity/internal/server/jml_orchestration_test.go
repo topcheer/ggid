@@ -53,7 +53,7 @@ func TestTriggerToEventType(t *testing.T) {
 		"joiner": "user.created",
 		"mover":  "user.role_changed",
 		"leaver": "user.deleted",
-		"":      "",
+		"":       "",
 	}
 	for trigger, expected := range cases {
 		if got := triggerToEventType(trigger); got != expected {
@@ -69,6 +69,7 @@ func TestJMLOrchestrate_InvalidTrigger(t *testing.T) {
 
 	body := `{"user_id":"` + uuid.New().String() + `","trigger":"invalid"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/lifecycle/orchestrate", io.NopCloser(strings.NewReader(body)))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#260 R105) admin gate
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 
 	rr := httptest.NewRecorder()
@@ -85,6 +86,7 @@ func TestJMLOrchestrate_InvalidUserID(t *testing.T) {
 
 	body := `{"user_id":"not-a-uuid","trigger":"joiner"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/lifecycle/orchestrate", io.NopCloser(strings.NewReader(body)))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#260 R105) admin gate
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 
 	rr := httptest.NewRecorder()
@@ -103,6 +105,7 @@ func TestJMLOrchestrate_Joiner_FallbackSuccess(t *testing.T) {
 
 	body := `{"user_id":"` + userID.String() + `","trigger":"joiner","user_attrs":{"department":"engineering"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/lifecycle/orchestrate", io.NopCloser(strings.NewReader(body)))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#260 R105) admin gate
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 
 	rr := httptest.NewRecorder()
@@ -139,6 +142,7 @@ func TestJMLOrchestrate_Leaver_FallbackSuccess(t *testing.T) {
 
 	body := `{"user_id":"` + userID.String() + `","trigger":"leaver"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/lifecycle/orchestrate", io.NopCloser(strings.NewReader(body)))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#260 R105) admin gate
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 
 	rr := httptest.NewRecorder()

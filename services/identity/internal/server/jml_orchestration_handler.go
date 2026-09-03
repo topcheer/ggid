@@ -83,6 +83,13 @@ func (h *HTTPHandler) handleJMLOrchestrate(w http.ResponseWriter, r *http.Reques
 	}
 
 	// POST → run orchestration
+	// (#260 R105) admin gate: this path sits outside the gateway admin
+	// prefixes; previously any authenticated user could drive lifecycle
+	// phases (including role assignment) against an arbitrary user_id.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")

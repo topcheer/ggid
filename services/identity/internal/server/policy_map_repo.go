@@ -74,6 +74,55 @@ func (r *identityPolicyMapRepo) Store(ctx context.Context, table, id string, dat
 	return err
 }
 
+// StoreWithTenant (#259 R105) persists a tenant-bound row - the campaigns
+// path previously left tenant_id NULL, making every campaign readable
+// across tenants via List.
+func (r *identityPolicyMapRepo) StoreWithTenant(ctx context.Context, table, id string, tenantID uuid.UUID, data map[string]any) error {
+	if r.pool == nil || !validTable(table) {
+		return nil
+	}
+	if id == "" {
+		id = uuid.New().String()
+	}
+	jsonData, _ := json.Marshal(data)
+	_, err := r.pool.Exec(ctx, fmt.Sprintf(
+		`INSERT INTO %s (id, tenant_id, data, created_at) VALUES ($1, $2, $3, now())
+		 ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, tenant_id = EXCLUDED.tenant_id`, table), id, tenantID, jsonData)
+	return err
+}
+
+// ListForTenant (#259 R105) returns only the caller tenant's rows (the
+// generic List has no tenant predicate - fine for internal tables, a
+// cross-tenant leak for tenant-scoped data like review campaigns).
+func (r *identityPolicyMapRepo) ListForTenant(ctx context.Context, table string, tenantID uuid.UUID) ([]map[string]any, error) {
+	if r.pool == nil || !validTable(table) {
+		return []map[string]any{}, nil
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 200`, table), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var created time.Time
+		if err := rows.Scan(&id, &data, &created); err != nil {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			continue
+		}
+		m["id"] = id
+		m["created_at"] = created
+		result = append(result, m)
+	}
+	return result, nil
+}
+
 func (r *identityPolicyMapRepo) List(ctx context.Context, table string) ([]map[string]any, error) {
 	if r.pool == nil || !validTable(table) {
 		return []map[string]any{}, nil
