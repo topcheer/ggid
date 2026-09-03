@@ -821,29 +821,11 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 	// failure permanently undercounted). ClaimUsage reserves the unit in
 	// ONE statement BEFORE the user is created; a create failure
 	// compensates by releasing the claim.
-	var qtc *ggidtenant.Context
-	if t, e := ggidtenant.FromContext(ctx); e == nil {
-		qtc = t
-	}
-	claimed := false
-	if h.quotaRepo != nil && qtc != nil {
-		limit, qerr := h.quotaRepo.ClaimLimit(ctx, qtc.TenantID.String(), "user_count")
-		if qerr != nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
-			return
-		}
-		ok, qerr := h.quotaRepo.ClaimUsage(ctx, qtc.TenantID.String(), "user_count", limit)
-		if qerr != nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "quota service unavailable")
-			return
-		}
-		if !ok {
-			writeJSONError(w, http.StatusTooManyRequests, "user quota exceeded for this tenant")
-			return
-		}
-		claimed = true
-	}
-
+	// (#270 R110) quota enforcement moved INTO IdentityService.CreateUser
+	// (claim + compensation): the handler-level claim covered only this
+	// REST path while SCIM single/bulk and CSV import bypassed it entirely;
+	// keeping it here would double-claim. Refusal now surfaces as the
+	// service's ErrResourceExhausted -> writeServiceError -> 429.
 	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
 		Username:    req.Username,
 		Email:       req.Email,
@@ -854,12 +836,6 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		Timezone:    req.Timezone,
 	})
 	if err != nil {
-		if claimed {
-			// (#261) release the reserved unit - the user was not created.
-			if relErr := h.quotaRepo.IncrementUsage(ctx, qtc.TenantID.String(), "user_count", -1); relErr != nil {
-				slog.Warn("quota claim release failed", "tenant_id", qtc.TenantID, "error", relErr)
-			}
-		}
 		writeServiceError(w, err)
 		return
 	}
@@ -869,9 +845,9 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 	// Audit event: user created (#157 R64 - the usage table used to stay at
 	// zero forever because nothing incremented it; the increment itself is
 	// now the pre-create ClaimUsage from #261).
-	if qtc != nil {
+	if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
-		h.publishAuditEvent("user.create", "success", "user", user.ID, qtc.TenantID, actorID)
+		h.publishAuditEvent("user.create", "success", "user", user.ID, tc.TenantID, actorID)
 	}
 }
 
