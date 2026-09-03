@@ -2698,12 +2698,24 @@ func (h *Handler) loginAttempts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SECURITY (#244 R97): login history (source IP + UA per attempt) is
+	// reconnaissance material - admin scope required. No existing consumer
+	// breaks (console has zero references; the SDK path-shaped call 405s
+	// today).
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	username := r.URL.Query().Get("username")
 	if username == "" {
 		username = r.Header.Get("X-User-ID")
 	}
 	if username == "" {
 		writeError(w, http.StatusBadRequest, "username query parameter is required")
+		return
+	}
+	if len(username) > 64 || !validUsernameChars(username) {
+		writeError(w, http.StatusBadRequest, "invalid username")
 		return
 	}
 

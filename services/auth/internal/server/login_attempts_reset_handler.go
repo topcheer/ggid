@@ -19,10 +19,26 @@ func (h *Handler) handleLoginAttemptsReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// SECURITY (#243 R97): the 'Admin-only' comment above was never enforced
+	// - any authenticated user could clear any user's brute-force lockout
+	// counter, defeating account lockout. Mirror session_revoke_handler's
+	// admin gate.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	// Extract username from path.
 	username := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/login-attempts/")
 	if username == "" || strings.Contains(username, "/") {
 		writeError(w, http.StatusBadRequest, "username required in path")
+		return
+	}
+	// (#243 R97) charset+length cap: username feeds a Redis key verbatim -
+	// '*' would batch-delete via the SCAN variant, ':' would shift the key
+	// namespace.
+	if len(username) > 64 || !validUsernameChars(username) {
+		writeError(w, http.StatusBadRequest, "invalid username")
 		return
 	}
 
@@ -44,4 +60,18 @@ func (h *Handler) handleLoginAttemptsReset(w http.ResponseWriter, r *http.Reques
 		"username": username,
 		"message":  "Login attempt counter reset. User can retry immediately.",
 	})
+}
+
+// validUsernameChars enforces [A-Za-z0-9._-] so usernames cannot carry Redis
+// key metacharacters (#243 R97).
+func validUsernameChars(u string) bool {
+	for _, c := range u {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }

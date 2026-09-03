@@ -788,7 +788,13 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // breaker to a hand-routed proxy invocation (#67 R32), mirroring the
 // canonical proxy path's guards (see the matchBackend dispatch above).
 func (gw *Gateway) serveProxiedWithGuards(w http.ResponseWriter, r *http.Request, prefix string, backend http.Handler) {
-	if to, ok := gw.timeouts[prefix]; ok && to > 0 {
+	// (#245 R97) snapshot the timeout under the reload lock: reading
+	// gw.timeouts bare races handleReloadRoutes' map swap (concurrent map
+	// read is a runtime FATAL). matchBackend below already RLocks - mirror it.
+	gw.mu.RLock()
+	to, ok := gw.timeouts[prefix]
+	gw.mu.RUnlock()
+	if ok && to > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), to)
 		defer cancel()
 		r = r.WithContext(ctx)
@@ -1074,8 +1080,13 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 // Defaults to 10 MiB; override via GATEWAY_MAX_BODY_SIZE_BYTES env var.
 func (gw *Gateway) maxBodySize() int64 {
 	const defaultMax = 10 * 1024 * 1024
-	if gw.cfg != nil && gw.cfg.MaxBodySize > 0 {
-		return gw.cfg.MaxBodySize
+	// (#245 R97) snapshot cfg under the reload lock - bare gw.cfg read races
+	// handleReloadRoutes' swap.
+	gw.mu.RLock()
+	cfg := gw.cfg
+	gw.mu.RUnlock()
+	if cfg != nil && cfg.MaxBodySize > 0 {
+		return cfg.MaxBodySize
 	}
 	if v := os.Getenv("GATEWAY_MAX_BODY_SIZE_BYTES"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
