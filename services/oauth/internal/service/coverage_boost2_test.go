@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
+	pkgerros "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/golang-jwt/jwt/v5"
@@ -1620,5 +1621,47 @@ func TestApproveDeviceCode_AlreadyConsumed(t *testing.T) {
 		t.Fatal("#202: approving an already-consumed request must fail")
 	} else if !strings.Contains(err.Error(), "already resolved") {
 		t.Errorf("expected 'already resolved', got '%s'", err.Error())
+	}
+}
+
+// (#325 R139) oauth_clients.name is VARCHAR(100): an overlong client_name
+// must be rejected as ErrInvalidArgument (-> 400 invalid_client_metadata
+// per RFC 7591) BEFORE reaching the INSERT, not as a pgx 22001 -> 500.
+func TestDynamicClientRegister_ClientNameTooLong(t *testing.T) {
+	svc, _, _, _ := newTestOAuthService()
+
+	ctx := tenant.WithContext(context.Background(), &tenant.Context{
+		TenantID:       testTenantID,
+		IsolationLevel: tenant.IsolationShared,
+	})
+
+	cases := []struct {
+		name       string
+		clientName string
+		wantErr    bool
+	}{
+		{"100 ascii exactly at the cap", strings.Repeat("x", 100), false},
+		{"101 ascii one over", strings.Repeat("x", 101), true},
+		{"40 CJK chars = 120 bytes (Go len() is bytes; stricter than PG chars)", strings.Repeat("中", 40), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.DynamicClientRegister(ctx, &DynamicRegistrationRequest{
+				RedirectURIs: []string{"https://app.example.com/cb"},
+				ClientName:   tc.clientName,
+			})
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected ErrInvalidArgument for client_name len=%d, got nil", len(tc.clientName))
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for len=%d: %v", len(tc.clientName), err)
+			}
+			if tc.wantErr {
+				ggErr, ok := pkgerros.AsGGIDError(err)
+				if !ok || ggErr.Code != pkgerros.ErrInvalidArgument {
+					t.Fatalf("expected ErrInvalidArgument, got %#v", err)
+				}
+			}
+		})
 	}
 }
