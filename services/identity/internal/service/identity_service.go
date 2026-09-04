@@ -19,6 +19,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// validateUsername enforces the #255 R103 charset gate at every write
+// boundary. Extracted (#290 R118) so UpdateUser can share it: once #284
+// made users.username writable, the SCIM PUT/PATCH surfaces had NO gate -
+// 'victim@tenant.com' as a userName recreated the cross-account login
+// ambiguity in the OR-resolution (username = $2 OR email = $2).
+func validateUsername(name string) error {
+	if strings.ContainsAny(name, "@ \t\n\r") || strings.HasPrefix(name, "+") || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return gerr.InvalidArgument("username must not contain '@', whitespace, control characters, or a leading '+'")
+	}
+	return nil
+}
+
 // IdentityService implements the core identity management operations.
 type IdentityService struct {
 	repo repository.UserRepository
@@ -81,8 +93,8 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	// another user's email) or "+15551234567" (phone-routed) made
 	// FindByIDentifier resolve indeterminately across accounts and
 	// login_orchestrator misclassify the identifier permanently.
-	if strings.ContainsAny(input.Username, "@ \t\n\r") || strings.HasPrefix(input.Username, "+") || strings.ContainsFunc(input.Username, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return nil, gerr.InvalidArgument("username must not contain '@', whitespace, control characters, or a leading '+'")
+	if err := validateUsername(input.Username); err != nil {
+		return nil, err
 	}
 
 	// Check for existing username or email.
@@ -172,8 +184,14 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 					`DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2`,
 					`DELETE FROM users WHERE id = $1 AND tenant_id = $2`,
 				}
+				// (#289 R118) compensating writes must outlive the
+				// request they compensate: the request ctx is often the
+				// reason the primary path failed (client disconnect, bulk
+				// 15s deadline) - reusing it guarantees the rollback
+				// fails too (pgx rejects any Exec on a canceled ctx).
+				cctx := context.WithoutCancel(ctx)
 				for _, q := range sweep {
-					if _, delErr := pool.Exec(ctx, q, user.ID, tc.TenantID); delErr != nil {
+					if _, delErr := pool.Exec(cctx, q, user.ID, tc.TenantID); delErr != nil {
 						slog.Error("CreateUser: ghost-user rollback step failed (quota released but row remains)",
 							"query", q, "user_id", user.ID, "tenant_id", tc.TenantID, "error", delErr)
 					}
@@ -181,7 +199,7 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 			}
 		}
 		if s.quota != nil {
-			if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+			if relErr := s.quota.IncrementUsage(context.WithoutCancel(ctx), tc.TenantID.String(), "user_count", -1); relErr != nil {
 				slog.Warn("quota claim release failed", "tenant_id", tc.TenantID, "error", relErr)
 			}
 		}
@@ -256,6 +274,25 @@ func (s *IdentityService) UpdateUser(ctx context.Context, id uuid.UUID, input *d
 	if err != nil {
 		return nil, gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
 	}
+	// (#290 R118) mirror CreateUser's gates for the fields the update
+	// now persists (#284): username charset + per-field lengths.
+	if input.Username != nil {
+		if len(*input.Username) > 255 {
+			return nil, gerr.InvalidArgument("username exceeds maximum length")
+		}
+		if err := validateUsername(*input.Username); err != nil {
+			return nil, err
+		}
+	}
+	if input.Email != nil && len(*input.Email) > 320 {
+		return nil, gerr.InvalidArgument("email exceeds maximum length")
+	}
+	if input.DisplayName != nil && len(*input.DisplayName) > 255 {
+		return nil, gerr.InvalidArgument("display name exceeds maximum length")
+	}
+	if input.Phone != nil && len(*input.Phone) > 32 {
+		return nil, gerr.InvalidArgument("phone exceeds maximum length")
+	}
 	return s.repo.UpdateUser(ctx, tc.TenantID, id, input)
 }
 
@@ -277,7 +314,7 @@ func (s *IdentityService) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	// pairing. Best-effort: a release failure logs loudly rather than
 	// failing the already-committed delete.
 	if s.quota != nil {
-		if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+		if relErr := s.quota.IncrementUsage(context.WithoutCancel(ctx), tc.TenantID.String(), "user_count", -1); relErr != nil {
 			slog.Warn("DeleteUser: quota unit release failed (usage now overcounts)", "tenant_id", tc.TenantID, "user_id", id, "error", relErr)
 		}
 	}
@@ -358,7 +395,7 @@ func (s *IdentityService) RestoreUser(ctx context.Context, id uuid.UUID) (*domai
 	user, err := s.repo.RestoreDeletedUser(ctx, tc.TenantID, id)
 	if err != nil {
 		if s.quota != nil {
-			if relErr := s.quota.IncrementUsage(ctx, tc.TenantID.String(), "user_count", -1); relErr != nil {
+			if relErr := s.quota.IncrementUsage(context.WithoutCancel(ctx), tc.TenantID.String(), "user_count", -1); relErr != nil {
 				slog.Warn("RestoreUser: claim compensation failed (usage overcounts)", "tenant_id", tc.TenantID, "user_id", id, "error", relErr)
 			}
 		}

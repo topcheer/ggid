@@ -407,6 +407,23 @@ func TestDeleteUser_RepoError(t *testing.T) {
 
 // --- Status change error paths ---
 
+// (#290 R118) regression: the update path now shares the #255 charset
+// gate - once #284 made username writable, 'victim@tenant.com' recreated
+// the cross-account login ambiguity in the OR-resolution.
+func TestUpdateUser_UsernameCharset_Rejected(t *testing.T) {
+	repo := newMockRepo()
+	svc := NewIdentityService(repo)
+
+	userID := uuid.New()
+	repo.users[userID] = &domain.User{ID: userID, Username: "okuser", Status: domain.UserStatusActive}
+
+	for _, bad := range []string{"victim@tenant.com", "+15551234567", "has space", "ctrl\x01x"} {
+		if _, err := svc.UpdateUser(testCtx(testTenantID), userID, &domain.UpdateUserInput{Username: &bad}); err == nil {
+			t.Errorf("expected username %q to be rejected on update, got nil error", bad)
+		}
+	}
+}
+
 func TestRestoreUser_Success(t *testing.T) {
 	repo := newMockRepo()
 	svc := NewIdentityService(repo)
