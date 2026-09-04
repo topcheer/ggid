@@ -1316,6 +1316,48 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "request validation failed"})
 			return
 		}
+		// (#310 R127) the six-knob DCR security config previously had zero
+		// consumers - 'open registration disabled' did nothing on this
+		// unauthenticated endpoint. Enforce it here (all knobs live in this
+		// package; the service layer stays knob-free).
+		cfg := getDynamicRegistrationConfig()
+		if !cfg.AllowOpenRegistration {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation_not_allowed", "error_description": "dynamic client registration is disabled on this server"})
+			return
+		}
+		if cfg.MaxRedirectURIs > 0 && len(req.RedirectURIs) > cfg.MaxRedirectURIs {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "too many redirect_uris"})
+			return
+		}
+		if cfg.RequireSoftwareStatement && req.SoftwareID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "software_statement (software_id) is required"})
+			return
+		}
+		// Metadata URI family gets the same scheme check redirect_uris have
+		// (javascript:/data: logo_uri = consent-page phishing vector).
+		validateDCRURI := func(field, uri string) bool {
+			if uri == "" {
+				return true
+			}
+			parsed, perr := url.Parse(uri)
+			return perr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https")
+		}
+		for _, m := range []struct {
+			field, uri string
+			enabled    bool
+		}{
+			{"client_uri", req.ClientURI, cfg.ClientURIValidation},
+			{"logo_uri", req.LogoURI, cfg.LogoURIValidation},
+			// policy/tos/jwks always validated - they render or fetch like the above.
+			{"policy_uri", req.PolicyURI, true},
+			{"tos_uri", req.TosURI, true},
+			{"jwks_uri", req.JwksURI, true},
+		} {
+			if m.enabled && !validateDCRURI(m.field, m.uri) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": m.field + " must use http or https scheme"})
+				return
+			}
+		}
 		result, err := oauthSvc.DynamicClientRegister(ctx, &req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
@@ -1383,34 +1425,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		writeJSON(w, http.StatusOK, result)
 	})
 
-	// Dynamic Client Registration (RFC 7591)
+	// (#310 R127) extracted from an inline closure for testability; the six
+	// DCR security knobs are enforced inside (the Server literal does not
+	// exist yet at registration time, so this is a package function).
 	mux.HandleFunc("/oauth/register", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method_not_allowed"}})
-			return
-		}
-		var req service.DynamicRegistrationRequest
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid request body"}})
-			return
-		}
-		// Inject tenant context from header or query param.
-		ctx, err := injectTenantContext(r)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "request validation failed"})
-			return
-		}
-		result, err := oauthSvc.DynamicClientRegister(ctx, &req)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
-			return
-		}
-		// RFC 7591: public clients (token_endpoint_auth_method=none) must not receive a client_secret.
-		if req.TokenEndpointAuthMethod == "none" {
-			result.ClientSecret = ""
-		}
-		writeJSON(w, http.StatusCreated, result)
+		handleDCRRegister(oauthSvc, w, r)
 	})
 
 	// OAuth Consent Screen
@@ -3654,4 +3673,78 @@ func validateConsentToken(token, clientID, userID, scope string) bool {
 var oauthRelayWhitelist = []string{
 	"/healthz", "/health", "/metrics", "/readyz",
 	"/oauth/", "/.well-known/", "/saml/",
+}
+
+// Dynamic Client Registration (RFC 7591)
+
+// handleDCRRegister serves RFC 7591 dynamic client registration.
+// Extracted from an inline closure for testability (#310 R127); the six
+// DCR security knobs are enforced here.
+func handleDCRRegister(svc *service.OAuthService, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method_not_allowed"}})
+		return
+	}
+	var req service.DynamicRegistrationRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "invalid request body"}})
+		return
+	}
+	// Inject tenant context from header or query param.
+	ctx, err := injectTenantContext(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "request validation failed"})
+		return
+	}
+	// (#310 R127) the six-knob DCR security config previously had zero
+	// consumers - 'open registration disabled' did nothing on this
+	// unauthenticated endpoint. Enforce it here.
+	cfg := getDynamicRegistrationConfig()
+	if !cfg.AllowOpenRegistration {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation_not_allowed", "error_description": "dynamic client registration is disabled on this server"})
+		return
+	}
+	if cfg.MaxRedirectURIs > 0 && len(req.RedirectURIs) > cfg.MaxRedirectURIs {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "too many redirect_uris"})
+		return
+	}
+	if cfg.RequireSoftwareStatement && req.SoftwareID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "software_statement (software_id) is required"})
+		return
+	}
+	// Metadata URI family gets the same scheme check redirect_uris have
+	// (javascript:/data: logo_uri = consent-page phishing vector).
+	validateDCRURI := func(uri string) bool {
+		if uri == "" {
+			return true
+		}
+		parsed, perr := url.Parse(uri)
+		return perr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https")
+	}
+	for _, m := range []struct {
+		field, uri string
+		enabled    bool
+	}{
+		{"client_uri", req.ClientURI, cfg.ClientURIValidation},
+		{"logo_uri", req.LogoURI, cfg.LogoURIValidation},
+		{"policy_uri", req.PolicyURI, true},
+		{"tos_uri", req.TosURI, true},
+		{"jwks_uri", req.JwksURI, true},
+	} {
+		if m.enabled && !validateDCRURI(m.uri) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": m.field + " must use http or https scheme"})
+			return
+		}
+	}
+	result, err := svc.DynamicClientRegister(ctx, &req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	// RFC 7591: public clients (token_endpoint_auth_method=none) must not receive a client_secret.
+	if req.TokenEndpointAuthMethod == "none" {
+		result.ClientSecret = ""
+	}
+	writeJSON(w, http.StatusCreated, result)
 }

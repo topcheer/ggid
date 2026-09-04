@@ -1285,6 +1285,12 @@ func (h *Handler) mfaSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// (#310 R127 sa-230 D3) mfa_devices.name is VARCHAR(100) - reject at the
+	// edge with a 400 instead of surfacing a 500 from the DB constraint.
+	if len(req.DeviceName) > 100 {
+		writeError(w, http.StatusBadRequest, "device_name too long (max 100)")
+		return
+	}
 
 	// SECURITY: Always extract user_id from JWT. Never trust request body user_id.
 	authHeader := r.Header.Get("Authorization")
@@ -2384,6 +2390,32 @@ func (h *Handler) phoneOTPSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#310 R127 sa-230 D2 family) mirror the mfaSetup IDOR guard: the body
+	// user_id must match the authenticated JWT subject (phone OTP send was
+	// the same ungated sibling emailChange was).
+	authHeader := r.Header.Get("Authorization")
+	tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+	eclaims := jwt.MapClaims{}
+	if _, err := jwt.ParseWithClaims(tokenStr, eclaims, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+		}
+		return h.authSvc.PublicKey(), nil
+	}); err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	if jwtSub, _ := eclaims["sub"].(string); jwtSub != userID.String() {
+		slog.Error("email change IDOR attempt: body user_id does not match JWT subject",
+			"body_user_id", body.UserID, "jwt_sub", jwtSub)
+		writeError(w, http.StatusForbidden, "user_id does not match authenticated identity")
+		return
+	}
+	if len(body.Phone) > 32 {
+		writeError(w, http.StatusBadRequest, "invalid phone")
+		return
+	}
+
 	otp, err := h.authSvc.SendPhoneOTP(r.Context(), tc.TenantID, userID, body.Phone)
 	if err != nil {
 		writeAuthError(w, err)
@@ -2651,6 +2683,32 @@ func (h *Handler) changeEmail(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(body.UserID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
+
+	// (#310 R127 sa-230 D2) mirror the mfaSetup IDOR guard + register-path
+	// email validation (the apply side is still a stub, but the entry point
+	// must not be an IDOR the day it lands).
+	authHeader := r.Header.Get("Authorization")
+	tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+	eclaims := jwt.MapClaims{}
+	if _, err := jwt.ParseWithClaims(tokenStr, eclaims, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+		}
+		return h.authSvc.PublicKey(), nil
+	}); err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	if jwtSub, _ := eclaims["sub"].(string); jwtSub != userID.String() {
+		slog.Error("email change IDOR attempt: body user_id does not match JWT subject",
+			"body_user_id", body.UserID, "jwt_sub", jwtSub)
+		writeError(w, http.StatusForbidden, "user_id does not match authenticated identity")
+		return
+	}
+	if _, err := mail.ParseAddress(body.NewEmail); err != nil || len(body.NewEmail) > 320 {
+		writeError(w, http.StatusBadRequest, "invalid new_email")
 		return
 	}
 
