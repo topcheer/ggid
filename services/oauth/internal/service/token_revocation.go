@@ -22,6 +22,12 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 		return nil // RFC 7009: return 200 even for empty token
 	}
 
+	// (#302 R123) keep the introspection cache honest: a revoked token must
+	// not surface active from a cached entry for up to the active TTL.
+	if s.introspectionCache != nil {
+		s.introspectionCache.InvalidateCache(tokenStr)
+	}
+
 	// Store the token hash in the revocation list.
 	tokenHash := hashTokenSHA256(tokenStr)
 

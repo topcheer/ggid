@@ -14,6 +14,10 @@ type CachedIntrospection struct {
 	ClientID string    `json:"client_id"`
 	Expiry   time.Time `json:"expiry"`
 	CachedAt time.Time `json:"cached_at"`
+	// Resp (#302 R123) full response projection for the hot introspection
+	// path - the legacy four fields are a lossy summary that cannot feed
+	// the handler (masking needs TenantID, the response needs everything).
+	Resp *IntrospectionResponse `json:"-"`
 }
 
 type CacheStats struct {
@@ -83,6 +87,42 @@ func (c *IntrospectionCache) SetCachedIntrospection(token string, result *Cached
 	}
 	c.cache[key] = result
 	c.stats.Sets++
+}
+
+// GetIntrospection (#302 R123) full-response read for the hot path.
+func (c *IntrospectionCache) GetIntrospection(token string) (*IntrospectionResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := hashToken(token)
+	entry, ok := c.cache[key]
+	if !ok || time.Since(entry.CachedAt) > c.ttlFor(entry) {
+		c.stats.Misses++
+		return nil, false
+	}
+	if entry.Resp == nil {
+		return nil, false
+	}
+	c.stats.Hits++
+	return entry.Resp, true
+}
+
+// SetIntrospection (#302 R123) caches a full response. Only ACTIVE results
+// are stored: an inactive result can stem from a transient DB-tier
+// fail-closed deny (pool blip -> IsTokenRevoked treats error as revoked),
+// and pinning that for minutes would manufacture a denial; JWTs are
+// immutable so an active entry can only be invalidated by revocation,
+// which RevokeToken propagates via InvalidateCache.
+func (c *IntrospectionCache) SetIntrospection(token string, resp *IntrospectionResponse) {
+	if resp == nil || !resp.Active {
+		return
+	}
+	c.SetCachedIntrospection(token, &CachedIntrospection{
+		Active:   true,
+		Scope:    resp.Scope,
+		ClientID: resp.ClientID,
+		Expiry:   time.Unix(resp.Exp, 0).UTC(),
+		Resp:     resp,
+	})
 }
 
 func (c *IntrospectionCache) InvalidateCache(token string) {

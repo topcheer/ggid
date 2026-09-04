@@ -1346,7 +1346,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			return
 		}
 
-		result := oauthSvc.IntrospectToken(token)
+		result := oauthSvc.IntrospectTokenCached(token)
 		// (#71 R33) cross-tenant introspection is masked, not disclosed.
 		if maskIntrospectIfCrossTenant(oauthSvc, r, result) {
 			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
@@ -1374,7 +1374,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
 			return
 		}
-		result := oauthSvc.IntrospectToken(token)
+		result := oauthSvc.IntrospectTokenCached(token)
 		// (#71 R33) cross-tenant introspection is masked, not disclosed.
 		if maskIntrospectIfCrossTenant(oauthSvc, r, result) {
 			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
@@ -2961,7 +2961,7 @@ func introspectRequestAuthenticated(oauthSvc *service.OAuthService, r *http.Requ
 		if token == "" {
 			return false
 		}
-		resp := oauthSvc.IntrospectToken(token)
+		resp := oauthSvc.IntrospectTokenCached(token)
 		if resp == nil || !resp.Active {
 			return false
 		}
@@ -2985,7 +2985,7 @@ func introspectCallerTenantID(oauthSvc *service.OAuthService, r *http.Request) s
 	authHeader := r.Header.Get("Authorization")
 	if strings.HasPrefix(authHeader, "Bearer ") {
 		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-		if resp := oauthSvc.IntrospectToken(token); resp != nil && resp.Active {
+		if resp := oauthSvc.IntrospectTokenCached(token); resp != nil && resp.Active {
 			return resp.TenantID
 		}
 	}

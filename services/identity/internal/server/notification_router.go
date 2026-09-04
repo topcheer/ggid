@@ -195,6 +195,15 @@ func DefaultSeverityRouting(severity string) []NotificationChannel {
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Request) {
+	// (#301 R123) the WRITE end of the notification routing rules: the
+	// same file's log handler carries the #275 R111 gate with a comment
+	// saying the in-service gate is the only protection - but R111 fixed
+	// only the read end; any tenant user could forge tenant-wide alert
+	// routing (severity->channel incl webhook/pagerduty endpoints).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var rule NotificationRule
@@ -214,9 +223,15 @@ func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Req
 		rule.Enabled = true
 		rule.CreatedAt = time.Now().UTC()
 		// (#275 R111) gateway-derived context, not the raw client header.
-		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
-			rule.TenantID = tc.TenantID.String()
+		// (#301 R123) hard requirement: the previous best-effort stamp let
+		// a context-less write create an EMPTY-TenantID rule that the list
+		// query treats as global via tenant_id IS NULL.
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil || tc.TenantID == uuid.Nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
 		}
+		rule.TenantID = tc.TenantID.String()
 		if h.notificationRepo != nil {
 			h.notificationRepo.CreateRule(r.Context(), &rule)
 		}

@@ -12,6 +12,17 @@ import (
 
 // handleZTNA routes ZTNA Access Broker endpoints.
 func (h *HTTPHandler) handleZTNA(w http.ResponseWriter, r *http.Request) {
+	// (#300 R123) ZTNA is the access-control surface itself: protected_apps
+	// carry upstream_url/auth_mode/access_policy/inject_headers and the
+	// CRUD family had neither an in-service gate nor a gateway prefix.
+	// Write arms (POST/PUT/DELETE via ztnaCreateApp/ztnaAppByID) and the
+	// whole config read surface are admin-only; inject_headers is an
+	// auth-header forgery primitive the moment the gateway RegisterApp
+	// sync lands (latent, #294 pattern).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := r.URL.Path
 	switch {
 	case strings.HasSuffix(path, "/ztna/apps"):

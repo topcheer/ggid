@@ -38,14 +38,15 @@ import (
 
 // OAuthService implements OAuth2 client management and the authorization code flow.
 type OAuthService struct {
-	clientRepo       repository.ClientRepository
-	codeRepo         repository.AuthorizationCodeRepository
-	tokenRepo        repository.IDTokenRepository
-	keyProvider      pkgcrypto.KeyProvider
-	issuer           string
-	rdb              RedisCmdable     // optional Redis client for distributed state
-	pool             PoolQuerier      // optional DB pool for user profile queries
-	tokenFamilyStore TokenFamilyStore // optional: RFC 6749 §10.4 family registry
+	clientRepo         repository.ClientRepository
+	codeRepo           repository.AuthorizationCodeRepository
+	tokenRepo          repository.IDTokenRepository
+	keyProvider        pkgcrypto.KeyProvider
+	issuer             string
+	rdb                RedisCmdable        // optional Redis client for distributed state
+	pool               PoolQuerier         // optional DB pool for user profile queries
+	tokenFamilyStore   TokenFamilyStore    // optional: RFC 6749 §10.4 family registry
+	introspectionCache *IntrospectionCache // (#302 R123) hot-path introspection cache
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -172,11 +173,12 @@ func NewOAuthService(
 	issuer string,
 ) *OAuthService {
 	return &OAuthService{
-		clientRepo:  clientRepo,
-		codeRepo:    codeRepo,
-		tokenRepo:   tokenRepo,
-		keyProvider: keyProvider,
-		issuer:      issuer,
+		clientRepo:         clientRepo,
+		codeRepo:           codeRepo,
+		tokenRepo:          tokenRepo,
+		keyProvider:        keyProvider,
+		issuer:             issuer,
+		introspectionCache: NewIntrospectionCache(),
 	}
 }
 

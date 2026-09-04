@@ -78,6 +78,26 @@ type IntrospectionResponse struct {
 	Permissions []string `json:"permissions,omitempty"`
 }
 
+// IntrospectTokenCached (#302 R123) serves the introspection/userinfo hot
+// path from the bounded 60s cache when possible. The bearer-vs-subject
+// triple-validation on the RFC 7662 handler previously ran the FULL
+// pipeline (Redis revocation GET + asymmetric signature verify + logout
+// checks) three times per request; with the cache the first call per token
+// per TTL window pays the pipeline and the duplicates hit memory.
+// Inactive results are never cached (see SetIntrospection).
+func (s *OAuthService) IntrospectTokenCached(tokenStr string) *IntrospectionResponse {
+	if s.introspectionCache != nil {
+		if resp, ok := s.introspectionCache.GetIntrospection(tokenStr); ok {
+			return resp
+		}
+	}
+	resp := s.IntrospectToken(tokenStr)
+	if s.introspectionCache != nil {
+		s.introspectionCache.SetIntrospection(tokenStr, resp)
+	}
+	return resp
+}
+
 // IntrospectToken validates a token and returns introspection data.
 func (s *OAuthService) IntrospectToken(tokenStr string) *IntrospectionResponse {
 	if s.IsTokenRevoked(tokenStr) {
