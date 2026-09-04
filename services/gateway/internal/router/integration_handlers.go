@@ -408,18 +408,32 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// user_id, so resolve it by username - without it the grant block would
 	// silently skip and bootstrap would "succeed" without any granted admin.
 	if adminUserID == "" && regResp.StatusCode == http.StatusConflict && dbURL != "" {
-		if lconn, lerr := pgx.Connect(r.Context(), dbURL); lerr == nil {
-			var idStr string
-			if qerr := lconn.QueryRow(r.Context(),
-				`SELECT u.id::text FROM users u WHERE u.tenant_id = $1 AND u.username = $2 LIMIT 1`,
-				tenantID, req.AdminUsername).Scan(&idStr); qerr == nil {
-				if _, perr := uuid.Parse(idStr); perr == nil {
-					adminUserID = idStr
-					slog.Info("bootstrap: resolved existing admin user for resume", "user_id", idStr)
-				}
-			}
-			lconn.Close(r.Context())
+		var idStr string
+		lconn, lerr := pgx.Connect(r.Context(), dbURL)
+		if lerr != nil {
+			// (#324 V2 R138) previously swallowed: an unresolvable user_id made
+			// the grant block silently skip while the tx still committed - a
+			// zero-grant 201 with admin_user_id backfilled after commit.
+			slog.Error("bootstrap: resume user lookup could not connect", "error", lerr)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			return
 		}
+		qerr := lconn.QueryRow(r.Context(),
+			`SELECT u.id::text FROM users u WHERE u.tenant_id = $1 AND u.username = $2 LIMIT 1`,
+			tenantID, req.AdminUsername).Scan(&idStr)
+		lconn.Close(r.Context())
+		if qerr != nil {
+			slog.Error("bootstrap: resume user lookup failed", "error", qerr)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			return
+		}
+		if _, perr := uuid.Parse(idStr); perr != nil {
+			slog.Error("bootstrap: resume user lookup returned a non-UUID id", "user_id", idStr)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			return
+		}
+		adminUserID = idStr
+		slog.Info("bootstrap: resolved existing admin user for resume", "user_id", idStr)
 	}
 	// (#323 R136) compensation for the fatal provisioning arms below: the
 	// tx rolls roles/grants back itself, but the USER row was committed via
@@ -567,6 +581,38 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
 		return
 	}
+	// Step 3 (#324 R138): seed the OAuth client the Console ACTUALLY uses.
+	// The previous Step 3 was a dead arm: it DCR-registered a random
+	// 'GGID Console' client whose default redirect URI ('/auth/callback',
+	// relative) is ALWAYS rejected by DCR validation (dcr.go requires an
+	// absolute http/https URI) - non-fatal, so bootstrap "succeeded" - and
+	// even on success the returned client_id was only logged, never returned
+	// or consumed; the Console hardcodes client_id 'gcid-console'
+	// (login/page.tsx, api.ts refresh grant, passwordless-login.tsx) and the
+	// router pre-auths /oauth/clients/gcid-console, so a pure-UI bootstrap
+	// left that row nonexistent and the first admin hit invalid_client on
+	// the very first login. The only correct seeder was the deploy script's
+	// SQL. Mirror that INSERT here, inside the provisioning tx (atomic with
+	// the grants), idempotent on (tenant_id, client_id). Note: identity's
+	// CIAM register seeds 'ggid-console' (double-g) - a different string the
+	// console never uses; both spellings now seed side by side harmlessly
+	// via ON CONFLICT DO NOTHING.
+	if _, oerr := tx.Exec(r.Context(),
+		`INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled)
+		 SELECT $1, 'gcid-console', '', 'GGID Console', 'public',
+		   ARRAY['password','authorization_code','refresh_token'],
+		   ARRAY['code','token'], ARRAY[]::text[],
+		   ARRAY['admin','openid','profile','email','offline_access'],
+		   'none', true
+		 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id = $1 AND client_id = 'gcid-console')`,
+		tenantID); oerr != nil {
+		slog.Error("bootstrap: console client seed failed", "error", oerr)
+		compensateUser("console client seed", oerr)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed console OAuth client")
+		return
+	}
+	slog.Info("bootstrap: console OAuth client gcid-console seeded (public, PKCE)")
+
 	if comerr := tx.Commit(r.Context()); comerr != nil {
 		slog.Error("bootstrap: failed to commit provisioning transaction", "error", comerr)
 		compensateUser("provisioning commit", comerr)
@@ -574,41 +620,6 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	slog.Info("bootstrap: roles created, admin granted, role-permissions seeded", "admin_permissions", adminPermCount)
-
-	// Step 3: Register Console as an OAuth client (Authorization Code + PKCE).
-	// This is the ONLY way to authenticate to the Console after bootstrap.
-	consoleRedirectURI := "/auth/callback"
-	if req.ConsoleRedirectURI != "" {
-		consoleRedirectURI = req.ConsoleRedirectURI
-	}
-	oauthURL := gw.serviceURL("/api/v1/oauth")
-	dcrBody, _ := json.Marshal(map[string]any{
-		"client_name":                "GGID Console",
-		"grant_types":                []string{"authorization_code", "refresh_token"},
-		"response_types":             []string{"code"},
-		"token_endpoint_auth_method": "none", // public client (SPA with PKCE)
-		"redirect_uris":              []string{consoleRedirectURI},
-		"scope":                      "openid profile email offline_access",
-		"auth_methods":               []string{"password"}, // only password at bootstrap; add sms_otp/email_otp/passkey after provider config
-	})
-	dcrReq, _ := http.NewRequestWithContext(r.Context(), "POST", oauthURL+"/api/v1/oauth/register", bytes.NewReader(dcrBody))
-	dcrReq.Header.Set("Content-Type", "application/json")
-	dcrReq.Header.Set("X-Tenant-ID", tenantID.String())
-	dcrResp, err := client.Do(dcrReq)
-	if err != nil {
-		slog.Error("bootstrap: DCR registration failed", "error", err)
-	} else {
-		dcrRespBody, _ := io.ReadAll(dcrResp.Body)
-		dcrResp.Body.Close()
-		var dcrResult map[string]any
-		json.Unmarshal(dcrRespBody, &dcrResult)
-		consoleClientID, _ := dcrResult["client_id"].(string)
-		if consoleClientID != "" {
-			slog.Info("bootstrap: Console registered", "client_id", consoleClientID)
-		} else {
-			slog.Info("bootstrap: DCR response", "status", dcrResp.StatusCode, "body", string(dcrRespBody))
-		}
-	}
 
 	// Step 4: Verify admin credentials via /api/v1/auth/verify (no token issuance).
 	verifyBody, _ := json.Marshal(map[string]string{

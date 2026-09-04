@@ -65,3 +65,52 @@ func TestSystemBootstrap_LoopbackNoTokenStillGated(t *testing.T) {
 		t.Fatalf("#230 loopback without token should reach the DB-config 503, got %d", w.Code)
 	}
 }
+
+// (#321 R138) the gateway mirrors the downstream contracts as 400s naming
+// the field BEFORE any DB or upstream call - previously an overlong
+// TenantName sailed into a swallowed identity 400 and died as a misleading
+// 500, and register rejections were rewrapped as 500 + backend body leak.
+func TestSystemBootstrap_ValidationMirrorsDownstream(t *testing.T) {
+	os.Unsetenv("GGID_BOOTSTRAP_TOKEN")
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"tenant_name over 100 chars", `{"tenant_name":"` + strings.Repeat("x", 101) + `","admin_username":"admin","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"admin_username under 3", `{"admin_username":"ab","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"admin_username over 64", `{"admin_username":"` + strings.Repeat("a", 65) + `","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"admin_username leading special", `{"admin_username":".admin","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"admin_username trailing special", `{"admin_username":"admin-","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"admin_email over 255", `{"admin_username":"admin","admin_email":"` + strings.Repeat("a", 252) + `@x.c","admin_password":"password123"}`, http.StatusBadRequest},
+		{"password under 8", `{"admin_username":"admin","admin_email":"a@b.c","admin_password":"short"}`, http.StatusBadRequest},
+		{"valid payload reaches DB-config 503", `{"admin_username":"admin","admin_email":"a@b.c","admin_password":"password123"}`, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := &Gateway{}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap", strings.NewReader(tc.body))
+			req.RemoteAddr = "127.0.0.1:55555" // loopback: passes the gate, must hit validation
+			w := httptest.NewRecorder()
+			gw.handleSystemBootstrap(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("got %d, want %d (body: %s)", w.Code, tc.want, w.Body.String())
+			}
+		})
+	}
+}
+
+// (#321 R138) gate ordering: the R92 loopback gate fires BEFORE validation -
+// a non-loopback caller with an invalid payload gets 403, not 400.
+func TestSystemBootstrap_GateBeforeValidation(t *testing.T) {
+	os.Unsetenv("GGID_BOOTSTRAP_TOKEN")
+	gw := &Gateway{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap",
+		strings.NewReader(`{"admin_username":"a","admin_email":"a@b.c","admin_password":"password123"}`))
+	req.RemoteAddr = "203.0.113.9:44444"
+	w := httptest.NewRecorder()
+	gw.handleSystemBootstrap(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback must be 403 before validation runs, got %d", w.Code)
+	}
+}
