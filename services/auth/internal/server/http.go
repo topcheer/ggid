@@ -1032,6 +1032,20 @@ func (h *Handler) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// (#316 R131) validate BEFORE any lookup: a malformed/oversized email
+	// is rejected pre-lookup (no enumeration oracle - the lookup never
+	// ran); everything past validation keeps the unified 200. Previously
+	// ~1MB arbitrary strings flowed into pgx params, the identity RPC, and
+	// the SMTP envelope on this unauthenticated endpoint.
+	if len(req.Email) == 0 || len(req.Email) > 320 {
+		writeError(w, http.StatusBadRequest, "invalid email")
+		return
+	}
+	if _, merr := mail.ParseAddress(req.Email); merr != nil {
+		writeError(w, http.StatusBadRequest, "invalid email")
+		return
+	}
+
 	// Always return 200 to prevent email enumeration
 	_ = h.authSvc.ForgotPassword(r.Context(), tc.TenantID, req.Email)
 	// Always return success to prevent email enumeration

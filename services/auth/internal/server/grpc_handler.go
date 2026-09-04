@@ -6,6 +6,7 @@ import (
 	"github.com/ggid/ggid/pkg/middleware"
 	"log/slog"
 	"net"
+	"net/mail"
 	"os"
 
 	authv1 "github.com/ggid/ggid/api/gen/auth/v1"
@@ -76,6 +77,13 @@ func (h *AuthGRPCHandler) RefreshToken(ctx context.Context, req *authv1.RefreshT
 
 func (h *AuthGRPCHandler) ForgotPassword(ctx context.Context, req *authv1.ForgotPasswordRequest) (*authv1.ForgotPasswordResponse, error) {
 	tenantID := authTenantFromMetadata(ctx)
+	// (#316 R131) same intake validation as the HTTP handler.
+	if email := req.GetEmail(); len(email) == 0 || len(email) > 320 {
+		return nil, status.Error(codes.InvalidArgument, "invalid email")
+	}
+	if _, merr := mail.ParseAddress(req.GetEmail()); merr != nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid email")
+	}
 	if err := h.svc.ForgotPassword(ctx, tenantID, req.GetEmail()); err != nil {
 		// Always return success to prevent email enumeration.
 		return &authv1.ForgotPasswordResponse{ResetInitiated: true}, nil

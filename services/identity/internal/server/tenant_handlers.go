@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -181,9 +183,22 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		 RETURNING id::text`,
 		req.TenantName, req.TenantSlug).Scan(&tenantIDStr)
 	if err != nil {
-		slog.Error("bootstrap: failed to create tenant", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create tenant"})
-		return
+		// (#317 R131, sa-245) ON CONFLICT DO NOTHING returns no row when the
+		// tenant slug already exists (resume-install: tenant present, zero
+		// live users) - resolve the existing id instead of a 500.
+		if errors.Is(err, pgx.ErrNoRows) {
+			serr := h.svc.Pool().QueryRow(ctx,
+				`SELECT id::text FROM tenants WHERE slug = $1`, req.TenantSlug).Scan(&tenantIDStr)
+			if serr != nil {
+				slog.Error("bootstrap: failed to resolve existing tenant", "error", serr)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create tenant"})
+				return
+			}
+		} else {
+			slog.Error("bootstrap: failed to create tenant", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create tenant"})
+			return
+		}
 	}
 	tenantID, _ := uuid.Parse(tenantIDStr)
 
@@ -269,6 +284,13 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		ON CONFLICT (key) DO UPDATE SET value = '{"initialized": true, "bootstrap_completed": true}'`)
 
 	slog.Info("bootstrap: system initialized", "tenant", tenantIDStr, "user", user.ID.String())
+	// (#317 R131, sa-245) the sysInit cache can hold a 30s-old false right
+	// through a successful bootstrap - the login page would report
+	// not-initialized for up to 30s after the system was initialized.
+	sysInitCacheMu.Lock()
+	sysInitCacheAt = time.Time{}
+	sysInitCacheMu.Unlock()
+
 	writeJSON(w, http.StatusCreated, BootstrapResponse{
 		TenantID: tenantIDStr,
 		UserID:   user.ID.String(),
@@ -424,6 +446,24 @@ func (h *HTTPHandler) tenantCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
 		return
 	}
+	// (#317 R131) validate against the DDL (001_all_up.sql): name
+	// VARCHAR(100), slug VARCHAR(50) with a slug charset, plan is the
+	// tenant_plan enum - overflow/bad-enum hits were generic 500s.
+	if len(req.Name) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name too long (max 100)"})
+		return
+	}
+	slugRe := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
+	if req.Slug != "" && !slugRe.MatchString(req.Slug) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "slug must match ^[a-z0-9][a-z0-9-]{0,48}$"})
+		return
+	}
+	switch req.Plan {
+	case "", "free", "pro", "enterprise":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "plan must be one of free, pro, enterprise"})
+		return
+	}
 
 	// Auto-generate slug from name
 	if req.Slug == "" {
@@ -435,6 +475,9 @@ func (h *HTTPHandler) tenantCreate(w http.ResponseWriter, r *http.Request) {
 			return '-'
 		}, req.Slug)
 		req.Slug = strings.Trim(req.Slug, "-")
+		if len(req.Slug) > 50 {
+			req.Slug = req.Slug[:50]
+		}
 	}
 	if req.Plan == "" {
 		req.Plan = "free"
@@ -449,6 +492,12 @@ func (h *HTTPHandler) tenantCreate(w http.ResponseWriter, r *http.Request) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			writeJSONError(w, http.StatusConflict, fmt.Sprintf("tenant slug '%s' already exists", req.Slug))
+			return
+		}
+		// (#317 R131) string-length overflow / bad enum value are client
+		// errors, not server faults.
+		if errors.As(err, &pgErr) && (pgErr.Code == "22001" || pgErr.Code == "22P02") {
+			writeJSONError(w, http.StatusBadRequest, "invalid tenant field (length or plan)")
 			return
 		}
 		slog.Error("tenant create: DB error", "error", err)
