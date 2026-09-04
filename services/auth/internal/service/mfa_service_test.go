@@ -15,8 +15,9 @@ import (
 // --- Mock MFA Repository ---
 
 type mockMFARepo struct {
-	mu      sync.Mutex // guards devices map + fields for concurrent-test use (#81 R37)
-	devices map[uuid.UUID]*domain.MFADevice
+	mu       sync.Mutex // guards devices map + fields for concurrent-test use (#81 R37)
+	devices  map[uuid.UUID]*domain.MFADevice
+	lastStep map[uuid.UUID]int64 // (#297 R121) monotonic step CAS emulation
 }
 
 func newMockMFARepo() *mockMFARepo {
@@ -74,17 +75,21 @@ func (m *mockMFARepo) UpdateDevice(_ context.Context, device *domain.MFADevice) 
 }
 
 // ConsumeTOTPCode emulates the SQL conditional UPDATE
-// (last_used_code IS DISTINCT FROM $code): first caller wins, second gets false.
-func (m *mockMFARepo) ConsumeTOTPCode(_ context.Context, _ uuid.UUID, deviceID uuid.UUID, code string) (bool, error) {
+// (#297 R121: monotonic last_used_step < $step CAS).
+func (m *mockMFARepo) ConsumeTOTPCode(_ context.Context, _ uuid.UUID, deviceID uuid.UUID, code string, step int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, ok := m.devices[deviceID]
 	if !ok {
 		return false, errNotFound("mfa device not found")
 	}
-	if d.LastUsedCode == code {
+	if m.lastStep == nil {
+		m.lastStep = map[uuid.UUID]int64{}
+	}
+	if m.lastStep[deviceID] >= step {
 		return false, nil
 	}
+	m.lastStep[deviceID] = step
 	d.LastUsedCode = code
 	return true, nil
 }

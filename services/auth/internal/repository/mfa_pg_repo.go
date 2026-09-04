@@ -199,7 +199,7 @@ func (r *pgMFADeviceRepository) UpdateDevice(ctx context.Context, device *domain
 // implementation. RowsAffected==1 means this call consumed the code; 0 means
 // replay, fail closed. Replaces the old read-compare-write sequence whose
 // write never even persisted last_used_code.
-func (r *pgMFADeviceRepository) ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string) (bool, error) {
+func (r *pgMFADeviceRepository) ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string, step int64) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return false, fmt.Errorf("begin tx: %w", err)
@@ -211,9 +211,9 @@ func (r *pgMFADeviceRepository) ConsumeTOTPCode(ctx context.Context, tenantID, d
 	}
 
 	tag, err := tx.Exec(ctx, `
-		UPDATE mfa_devices SET last_used_code = $3, updated_at = NOW()
-		WHERE id = $2 AND tenant_id = $1 AND (last_used_code IS DISTINCT FROM $3)`,
-		tenantID, deviceID, code)
+		UPDATE mfa_devices SET last_used_code = $3, last_used_step = $4, updated_at = NOW()
+		WHERE id = $2 AND tenant_id = $1 AND last_used_step < $4`,
+		tenantID, deviceID, code, step)
 	if err != nil {
 		return false, fmt.Errorf("consume totp code: %w", err)
 	}

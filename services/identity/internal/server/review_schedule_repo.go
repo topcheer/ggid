@@ -314,6 +314,16 @@ func (h *HTTPHandler) reviewSchedUpdate(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.ID = id
+	// (#296 R121) IDOR fix mirroring journeyUpdate's #105 R45 rule: the
+	// body's tenant_id is NEVER trusted - the UPDATE's WHERE clause was
+	// entirely the JSON value, so tenant A's admin could rewrite tenant
+	// B's compliance schedule (reviewer reassignment, enabled=false).
+	tenantID := h.callerTenantID(r)
+	if tenantID == "" || tenantID == uuid.Nil.String() {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	s.TenantID = tenantID
 	if err := validateSchedule(&s); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid schedule configuration")
 		return

@@ -136,6 +136,22 @@ func (s *MFAService) VerifyMFA(ctx context.Context, deviceID uuid.UUID, code str
 		return false, ErrInvalidMFACode
 	}
 
+	// (#297 R121) consume the enrollment code ATOMICALLY like the login
+	// path - the previous in-memory LastUsedCode write went through
+	// UpdateDevice which never persists the column, so the enrollment
+	// code stayed unconsumed and replayed as the login second factor.
+	step, ok := totpMatchedStep(device.Secret, code)
+	if !ok {
+		return false, ErrInvalidMFACode
+	}
+	consumed, err := s.repo.ConsumeTOTPCode(ctx, tc.TenantID, device.ID, code, step)
+	if err != nil {
+		return false, fmt.Errorf("record used mfa code: %w", err)
+	}
+	if !consumed {
+		return false, ErrInvalidMFACode
+	}
+
 	// If not yet verified, enable the device.
 	wasFirstEnrollment := false
 	if !device.Enabled {
@@ -154,6 +170,23 @@ func (s *MFAService) VerifyMFA(ctx context.Context, deviceID uuid.UUID, code str
 
 // VerifyUserCode finds the user's enabled device and validates the code.
 // Used during login MFA challenge.
+// totpMatchedStep (#297 R121) returns the time-step number whose code
+// matched, mirroring ValidateCustom's Skew=1 acceptance window. The step
+// feeds the monotonic last_used_step CAS so an OLDER consumed code cannot
+// replay after a newer code advances the slot.
+func totpMatchedStep(secret, code string) (int64, bool) {
+	now := time.Now().UTC()
+	opts := totp.ValidateOpts{Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
+	cur := now.Unix() / 30
+	for _, off := range []int64{-1, 0, 1} {
+		c, err := totp.GenerateCodeCustom(secret, now.Add(time.Duration(off*30)*time.Second), opts)
+		if err == nil && c == code && subtle.ConstantTimeCompare([]byte(c), []byte(code)) == 1 {
+			return cur + off, true
+		}
+	}
+	return 0, false
+}
+
 func (s *MFAService) VerifyUserCode(ctx context.Context, tenantID, userID uuid.UUID, code string) error {
 	device, err := s.repo.GetEnabledDevice(ctx, tenantID, userID)
 	if err != nil {
@@ -184,12 +217,17 @@ func (s *MFAService) VerifyUserCode(ctx context.Context, tenantID, userID uuid.U
 		return ErrInvalidMFACode
 	}
 
-	// Persist the used code atomically (#81 R37): the conditional UPDATE
-	// (last_used_code IS DISTINCT FROM) makes the SECOND verification of the
-	// same code fail even under concurrency, and actually persists the value
-	// (the previous write went through a repo method that never wrote the
-	// column, so the in-memory check above was dead in production).
-	consumed, err := s.repo.ConsumeTOTPCode(ctx, tenantID, device.ID, code)
+	// Persist the used code atomically (#81 R37, hardened #297 R121): the
+	// monotonic step CAS (last_used_step < $step) makes the SECOND
+	// verification of the same code fail even under concurrency AND stops
+	// an older consumed code replaying after a newer code advances the
+	// slot within the Skew window (the previous IS DISTINCT FROM value
+	// slot only rejected the immediately-preceding code string).
+	step, ok := totpMatchedStep(device.Secret, code)
+	if !ok {
+		return ErrInvalidMFACode
+	}
+	consumed, err := s.repo.ConsumeTOTPCode(ctx, tenantID, device.ID, code, step)
 	if err != nil {
 		return fmt.Errorf("record used mfa code: %w", err)
 	}

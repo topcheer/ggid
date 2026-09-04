@@ -24,7 +24,11 @@ type MFADeviceRepository interface {
 	// ConsumeTOTPCode atomically records a used TOTP code and reports whether
 	// this call was the one to consume it (#81 R37). Conditional UPDATE keeps
 	// concurrent verifications of the same code from both succeeding.
-	ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string) (bool, error)
+	// (#297 R121) step is the matched TOTP window number; the CAS is a
+	// monotonic last_used_step comparison per RFC 6238 sec 5.2 - a value
+	// slot alone let an older consumed code replay after a newer code
+	// overwrote the slot within the Skew window.
+	ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string, step int64) (bool, error)
 	DeleteDevice(ctx context.Context, tenantID, id uuid.UUID) error
 }
 
@@ -205,10 +209,11 @@ func (r *pgMFADeviceRepo) UpdateDevice(ctx context.Context, device *domain.MFADe
 	return tx.Commit(ctx)
 }
 
-// ConsumeTOTPCode (#81 R37): atomic compare-and-set. RowsAffected==1 means
-// this call consumed the code (last_used_code was different or NULL);
-// 0 means it was already used - replay, fail closed.
-func (r *pgMFADeviceRepo) ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string) (bool, error) {
+// ConsumeTOTPCode (#81 R37, hardened #297 R121): atomic monotonic
+// step compare-and-set. RowsAffected==1 means this call consumed the
+// code at a step newer than anything consumed before; 0 means an equal
+// or older step was already used - replay, fail closed.
+func (r *pgMFADeviceRepo) ConsumeTOTPCode(ctx context.Context, tenantID, deviceID uuid.UUID, code string, step int64) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return false, fmt.Errorf("begin tx: %w", err)
@@ -220,9 +225,9 @@ func (r *pgMFADeviceRepo) ConsumeTOTPCode(ctx context.Context, tenantID, deviceI
 	}
 
 	tag, err := tx.Exec(ctx, `
-		UPDATE mfa_devices SET last_used_code = $3, updated_at = NOW()
-		WHERE id = $2 AND tenant_id = $1 AND (last_used_code IS DISTINCT FROM $3)`,
-		tenantID, deviceID, code)
+		UPDATE mfa_devices SET last_used_code = $3, last_used_step = $4, updated_at = NOW()
+		WHERE id = $2 AND tenant_id = $1 AND last_used_step < $4`,
+		tenantID, deviceID, code, step)
 	if err != nil {
 		return false, fmt.Errorf("consume totp code: %w", err)
 	}

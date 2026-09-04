@@ -110,16 +110,23 @@ func TestMockMFARepo_ConsumeTOTPCode_CompareAndSet(t *testing.T) {
 	dev := &domain.MFADevice{ID: d, TenantID: mfaTestTenantID, UserID: uuid.New(), Secret: "JBSWY3DPEHPK3PXP", Enabled: true}
 	repo.devices[d] = dev
 
-	ok, err := repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "111111")
+	ok, err := repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "111111", 100)
 	if err != nil || !ok {
 		t.Fatalf("first consume: ok=%v err=%v", ok, err)
 	}
-	ok, err = repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "111111")
+	ok, err = repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "111111", 100)
 	if err != nil || ok {
 		t.Fatalf("second consume of same code: ok=%v err=%v - must be false (replay)", ok, err)
 	}
-	ok, err = repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "222222")
+	ok, err = repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "222222", 101)
 	if err != nil || !ok {
 		t.Fatalf("consume of new code: ok=%v err=%v", ok, err)
+	}
+	// (#297 R121) monotonic step CAS: the OLDER consumed code must not
+	// replay after a newer code advanced the slot (the value-slot CAS
+	// let it through because the slot now holds 222222 != 111111).
+	ok, err = repo.ConsumeTOTPCode(context.Background(), uuid.New(), d, "111111", 100)
+	if err != nil || ok {
+		t.Fatalf("older-step replay after newer consume: ok=%v err=%v - must be false", ok, err)
 	}
 }
