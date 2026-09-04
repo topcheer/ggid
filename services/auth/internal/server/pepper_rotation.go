@@ -80,6 +80,12 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/v1/auth/password-pepper/status — returns active/pending pepper info.
 func (h *Handler) handlePepperStatus(w http.ResponseWriter, r *http.Request) {
+	// (#308 R126 sa-227) mirror gate: the status read leaks the pepper
+	// prefix + rotation timestamps - defense-in-depth with the gateway prefix.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
