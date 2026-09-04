@@ -24,9 +24,20 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 
 	// (#302 R123) keep the introspection cache honest: a revoked token must
 	// not surface active from a cached entry for up to the active TTL.
+	// (#304 R124) DOUBLE invalidation: a single pre-store delete races a
+	// concurrent miss-path introspection that read the store pre-commit and
+	// re-pins an ACTIVE entry AFTER this delete (the hit path never
+	// re-consults the store). Deleting again after the writes close the
+	// lost-invalidation window to the sub-ms store-write interval; a
+	// per-token epoch counter is the fully-correct future hardening.
 	if s.introspectionCache != nil {
 		s.introspectionCache.InvalidateCache(tokenStr)
 	}
+	defer func() {
+		if s.introspectionCache != nil {
+			s.introspectionCache.InvalidateCache(tokenStr)
+		}
+	}()
 
 	// Store the token hash in the revocation list.
 	tokenHash := hashTokenSHA256(tokenStr)

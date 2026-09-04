@@ -81,6 +81,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/identity/review-schedules",      // (#295 R120) access-review schedule CRUD: compliance control surface
 	"/api/v1/identity/journeys",              // (#295 R120) journey definition CRUD: onboarding shape
 	"/api/v1/ztna/",                          // (#300 R123) ZTNA protected-app CRUD: access-control surface + latent inject_headers primitive
+	"/api/v1/identity/nhi/risk",              // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on

@@ -116,13 +116,32 @@ func (c *IntrospectionCache) SetIntrospection(token string, resp *IntrospectionR
 	if resp == nil || !resp.Active {
 		return
 	}
-	c.SetCachedIntrospection(token, &CachedIntrospection{
+	// (#304 R124) clamp the cache TTL to the token's own exp: the hit path
+	// never re-consults the JWT, so without this a token expiring
+	// mid-window would introspect active:true for up to the full TTL past
+	// exp (RFC 7662 violation). Strict comparison, no clock leeway - exp
+	// is evaluated against the issuing server's own clock.
+	ttl := c.activeTTL
+	if resp.Exp > 0 {
+		if until := time.Until(time.Unix(resp.Exp, 0).UTC()); until < ttl {
+			ttl = until
+		}
+	}
+	if ttl <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := hashToken(token)
+	c.cache[key] = &CachedIntrospection{
 		Active:   true,
 		Scope:    resp.Scope,
 		ClientID: resp.ClientID,
 		Expiry:   time.Unix(resp.Exp, 0).UTC(),
 		Resp:     resp,
-	})
+		CachedAt: time.Now(),
+	}
+	c.stats.Sets++
 }
 
 func (c *IntrospectionCache) InvalidateCache(token string) {

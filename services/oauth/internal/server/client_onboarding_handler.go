@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 )
 
@@ -51,11 +52,19 @@ func handleClientOnboarding(w http.ResponseWriter, r *http.Request) {
 		RedirectURIs: req.RedirectURIs,
 		Scopes:       req.Scopes,
 	}
-	result.DiscoveryRegistered = true
-	result.TestConnection.Status = "ok"
-	result.TestConnection.LatencyMs = 42
+	// (#305 R124) the previous body fabricated a registration: credentials
+	// generated from random bytes with ZERO persistence, DiscoveryRegistered
+	// hardcoded true and TestConnection ok/42ms - ops received client_id/
+	// secret pairs that work nowhere plus fake success. Honest result now:
+	// nothing is registered, nothing is tested. Real wiring via
+	// OAuthService.CreateClient is the follow-up (the handler has no
+	// service injection today).
+	result.DiscoveryRegistered = false
+	result.TestConnection.Status = "not implemented"
+	slog.Warn("oauth: client onboarding returns honest no-op result - CreateClient wiring not implemented",
+		"app_name", req.AppName)
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
+	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(result)
 }

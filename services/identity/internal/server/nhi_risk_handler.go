@@ -21,6 +21,15 @@ type nhiRiskScanRequest struct {
 }
 
 func (h *HTTPHandler) handleNHIRisk(w http.ResponseWriter, r *http.Request) {
+	// (#303 R124) the scan arm writes REAL PG state (SaveRiskScore +
+	// SaveBaseline - the baseline feeds the anomaly engine scoring future
+	// scans), so fabricating scores / poisoning baselines is admin-only.
+	// The read arms share the gate for simplicity (viewer read-seed access
+	// can be split later if the product wants it).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/identity/nhi")
 
 	switch {

@@ -189,6 +189,7 @@ func TestNHIRisk_ScanEndpoint(t *testing.T) {
 
 	body := `{"nhi_id":"` + nhiID.String() + `","endpoint":"/api/v1/users","calls_per_hour":10,"ip":"10.0.0.1","hour":14}`
 	req := httptest.NewRequest("POST", "/api/v1/identity/nhi/risk/scan", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
@@ -212,6 +213,7 @@ func TestNHIRisk_AlertsEndpoint(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("GET", "/api/v1/identity/nhi/risk-alerts", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
@@ -229,6 +231,7 @@ func TestNHIRisk_ScanInvalidID(t *testing.T) {
 
 	body := `{"nhi_id":"not-a-uuid"}`
 	req := httptest.NewRequest("POST", "/api/v1/identity/nhi/risk/scan", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
@@ -251,6 +254,7 @@ func TestNHIRisk_GetRiskEndpoint(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("GET", "/api/v1/identity/nhi/"+nhiID.String()+"/risk", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
@@ -273,6 +277,7 @@ func TestNHIRisk_SOARTrigger(t *testing.T) {
 
 	body := `{"nhi_id":"` + nhiStr + `","endpoint":"/new","calls_per_hour":500,"ip":"9.9.9.9","hour":3}`
 	req := httptest.NewRequest("POST", "/api/v1/identity/nhi/risk/scan", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
@@ -333,5 +338,19 @@ func TestNHIRisk_PGRepoEnsureSchema(t *testing.T) {
 
 	if err := engine.EnsureSchema(context.Background()); err != nil {
 		t.Errorf("EnsureSchema with nil pool should return nil, got %v", err)
+	}
+}
+
+// (#303 R124) regression: the NHI risk scan family must refuse non-admin
+// scope (real PG writes behind it).
+func TestNHIRisk_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, path := range []string{"/api/v1/identity/nhi/risk/scan", "/api/v1/identity/nhi/risk-alerts"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil) // NO scope header - the point of the arm
+		w := httptest.NewRecorder()
+		h.handleNHIRisk(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: expected 403 without admin scope, got %d", path, w.Code)
+		}
 	}
 }
