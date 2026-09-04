@@ -131,7 +131,7 @@ func (r *emailRepo) sendSMTP(to, msg string) error {
 		return cerr
 	}
 	defer c.Close()
-	return sendWithClient(c, auth, r.config.From, []string{to}, []byte(msg))
+	return sendWithClient(c, r.config.Host, auth, r.config.From, []string{to}, []byte(msg))
 }
 
 // sendEmailTLSDeadline is sendEmailTLS with a bounded dial + deadline (#313).
@@ -152,11 +152,20 @@ func sendEmailTLSDeadline(addr string, auth smtp.Auth, from string, to []string,
 	if terr := client.StartTLS(&tls.Config{ServerName: strings.Split(addr, ":")[0]}); terr != nil {
 		return terr
 	}
-	return sendWithClient(client, auth, from, to, msg)
+	return sendWithClient(client, strings.Split(addr, ":")[0], auth, from, to, msg)
 }
 
-// sendWithClient performs AUTH/MAIL/RCPT/DATA over an established client.
-func sendWithClient(c *smtp.Client, auth smtp.Auth, from string, to []string, msg []byte) error {
+// sendWithClient performs STARTTLS-upgrade/AUTH/MAIL/RCPT/DATA over an
+// established client.
+func sendWithClient(c *smtp.Client, host string, auth smtp.Auth, from string, to []string, msg []byte) error {
+	// (sa-239) smtp.SendMail opportunistically upgrades to STARTTLS when the
+	// server advertises it; mirror that - otherwise PlainAuth refuses
+	// unencrypted connections and credentials leak in cleartext.
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if terr := c.StartTLS(&tls.Config{ServerName: host}); terr != nil {
+			return terr
+		}
+	}
 	if auth != nil {
 		if err := c.Auth(auth); err != nil {
 			return err

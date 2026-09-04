@@ -256,6 +256,19 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		// Agent identity: extract agent-specific claims for scope enforcement + audit.
 		if isAgent, ok := claims["is_agent_token"].(bool); ok && isAgent {
+			// (#312 R129 sa-239) agent tokens minted before the tenant
+			// binding existed carry no tenant_id - fail closed in lockstep
+			// with VerifyAgentToken (forces re-mint) instead of accepting
+			// unbound tokens via this independent MapClaims parse.
+			if tid, _ := claims["tenant_id"].(string); tid == "" {
+				log.Printf("MCP auth: agent token without tenant binding rejected")
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"jsonrpc": "2.0", "error": map[string]any{
+						"code": -32001, "message": "invalid or expired token",
+					},
+				})
+				return
+			}
 			agentID, _ := claims["agent_id"].(string)
 			agentType, _ := claims["agent_type"].(string)
 			actSub, _ := claims["act_sub"].(string)
