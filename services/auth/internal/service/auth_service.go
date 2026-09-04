@@ -442,11 +442,26 @@ func (s *AuthService) ForgotPassword(ctx context.Context, tenantID uuid.UUID, em
 		}
 		resetURL := fmt.Sprintf("%s/reset-password?token=%s", baseURL, token)
 		body := fmt.Sprintf("You requested a password reset.\n\nClick the link below to reset your password:\n%s\n\nIf you didn't request this, ignore this email.", resetURL)
-		if err := s.emailSender.Send(ctx, email, "Password Reset - GGID", body); err != nil {
-			slog.Error("ForgotPassword: failed to send reset email", "email", "[redacted]", "error", err)
-		} else {
-			slog.Info("ForgotPassword: reset email sent", "email", maskEmail(email))
-		}
+		// (#315 R130) deliver asynchronously, mirroring the R313 registration
+		// fix: awaiting the SMTP ladder inline made the hit path take
+		// seconds-to-minutes while the miss path returned instantly - a
+		// measurable account-enumeration channel on an unauthenticated
+		// endpoint. Background ctx: the request ctx dies with the response.
+		msg, addr := body, email
+		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("reset email goroutine panic", "recover", rec)
+				}
+			}()
+			sendCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if err := s.emailSender.Send(sendCtx, addr, "Password Reset - GGID", msg); err != nil {
+				slog.Error("ForgotPassword: failed to send reset email", "email", "[redacted]", "error", err)
+			} else {
+				slog.Info("ForgotPassword: reset email sent", "email", maskEmail(addr))
+			}
+		}()
 	}
 
 	return nil

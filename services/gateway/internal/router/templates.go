@@ -118,7 +118,7 @@ const hostedLoginHTML = `<!DOCTYPE html>
 <script>
 const T="__TENANT_ID__";
 const params=new URLSearchParams(location.search);
-const redirectUri=(function(){const u=params.get("redirect_uri")||"/";try{const p=new URL(u,location.origin);if(p.origin!==location.origin)return"/";return p.pathname+p.search+p.hash}catch(e){return"/"}})();
+const redirectUri=(function(){const u=params.get("redirect_uri")||"/";try{if(u.includes("\\"))return"/";const p=new URL(u,location.origin);if(p.origin!==location.origin)return"/";/* #314 R130: an absolute same-origin URL like https://host//evil.com passes the origin check but yields the protocol-relative pathname //evil.com - window.location.href would jump off-site after auth. */if(p.pathname.startsWith("//"))return"/";return p.pathname+p.search+p.hash}catch(e){return"/"}})();
 
 function showErr(m){const e=document.getElementById("err");e.textContent=m;e.style.display="block";setTimeout(()=>e.style.display="none",5000)}
 function showOk(m){const e=document.getElementById("ok");e.textContent=m;e.style.display="block"}

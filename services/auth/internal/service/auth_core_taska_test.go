@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -809,9 +810,14 @@ func TestGetPasswordHistory(t *testing.T) {
 
 // --- Forgot / Reset / Change password ---
 
-type taEmailSender struct{ sent []string }
+type taEmailSender struct {
+	mu   sync.Mutex
+	sent []string
+}
 
 func (s *taEmailSender) Send(_ context.Context, to, _, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.sent = append(s.sent, to)
 	return nil
 }
@@ -829,6 +835,20 @@ func TestForgotPassword_Found(t *testing.T) {
 	if err := env.svc.ForgotPassword(ctx, env.tenantID, "a@b.c"); err != nil {
 		t.Fatalf("ForgotPassword: %v", err)
 	}
+	// (#315 R130) delivery is async now - poll for the send instead of
+	// asserting it synchronously.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sender.mu.Lock()
+		n := len(sender.sent)
+		sender.mu.Unlock()
+		if n == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
 	if len(sender.sent) != 1 {
 		t.Error("reset email should have been sent")
 	}
