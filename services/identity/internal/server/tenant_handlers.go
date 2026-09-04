@@ -322,8 +322,21 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 	if perr := rbac.EnsureSystemPermissions(ctx, rbac.NewPgxPool(h.svc.Pool())); perr != nil {
 		slog.Error("bootstrap: failed to ensure permission catalog", "error", perr)
 	}
-	seeded := 0
-	for roleKey, permKeys := range rbac.DefaultRolePermissionKeys() {
+	// (sa-255) FATAL like every other post-user step: a swallowed seed
+	// failure reproduces the exact trap this seeding closes (Success:true +
+	// bootstrap self-locked over a permission-less admin). Idempotent, so
+	// retrying after compensation is safe. Note the key mapping:
+	// DefaultRolePermissionKeys covers {tenant:admin, tenant:auditor,
+	// user:self, platform:admin} while THIS bootstrap creates
+	// {tenant:admin, viewer, user} - only tenant:admin intersects. viewer is
+	// seeded separately below as the read-only set (design: viewer = all
+	// action='read' permissions); user maps onto the user:self set.
+	defRPK := rbac.DefaultRolePermissionKeys()
+	seedRoles := map[string][]string{
+		"tenant:admin": defRPK["tenant:admin"],
+		"user":         defRPK["user:self"],
+	}
+	for roleKey, permKeys := range seedRoles {
 		for _, pk := range permKeys {
 			if _, serr := h.svc.Pool().Exec(ctx,
 				`INSERT INTO role_permissions (role_id, permission_id)
@@ -331,15 +344,38 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
 				 ON CONFLICT DO NOTHING`,
 				tenantID, roleKey, pk); serr != nil {
-				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", serr)
-			} else {
-				seeded++
+				compensate("role-permission seed", serr)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to seed role permissions"})
+				return
 			}
 		}
 	}
-	if seeded > 0 {
-		slog.Info("bootstrap: seeded default role-permission assignments", "count", seeded)
+	// Viewer = read-only administrator by design: seed every action='read'
+	// permission. Exec failures are fatal for the same reason as above.
+	if _, serr := h.svc.Pool().Exec(ctx,
+		`INSERT INTO role_permissions (role_id, permission_id)
+		 SELECT r.id, p.id FROM roles r, permissions p
+		 WHERE r.tenant_id = $1 AND r.key = 'viewer' AND p.action = 'read'
+		 ON CONFLICT DO NOTHING`,
+		tenantID); serr != nil {
+		compensate("viewer role-permission seed", serr)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to seed role permissions"})
+		return
 	}
+	// (sa-255) verify the admin grant actually landed rows - a silent 0-row
+	// Exec (e.g. catalog mismatch) must not pass: that is the original trap.
+	var adminPermCount int
+	if verr := h.svc.Pool().QueryRow(ctx,
+		`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+		 WHERE r.tenant_id = $1 AND r.key = 'tenant:admin'`, tenantID).Scan(&adminPermCount); verr != nil || adminPermCount == 0 {
+		if verr == nil {
+			verr = fmt.Errorf("tenant:admin role has zero role_permissions after seeding")
+		}
+		compensate("role-permission seed verification", verr)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to seed role permissions"})
+		return
+	}
+	slog.Info("bootstrap: seeded default role-permission assignments", "admin_permissions", adminPermCount)
 
 	// Save WebAuthn config if provided during bootstrap
 	if req.WebAuthnRPID != "" || len(req.WebAuthnRPOrigins) > 0 {
