@@ -44,7 +44,8 @@ func handleDynamicRegistrationConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalDynamicRegistrationConfig)
+		cfg := getDynamicRegistrationConfig() // (#310 R127 sa-231) RLock snapshot - GET raced the PUT pointer swap
+		json.NewEncoder(w).Encode(&cfg)
 	case http.MethodPut:
 		var cfg DynamicRegistrationConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB

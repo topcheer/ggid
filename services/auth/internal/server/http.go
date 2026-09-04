@@ -2406,7 +2406,7 @@ func (h *Handler) phoneOTPSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if jwtSub, _ := eclaims["sub"].(string); jwtSub != userID.String() {
-		slog.Error("email change IDOR attempt: body user_id does not match JWT subject",
+		slog.Error("phone OTP send IDOR attempt: body user_id does not match JWT subject",
 			"body_user_id", body.UserID, "jwt_sub", jwtSub)
 		writeError(w, http.StatusForbidden, "user_id does not match authenticated identity")
 		return
@@ -3154,6 +3154,33 @@ func (h *Handler) emailChange(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(body.UserID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
+
+	// (#310 R127 sa-231) the guard landed on the changeEmail twin in the
+	// main commit but THIS handler (/email/change) is the live IDOR: the
+	// confirm chain is fully implemented (token via GetDel + apply), so an
+	// unguarded initiate = full email-hijack entry. Same guard as mfaSetup.
+	jwtauthHeader := r.Header.Get("Authorization")
+	jwtTokenStr := strings.TrimPrefix(jwtauthHeader, "Bearer ")
+	jwtc := jwt.MapClaims{}
+	if _, jerr := jwt.ParseWithClaims(jwtTokenStr, jwtc, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+		}
+		return h.authSvc.PublicKey(), nil
+	}); jerr != nil {
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	if jwtSub, _ := jwtc["sub"].(string); jwtSub != userID.String() {
+		slog.Error("email change IDOR attempt: body user_id does not match JWT subject",
+			"body_user_id", body.UserID, "jwt_sub", jwtSub)
+		writeError(w, http.StatusForbidden, "user_id does not match authenticated identity")
+		return
+	}
+	if _, merr := mail.ParseAddress(body.NewEmail); merr != nil || len(body.NewEmail) > 320 {
+		writeError(w, http.StatusBadRequest, "invalid new_email")
 		return
 	}
 
