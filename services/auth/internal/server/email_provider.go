@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/smtp"
 	"strings"
@@ -24,6 +25,17 @@ type EmailConfig struct {
 	From     string `json:"from_email"`
 	UseTLS   bool   `json:"use_tls"`
 	APIKey   string `json:"-"` // never expose
+	// (#313 R129) dial/deadline for SMTP - previously no timeout existed at
+	// all (a blackholed host pinned handlers for minutes).
+	Timeout time.Duration `json:"timeout"`
+}
+
+// smtpTimeout returns the configured timeout or a 10s default.
+func (c *EmailConfig) smtpTimeout() time.Duration {
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return 10 * time.Second
 }
 
 // EmailMessage represents an outbound email.
@@ -86,7 +98,9 @@ func (r *emailRepo) SendEmail(ctx context.Context, msg *EmailMessage) error {
 			return nil
 		}
 		lastErr = err
-		time.Sleep(time.Duration(attempt+1) * 2 * time.Second) // backoff: 2s, 4s, 6s
+		if attempt < 2 {
+			time.Sleep(time.Duration(attempt+1) * 2 * time.Second) // backoff between attempts only (no trailing sleep)
+		}
 	}
 	r.LogEmail(ctx, msg.To, msg.Subject, msg.Template, "failed", lastErr.Error())
 	return lastErr
@@ -98,10 +112,72 @@ func (r *emailRepo) sendSMTP(to, msg string) error {
 	if r.config.Username != "" {
 		auth = smtp.PlainAuth("", r.config.Username, r.config.APIKey, r.config.Host)
 	}
+	timeout := r.config.smtpTimeout()
 	if r.config.UseTLS {
-		return sendEmailTLS(addr, auth, r.config.From, []string{to}, []byte(msg))
+		return sendEmailTLSDeadline(addr, auth, r.config.From, []string{to}, []byte(msg), timeout)
 	}
-	return smtp.SendMail(addr, auth, r.config.From, []string{to}, []byte(msg))
+	// (#313 R129) smtp.SendMail has no deadline; dial with a bounded
+	// net.Dialer ourselves and hand the client the same deadline.
+	conn, derr := net.DialTimeout("tcp", addr, timeout)
+	if derr != nil {
+		return derr
+	}
+	defer conn.Close()
+	if serr := conn.SetDeadline(time.Now().Add(timeout)); serr != nil {
+		return serr
+	}
+	c, cerr := smtp.NewClient(conn, r.config.Host)
+	if cerr != nil {
+		return cerr
+	}
+	defer c.Close()
+	return sendWithClient(c, auth, r.config.From, []string{to}, []byte(msg))
+}
+
+// sendEmailTLSDeadline is sendEmailTLS with a bounded dial + deadline (#313).
+func sendEmailTLSDeadline(addr string, auth smtp.Auth, from string, to []string, msg []byte, timeout time.Duration) error {
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if serr := conn.SetDeadline(time.Now().Add(timeout)); serr != nil {
+		return serr
+	}
+	client, err := smtp.NewClient(conn, strings.Split(addr, ":")[0])
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if terr := client.StartTLS(&tls.Config{ServerName: strings.Split(addr, ":")[0]}); terr != nil {
+		return terr
+	}
+	return sendWithClient(client, auth, from, to, msg)
+}
+
+// sendWithClient performs AUTH/MAIL/RCPT/DATA over an established client.
+func sendWithClient(c *smtp.Client, auth smtp.Auth, from string, to []string, msg []byte) error {
+	if auth != nil {
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	for _, rcpt := range to {
+		if err := c.Rcpt(rcpt); err != nil {
+			return err
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	return w.Close()
 }
 
 func sendEmailTLS(addr string, auth smtp.Auth, from string, to []string, msg []byte) error {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -269,12 +270,29 @@ func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 	verificationSent := false
 	if token != nil && h.emailRepo != nil {
 		verifyURL := fmt.Sprintf("/api/v1/auth/verify-email?token=%s", token.Token)
-		_ = h.emailRepo.SendEmail(r.Context(), &EmailMessage{
+		msg := &EmailMessage{
 			To:       req.Email,
 			Subject:  "Verify your GGID account",
 			Template: "email_verification",
 			Data:     map[string]string{"verify_url": verifyURL, "username": req.Username},
-		})
+		}
+		// (#313 R129) deliver asynchronously: the send path retries 3x with
+		// backoff and (pre-fix) had no dial deadline - awaiting it inline
+		// pinned the registration handler for minutes during an SMTP outage
+		// (goroutine pileup on the auth service). Background ctx: the
+		// request ctx is canceled the moment we respond.
+		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("verification email goroutine panic", "recover", rec)
+				}
+			}()
+			sendCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if err := h.emailRepo.SendEmail(sendCtx, msg); err != nil {
+				slog.Error("verification email delivery failed", "to", req.Email, "error", err)
+			}
+		}()
 		verificationSent = true
 	}
 

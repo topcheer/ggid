@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
@@ -82,6 +83,12 @@ func (h *HTTPHandler) handleTenantResolve(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, t)
 }
 
+var (
+	sysInitCacheMu                       sync.Mutex
+	sysInitCacheAt                       time.Time
+	sysInitTenantCount, sysInitUserCount int
+)
+
 // handleSystemInitialized checks whether the system has been initialized.
 // GET /api/v1/system/initialized
 func (h *HTTPHandler) handleSystemInitialized(w http.ResponseWriter, r *http.Request) {
@@ -91,13 +98,29 @@ func (h *HTTPHandler) handleSystemInitialized(w http.ResponseWriter, r *http.Req
 	}
 
 	ctx := r.Context()
-	var tenantCount, userCount int
-	if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM tenants`).Scan(&tenantCount); err != nil {
-		tenantCount = 0
+	// (#313 R129 hygiene) this endpoint is unauthenticated and fetched on
+	// every login-page load; the two COUNT(*) scans ran per request. The
+	// boolean flips false->true exactly once in the system's lifetime, so a
+	// short TTL cache is trivially safe (30s staleness on count fields).
+	sysInitCacheMu.Lock()
+	cacheFresh := time.Since(sysInitCacheAt) < 30*time.Second
+	sysInitCacheMu.Unlock()
+	if !cacheFresh {
+		var tenantCount, userCount int
+		if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM tenants`).Scan(&tenantCount); err != nil {
+			tenantCount = 0
+		}
+		if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&userCount); err != nil {
+			userCount = 0
+		}
+		sysInitCacheMu.Lock()
+		sysInitTenantCount, sysInitUserCount = tenantCount, userCount
+		sysInitCacheAt = time.Now()
+		sysInitCacheMu.Unlock()
 	}
-	if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&userCount); err != nil {
-		userCount = 0
-	}
+	sysInitCacheMu.Lock()
+	tenantCount, userCount := sysInitTenantCount, sysInitUserCount
+	sysInitCacheMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"initialized":  tenantCount > 0 && userCount > 0,
