@@ -19,6 +19,13 @@ func (h *Handler) SetCAERepo(repo *repository.CAERepository) {
 
 // handleCAE handles GET /cae/status, POST /cae/run, GET /cae/log, and trigger CRUD.
 func (h *Handler) handleCAE(w http.ResponseWriter, r *http.Request) {
+	// (#309 R126) the CAE control surface (trigger CRUD + manual run)
+	// drives the scanner that revokes sessions - admin-only. Status/log
+	// reads stay any-auth.
+	if r.Method != http.MethodGet && !hasAdminScope(r) {
+		errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "admin scope required")
+		return
+	}
 	// Route to trigger management if path matches.
 	if strings.HasPrefix(r.URL.Path, "/api/v1/auth/cae/triggers") {
 		h.caeTriggers(w, r)

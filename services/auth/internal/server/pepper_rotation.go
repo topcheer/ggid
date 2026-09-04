@@ -12,11 +12,11 @@ import (
 
 // pepperRotationState tracks pepper rotation lifecycle.
 type pepperRotationState struct {
-	mu              sync.RWMutex
-	activePepper    string
-	pendingPepper   string // old pepper pending removal
-	rotatedAt       time.Time
-	usersRehashed   int
+	mu            sync.RWMutex
+	activePepper  string
+	pendingPepper string // old pepper pending removal
+	rotatedAt     time.Time
+	usersRehashed int
 }
 
 var pepperState = &pepperRotationState{}
@@ -31,6 +31,14 @@ func InitPepperState(pepper string) {
 // POST /api/v1/auth/password-pepper/rotate — generate new pepper, mark old as pending-removal.
 // Next user login re-hashes to the new pepper automatically.
 func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
+	// (#308 R126) pepper rotation is a platform-critical operation: the
+	// swap breaks VerifyPassword for every existing Argon2id hash (no
+	// dual-pepper migration), taking password login AND API-key auth down
+	// with it. Reachable by ANY authenticated tenant user before this gate.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -56,9 +64,9 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 	crypto.SetPepper(newPepper)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                "rotated",
-		"active_pepper_prefix":  newPepper[:8] + "...",
-		"has_pending_removal":   oldPepper != "",
+		"status":               "rotated",
+		"active_pepper_prefix": newPepper[:8] + "...",
+		"has_pending_removal":  oldPepper != "",
 		"pending_pepper_prefix": func() string {
 			if oldPepper == "" {
 				return ""

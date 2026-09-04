@@ -24,6 +24,7 @@ func TestConditionalAccess_Create(t *testing.T) {
 
 	body := `{"name":"Block high risk","conditions":{"risk_score_greater_than":60,"geo_countries":["CN","RU"]},"action":"block","priority":10,"enabled":true}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/conditional-access/policies", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -50,6 +51,7 @@ func TestConditionalAccess_List(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/conditional-access/policies", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -67,6 +69,7 @@ func TestConditionalAccess_EvaluateNoPolicies(t *testing.T) {
 
 	body := `{"device_posture":50,"risk_score":30,"geo_country":"US","auth_method":"password","ip_address":"1.2.3.4"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/conditional-access/evaluate", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -94,6 +97,7 @@ func TestConditionalAccess_CreateInvalidAction(t *testing.T) {
 
 	body := `{"name":"test","action":"bogus"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/conditional-access/policies", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -111,6 +115,7 @@ func TestConditionalAccess_CreateNoName(t *testing.T) {
 
 	body := `{"action":"block"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/conditional-access/policies", bytes.NewBufferString(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -127,6 +132,7 @@ func TestConditionalAccess_DeleteInvalidID(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("DELETE", "/api/v1/auth/conditional-access/policies/not-a-uuid", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -142,6 +148,7 @@ func TestConditionalAccess_NoTenant(t *testing.T) {
 	h := newTestHandlerWithCAP()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/conditional-access/policies", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	w := httptest.NewRecorder()
 
 	h.handleConditionalAccess(w, req)

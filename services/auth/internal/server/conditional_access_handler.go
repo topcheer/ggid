@@ -36,6 +36,14 @@ func (h *Handler) SetConditionalAccessRepo(repo *repository.ConditionalAccessRep
 func (h *Handler) handleConditionalAccess(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/conditional-access")
 
+	// (#309 R126) policy CRUD is admin-only: tampered Block policies are
+	// consumed by the CAE background scanner which DELETEs sessions on
+	// deny = tenant-wide mass logout. Evaluate stays any-auth.
+	if (path == "/policies" || strings.HasPrefix(path, "/policies/")) && r.Method != http.MethodGet && !hasAdminScope(r) {
+		errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "admin scope required")
+		return
+	}
+
 	switch {
 	case path == "/evaluate" && r.Method == http.MethodPost:
 		h.capEvaluate(w, r)

@@ -1,4 +1,5 @@
 package server
+
 import "context"
 
 import (
@@ -23,6 +24,7 @@ func TestCAE_Status(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/cae/status", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -39,6 +41,7 @@ func TestCAE_Run(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("POST", "/api/v1/auth/cae/run", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -55,6 +58,7 @@ func TestCAE_Log(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/cae/log", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -70,6 +74,7 @@ func TestCAE_NoTenant(t *testing.T) {
 	h := newTestHandlerWithCAE()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/cae/status", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	w := httptest.NewRecorder()
 
 	h.handleCAE(w, req)
@@ -95,6 +100,7 @@ func TestCAE_StatusNilRepo(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("GET", "/api/v1/auth/cae/status", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -111,6 +117,7 @@ func TestCAE_RunNilRepo(t *testing.T) {
 	tid := uuid.New()
 
 	req := httptest.NewRequest("POST", "/api/v1/auth/cae/run", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	req = reqWithTenantContext(req, tid)
 	w := httptest.NewRecorder()
 
@@ -126,6 +133,7 @@ func TestCAE_WrongMethod(t *testing.T) {
 	h := newTestHandlerWithCAE()
 
 	req := httptest.NewRequest("DELETE", "/api/v1/auth/cae/status", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#309 R126) CA family gated
 	w := httptest.NewRecorder()
 
 	h.handleCAE(w, req)

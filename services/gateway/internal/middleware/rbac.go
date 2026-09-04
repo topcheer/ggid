@@ -74,16 +74,19 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/api-keys",    // API key management
 	"/api/v1/access-keys", // Access key management
 	"/api/v1/identity/dashboard",
-	"/api/v1/identity/privileged-operations", // (#287 R117) privilege-elevation ledger: any-auth read otherwise
-	"/api/v1/identity/ldap/",                 // (#291 R119) LDAP sync surface: config overwrite + provisioning trigger
-	"/api/v1/identity/lifecycle/",            // (#294 R120) JML rules/events/executions + orchestrate: rule INSERT + event dispatch
-	"/api/v1/hr/",                            // (#295 R120) HR connectors CRUD + sync/reconcile: global credential store
-	"/api/v1/identity/review-schedules",      // (#295 R120) access-review schedule CRUD: compliance control surface
-	"/api/v1/identity/journeys",              // (#295 R120) journey definition CRUD: onboarding shape
-	"/api/v1/ztna/",                          // (#300 R123) ZTNA protected-app CRUD: access-control surface + latent inject_headers primitive
-	"/api/v1/identity/nhi/risk",              // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
-	"/api/v1/identity/nhi/risk-alerts",       // (#303 R124 sa-219 GAP-3) anchored: .../nhi/risk alone does not match risk-alerts (exact-or-slash anchoring)
-	"/api/v1/identity/nhi/",                  // (#306 R125) decommission arm + inventory: subsumes the two risk entries above
+	"/api/v1/identity/privileged-operations",   // (#287 R117) privilege-elevation ledger: any-auth read otherwise
+	"/api/v1/identity/ldap/",                   // (#291 R119) LDAP sync surface: config overwrite + provisioning trigger
+	"/api/v1/identity/lifecycle/",              // (#294 R120) JML rules/events/executions + orchestrate: rule INSERT + event dispatch
+	"/api/v1/hr/",                              // (#295 R120) HR connectors CRUD + sync/reconcile: global credential store
+	"/api/v1/identity/review-schedules",        // (#295 R120) access-review schedule CRUD: compliance control surface
+	"/api/v1/identity/journeys",                // (#295 R120) journey definition CRUD: onboarding shape
+	"/api/v1/ztna/",                            // (#300 R123) ZTNA protected-app CRUD: access-control surface + latent inject_headers primitive
+	"/api/v1/auth/password-pepper/",            // (#308 R126) pepper swap breaks all password/API-key verification - platform-critical
+	"/api/v1/auth/conditional-access/policies", // (#309 R126) CAP CRUD feeds the CAE session-revoking scanner (evaluate stays any-auth)
+	"/api/v1/auth/cae/",                        // (#309 R126) CAE trigger CRUD + manual run: session-revocation control surface
+	"/api/v1/identity/nhi/risk",                // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
+	"/api/v1/identity/nhi/risk-alerts",         // (#303 R124 sa-219 GAP-3) anchored: .../nhi/risk alone does not match risk-alerts (exact-or-slash anchoring)
+	"/api/v1/identity/nhi/",                    // (#306 R125) decommission arm + inventory: subsumes the two risk entries above
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on
