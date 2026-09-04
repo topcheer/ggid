@@ -228,16 +228,38 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 	// just-created user rows so a retry is possible.
 	compensate := func(stage string, ferr error) {
 		slog.Error("bootstrap: "+stage+" failed - compensating (deleting admin user) so bootstrap can retry", "error", ferr)
+		// (sa-251) mirror the IdentityService.CreateUser compensate: the
+		// deletes must outlive the request (the request ctx is often the
+		// REASON the primary path failed - pgx rejects Exec on a canceled
+		// ctx), and user_emails MUST be swept too - its email is GLOBALLY
+		// unique across tenants, so an orphan row makes every retry with
+		// the same admin email fail inside CreateUser forever. The quota
+		// unit ClaimUsage reserved is released as well.
+		cctx := context.WithoutCancel(ctx)
 		p := h.svc.Pool()
-		_, _ = p.Exec(ctx, `DELETE FROM user_roles WHERE user_id = $1`, user.ID)
-		_, _ = p.Exec(ctx, `DELETE FROM credentials WHERE user_id = $1`, user.ID)
-		_, _ = p.Exec(ctx, `DELETE FROM users WHERE id = $1`, user.ID)
+		sweep := []string{
+			`DELETE FROM user_roles WHERE user_id = $1`,
+			`DELETE FROM credentials WHERE user_id = $1`,
+			`DELETE FROM user_emails WHERE user_id = $1`,
+			`DELETE FROM users WHERE id = $1`,
+		}
+		for _, q := range sweep {
+			if _, delErr := p.Exec(cctx, q, user.ID); delErr != nil {
+				slog.Error("bootstrap: compensation step failed (row may remain - retry may hit unique constraints)", "query", q, "user_id", user.ID, "error", delErr)
+			}
+		}
+		if h.quotaRepo != nil {
+			if relErr := h.quotaRepo.IncrementUsage(cctx, tenantID.String(), "user_count", -1); relErr != nil {
+				slog.Warn("bootstrap: quota claim release failed", "tenant_id", tenantID, "error", relErr)
+			}
+		}
 	}
 
 	// 3. Insert credential for admin user (Argon2id hash).
 	hash, err := crypto.HashPassword(req.AdminPassword)
 	if err != nil {
 		slog.Error("bootstrap: failed to hash password", "error", err)
+		compensate("password hash", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to hash password"})
 		return
 	}
