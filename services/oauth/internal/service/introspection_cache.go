@@ -120,7 +120,12 @@ func (c *IntrospectionCache) SetIntrospection(token string, resp *IntrospectionR
 	// never re-consults the JWT, so without this a token expiring
 	// mid-window would introspect active:true for up to the full TTL past
 	// exp (RFC 7662 violation). Strict comparison, no clock leeway - exp
-	// is evaluated against the issuing server's own clock.
+	// is evaluated against the issuing server's own clock. The clamped
+	// TTL is carried on the entry (sa-219 GAP-2: the original inline write
+	// computed the clamp but never stored it, leaving ttlFor at 60s) and
+	// the 10k bound + eviction is enforced inline (sa-219 GAP-1: the
+	// original write stopped delegating to SetCachedIntrospection and lost
+	// the bound).
 	ttl := c.activeTTL
 	if resp.Exp > 0 {
 		if until := time.Until(time.Unix(resp.Exp, 0).UTC()); until < ttl {
@@ -133,6 +138,22 @@ func (c *IntrospectionCache) SetIntrospection(token string, resp *IntrospectionR
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := hashToken(token)
+	// SECURITY: Bound cache size to prevent memory exhaustion via token flood.
+	const maxEntries = 10000
+	if len(c.cache) >= maxEntries {
+		for k, v := range c.cache {
+			if time.Since(v.CachedAt) > c.ttlFor(v) {
+				delete(c.cache, k)
+				break
+			}
+		}
+		if len(c.cache) >= maxEntries {
+			for k := range c.cache {
+				delete(c.cache, k)
+				break
+			}
+		}
+	}
 	c.cache[key] = &CachedIntrospection{
 		Active:   true,
 		Scope:    resp.Scope,
@@ -159,10 +180,18 @@ func (c *IntrospectionCache) GetStats() CacheStats {
 }
 
 func (c *IntrospectionCache) ttlFor(entry *CachedIntrospection) time.Duration {
-	if entry.Active {
-		return c.activeTTL
+	if !entry.Active {
+		return c.inactiveTTL
 	}
-	return c.inactiveTTL
+	// (#304 R124, sa-219 GAP-2) an ACTIVE entry also expires with the token
+	// itself: a token expiring mid-window must not introspect active past
+	// exp for the remainder of the 60s TTL (RFC 7662). Strict - no leeway.
+	if entry.Expiry.Unix() > 0 {
+		if until := time.Until(entry.Expiry); until < c.activeTTL {
+			return until
+		}
+	}
+	return c.activeTTL
 }
 
 func hashToken(token string) string {
