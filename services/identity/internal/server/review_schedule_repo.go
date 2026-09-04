@@ -162,35 +162,51 @@ func (r *reviewScheduleRepo) MarkRun(ctx context.Context, id string, frequencyDa
 }
 
 // RunDueSchedules checks all due schedules and creates review campaigns.
-// Returns the number of campaigns created. Called daily by cron or manually.
-func (r *reviewScheduleRepo) RunDueSchedules(ctx context.Context) (int, error) {
+// RunDueSchedules checks all due schedules and creates review campaigns via
+// the createCampaign callback, then advances the schedule window. It returns
+// the number of campaigns created and the number of failed schedules
+// (aggregate - a failed create or MarkRun no longer silently vanishes).
+//
+// (#298 R122) the previous body logged "auto-creating access review campaign"
+// and advanced next_run_at WITHOUT creating anything - every due schedule's
+// compliance window was irreversibly burned while the audit trail stayed
+// empty and the handler reported {campaigns_created: N}. Campaign creation
+// now happens for real (callback wired in reviewSchedRun against the
+// review_campaigns_store) and a failed create SKIPS MarkRun so the window
+// is only consumed when a campaign actually exists.
+func (r *reviewScheduleRepo) RunDueSchedules(ctx context.Context, createCampaign func(ctx context.Context, s *ReviewSchedule) error) (created int, failed int, err error) {
 	now := time.Now().UTC()
 	due, err := r.ListDue(ctx, now)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	created := 0
 	for _, s := range due {
-		// Create a review campaign (using existing campaign system).
-		// In production this would call the campaign service.
-		slog.Info("auto-creating access review campaign",
-			"schedule_id", s.ID,
-			"scope_type", s.ScopeType,
-			"scope_id", s.ScopeID,
-			"reviewer", s.ReviewerUserID,
-			"tenant_id", s.TenantID)
-
-		// Mark schedule as run and advance next_run_at.
-		if err := r.MarkRun(ctx, s.ID, s.FrequencyDays); err != nil {
-			slog.Error("failed to mark schedule as run", "id", s.ID, "error", err)
+		if createCampaign == nil {
+			// No campaign wiring: honest failure - do NOT burn the window.
+			slog.Error("review schedule run: no campaign creator wired - schedule window NOT consumed",
+				"schedule_id", s.ID)
+			failed++
+			continue
+		}
+		if cerr := createCampaign(ctx, s); cerr != nil {
+			slog.Error("review schedule run: campaign creation failed - window not consumed",
+				"schedule_id", s.ID, "error", cerr)
+			failed++
+			continue
+		}
+		// Campaign exists - now (and only now) mark the schedule as run.
+		if merr := r.MarkRun(ctx, s.ID, s.FrequencyDays); merr != nil {
+			slog.Error("review schedule run: campaign created but MarkRun failed",
+				"schedule_id", s.ID, "error", merr)
+			failed++
 			continue
 		}
 		created++
 	}
 
-	slog.Info("review schedule run completed", "due", len(due), "created", created)
-	return created, nil
+	slog.Info("review schedule run completed", "due", len(due), "created", created, "failed", failed)
+	return created, failed, nil
 }
 
 // validateSchedule validates schedule fields.
@@ -357,13 +373,45 @@ func (h *HTTPHandler) reviewSchedRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}, "count": 0})
 		return
 	}
-	created, err := h.reviewSchedRepo.RunDueSchedules(r.Context())
+	// (#298 R122) real campaign wiring: mirror the POST /access-review-campaigns
+	// creation shape against the review_campaigns_store.
+	createCampaign := func(ctx context.Context, s *ReviewSchedule) error {
+		if h.identityPolicyMap == nil {
+			return fmt.Errorf("identity policy map not wired")
+		}
+		tc, terr := ggidtenant.FromContext(ctx)
+		if terr != nil || tc.TenantID == uuid.Nil {
+			return fmt.Errorf("tenant context required")
+		}
+		camp := AccessReviewCampaign{
+			CampaignID:   uuid.New().String(),
+			CampaignName: fmt.Sprintf("Scheduled access review - %s %s", s.ScopeType, s.ScopeID),
+			Scope:        s.ScopeType,
+			Reviewers:    []string{s.ReviewerUserID},
+			Deadline:     time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02"),
+			Status:       "active",
+			CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+		}
+		data := map[string]any{
+			"campaign_name": camp.CampaignName, "scope": camp.Scope,
+			"reviewers": camp.Reviewers, "deadline": camp.Deadline,
+			"status": camp.Status, "created_at": camp.CreatedAt,
+			"schedule_id": s.ID, "schedule_frequency_days": s.FrequencyDays,
+		}
+		return h.identityPolicyMap.StoreWithTenant(ctx, "review_campaigns_store", camp.CampaignID, tc.TenantID, data)
+	}
+	created, failed, err := h.reviewSchedRepo.RunDueSchedules(r.Context(), createCampaign)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "run failed")
 		return
 	}
+	status := "completed"
+	if failed > 0 {
+		status = "completed_with_errors"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":            "completed",
+		"status":            status,
 		"campaigns_created": created,
+		"schedules_failed":  failed,
 	})
 }

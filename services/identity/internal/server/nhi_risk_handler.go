@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -188,10 +189,17 @@ func (h *HTTPHandler) nhiRiskScan(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// High-risk auto-trigger: SOAR playbook (revoke + notify).
+	// High-risk note (#299 R122): the previous block fabricated
+	// soar_triggered=true + "token_revoke + admin_notify" while NO revoke or
+	// notify existed repo-wide - ops reading the signal would skip manual
+	// incident response on a live high-risk NHI. Honest signal now: the
+	// automated response is explicitly NOT implemented and must be flagged
+	// so a human acts.
 	if score.Score >= 70 {
-		score.Signals["soar_triggered"] = true
-		score.Signals["soar_action"] = "token_revoke + admin_notify"
+		score.Signals["soar_triggered"] = false
+		score.Signals["soar_note"] = "automated response not implemented: manual review required"
+		slog.Warn("NHI high-risk score: automated SOAR response NOT implemented - manual review required",
+			"nhi_id", req.NHIID, "endpoint", req.Endpoint, "score", score.Score)
 	}
 
 	writeJSON(w, http.StatusOK, score)

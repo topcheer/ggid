@@ -283,9 +283,15 @@ func TestNHIRisk_SOARTrigger(t *testing.T) {
 	}
 
 	if score.Score >= 70 {
+		// (#299 R122) honest signal: automated SOAR is NOT implemented, so
+		// the response must say so instead of claiming a revoke+notify that
+		// never happens (the old assertion pinned the fabrication).
 		soarTriggered, ok := score.Signals["soar_triggered"]
-		if !ok || soarTriggered != true {
-			t.Error("expected SOAR trigger for critical risk")
+		if !ok || soarTriggered != false {
+			t.Error("expected honest soar_triggered=false for critical risk")
+		}
+		if note, ok := score.Signals["soar_note"].(string); !ok || note == "" {
+			t.Error("expected soar_note explaining manual review required")
 		}
 	}
 }
