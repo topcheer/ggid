@@ -302,6 +302,16 @@ func (e *JMLEngine) sendWebhook(url string, event LifecycleEvent, action Lifecyc
 // POST   /api/v1/identity/lifecycle/events     — process event (async)
 // GET    /api/v1/identity/lifecycle/executions — list executions for a user
 func (h *HTTPHandler) handleJML(w http.ResponseWriter, r *http.Request) {
+	// (#294 R120) the OTHER live JML path: orchestrate was gated in
+	// R119 but rules/events/executions never were - any tenant user
+	// could INSERT lifecycle rules and trigger background processing.
+	// The escalation legs are dead today (SetPolicyURL/SetNATSConn
+	// have zero callers) but the poisoned rule base is a loaded gun
+	// the moment that wiring lands.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/rules") {
 		switch r.Method {
 		case http.MethodPost:

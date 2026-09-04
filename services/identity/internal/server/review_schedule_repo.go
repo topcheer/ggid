@@ -211,6 +211,13 @@ func validateSchedule(s *ReviewSchedule) error {
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleReviewSchedules(w http.ResponseWriter, r *http.Request) {
+	// (#295 R120) access-review schedules are the compliance control
+	// surface - create/update/delete by any tenant user would allow
+	// reviewer reassignment and schedule destruction.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/identity/review-schedules")
 	path = strings.TrimPrefix(path, "/")
 

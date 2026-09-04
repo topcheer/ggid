@@ -76,6 +76,10 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/identity/dashboard",
 	"/api/v1/identity/privileged-operations", // (#287 R117) privilege-elevation ledger: any-auth read otherwise
 	"/api/v1/identity/ldap/",                 // (#291 R119) LDAP sync surface: config overwrite + provisioning trigger
+	"/api/v1/identity/lifecycle/",            // (#294 R120) JML rules/events/executions + orchestrate: rule INSERT + event dispatch
+	"/api/v1/hr/",                            // (#295 R120) HR connectors CRUD + sync/reconcile: global credential store
+	"/api/v1/identity/review-schedules",      // (#295 R120) access-review schedule CRUD: compliance control surface
+	"/api/v1/identity/journeys",              // (#295 R120) journey definition CRUD: onboarding shape
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on

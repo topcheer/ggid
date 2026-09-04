@@ -33,6 +33,7 @@ func TestValidateSchedule(t *testing.T) {
 func TestReviewSched_NotConfigured(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("GET", "/api/v1/identity/review-schedules", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#295 R120) schedules handler is admin-gated now
 	w := httptest.NewRecorder()
 	h.handleReviewSchedules(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -43,6 +44,7 @@ func TestReviewSched_NotConfigured(t *testing.T) {
 func TestReviewSched_RunNotConfigured(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("POST", "/api/v1/identity/review-schedules/run", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#295 R120) schedules handler is admin-gated now
 	w := httptest.NewRecorder()
 	h.handleReviewSchedules(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -53,6 +55,7 @@ func TestReviewSched_RunNotConfigured(t *testing.T) {
 func TestReviewSched_WrongMethod(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("PATCH", "/api/v1/identity/review-schedules", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#295 R120) schedules handler is admin-gated now
 	w := httptest.NewRecorder()
 	h.handleReviewSchedules(w, req)
 	if w.Code != http.StatusMethodNotAllowed {
@@ -70,5 +73,16 @@ func TestReviewSchedule_NextRunCalc(t *testing.T) {
 	annual := now.Add(365 * 24 * time.Hour)
 	if annual.Year() != 2027 {
 		t.Errorf("365 days = 2027, got %v", annual)
+	}
+}
+
+// (#295 R120) regression: review-schedule surface must refuse non-admin scope.
+func TestReviewSched_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/review-schedules", nil)
+	w := httptest.NewRecorder()
+	h.handleReviewSchedules(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 without admin scope, got %d", w.Code)
 	}
 }

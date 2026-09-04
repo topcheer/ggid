@@ -164,6 +164,13 @@ func syncHREvents(connector *HRConnectorConfig) []HREvent {
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleHRConnectors(w http.ResponseWriter, r *http.Request) {
+	// (#295 R120) hr_connectors is a global store with credential-
+	// bearing config JSON - writes are admin-only (sync/reconcile
+	// siblings iterate these connectors).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req HRConnectorConfig
@@ -201,6 +208,12 @@ func (h *HTTPHandler) handleHRConnectors(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *HTTPHandler) handleHRSync(w http.ResponseWriter, r *http.Request) {
+	// (#295 R120) sync/reconcile iterate the (global) connector store -
+	// admin-only like the connector writes.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -259,6 +272,12 @@ func (h *HTTPHandler) handleHRDormant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleHRReconcile(w http.ResponseWriter, r *http.Request) {
+	// (#295 R120) sync/reconcile iterate the (global) connector store -
+	// admin-only like the connector writes.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

@@ -168,6 +168,12 @@ func (h *HTTPHandler) callerTenantID(r *http.Request) string {
 
 // handleJourneys routes Journey Definition CRUD + dry-run.
 func (h *HTTPHandler) handleJourneys(w http.ResponseWriter, r *http.Request) {
+	// (#295 R120) journey definitions shape tenant onboarding -
+	// writes are admin-only.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := r.URL.Path
 
 	if strings.HasSuffix(path, "/dry-run") {
