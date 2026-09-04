@@ -46,3 +46,18 @@ func (c *PgxConn) Exec(ctx context.Context, sql string, args ...any) (CommandTag
 func NewPgxConn(conn *pgx.Conn) *PgxConn {
 	return &PgxConn{Conn: conn}
 }
+
+// PgxTx implements PoolExecutor using pgx.Tx (transactional bootstrap paths).
+type PgxTx struct {
+	Tx pgx.Tx
+}
+
+func (t *PgxTx) Exec(ctx context.Context, sql string, args ...any) (CommandTag, error) {
+	tag, err := t.Tx.Exec(ctx, sql, args...)
+	return &pgxTag{tag}, err
+}
+
+// NewPgxTx wraps a pgx.Tx for EnsureSystemPermissions.
+func NewPgxTx(tx pgx.Tx) *PgxTx {
+	return &PgxTx{Tx: tx}
+}

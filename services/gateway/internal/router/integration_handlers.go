@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -219,6 +220,31 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username, admin_email, and admin_password are required")
 		return
 	}
+	// (#321 R135) mirror the downstream contracts (identity tenantCreate
+	// #317 caps, auth register rules) so first-install mistakes get a 400
+	// naming the field instead of a misleading 500 from a swallowed
+	// downstream rejection.
+	if req.TenantName != "" && len(req.TenantName) > 100 {
+		writeGatewayJSONError(w, http.StatusBadRequest, "tenant_name too long (max 100)")
+		return
+	}
+	if len(req.AdminUsername) < 3 || len(req.AdminUsername) > 64 {
+		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must be 3-64 characters")
+		return
+	}
+	u := req.AdminUsername
+	if c := u[0]; c == '.' || c == '-' || c == '_' {
+		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must not start with a special character")
+		return
+	}
+	if c := u[len(u)-1]; c == '.' || c == '-' || c == '_' {
+		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must not end with a special character")
+		return
+	}
+	if len(req.AdminEmail) > 255 {
+		writeGatewayJSONError(w, http.StatusBadRequest, "admin_email too long (max 255)")
+		return
+	}
 	if len(req.AdminPassword) < 8 {
 		writeGatewayJSONError(w, http.StatusBadRequest, "admin_password must be at least 8 characters")
 		return
@@ -284,6 +310,14 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	} else {
 		tenantRespBody, _ := io.ReadAll(tenantResp.Body)
 		tenantResp.Body.Close()
+		// (#321 R135) a downstream rejection (e.g. name too long per #317)
+		// must surface as its 4xx, not fall into resolve-by-slug and die as
+		// a misleading 500 on a fresh DB.
+		if tenantResp.StatusCode >= 400 {
+			slog.Error("bootstrap: create tenant rejected", "status", tenantResp.StatusCode, "body", string(tenantRespBody))
+			writeGatewayJSONError(w, http.StatusBadRequest, "failed to create tenant: "+string(tenantRespBody))
+			return
+		}
 		slog.Info("bootstrap: tenant created", "status", tenantResp.StatusCode)
 		// Parse the tenant ID from the response.
 		var tenantResult map[string]any
@@ -342,6 +376,12 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		// User already exists — try login directly instead of returning early.
 		slog.Info("bootstrap: user already exists", "username", req.AdminUsername)
 	} else if regResp.StatusCode != http.StatusCreated {
+		// (#321 R135) a 4xx from register (username/email/password rules,
+		// tenant policy) is a client error - relay as 400, not a 500.
+		if regResp.StatusCode >= 400 && regResp.StatusCode < 500 {
+			writeGatewayJSONError(w, http.StatusBadRequest, "failed to register admin: "+string(regRespBody))
+			return
+		}
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to register admin: "+string(regRespBody))
 		return
 	}
@@ -371,9 +411,25 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
-	defer conn.Close(r.Context())
+	defer conn.Close(context.WithoutCancel(r.Context()))
 
-	if _, err = conn.Exec(r.Context(),
+	// (#322 R135) one transaction for the whole provisioning block: every
+	// statement previously autocommitted, so a client disconnect
+	// (r.Context() cancel) mid-block aborted the in-flight statement but
+	// KEPT the earlier ones - roles landed without grants/seed, retry 409s
+	// at the tenant guard, manual SQL recovery. With the tx a cancel rolls
+	// everything back atomically and bootstrap stays retryable; the
+	// deferred rollback uses a detached context so it still runs after the
+	// request ctx is gone (pgx rejects ops on a canceled ctx).
+	tx, tberr := conn.Begin(r.Context())
+	if tberr != nil {
+		slog.Error("bootstrap: failed to begin provisioning transaction", "error", tberr)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
+		return
+	}
+	defer tx.Rollback(context.WithoutCancel(r.Context())) // no-op after Commit
+
+	if _, err = tx.Exec(r.Context(),
 		`INSERT INTO roles (tenant_id, key, name, description, system_role)
 		 VALUES
 		   ($1, 'platform:admin', 'Platform Administrator', 'Full platform access', true),
@@ -397,7 +453,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		for _, roleKey := range []string{"platform:admin", "tenant:admin"} {
-			if _, gerr := conn.Exec(r.Context(),
+			if _, gerr := tx.Exec(r.Context(),
 				`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
 				 SELECT $1, r.id, 'tenant', $2, $1 FROM roles r
 				 WHERE r.tenant_id = $2 AND r.key = $3
@@ -411,7 +467,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		// Verify the grant landed rows - a silent 0-row Exec (e.g. role row
 		// missing) must not pass.
 		var grantedCount int
-		if verr := conn.QueryRow(r.Context(),
+		if verr := tx.QueryRow(r.Context(),
 			`SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
 			 WHERE ur.user_id = $1 AND r.tenant_id = $2`, adminUserUUID, tenantID).Scan(&grantedCount); verr != nil || grantedCount < 2 {
 			slog.Error("bootstrap: admin role grant verification failed", "count", grantedCount, "error", verr)
@@ -423,12 +479,12 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// Seed role_permissions - TENANT-scoped (the previous cross-tenant WHERE
 	// r.key=$1 seeded every tenant's lookalike roles) and fatal on error,
 	// with a post-seed COUNT (the sa-255 hardening the identity twin has).
-	if serr := rbac.EnsureSystemPermissions(r.Context(), rbac.NewPgxConn(conn)); serr != nil {
+	if serr := rbac.EnsureSystemPermissions(r.Context(), rbac.NewPgxTx(tx)); serr != nil {
 		slog.Error("bootstrap: failed to ensure permission catalog", "error", serr)
 	}
 	for roleKey, permKeys := range rbac.DefaultRolePermissionKeys() {
 		for _, pk := range permKeys {
-			if _, eerr := conn.Exec(r.Context(),
+			if _, eerr := tx.Exec(r.Context(),
 				`INSERT INTO role_permissions (role_id, permission_id)
 				 SELECT r.id, p.id FROM roles r, permissions p
 				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
@@ -441,11 +497,16 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	var adminPermCount int
-	if verr := conn.QueryRow(r.Context(),
+	if verr := tx.QueryRow(r.Context(),
 		`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
 		 WHERE r.tenant_id = $1 AND r.key = 'tenant:admin'`, tenantID).Scan(&adminPermCount); verr != nil || adminPermCount == 0 {
 		slog.Error("bootstrap: role-permission seed verification failed", "count", adminPermCount, "error", verr)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
+		return
+	}
+	if comerr := tx.Commit(r.Context()); comerr != nil {
+		slog.Error("bootstrap: failed to commit provisioning transaction", "error", comerr)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
 	slog.Info("bootstrap: roles created, admin granted, role-permissions seeded", "admin_permissions", adminPermCount)
