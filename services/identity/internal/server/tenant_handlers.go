@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/rbac"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/google/uuid"
@@ -307,6 +308,37 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		compensate("admin role grant", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to grant admin role"})
 		return
+	}
+
+	// (R133 sa-252/sa-254) seed role_permissions for the bootstrap roles -
+	// the gateway twin (integration_handlers.go) does this and its comment
+	// documents why: without it "admin login produces a JWT with empty
+	// permissions array - all API calls return 403". This identity path is
+	// reachable by direct :8081 callers (OpenAPI documents the endpoint)
+	// and previously produced a locked-out admin. Tenant-scoped (unlike the
+	// gateway's cross-tenant seed) and idempotent. EnsureSystemPermissions
+	// is run by the auth service in multi-service deploys; run it here too
+	// so a standalone identity has the permission catalog to reference.
+	if perr := rbac.EnsureSystemPermissions(ctx, rbac.NewPgxPool(h.svc.Pool())); perr != nil {
+		slog.Error("bootstrap: failed to ensure permission catalog", "error", perr)
+	}
+	seeded := 0
+	for roleKey, permKeys := range rbac.DefaultRolePermissionKeys() {
+		for _, pk := range permKeys {
+			if _, serr := h.svc.Pool().Exec(ctx,
+				`INSERT INTO role_permissions (role_id, permission_id)
+				 SELECT r.id, p.id FROM roles r, permissions p
+				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
+				 ON CONFLICT DO NOTHING`,
+				tenantID, roleKey, pk); serr != nil {
+				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", serr)
+			} else {
+				seeded++
+			}
+		}
+	}
+	if seeded > 0 {
+		slog.Info("bootstrap: seeded default role-permission assignments", "count", seeded)
 	}
 
 	// Save WebAuthn config if provided during bootstrap
