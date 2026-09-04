@@ -39,6 +39,7 @@ import (
 
 	"github.com/ggid/ggid/pkg/audit"
 	"github.com/ggid/ggid/pkg/crypto"
+	pkgerros "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/saml"
 	"github.com/ggid/ggid/pkg/tenant"
@@ -1360,8 +1361,21 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 		result, err := oauthSvc.DynamicClientRegister(ctx, &req)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+			// (#311 R128) same classification as the extracted handler - the
+			// alias previously swallowed everything as a silent 400 AND missed
+			// the public-client secret scrub below (lockstep drift).
+			if ggErr, ok := pkgerros.AsGGIDError(err); ok && ggErr.Code == pkgerros.ErrInvalidArgument {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": ggErr.Message})
+				return
+			}
+			slog.Error("DCR: dynamic client registration failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error", "error_description": "registration temporarily unavailable"})
 			return
+		}
+		// RFC 7591: public clients must not receive a client_secret (sa-234:
+		// the alias was missing this scrub the extracted handler has).
+		if req.TokenEndpointAuthMethod == "none" {
+			result.ClientSecret = ""
 		}
 		writeJSON(w, http.StatusCreated, result)
 	})
@@ -3739,7 +3753,15 @@ func handleDCRRegister(svc *service.OAuthService, w http.ResponseWriter, r *http
 	}
 	result, err := svc.DynamicClientRegister(ctx, &req)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		// (#311 R128) classify instead of swallowing: validation errors are
+		// 400s, everything else (secret-hash, raw repo/PG failure) is a 5xx
+		// with a log line - a DB outage must not surface as a silent 400.
+		if ggErr, ok := pkgerros.AsGGIDError(err); ok && ggErr.Code == pkgerros.ErrInvalidArgument {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": ggErr.Message})
+			return
+		}
+		slog.Error("DCR: dynamic client registration failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error", "error_description": "registration temporarily unavailable"})
 		return
 	}
 	// RFC 7591: public clients (token_endpoint_auth_method=none) must not receive a client_secret.
