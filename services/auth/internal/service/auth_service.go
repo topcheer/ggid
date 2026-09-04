@@ -384,7 +384,14 @@ func (s *AuthService) ForgotPassword(ctx context.Context, tenantID uuid.UUID, em
 	if s.rateLimiter != nil && s.rateLimiter.rdb != nil {
 		rateKey := fmt.Sprintf("ggid:forgotpw_rate:%s:%s", tenantID, hashToken(email))
 		set, err := s.rateLimiter.rdb.SetNX(ctx, rateKey, "1", 60*time.Second).Result()
-		if err == nil && !set {
+		// (#288 R117) the guard previously refused only on err==nil&&!set:
+		// a Redis error silently skipped the limiter on a pre-auth public
+		// endpoint - unlimited reset emails under exactly the degraded
+		// conditions the guard exists for. Fail closed.
+		if err != nil {
+			return stderrors.New("rate limiter unavailable; try again shortly")
+		}
+		if !set {
 			return nil // silently ignore rate-limited requests (don't leak info)
 		}
 	}
@@ -830,7 +837,12 @@ func (s *AuthService) IssueMagicLink(ctx context.Context, tenantID, userID uuid.
 	if s.rateLimiter != nil && s.rateLimiter.rdb != nil {
 		rateKey := fmt.Sprintf("ggid:magiclink_rate:%s:%s", tenantID, hashToken(email))
 		set, err := s.rateLimiter.rdb.SetNX(ctx, rateKey, "1", 60*time.Second).Result()
-		if err == nil && !set {
+		// (#288 R117) same fail-open family as forgotpw: Redis error
+		// skipped the limiter entirely. Fail closed.
+		if err != nil {
+			return "", fmt.Errorf("rate limiter unavailable; try again shortly")
+		}
+		if !set {
 			return "", fmt.Errorf("rate limit: please wait before requesting another magic link")
 		}
 	}

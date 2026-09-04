@@ -9,10 +9,24 @@ import (
 func TestPrivilegedOps_NotConfigured(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("GET", "/api/v1/identity/privileged-operations", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#287 R117) ledger is admin-gated now
 	w := httptest.NewRecorder()
 	h.handlePrivilegedOperations(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
 		t.Errorf("expected 200 or 503, got %d", w.Code)
+	}
+}
+
+// (#287 R117) regression: the privilege-elevation ledger must refuse any
+// non-admin scope (previously any authenticated tenant user could read
+// the full operator history).
+func TestPrivilegedOps_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	req := httptest.NewRequest("GET", "/api/v1/identity/privileged-operations", nil)
+	w := httptest.NewRecorder()
+	h.handlePrivilegedOperations(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 without admin scope, got %d", w.Code)
 	}
 }
 

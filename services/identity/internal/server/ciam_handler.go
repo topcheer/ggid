@@ -297,6 +297,16 @@ func (h *HTTPHandler) handleTenantBranding(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// (#287 R117) PUT is tenant-wide admin config (login/consent-surface
+	// branding - defacement + logo_url phishing primitive); the gateway
+	// prefix mechanism is method-blind and would break the public GET the
+	// pre-auth login page depends on (openapi_spec.go:419), so the gate
+	// lives here, PUT-only.
+	if r.Method == http.MethodPut && !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	switch r.Method {
 	case http.MethodGet:
 		// Try DB first

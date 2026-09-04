@@ -14,20 +14,20 @@ import (
 
 // PrivilegedOperation records a privileged API action for compliance audit.
 type PrivilegedOperation struct {
-	ID            string                 `json:"id"`
-	TenantID      string                 `json:"tenant_id"`
-	OperatorID    string                 `json:"operator_id"`
-	TargetID      string                 `json:"target_id,omitempty"`
-	Action        string                 `json:"action"` // e.g. break_glass, jit_elevate, user_delete, policy_change
-	ElevatedRole  string                 `json:"elevated_role,omitempty"`
-	ScopesDelta   []string               `json:"scopes_delta,omitempty"`
-	Duration      int                    `json:"duration_seconds,omitempty"`
-	IPAddress     string                 `json:"ip_address"`
-	UserAgent     string                 `json:"user_agent,omitempty"`
-	BeforePerms   []string               `json:"before_perms,omitempty"`
-	AfterPerms    []string               `json:"after_perms,omitempty"`
-	Metadata      map[string]any         `json:"metadata,omitempty"`
-	Timestamp     time.Time              `json:"timestamp"`
+	ID           string         `json:"id"`
+	TenantID     string         `json:"tenant_id"`
+	OperatorID   string         `json:"operator_id"`
+	TargetID     string         `json:"target_id,omitempty"`
+	Action       string         `json:"action"` // e.g. break_glass, jit_elevate, user_delete, policy_change
+	ElevatedRole string         `json:"elevated_role,omitempty"`
+	ScopesDelta  []string       `json:"scopes_delta,omitempty"`
+	Duration     int            `json:"duration_seconds,omitempty"`
+	IPAddress    string         `json:"ip_address"`
+	UserAgent    string         `json:"user_agent,omitempty"`
+	BeforePerms  []string       `json:"before_perms,omitempty"`
+	AfterPerms   []string       `json:"after_perms,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	Timestamp    time.Time      `json:"timestamp"`
 }
 
 // privilegedOpRepo manages privileged_operations in PostgreSQL.
@@ -140,6 +140,16 @@ func (r *privilegedOpRepo) List(ctx context.Context, tenantID uuid.UUID, operato
 func (h *HTTPHandler) handlePrivilegedOperations(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// (#287 R117) admin-gate the privilege-elevation ledger: the gateway's
+	// defaultAdminPrefixes had no /api/v1/identity/privileged-operations
+	// entry and this handler had no in-service gate - any authenticated
+	// tenant user (incl NoRole) could enumerate the full operator history
+	// (operator_id, ip, user_agent, scopes_delta...). Mirrors the DID
+	// registry gate pattern.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	if h.privilOpRepo == nil {

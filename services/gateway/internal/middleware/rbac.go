@@ -74,6 +74,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/api-keys",    // API key management
 	"/api/v1/access-keys", // Access key management
 	"/api/v1/identity/dashboard",
+	"/api/v1/identity/privileged-operations", // (#287 R117) privilege-elevation ledger: any-auth read otherwise
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on
