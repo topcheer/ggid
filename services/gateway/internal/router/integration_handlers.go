@@ -350,62 +350,105 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	json.Unmarshal(regRespBody, &regResult)
 	adminUserID, _ := regResult["user_id"].(string)
 
-	// Step 2b: Create default roles with proper scope keys + assign platform:admin.
-	for _, role := range []struct{ key, name string }{
-		{"platform:admin", "Platform Administrator"},
-		{"tenant:admin", "Tenant Administrator"},
-		{"tenant:auditor", "Tenant Auditor"},
-		{"user:self", "User"},
-	} {
-		roleBody, _ := json.Marshal(map[string]string{"key": role.key, "name": role.name})
-		roleReq, _ := http.NewRequestWithContext(r.Context(), "POST", identityURL+"/api/v1/roles", bytes.NewReader(roleBody))
-		roleReq.Header.Set("Content-Type", "application/json")
-		roleReq.Header.Set("X-Tenant-ID", tenantID.String())
-		roleResp, err := client.Do(roleReq)
-		if err != nil {
-			slog.Error("bootstrap: create role failed", "role", role.key, "error", err)
-			continue
-		}
-		io.ReadAll(roleResp.Body)
-		roleResp.Body.Close()
+	// Step 2b+2c (#319 R134): create default roles, grant the bootstrap admin
+	// platform:admin + tenant:admin, and seed role_permissions - all via
+	// direct SQL. The previous code called POST /api/v1/roles (which is not
+	// registered on identity's mux - 404) and POST .../users/{id}/roles with
+	// role_id set to the role KEY string where the API requires a UUID (400),
+	// without the X-User-ID actor header (400), and self-assignment is
+	// forbidden (403) - a triple-dead grant logged as "role assigned" at ANY
+	// status, leaving the first admin with zero roles over Success:true and
+	// no recovery path (re-run 409s). Everything below is FATAL: a partial
+	// grant is the same lockout.
+	if dbURL == "" {
+		slog.Error("bootstrap: gateway has no database URL - cannot grant the bootstrap admin roles")
+		writeGatewayJSONError(w, http.StatusInternalServerError, "gateway database not configured; bootstrap cannot provision admin roles")
+		return
+	}
+	conn, cerr := pgx.Connect(r.Context(), dbURL)
+	if cerr != nil {
+		slog.Error("bootstrap: failed to connect for role provisioning", "error", cerr)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
+		return
+	}
+	defer conn.Close(r.Context())
 
-		// Assign platform:admin + tenant:admin to bootstrap user
-		if (role.key == "platform:admin" || role.key == "tenant:admin") && adminUserID != "" {
-			assignBody, _ := json.Marshal(map[string]string{"role_id": role.key, "role_name": role.name})
-			assignReq, _ := http.NewRequestWithContext(r.Context(), "POST", identityURL+"/api/v1/users/"+adminUserID+"/roles", bytes.NewReader(assignBody))
-			assignReq.Header.Set("Content-Type", "application/json")
-			assignReq.Header.Set("X-Tenant-ID", tenantID.String())
-			assignResp, err := client.Do(assignReq)
-			if err != nil {
-				slog.Error("bootstrap: assign role failed", "role", role.key, "error", err)
-			} else {
-				slog.Info("bootstrap: role assigned", "role", role.key, "status", assignResp.StatusCode)
-				assignResp.Body.Close()
+	if _, err = conn.Exec(r.Context(),
+		`INSERT INTO roles (tenant_id, key, name, description, system_role)
+		 VALUES
+		   ($1, 'platform:admin', 'Platform Administrator', 'Full platform access', true),
+		   ($1, 'tenant:admin', 'Tenant Administrator', 'Full tenant access', true),
+		   ($1, 'tenant:auditor', 'Tenant Auditor', 'Read-only audit access', true),
+		   ($1, 'user:self', 'User', 'Standard user with self-service access', true)
+		 ON CONFLICT DO NOTHING`,
+		tenantID); err != nil {
+		slog.Error("bootstrap: failed to create default roles", "error", err)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to create default roles")
+		return
+	}
+
+	// Grant platform:admin + tenant:admin directly (the HTTP assign API is
+	// unusable for bootstrap: UUID + actor + no-self-assign contract).
+	if adminUserID != "" {
+		adminUserUUID, uerr := uuid.Parse(adminUserID)
+		if uerr != nil {
+			slog.Error("bootstrap: register response carried no usable user_id", "user_id", adminUserID)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+			return
+		}
+		for _, roleKey := range []string{"platform:admin", "tenant:admin"} {
+			if _, gerr := conn.Exec(r.Context(),
+				`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
+				 SELECT $1, r.id, 'tenant', $2, $1 FROM roles r
+				 WHERE r.tenant_id = $2 AND r.key = $3
+				 ON CONFLICT DO NOTHING`,
+				adminUserUUID, tenantID, roleKey); gerr != nil {
+				slog.Error("bootstrap: failed to grant admin role", "role", roleKey, "error", gerr)
+				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+				return
 			}
+		}
+		// Verify the grant landed rows - a silent 0-row Exec (e.g. role row
+		// missing) must not pass.
+		var grantedCount int
+		if verr := conn.QueryRow(r.Context(),
+			`SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+			 WHERE ur.user_id = $1 AND r.tenant_id = $2`, adminUserUUID, tenantID).Scan(&grantedCount); verr != nil || grantedCount < 2 {
+			slog.Error("bootstrap: admin role grant verification failed", "count", grantedCount, "error", verr)
+			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+			return
 		}
 	}
 
-	// Step 2c: Seed default role-permission assignments via direct DB.
-	// This ensures a freshly bootstrapped instance has working roles with
-	// appropriate permissions. Without this, admin login produces a JWT
-	// with empty permissions array — all API calls return 403.
-	if dbURL != "" {
-		if conn, err := pgx.Connect(r.Context(), dbURL); err == nil {
-			rolePerms := rbac.DefaultRolePermissionKeys()
-			for roleKey, permKeys := range rolePerms {
-				for _, pk := range permKeys {
-					conn.Exec(r.Context(),
-						`INSERT INTO role_permissions (role_id, permission_id)
-						 SELECT r.id, p.id FROM roles r, permissions p
-						 WHERE r.key = $1 AND p.key = $2
-						 ON CONFLICT DO NOTHING`,
-						roleKey, pk)
-				}
+	// Seed role_permissions - TENANT-scoped (the previous cross-tenant WHERE
+	// r.key=$1 seeded every tenant's lookalike roles) and fatal on error,
+	// with a post-seed COUNT (the sa-255 hardening the identity twin has).
+	if serr := rbac.EnsureSystemPermissions(r.Context(), rbac.NewPgxConn(conn)); serr != nil {
+		slog.Error("bootstrap: failed to ensure permission catalog", "error", serr)
+	}
+	for roleKey, permKeys := range rbac.DefaultRolePermissionKeys() {
+		for _, pk := range permKeys {
+			if _, eerr := conn.Exec(r.Context(),
+				`INSERT INTO role_permissions (role_id, permission_id)
+				 SELECT r.id, p.id FROM roles r, permissions p
+				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
+				 ON CONFLICT DO NOTHING`,
+				tenantID, roleKey, pk); eerr != nil {
+				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", eerr)
+				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
+				return
 			}
-			conn.Close(r.Context())
-			slog.Info("bootstrap: seeded default role-permission assignments")
 		}
 	}
+	var adminPermCount int
+	if verr := conn.QueryRow(r.Context(),
+		`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+		 WHERE r.tenant_id = $1 AND r.key = 'tenant:admin'`, tenantID).Scan(&adminPermCount); verr != nil || adminPermCount == 0 {
+		slog.Error("bootstrap: role-permission seed verification failed", "count", adminPermCount, "error", verr)
+		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
+		return
+	}
+	slog.Info("bootstrap: roles created, admin granted, role-permissions seeded", "admin_permissions", adminPermCount)
 
 	// Step 3: Register Console as an OAuth client (Authorization Code + PKCE).
 	// This is the ONLY way to authenticate to the Console after bootstrap.

@@ -18,7 +18,7 @@ export default function ForgotPasswordPage() {
     setLoading(true);
     setError("");
     try {
-      const resp = await fetch(`${API_BASE_URL}/api/v1/auth/password/reset`, {
+      const resp = await fetch(`${API_BASE_URL}/api/v1/auth/password/forgot`, {
         method: "POST",
         headers: { ...authHeader(), "Content-Type": "application/json", "X-Tenant-ID": DEFAULT_TENANT_ID },
         body: JSON.stringify({ email }),
