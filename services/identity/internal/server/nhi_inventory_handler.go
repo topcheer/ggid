@@ -44,6 +44,14 @@ func (h *HTTPHandler) handleNHIOrphans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleNHIDecommission(w http.ResponseWriter, r *http.Request) {
+	// (#306 R125) the decommission arm is the ungated sibling of the #303
+	// risk family (registered one line below the gated routes): mutating
+	// NHI lifecycle state is admin-only regardless of the backend being
+	// in-memory today.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

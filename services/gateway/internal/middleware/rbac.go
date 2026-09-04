@@ -83,6 +83,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/ztna/",                          // (#300 R123) ZTNA protected-app CRUD: access-control surface + latent inject_headers primitive
 	"/api/v1/identity/nhi/risk",              // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
 	"/api/v1/identity/nhi/risk-alerts",       // (#303 R124 sa-219 GAP-3) anchored: .../nhi/risk alone does not match risk-alerts (exact-or-slash anchoring)
+	"/api/v1/identity/nhi/",                  // (#306 R125) decommission arm + inventory: subsumes the two risk entries above
 	// (#131 follow-up) original form too: the checkRouteScope bypass
 	// branch (!IsAdminEndpoint && HasPermissionForRoute) is reachable for
 	// the pre-rewrite path; without this entry the gate relied solely on

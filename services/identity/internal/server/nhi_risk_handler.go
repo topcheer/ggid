@@ -71,10 +71,17 @@ func (h *HTTPHandler) nhiGetRisk(w http.ResponseWriter, r *http.Request, path st
 	}
 
 	// Try PG first (persistent), fall back to in-memory.
+	// (#307 R125) the PG read error is logged now: the previous silent
+	// degradation made a store outage indistinguishable from "no data".
 	if h.nhiRiskPGRepo != nil {
-		if score, err := h.nhiRiskPGRepo.GetRiskScore(r.Context(), nhiID); err == nil && score != nil {
+		score, err := h.nhiRiskPGRepo.GetRiskScore(r.Context(), nhiID)
+		if err == nil && score != nil {
 			writeJSON(w, http.StatusOK, score)
 			return
+		}
+		if err != nil {
+			slog.Warn("nhi risk score PG read failed - degrading to in-memory",
+				"nhi_id", nhiID, "error", err)
 		}
 	}
 
@@ -107,8 +114,12 @@ func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 	threshold := 50 // high and above
 
 	// Try PG first (persistent), fall back to in-memory.
+	// (#307 R125) PG read errors are logged so a store outage is visible;
+	// the in-memory fallback response carries source:memory explicitly
+	// (the PG-success path already says source:postgres).
 	if h.nhiRiskPGRepo != nil {
-		if alerts, err := h.nhiRiskPGRepo.ListHighRisk(r.Context(), threshold); err == nil && alerts != nil {
+		alerts, err := h.nhiRiskPGRepo.ListHighRisk(r.Context(), threshold)
+		if err == nil && alerts != nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"alerts":    alerts,
 				"count":     len(alerts),
@@ -116,6 +127,9 @@ func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 				"source":    "postgres",
 			})
 			return
+		}
+		if err != nil {
+			slog.Warn("nhi risk alerts PG read failed - degrading to in-memory", "error", err)
 		}
 	}
 
@@ -185,18 +199,33 @@ func (h *HTTPHandler) nhiRiskScan(w http.ResponseWriter, r *http.Request) {
 	score := h.nhiRiskEngine.EvaluateRisk(nhiID, activity)
 
 	// Persist to PostgreSQL for survival across restarts.
+	// (#307 R125) the previous discards (_ =) returned 200 with the score
+	// as-if-persisted while a PG failure meant the next read (after the
+	// in-memory copy is gone) shows nothing - fabricated persistence on the
+	// write path. Errors are now surfaced as persisted:false + a warning.
+	persisted := false
 	if h.nhiRiskPGRepo != nil {
-		_ = h.nhiRiskPGRepo.SaveRiskScore(r.Context(), score)
-	}
-	// Persist baseline update.
-	if h.nhiRiskPGRepo != nil {
-		_ = h.nhiRiskPGRepo.SaveBaseline(r.Context(), &NHIBehaviorBaseline{
+		if err := h.nhiRiskPGRepo.SaveRiskScore(r.Context(), score); err != nil {
+			slog.Warn("nhi risk score persist failed",
+				"nhi_id", req.NHIID, "error", err)
+		} else {
+			persisted = true
+		}
+		// Persist baseline update.
+		if err := h.nhiRiskPGRepo.SaveBaseline(r.Context(), &NHIBehaviorBaseline{
 			NHIID:           req.NHIID,
 			Endpoint:        req.Endpoint,
 			AvgCallsPerHour: req.CallsPerHour,
 			LastSeen:        time.Now(),
-		})
+		}); err != nil {
+			slog.Warn("nhi baseline persist failed (anomaly engine drift risk)",
+				"nhi_id", req.NHIID, "error", err)
+		}
 	}
+	if score.Signals == nil {
+		score.Signals = map[string]any{}
+	}
+	score.Signals["persisted"] = persisted
 
 	// High-risk note (#299 R122): the previous block fabricated
 	// soar_triggered=true + "token_revoke + admin_notify" while NO revoke or

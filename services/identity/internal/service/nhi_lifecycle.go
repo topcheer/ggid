@@ -97,10 +97,13 @@ func (s *NHILifecycleService) DecommissionNHI(id string) *DecommissionResult {
 	if err := s.backend.Decommission(context.Background(), id); err != nil {
 		return nil
 	}
+	// (#306 R125) the previous body fabricated TokensRevoked:1/Audited:true
+	// while NO token revocation or audit write exists (the #299 pattern).
+	// Honest result until the automated response is actually implemented.
 	return &DecommissionResult{
 		ID:            id,
-		TokensRevoked: 1,
+		TokensRevoked: 0,
 		Disabled:      true,
-		Audited:       true,
+		Audited:       false,
 	}
 }

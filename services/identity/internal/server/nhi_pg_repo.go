@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -218,6 +219,9 @@ type NHIPGRepo struct {
 }
 
 // NewNHIPGRepo creates a new PG-backed NHI identity repo (exported).
+// ErrNHINotFound (#306 R125) no row matched the id+tenant predicate.
+var ErrNHINotFound = errors.New("nhi not found")
+
 func NewNHIPGRepo(pool *pgxpool.Pool) *NHIPGRepo {
 	return newNHIPGRepo(pool)
 }
@@ -335,13 +339,22 @@ func (r *NHIPGRepo) GetNHI(ctx context.Context, id string) (map[string]any, erro
 }
 
 // DecommissionNHI marks an NHI as decommissioned.
-func (r *NHIPGRepo) DecommissionNHI(ctx context.Context, id string) error {
+// (#306 R125) tenant-scoped: the bare id predicate would let any tenant
+// decommission any other tenant's NHI once the PG backend is wired.
+func (r *NHIPGRepo) DecommissionNHI(ctx context.Context, tenantID uuid.UUID, id string) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx,
-		`UPDATE nhi_identities SET status = 'decommissioned', updated_at = now() WHERE id = $1`, id)
-	return err
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE nhi_identities SET status = 'decommissioned', updated_at = now()
+		 WHERE id = $1 AND tenant_id = $2`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNHINotFound
+	}
+	return nil
 }
 
 // ListOrphans returns NHIs not used since the threshold.
