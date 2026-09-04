@@ -1897,8 +1897,8 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 
-			// (#159 R64) the ADMIN path used to skip the validation the DCR
-			// path enforces (dcr.go): name overflowed oauth_clients.name
+			// (#159 R64) the ADMIN path used to skip name-length validation
+			// (the DCR path enforced none either until #325 R139): name overflowed oauth_clients.name
 			// VARCHAR(100) -> pgx 500, and redirect URIs were stored raw
 			// (javascript:/data: schemes flow into the authorize redirect).
 			if len(body.Name) > 100 {

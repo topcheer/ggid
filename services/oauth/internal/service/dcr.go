@@ -47,6 +47,15 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 	if hasRedirectGrant && len(req.RedirectURIs) == 0 {
 		return nil, errors.New(errors.ErrInvalidArgument, "redirect_uris is required for authorization_code/implicit grants")
 	}
+	// (#325 R139) oauth_clients.name is VARCHAR(100): an overlong
+	// client_name previously reached the INSERT and surfaced as pgx 22001
+	// -> 500 server_error on this unauthenticated self-service endpoint
+	// (RFC 7591 requires invalid_client_metadata/400). The ADMIN twin has
+	// guarded exactly this since #159 R64 - whose comment wrongly claimed
+	// this path already enforced it.
+	if len(req.ClientName) > 100 {
+		return nil, errors.New(errors.ErrInvalidArgument, "client_name too long (max 100)")
+	}
 
 	// SECURITY: Validate redirect URI schemes — only http/https allowed.
 	// Prevents javascript:/data:/file: schemes that enable XSS/open redirect.
