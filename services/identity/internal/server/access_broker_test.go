@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -67,5 +69,19 @@ func TestResolveAttribute(t *testing.T) {
 	}
 	if fmt.Sprintf("%v", resolveAttribute("$security.device_trusted", user, sec)) != "true" {
 		t.Error("should resolve $security.device_trusted")
+	}
+}
+
+// (#300 R123) regression: the ZTNA CRUD family (protected_apps writes with
+// attacker-controllable inject_headers) must refuse non-admin scope.
+func TestZTNA_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, path := range []string{"/api/v1/ztna/apps", "/api/v1/ztna/apps/x", "/api/v1/ztna/test-policy"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		w := httptest.NewRecorder()
+		h.handleZTNA(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: expected 403 without admin scope, got %d", path, w.Code)
+		}
 	}
 }

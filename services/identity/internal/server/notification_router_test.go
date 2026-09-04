@@ -1,6 +1,8 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -58,5 +60,17 @@ func TestNotificationChannel_Constants(t *testing.T) {
 	}
 	if ChPagerDuty != "pagerduty" {
 		t.Error("pagerduty mismatch")
+	}
+}
+
+// (#301 R123) regression: the notification rules write end must refuse
+// non-admin scope (R111 gated only the read end).
+func TestNotificationRules_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/rules", nil)
+	w := httptest.NewRecorder()
+	h.handleNotificationRules(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 without admin scope, got %d", w.Code)
 	}
 }
