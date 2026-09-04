@@ -269,17 +269,29 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreachable; bootstrap refused")
 		return
 	}
-	var tenantCount int
-	if err := conn.QueryRow(r.Context(), "SELECT count(*) FROM tenants").Scan(&tenantCount); err != nil {
+	var tenantCount, grantedAdmins int
+	if err := conn.QueryRow(r.Context(),
+		`SELECT (SELECT count(*) FROM tenants),
+		        (SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		          WHERE r.key IN ('platform:admin','tenant:admin'))`).Scan(&tenantCount, &grantedAdmins); err != nil {
 		conn.Close(r.Context())
 		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreadable; bootstrap refused")
 		return
 	}
 	conn.Close(r.Context())
-	if tenantCount > 0 {
+	// (#323 R136) initialized = a tenant exists AND an admin holds a granted
+	// role. A tenant with ZERO granted admins is an INCOMPLETE bootstrap
+	// (e.g. register succeeded then the provisioning tx failed/rolled back) -
+	// refusing with 409 there is the unrecoverable lockout this resume path
+	// closes; bootstrap continues and the tenant/user steps resume via their
+	// already-exists handling below.
+	if tenantCount > 0 && grantedAdmins > 0 {
 		quickstartInitialized = true
 		writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
 		return
+	}
+	if tenantCount > 0 && grantedAdmins == 0 {
+		slog.Warn("bootstrap: tenant exists with zero granted admins - resuming incomplete bootstrap")
 	}
 
 	// Proceed with bootstrap (req already parsed and validated above)
@@ -312,8 +324,10 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		tenantResp.Body.Close()
 		// (#321 R135) a downstream rejection (e.g. name too long per #317)
 		// must surface as its 4xx, not fall into resolve-by-slug and die as
-		// a misleading 500 on a fresh DB.
-		if tenantResp.StatusCode >= 400 {
+		// a misleading 500 on a fresh DB. (#323 R136) 409 Conflict is the
+		// already-exists resume case (incomplete-bootstrap retry) - it must
+		// fall through to the resolve-by-slug path below, not abort.
+		if tenantResp.StatusCode >= 400 && tenantResp.StatusCode != http.StatusConflict {
 			slog.Error("bootstrap: create tenant rejected", "status", tenantResp.StatusCode, "body", string(tenantRespBody))
 			writeGatewayJSONError(w, http.StatusBadRequest, "failed to create tenant: "+string(tenantRespBody))
 			return
@@ -389,6 +403,49 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	var regResult map[string]any
 	json.Unmarshal(regRespBody, &regResult)
 	adminUserID, _ := regResult["user_id"].(string)
+	// (#323 R136) on an incomplete-bootstrap retry register 409s (user row
+	// persists from the previous attempt); the conflict response carries no
+	// user_id, so resolve it by username - without it the grant block would
+	// silently skip and bootstrap would "succeed" without any granted admin.
+	if adminUserID == "" && regResp.StatusCode == http.StatusConflict && dbURL != "" {
+		if lconn, lerr := pgx.Connect(r.Context(), dbURL); lerr == nil {
+			var idStr string
+			if qerr := lconn.QueryRow(r.Context(),
+				`SELECT u.id::text FROM users u WHERE u.tenant_id = $1 AND u.username = $2 LIMIT 1`,
+				tenantID, req.AdminUsername).Scan(&idStr); qerr == nil {
+				if _, perr := uuid.Parse(idStr); perr == nil {
+					adminUserID = idStr
+					slog.Info("bootstrap: resolved existing admin user for resume", "user_id", idStr)
+				}
+			}
+			lconn.Close(r.Context())
+		}
+	}
+	// (#323 R136) compensation for the fatal provisioning arms below: the
+	// tx rolls roles/grants back itself, but the USER row was committed via
+	// the register HTTP call BEFORE the tx began - leaving it behind (with
+	// the tenant-count/granted-admin guard now resuming) would make register
+	// 409 on retry; the resume lookup above covers that too, so this sweep
+	// is best-effort defense (mirror the identity twin's compensation set).
+	cctx := context.WithoutCancel(r.Context())
+	compensateUser := func(stage string, ferr error) {
+		slog.Error("bootstrap: "+stage+" failed - compensating (deleting registered admin user) so bootstrap can retry", "error", ferr)
+		if cconn, ccerr := pgx.Connect(cctx, dbURL); ccerr == nil {
+			if id, perr := uuid.Parse(adminUserID); perr == nil {
+				for _, q := range []string{
+					`DELETE FROM user_roles WHERE user_id = $1`,
+					`DELETE FROM credentials WHERE user_id = $1`,
+					`DELETE FROM user_emails WHERE user_id = $1`,
+					`DELETE FROM users WHERE id = $1`,
+				} {
+					if _, derr := cconn.Exec(cctx, q, id); derr != nil {
+						slog.Error("bootstrap: user compensation step failed (resume path will resolve by username)", "query", q, "error", derr)
+					}
+				}
+			}
+			cconn.Close(cctx)
+		}
+	}
 
 	// Step 2b+2c (#319 R134): create default roles, grant the bootstrap admin
 	// platform:admin + tenant:admin, and seed role_permissions - all via
@@ -439,6 +496,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		 ON CONFLICT DO NOTHING`,
 		tenantID); err != nil {
 		slog.Error("bootstrap: failed to create default roles", "error", err)
+		compensateUser("default roles insert", err)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to create default roles")
 		return
 	}
@@ -449,6 +507,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		adminUserUUID, uerr := uuid.Parse(adminUserID)
 		if uerr != nil {
 			slog.Error("bootstrap: register response carried no usable user_id", "user_id", adminUserID)
+			compensateUser("admin user_id parse", uerr)
 			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
 			return
 		}
@@ -460,6 +519,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 				 ON CONFLICT DO NOTHING`,
 				adminUserUUID, tenantID, roleKey); gerr != nil {
 				slog.Error("bootstrap: failed to grant admin role", "role", roleKey, "error", gerr)
+				compensateUser("admin role grant", gerr)
 				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
 				return
 			}
@@ -471,6 +531,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 			`SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
 			 WHERE ur.user_id = $1 AND r.tenant_id = $2`, adminUserUUID, tenantID).Scan(&grantedCount); verr != nil || grantedCount < 2 {
 			slog.Error("bootstrap: admin role grant verification failed", "count", grantedCount, "error", verr)
+			compensateUser("grant verification", verr)
 			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
 			return
 		}
@@ -491,6 +552,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 				 ON CONFLICT DO NOTHING`,
 				tenantID, roleKey, pk); eerr != nil {
 				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", eerr)
+				compensateUser("role-permission seed", eerr)
 				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
 				return
 			}
@@ -501,11 +563,13 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
 		 WHERE r.tenant_id = $1 AND r.key = 'tenant:admin'`, tenantID).Scan(&adminPermCount); verr != nil || adminPermCount == 0 {
 		slog.Error("bootstrap: role-permission seed verification failed", "count", adminPermCount, "error", verr)
+		compensateUser("seed verification", verr)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
 		return
 	}
 	if comerr := tx.Commit(r.Context()); comerr != nil {
 		slog.Error("bootstrap: failed to commit provisioning transaction", "error", comerr)
+		compensateUser("provisioning commit", comerr)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
