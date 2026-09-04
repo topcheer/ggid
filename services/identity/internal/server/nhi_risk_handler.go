@@ -138,6 +138,7 @@ func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 			"alerts":    []*NHIRiskScore{},
 			"count":     0,
 			"threshold": threshold,
+			"source":    "memory",
 		})
 		return
 	}
@@ -151,6 +152,7 @@ func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 		"alerts":    alerts,
 		"count":     len(alerts),
 		"threshold": threshold,
+		"source":    "memory",
 	})
 }
 
