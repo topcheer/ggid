@@ -28,6 +28,7 @@ func TestLDAPSyncConfig_GetUnconfigured(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/ldap/sync-config", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -52,6 +53,7 @@ func TestLDAPSyncConfig_PutValid(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"server_url":"ldap://test:389","bind_dn":"cn=admin","bind_password":"secret","base_dn":"dc=example,dc=com","user_filter":"(objectClass=person)","group_filter":"(objectClass=group)","start_tls":true,"auto_provision":true}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -70,6 +72,7 @@ func TestLDAPSyncConfig_PutMissingServerURL(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"bind_dn":"cn=admin","base_dn":"dc=example,dc=com"}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -83,6 +86,7 @@ func TestLDAPSyncConfig_PutMissingBaseDN(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"server_url":"ldap://test:389","bind_dn":"cn=admin"}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -95,6 +99,7 @@ func TestLDAPSyncConfig_MethodNotAllowed(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/identity/ldap/sync-config", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -107,6 +112,7 @@ func TestLDAPSyncConfigTest_NoConfig(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/ldap/sync-config/test", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfigTest(rr, req)
 
@@ -119,6 +125,7 @@ func TestLDAPSyncStatus_Unconfigured(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/ldap/sync-status", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncStatus(rr, req)
 
@@ -139,6 +146,7 @@ func TestLDAPSyncHistory_Empty(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/ldap/sync-history", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncHistory(rr, req)
 
@@ -150,6 +158,7 @@ func TestLDAPSyncHistory_Empty(t *testing.T) {
 func TestLDAPSyncHistory_MethodNotAllowed(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/ldap/sync-history", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncHistory(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
@@ -161,10 +170,40 @@ func TestLDAPSync_NoConfig(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/ldap/sync", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSync(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for no config, got %d", rr.Code)
+	}
+}
+
+// (#291 R119) regression: the LDAP sync surface must refuse any
+// non-admin scope - previously any authenticated tenant user could
+// overwrite the sync config and trigger provisioning.
+func TestLDAPSync_NoAdminScope_Forbidden(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, tc := range []struct {
+		name, method, path string
+	}{
+		{"config_put", http.MethodPut, "/api/v1/identity/ldap/sync-config"},
+		{"config_get", http.MethodGet, "/api/v1/identity/ldap/sync-config"},
+		{"sync", http.MethodPost, "/api/v1/identity/ldap/sync"},
+		{"test", http.MethodPost, "/api/v1/identity/ldap/sync-config/test"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		w := httptest.NewRecorder()
+		switch tc.name {
+		case "config_put", "config_get":
+			h.handleLDAPSyncConfig(w, req)
+		case "sync":
+			h.handleLDAPSync(w, req)
+		case "test":
+			h.handleLDAPSyncConfigTest(w, req)
+		}
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: expected 403 without admin scope, got %d", tc.name, w.Code)
+		}
 	}
 }

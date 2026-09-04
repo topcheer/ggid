@@ -142,12 +142,16 @@ func (e *JMLEngine) executeAction(action LifecycleAction, event LifecycleEvent, 
 		return "success"
 
 	case "revoke_access":
-		// 1. Revoke all roles via policy service.
-		if err := e.callPolicyRevokeAll(event.TenantID, event.UserID); err != nil {
-			slog.Error("JML: revoke_access failed", "user_id", event.UserID, "error", err)
-			// Continue to CAE revoke anyway.
+		// (#293 R119) the policy-revoke failure was swallowed here
+		// ("continue to CAE anyway") and the phase still reported
+		// success - the user's roles SURVIVED while the run read
+		// completed, invisible to the #285 anyFailed scan one layer
+		// up. CAE revoke still runs best-effort, but the failure now
+		// propagates so the run becomes completed_with_errors.
+		revokeErr := e.callPolicyRevokeAll(event.TenantID, event.UserID)
+		if revokeErr != nil {
+			slog.Error("JML: revoke_access policy revoke failed", "user_id", event.UserID, "error", revokeErr)
 		}
-		// 2. CAE: publish session revoke via NATS.
 		if e.natsConn != nil {
 			payload, _ := json.Marshal(map[string]any{
 				"tenant_id": event.TenantID.String(),
@@ -158,6 +162,9 @@ func (e *JMLEngine) executeAction(action LifecycleAction, event LifecycleEvent, 
 				slog.Error("JML: CAE session revoke publish failed", "error", err)
 				return "failed: CAE publish error"
 			}
+		}
+		if revokeErr != nil {
+			return "failed: policy revoke: " + revokeErr.Error()
 		}
 		slog.Info("JML: revoke_access success", "user_id", event.UserID)
 		return "success"
@@ -191,11 +198,20 @@ func (e *JMLEngine) executeAction(action LifecycleAction, event LifecycleEvent, 
 			return "failed: missing email in event attrs"
 		}
 		slog.Info("JML: create_account", "user_id", event.UserID, "email", pii.MaskEmail(email), "name", name)
-		// In production: call h.svc.CreateUser(ctx, ...) with attrs from event.
-		return "success"
+		// (#293 R119) honest failure instead of fabricated success,
+		// mirroring the #260 R105 callPolicyAssignRole pattern: the
+		// CreateUser wiring does not exist yet, so a joiner run for a
+		// nonexistent user must not report a completed create phase.
+		return "failed: account creation not performed: CreateUser wiring not implemented"
 
 	case "disable_account":
-		// Disable the user account + revoke sessions.
+		// (#293 R119) this arm previously reported success while
+		// performing NO account disable (only an error-ignored NATS
+		// publish) - a departing user's account stayed active while
+		// the orchestrator read a completed offboarding. The session
+		// revoke publish stays (real best-effort side effect, error
+		// now checked), but the phase reports honest failure until
+		// the DeactivateUser wiring lands.
 		slog.Info("JML: disable_account", "user_id", event.UserID)
 		if e.natsConn != nil {
 			payload, _ := json.Marshal(map[string]any{
@@ -203,9 +219,11 @@ func (e *JMLEngine) executeAction(action LifecycleAction, event LifecycleEvent, 
 				"user_id":   event.UserID.String(),
 				"reason":    "lifecycle_disable_" + rule.Name,
 			})
-			e.natsConn.Publish("ggid.session.revoke", payload)
+			if err := e.natsConn.Publish("ggid.session.revoke", payload); err != nil {
+				slog.Error("JML: disable_account session revoke publish failed", "error", err)
+			}
 		}
-		return "success"
+		return "failed: account disable not performed: DeactivateUser wiring not implemented"
 
 	default:
 		return fmt.Sprintf("skipped: unknown action '%s'", action.Type)

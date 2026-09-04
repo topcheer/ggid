@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/ggid/ggid/pkg/tenant"
@@ -224,8 +225,23 @@ func (s *MFAService) DisableMFA(ctx context.Context, deviceID uuid.UUID) error {
 }
 
 // HasMFAEnabled returns true if the user has any enabled MFA device.
+//
+// (#292 R119) fail-closed on read errors: the previous `device, _ :=`
+// swallow returned false whenever GetEnabledDevice failed (pool
+// exhaustion, transient disconnect - exactly the degraded-DB moments
+// when MFA matters most), and the login path then skipped the MFA
+// challenge entirely and minted a token for a password-only login.
+// An unreadable device store now reports ENABLED: the user gets the
+// challenge, and the code verification re-reads the store - a genuine
+// outage blocks login (safe) instead of silently dropping the second
+// factor.
 func (s *MFAService) HasMFAEnabled(ctx context.Context, tenantID, userID uuid.UUID) bool {
-	device, _ := s.repo.GetEnabledDevice(ctx, tenantID, userID)
+	device, err := s.repo.GetEnabledDevice(ctx, tenantID, userID)
+	if err != nil {
+		slog.Error("MFA: enabled-device lookup failed - treating as MFA-enrolled (fail closed)",
+			"tenant_id", tenantID, "user_id", userID, "error", err)
+		return true
+	}
 	return device != nil
 }
 

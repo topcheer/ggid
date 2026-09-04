@@ -40,6 +40,13 @@ var ldapSyncState = struct {
 }{status: "never", errs: []map[string]any{}}
 
 func (h *HTTPHandler) handleLDAPSyncConfig(w http.ResponseWriter, r *http.Request) {
+	// (#291 R119) the whole LDAP sync surface had no admin gate: any
+	// authenticated tenant user could overwrite the (global) sync config
+	// and trigger provisioning from an attacker-controlled directory.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		ldapConfigStore.RLock()
@@ -114,6 +121,13 @@ func (h *HTTPHandler) handleLDAPSyncConfig(w http.ResponseWriter, r *http.Reques
 // handleLDAPSyncConfigTest tests the LDAP connection and returns diagnostic info.
 // POST /api/v1/identity/ldap/sync-config/test
 func (h *HTTPHandler) handleLDAPSyncConfigTest(w http.ResponseWriter, r *http.Request) {
+	// (#291 R119) the whole LDAP sync surface had no admin gate: any
+	// authenticated tenant user could overwrite the (global) sync config
+	// and trigger provisioning from an attacker-controlled directory.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -167,6 +181,13 @@ type ldapTestResult struct {
 // handleLDAPSync triggers an LDAP user/group sync run.
 // POST /api/v1/identity/ldap/sync
 func (h *HTTPHandler) handleLDAPSync(w http.ResponseWriter, r *http.Request) {
+	// (#291 R119) the whole LDAP sync surface had no admin gate: any
+	// authenticated tenant user could overwrite the (global) sync config
+	// and trigger provisioning from an attacker-controlled directory.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -225,6 +246,13 @@ func (h *HTTPHandler) handleLDAPSync(w http.ResponseWriter, r *http.Request) {
 // handleLDAPSyncStatus returns the current LDAP sync state.
 // GET /api/v1/identity/ldap/sync-status
 func (h *HTTPHandler) handleLDAPSyncStatus(w http.ResponseWriter, r *http.Request) {
+	// (#291 R119) the whole LDAP sync surface had no admin gate: any
+	// authenticated tenant user could overwrite the (global) sync config
+	// and trigger provisioning from an attacker-controlled directory.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
