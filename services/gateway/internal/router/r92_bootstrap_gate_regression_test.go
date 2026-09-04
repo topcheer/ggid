@@ -15,7 +15,7 @@ import (
 func TestSystemBootstrap_NonLoopbackRefused(t *testing.T) {
 	gw := &Gateway{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap",
-		strings.NewReader(`{"admin_username":"a","admin_email":"a@b.c","admin_password":"password123"}`))
+		strings.NewReader(`{"admin_username":"admin","admin_email":"a@b.c","admin_password":"password123"}`))
 	req.RemoteAddr = "203.0.113.9:44444" // non-loopback attacker
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
@@ -27,7 +27,7 @@ func TestSystemBootstrap_NonLoopbackRefused(t *testing.T) {
 func TestSystemBootstrap_TokenGate(t *testing.T) {
 	t.Setenv("GGID_BOOTSTRAP_TOKEN", "sekret-install-token")
 	gw := &Gateway{}
-	body := `{"admin_username":"a","admin_email":"a@b.c","admin_password":"password123"}`
+	body := `{"admin_username":"admin","admin_email":"a@b.c","admin_password":"password123"}`
 
 	// Wrong token: 403 even from loopback.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap", strings.NewReader(body))
@@ -55,7 +55,7 @@ func TestSystemBootstrap_LoopbackNoTokenStillGated(t *testing.T) {
 	os.Unsetenv("GGID_BOOTSTRAP_TOKEN")
 	gw := &Gateway{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/bootstrap",
-		strings.NewReader(`{"admin_username":"a","admin_email":"a@b.c","admin_password":"password123"}`))
+		strings.NewReader(`{"admin_username":"admin","admin_email":"a@b.c","admin_password":"password123"}`))
 	req.RemoteAddr = "127.0.0.1:55555"
 	w := httptest.NewRecorder()
 	gw.handleSystemBootstrap(w, req)
