@@ -104,6 +104,9 @@ type AgentTokenClaims struct {
 	ActorSubject string `json:"act_sub,omitempty"`
 	// Whether this is an agent token (for quick introspection filtering)
 	IsAgentToken bool `json:"is_agent_token,omitempty"`
+	// (#312 R129) tenant binding taken from the SUBJECT (not the caller's
+	// header): consumers can enforce tenant isolation on the minted token.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // DelegationHop represents one level in the delegation chain.
@@ -427,6 +430,19 @@ func (s *OAuthService) ExchangeAgentToken(ctx context.Context, req *AgentTokenEx
 		return nil, fmt.Errorf("subject_token missing 'sub' claim")
 	}
 
+	// (#312 R129) mirror the exchangeTokenInternal twin defenses this path
+	// lacked: (a) revocation - a revoked subject token must not resurrect
+	// as a fresh 1h agent token with a new jti no revocation check sees;
+	// (b) cross-tenant laundering - the subject's tenant_id must match the
+	// requesting tenant (the header tenant is attacker-controlled, the
+	// claim is what binds identity).
+	if s.IsTokenRevoked(req.SubjectToken) {
+		return nil, fmt.Errorf("subject token has been revoked")
+	}
+	if st := getStringClaim(claims, "tenant_id"); st != "" && st != req.TenantID.String() {
+		return nil, fmt.Errorf("subject_token tenant does not match requesting tenant")
+	}
+
 	// Check if this is already an agent token (chained delegation)
 	isExistingAgentToken := getBoolClaim(claims, "is_agent_token")
 	var existingChain []DelegationHop
@@ -544,6 +560,7 @@ func (s *OAuthService) ExchangeAgentToken(ctx context.Context, req *AgentTokenEx
 		Scope:              scopeStr,
 		ActorSubject:       subjectSub,
 		IsAgentToken:       true,
+		TenantID:           getStringClaim(claims, "tenant_id"),
 	}
 
 	// Sign the token using the service's key provider
@@ -607,6 +624,12 @@ func (s *OAuthService) VerifyAgentToken(ctx context.Context, tokenString string)
 
 	if !claims.IsAgentToken {
 		return nil, fmt.Errorf("not an agent token")
+	}
+	// (#312 R129) fail-closed: agent tokens minted before the tenant
+	// binding existed carry no tenant_id - reject and force a re-mint
+	// rather than trust an unbound token.
+	if claims.TenantID == "" {
+		return nil, fmt.Errorf("agent token missing tenant binding")
 	}
 
 	return claims, nil
