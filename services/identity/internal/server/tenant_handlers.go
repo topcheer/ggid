@@ -219,6 +219,21 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// (#318 R132) every step below the CreateUser guard is FATAL with
+	// compensation: CreateUser is the row the userCount>0 self-disable guard
+	// counts, so leaving a half-granted admin behind (previously the
+	// credential/roles/grant errors were swallowed and the handler still
+	// returned Success:true) bricks the instance - bootstrap permanently
+	// 409s while the admin has no role/credential. On failure we delete the
+	// just-created user rows so a retry is possible.
+	compensate := func(stage string, ferr error) {
+		slog.Error("bootstrap: "+stage+" failed - compensating (deleting admin user) so bootstrap can retry", "error", ferr)
+		p := h.svc.Pool()
+		_, _ = p.Exec(ctx, `DELETE FROM user_roles WHERE user_id = $1`, user.ID)
+		_, _ = p.Exec(ctx, `DELETE FROM credentials WHERE user_id = $1`, user.ID)
+		_, _ = p.Exec(ctx, `DELETE FROM users WHERE id = $1`, user.ID)
+	}
+
 	// 3. Insert credential for admin user (Argon2id hash).
 	hash, err := crypto.HashPassword(req.AdminPassword)
 	if err != nil {
@@ -226,42 +241,50 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to hash password"})
 		return
 	}
-	_, err = h.svc.Pool().Exec(ctx,
+	if _, err = h.svc.Pool().Exec(ctx,
 		`INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
 		 VALUES ($1, $2, 'password', $3, $4, true)
 		 ON CONFLICT DO NOTHING`,
-		tenantID, user.ID, req.AdminUsername, hash)
-	if err != nil {
-		slog.Error("bootstrap: failed to insert credential", "error", err)
-		// Non-fatal — user is created, credential can be set via password reset.
+		tenantID, user.ID, req.AdminUsername, hash); err != nil {
+		compensate("credential insert", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create admin credential"})
+		return
 	}
 
 	// 4. Create default roles + assign admin role via direct SQL.
-	_, err = h.svc.Pool().Exec(ctx,
+	if _, err = h.svc.Pool().Exec(ctx,
 		`INSERT INTO roles (tenant_id, key, name, description, system_role)
 		 VALUES
 		   ($1, 'tenant:admin', 'Administrator', 'Full system access', true),
 		   ($1, 'viewer', 'Viewer', 'Read-only access to resources', true),
 		   ($1, 'user', 'User', 'Standard user with self-service access', true)
 		 ON CONFLICT DO NOTHING`,
-		tenantID)
-	if err != nil {
-		slog.Error("bootstrap: failed to create admin role", "error", err)
+		tenantID); err != nil {
+		compensate("roles insert", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create default roles"})
+		return
 	}
 
 	var roleIDStr string
 	if err := h.svc.Pool().QueryRow(ctx,
-		`SELECT id::text FROM roles WHERE tenant_id = $1 AND key = 'tenant:admin'`, tenantID).Scan(&roleIDStr); err != nil {
-		slog.Error("bootstrap: failed to get admin role ID", "error", err)
+		`SELECT id::text FROM roles WHERE tenant_id = $1 AND key = 'tenant:admin'`, tenantID).Scan(&roleIDStr); err != nil || roleIDStr == "" {
+		if err == nil {
+			err = fmt.Errorf("admin role row missing after insert")
+		}
+		compensate("admin role lookup", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to resolve admin role"})
+		return
 	}
 
-	if roleIDStr != "" {
-		roleID, _ := uuid.Parse(roleIDStr)
-		_, _ = h.svc.Pool().Exec(ctx,
-			`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
-			 VALUES ($1, $2, 'tenant', $3, $4)
-			 ON CONFLICT DO NOTHING`,
-			user.ID, roleID, tenantID, user.ID)
+	roleID, _ := uuid.Parse(roleIDStr)
+	if _, err = h.svc.Pool().Exec(ctx,
+		`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
+		 VALUES ($1, $2, 'tenant', $3, $4)
+		 ON CONFLICT DO NOTHING`,
+		user.ID, roleID, tenantID, user.ID); err != nil {
+		compensate("admin role grant", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to grant admin role"})
+		return
 	}
 
 	// Save WebAuthn config if provided during bootstrap
@@ -278,10 +301,13 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 			waConfig, user.ID)
 	}
 
-	// Mark system as initialized
-	_, _ = h.svc.Pool().Exec(ctx, `
+	// Mark system as initialized (best-effort: handleSystemInitialized counts
+	// users/tenants rows, not this key - but log it instead of swallowing).
+	if _, err = h.svc.Pool().Exec(ctx, `
 		INSERT INTO sys_config (key, value) VALUES ('system_config', '{"initialized": true, "bootstrap_completed": true}')
-		ON CONFLICT (key) DO UPDATE SET value = '{"initialized": true, "bootstrap_completed": true}'`)
+		ON CONFLICT (key) DO UPDATE SET value = '{"initialized": true, "bootstrap_completed": true}'`); err != nil {
+		slog.Error("bootstrap: failed to write sys_config initialized flag", "error", err)
+	}
 
 	slog.Info("bootstrap: system initialized", "tenant", tenantIDStr, "user", user.ID.String())
 	// (#317 R131, sa-245) the sysInit cache can hold a 30s-old false right
