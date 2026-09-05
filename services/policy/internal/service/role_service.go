@@ -116,6 +116,21 @@ func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, n
 		return nil, errors.New(errors.ErrInvalidArgument, "role name is reserved for system roles")
 	}
 
+	// (R155, sa-7/9) The create path previously passed parent_role_id
+	// through unvalidated, bypassing the same-tenant enforcement that
+	// UpdateRole gets via SetParent - a cross-tenant/platform parent could
+	// be injected at creation, and the recursive ancestor CTE (whose
+	// recursive arm has no tenant filter) would then feed foreign role IDs
+	// into ABAC policy matching. Enforce the same tenant check here.
+	if parentRoleID != nil {
+		parent, err := s.roleRepo.GetByID(ctx, *parentRoleID, tenantID)
+		if err != nil {
+			return nil, errors.Wrap(errors.ErrNotFound, "parent role not found", err)
+		}
+		if parent.TenantID != tenantID {
+			return nil, errors.New(errors.ErrPermissionDenied, "parent role must belong to the same tenant")
+		}
+	}
 	role := &domain.Role{
 		TenantID:     tenantID,
 		Key:          key,

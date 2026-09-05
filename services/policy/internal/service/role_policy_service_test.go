@@ -244,8 +244,12 @@ func (m *mockPolicyRepo) PrincipalExistsInTenant(_ context.Context, _ uuid.UUID,
 // ===== RoleService tests =====
 
 func TestRoleService_CreateRole(t *testing.T) {
-	svc := NewRoleService(&mockRoleRepo{}, &mockPermRepo{}, &mockUserRoleRepo{})
+	// (R155) the create path now validates parent existence + same-tenant
+	// (mirroring SetParent), so the parent must be seeded first.
+	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{}}
 	pid := uuid.New()
+	repo.roles[pid] = &domain.Role{ID: pid, TenantID: uuid.Nil, Key: "base", Name: "Base"}
+	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
 	// (#78 R36) "admin" is now a reserved key (042 admin_rows match); use a
 	// non-reserved key. Reserved-key rejection is covered separately below.
 	r, err := svc.CreateRole(context.Background(), uuid.Nil, "helpdesk", "Helpdesk", "desc", &pid)
@@ -257,6 +261,33 @@ func TestRoleService_CreateRole(t *testing.T) {
 	}
 	if *r.ParentRoleID != pid {
 		t.Error("parent mismatch")
+	}
+}
+
+func TestRoleService_CreateRole_CrossTenantParentRejected(t *testing.T) {
+	// (R155, sa-7/9) parent_role_id from another tenant must be rejected at
+	// create time - the recursive ancestor CTE has no tenant filter in its
+	// recursive arm, so a foreign parent feeds foreign role IDs into ABAC
+	// policy matching.
+	otherTenant := uuid.New()
+	pid := uuid.New()
+	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{
+		pid: {ID: pid, TenantID: otherTenant, Key: "foreign", Name: "Foreign"},
+	}}
+	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
+	_, err := svc.CreateRole(context.Background(), uuid.Nil, "child", "Child", "", &pid)
+	if err == nil {
+		t.Fatal("cross-tenant parent must be rejected at create")
+	}
+}
+
+func TestRoleService_CreateRole_UnknownParentRejected(t *testing.T) {
+	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{}}
+	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
+	pid := uuid.New()
+	_, err := svc.CreateRole(context.Background(), uuid.Nil, "child", "Child", "", &pid)
+	if err == nil {
+		t.Fatal("nonexistent parent must be rejected at create")
 	}
 }
 
@@ -945,7 +976,6 @@ type mockRoleRepoWithPerms struct {
 	mockRoleRepo
 	rolePerms map[uuid.UUID][]*domain.Permission
 }
-
 
 // (#191 R75) batched variant: default no-op for base mock; WithPerms adds data.
 func (m *mockRoleRepo) GetRolePermissionsByRole(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) (map[uuid.UUID][]*domain.Permission, error) {
