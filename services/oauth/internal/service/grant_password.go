@@ -163,7 +163,12 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		}
 	}
 
-	permissions, _ := s.fetchUserPermissions(ctx, tenantID, userID)
+	permissions, permErr := s.fetchUserPermissions(ctx, tenantID, userID)
+	if permErr != nil {
+		// (#335 family) fail-closed: a DB error must not mint a token with
+		// empty permission claims while returning success.
+		return nil, errors.Internal("fetch user permissions", permErr)
+	}
 	roles, rolesErr := s.fetchUserRoles(ctx, tenantID, userID)
 	if rolesErr != nil {
 		// (#335 R147) fail-closed: DB error must not mint a token with

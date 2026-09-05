@@ -862,7 +862,10 @@ func (s *OAuthService) issueAccessTokenWithAMR(userID, tenantID uuid.UUID, audie
 	expiresAt := now.Add(15 * time.Minute)
 
 	// Fetch fine-grained permissions and roles from DB for separate claims.
-	permissions, _ := s.fetchUserPermissions(context.Background(), tenantID, userID)
+	permissions, permErr := s.fetchUserPermissions(context.Background(), tenantID, userID)
+	if permErr != nil {
+		return "", 0, fmt.Errorf("fetch user permissions: %w", permErr)
+	}
 	roles, rolesErr := s.fetchUserRoles(context.Background(), tenantID, userID)
 	if rolesErr != nil {
 		return "", 0, fmt.Errorf("fetch user roles: %w", rolesErr)

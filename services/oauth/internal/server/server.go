@@ -646,6 +646,23 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		if scopeParam != "" {
 			scopes = strings.Split(scopeParam, " ")
 		}
+		// (#336-adjacent W1 R147 ledger) input caps on the scope query
+		// parameter: a ~1MB scope param (within MaxHeaderBytes) splits into
+		// ~500k tokens that then flow through intersectScopes,
+		// filterSafeScopes, the consent HMAC, QueryEscape and the JSON echo
+		// - several full O(n) passes plus multi-MB allocations per request,
+		// replayable post-auth. Real scope strings are tiny; 2048 chars /
+		// 64 tokens / 128 chars per token is far above any legitimate use.
+		if len(scopeParam) > 2048 || len(scopes) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_scope", "error_description": "scope parameter too large"})
+			return
+		}
+		for _, sc := range scopes {
+			if len(sc) > 128 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_scope", "error_description": "scope token too long"})
+				return
+			}
+		}
 
 		// Consent screen: if client requests non-basic scopes and user hasn't
 		// explicitly consented, return consent_required response.
