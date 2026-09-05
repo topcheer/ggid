@@ -173,7 +173,7 @@ INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type,
 SELECT '$TENANT_ID', 'gcid-console', '', 'GGID Console', 'public',
   ARRAY['password','authorization_code','refresh_token'],
   ARRAY['code','token'], ARRAY['$BASE_URL/auth/callback','http://ggid-console.localhost/auth/callback']::text[],
-  ARRAY['admin','openid','profile','email','offline_access'],
+  ARRAY['openid','profile','email','offline_access'],
   'none', true
 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id='$TENANT_ID' AND client_id='gcid-console')
 ON CONFLICT DO NOTHING;" 2>&1 | grep -v "^$" || true

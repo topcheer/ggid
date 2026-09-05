@@ -74,6 +74,20 @@ func (s *OAuthService) CreateAuthorizationCode(ctx context.Context, req *Authori
 		req.Scope = intersectScopes(req.Scope, client.Scopes)
 	}
 
+	// SECURITY (#332 R146): the intersection alone is NOT sufficient on
+	// this path - a client REGISTERED with privileged scopes (the seeded
+	// gcid-console carries 'admin', d59f679d9) lets ANY authenticated
+	// resource owner echo them into a token = self-minted tenant:admin
+	// after normalizeAdminScope. Mirror the password grant
+	// (grant_password.go:174-182): strip privileged scopes from the
+	// REQUEST, then inject the user's actual DB role keys - which also
+	// fixes the reverse breakage where real admins never carried
+	// tenant:admin through this flow and every admin gate 403'd them.
+	filteredScopes := filterSafeScopes(req.Scope)
+	roleKeys := s.fetchUserRoleKeys(ctx, req.TenantID, req.UserID)
+	req.Scope = strings.Fields(strings.TrimSpace(
+		joinScopes(filteredScopes) + " " + strings.Join(roleKeys, " ")))
+
 	code := &domain.AuthorizationCode{
 		ID:                  uuid.New(),
 		TenantID:            req.TenantID,
