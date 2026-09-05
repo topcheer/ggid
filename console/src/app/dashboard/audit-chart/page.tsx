@@ -37,11 +37,18 @@ export default function AuditChartPage() {
         // top_actors) into the chart fields.
         const data = await apiFetch<{
           hourly_buckets?: { hour: string; count: number }[];
-          action_breakdown?: { action: string; count: number }[];
+          action_breakdown?: Record<string, number>;
           top_actors?: { actor_name: string; count: number }[];
         }>("/api/v1/audit/stats");
         setHourly((data?.hourly_buckets ?? []).map((b) => ({ hour: b.hour, count: b.count })));
-        setTopTypes((data?.action_breakdown ?? []).map((a) => ({ name: a.action, count: a.count })));
+        // action_breakdown is a map (action -> count), not an array
+        // (domain/stats.go EventsByAction map[string]int).
+        setTopTypes(
+          Object.entries(data?.action_breakdown ?? {}).map(([action, count]) => ({
+            name: action,
+            count,
+          })),
+        );
         setTopUsers((data?.top_actors ?? []).map((a) => ({ name: a.actor_name || "unknown", count: a.count })));
       } catch {
         setError("Failed to load audit chart data");

@@ -215,7 +215,8 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 		}
 		if err == nil {
 			err = tx.Commit(ctx)
-		} else {
+		} else if tx != nil {
+			// pgxpool.Begin returns a nil Tx on failure - guard the rollback.
 			_ = tx.Rollback(ctx)
 		}
 		if err != nil {
