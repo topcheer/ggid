@@ -96,3 +96,32 @@ func TestResetPassword_EmptyBody(t *testing.T) {
 		t.Errorf("expected 400 for empty body, got %d", rr.Code)
 	}
 }
+
+// (#346 R161) Homoglyph/invisible unicode emails must be rejected at the
+// register boundary: mail.ParseAddress is RFC 6532 and accepts U+00AD and
+// Cyrillic homoglyphs that render pixel-identical to ASCII, defeating
+// byte-level lower() uniqueness (near-duplicate impersonation accounts).
+func TestRegister_NonASCIIEmailRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		email string
+	}{
+		{"soft hyphen U+00AD", "admin\xC2\xAD@x.com"},
+		{"cyrillic homoglyph", "\xD0\xB0dmin@x.com"},
+		{"unicode domain", "admin@x\xE2\x82\xAC.com"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler()
+			body := `{"username":"homer","password":"Passw0rd!123","email":"` + tc.email + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Tenant-ID", "00000000-0000-0000-0000-000000000001")
+			rr := httptest.NewRecorder()
+			h.register(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("expected 400 for non-ASCII email %q, got %d body=%s", tc.email, rr.Code, rr.Body.String())
+			}
+		})
+	}
+}

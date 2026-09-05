@@ -896,6 +896,18 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		h.writeErrorT(w, r, http.StatusBadRequest, "error.invalid_email")
 		return
 	}
+	// (#346 R161) mail.ParseAddress is RFC 6532 and accepts non-ASCII that
+	// renders pixel-identical to ASCII (U+00AD soft hyphen, Cyrillic
+	// homoglyphs). lower() uniqueness is byte-equivalence for non-ASCII, so
+	// a homoglyph twin of any existing email registers cleanly and the admin
+	// cannot visually distinguish it. Reject non-ASCII outright (mirrors the
+	// username whitelist below); IDN domains arrive punycode-encoded anyway.
+	for _, c := range req.Email {
+		if c > 0x7F {
+			h.writeErrorT(w, r, http.StatusBadRequest, "error.invalid_email")
+			return
+		}
+	}
 
 	// P1: Username validation — consistent with registration_handler.go.
 	// Reject leading/trailing special chars, enforce allowed charset.

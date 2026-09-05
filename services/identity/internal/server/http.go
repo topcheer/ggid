@@ -755,6 +755,16 @@ func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *
 		writeJSONError(w, http.StatusBadRequest, "invalid email format")
 		return
 	}
+	// (#346 R161) bare ParseAddress accepts invisible/homoglyph unicode
+	// (U+00AD, Cyrillic) that renders pixel-identical to ASCII - near-duplicate
+	// impersonation accounts pass byte-level lower() uniqueness. Reject
+	// non-ASCII (mirrors the auth register boundary).
+	for _, c := range req.Email {
+		if c > 0x7F {
+			writeJSONError(w, http.StatusBadRequest, "invalid email format")
+			return
+		}
+	}
 
 	// Password strength validation using tenant's password policy from DB
 	var policyTenantID uuid.UUID
