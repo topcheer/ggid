@@ -1921,6 +1921,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_name too long (max 100)"}})
 				return
 			}
+			// (R150, sa-315/317 P2) description is stored verbatim in the
+			// metadata JSONB (no dedicated column) and echoed by
+			// ListClients (20/page) - under the 1MB handler body cap a
+			// tenant admin could park ~1MB descriptions and bloat every
+			// admin list response. 4096 is far above any legitimate use.
+			if len(body.Description) > 4096 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "description too long (max 4096)"}})
+				return
+			}
 			if len(body.RedirectURIs) > 100 { // (#168 R67) count cap
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many redirect_uris (max 100)"}})
 				return

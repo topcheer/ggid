@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,29 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 	// this path already enforced it.
 	if len(req.ClientName) > 100 {
 		return nil, errors.New(errors.ErrInvalidArgument, "client_name too long (max 100)")
+	}
+	// (R150, sa-315/317 P2) the 7 RFC 7591 metadata fields (client_uri,
+	// logo_uri, policy_uri, tos_uri, jwks_uri, software_id, software_version)
+	// had no length caps: schemes ARE validated (validateDCRURI) but an
+	// open-registration deployment (AllowOpenRegistration=true) let an
+	// unauthenticated caller park up to ~1MB of metadata per client with no
+	// per-tenant client quota = storage amplification. Caps sit far above
+	// any legitimate use.
+	for field, spec := range map[string]struct {
+		v   string
+		max int
+	}{
+		"client_uri":       {req.ClientURI, 2048},
+		"logo_uri":         {req.LogoURI, 2048},
+		"policy_uri":       {req.PolicyURI, 2048},
+		"tos_uri":          {req.TosURI, 2048},
+		"jwks_uri":         {req.JwksURI, 2048},
+		"software_id":      {req.SoftwareID, 100},
+		"software_version": {req.SoftwareVersion, 100},
+	} {
+		if len(spec.v) > spec.max {
+			return nil, errors.New(errors.ErrInvalidArgument, field+" too long (max "+strconv.Itoa(spec.max)+")")
+		}
 	}
 
 	// SECURITY: Validate redirect URI schemes — only http/https allowed.
