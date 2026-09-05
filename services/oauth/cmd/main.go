@@ -157,9 +157,9 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 		log.Printf("token cleanup: failed to parse DB config: %v", err)
 		return
 	}
-	if cfg.MaxConns == 0 {
-		cfg.MaxConns = 4 // small pool for background cleanup
-	}
+	// (#350 R163) unconditional: ParseConfig never returns MaxConns==0
+	// (defaults to greater(4, NumCPU)), so the ==0 guard was dead code.
+	cfg.MaxConns = 4 // small pool for background cleanup
 	if cfg.MaxConnLifetime == 0 {
 		cfg.MaxConnLifetime = 30 * time.Minute
 	}

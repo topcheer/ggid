@@ -190,9 +190,9 @@ func newPostgresPool(url string) (Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("postgres parse config: %w", err)
 	}
-	if config.MaxConns == 0 {
-		config.MaxConns = 20
-	}
+	// (#350 R163) unconditional: ParseConfig never returns MaxConns==0
+	// (defaults to greater(4, NumCPU)), so the ==0 guard was dead code.
+	config.MaxConns = 20
 	if config.MinConns == 0 {
 		config.MinConns = 5
 	}

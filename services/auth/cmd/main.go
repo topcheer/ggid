@@ -72,9 +72,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to parse database config: %v", err)
 	}
-	if config.MaxConns == 0 {
-		config.MaxConns = 20
-	}
+	// (#350 R163) unconditional: ParseConfig NEVER returns MaxConns==0 - it
+	// defaults to greater(4, NumCPU) (pgxpool pool.go:19,:381-384), so the old
+	// `if == 0` guard was dead code and auth (the highest DB-pressure
+	// service: login/refresh/MFA/JTI/session writes + RLS SET per acquire)
+	// silently ran on a 4-connection pool on 4-CPU pods. Mirror identity
+	// cmd/main.go:47 which sets 20 unconditionally.
+	config.MaxConns = 20
 	if config.MinConns == 0 {
 		config.MinConns = 5
 	}

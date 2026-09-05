@@ -32,8 +32,7 @@ func r233Sign(req *http.Request, secret []byte) {
 	ts := time.Now().Unix()
 	req.Header.Set(InternalAuthHeaderService, RelayServiceName)
 	req.Header.Set(InternalAuthHeaderTimestamp, strconv.FormatInt(ts, 10))
-	payload := relayPayload(RelayServiceName, strconv.FormatInt(ts, 10), req.Header.Get("X-Request-ID"), req.Method, req.URL.Path,
-		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"))
+	payload := relayPayloadFromReq(RelayServiceName, strconv.FormatInt(ts, 10), req.Header.Get("X-Request-ID"), req)
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payload))
 	req.Header.Set(InternalAuthHeaderSignature, hex.EncodeToString(mac.Sum(nil)))

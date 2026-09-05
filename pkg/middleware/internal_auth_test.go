@@ -22,7 +22,7 @@ func testHandler() http.Handler {
 // no identity headers on these synthetic requests -> empty binding parts.
 func boundSig(t *testing.T, secret []byte, tsStr, reqID string) string {
 	t.Helper()
-	payload := relayPayload("gateway-metering", tsStr, reqID, "GET", "/api/v1/users", "", "")
+	payload := relayPayload("gateway-metering", tsStr, reqID, "GET", "/api/v1/users", "", "", "", "", "", "")
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payload))
 	return hex.EncodeToString(mac.Sum(nil))
@@ -162,7 +162,9 @@ func TestSignInternalRequest(t *testing.T) {
 	ts := req.Header.Get(InternalAuthHeaderTimestamp)
 	sig := req.Header.Get(InternalAuthHeaderSignature)
 	expected := relayPayload("gateway-metering", ts, "req-99", "GET", "/api/v1/users",
-		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"))
+		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"),
+		req.Header.Get("X-Scopes"), req.Header.Get("X-User-Role"),
+		req.Header.Get("X-Is-Admin"), req.Header.Get("X-User-Scopes"))
 	expectedMAC := hmac.New(sha256.New, secret)
 	expectedMAC.Write([]byte(expected))
 	expected = hex.EncodeToString(expectedMAC.Sum(nil))

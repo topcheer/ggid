@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	ggmw "github.com/ggid/ggid/pkg/middleware"
 )
 
 // HTTPIdentityClient implements IdentityClient via REST calls to the Identity Service.
@@ -25,8 +27,30 @@ type HTTPIdentityClient struct {
 func NewHTTPIdentityClient(baseURL string) *HTTPIdentityClient {
 	return &HTTPIdentityClient{
 		baseURL: baseURL,
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+			// (#349 R163) identity mounts RelayAuthPathOnly on every
+			// non-whitelist route and rejects unsigned callers (403),
+			// which this client used to swallow as (nil, nil) - silently
+			// degrading social/JIT/external lookups on hardened deploys.
+			// Sign every outbound call as the permitted auth-service
+			// identity (relayAllowedServices, internal_auth.go) with the
+			// shared internal secret; dev-mode falls back consistently on
+			// both sides.
+			Transport: internalSignedTransport{},
+		},
 	}
+}
+
+// internalSignedTransport signs each outbound request with the internal
+// HMAC before it leaves the process.
+type internalSignedTransport struct{}
+
+func (internalSignedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// RoundTrip must not mutate the caller's request - sign a clone.
+	r := req.Clone(req.Context())
+	ggmw.SignInternalRequest(r, "auth-service", ggmw.LoadInternalSecret())
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func (c *HTTPIdentityClient) GetUser(ctx context.Context, tenantID uuid.UUID, identifier string) (*UserInfo, error) {
