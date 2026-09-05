@@ -134,14 +134,10 @@ func main() {
 
 	// CAE: wire jti blocklist for continuous access evaluation
 	jtiBL := auth.NewJTIBlocklist(rdb)
-	gw.SetCAECheck(middleware.CAECheckWatermark(
-		func(ctx context.Context, jti string) bool {
-			return jtiBL.IsRevoked(ctx, jti)
-		},
-		func(ctx context.Context, tenantID, userID string) (time.Time, bool, error) {
-			return jtiBL.RevokedBefore(ctx, tenantID, userID)
-		},
-	))
+	// (R145 ledger) pipelined variant: watermark GET + jti ZScore in one
+	// Redis round trip instead of two serial RTTs on every authenticated
+	// request. Fail-closed semantics unchanged.
+	gw.SetCAECheck(middleware.CAECheckWatermarkPipelined(jtiBL.CheckCAE))
 	log.Println("Gateway: CAE jti blocklist enabled")
 
 	// Dynamic RBAC (ADR-dynamic-rbac): role_route_permissions-driven access

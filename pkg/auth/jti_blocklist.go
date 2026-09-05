@@ -120,6 +120,46 @@ func (b *JTIBlocklist) RevokedBefore(ctx context.Context, tenantID, userID strin
 	return time.Unix(v, 0).UTC(), true, nil
 }
 
+// CheckCAE combines the per-user revocation watermark (GET) and the jti
+// membership check (ZScore) into ONE pipelined Redis round trip. The two
+// are independent, and the gateway previously issued them serially on
+// 100% of authenticated traffic (R145 ledger: two RTTs on the hot path).
+// Fail-closed semantics are identical to calling RevokedBefore and
+// IsRevoked separately: any non-Nil Redis error surfaces as err so the
+// caller rejects the request (#238 R95).
+func (b *JTIBlocklist) CheckCAE(ctx context.Context, tenantID, userID, jti string) (wm time.Time, wmOK bool, jtiRevoked bool, err error) {
+	if b.rdb == nil {
+		return time.Time{}, false, false, nil // no Redis configured - rely on JWT expiry only
+	}
+	wmKey := fmt.Sprintf("ggid:revoked_before:%s:%s", tenantID, userID)
+	pipe := b.rdb.Pipeline()
+	getCmd := pipe.Get(ctx, wmKey)
+	var zCmd *redis.FloatCmd
+	if jti != "" {
+		zCmd = pipe.ZScore(ctx, revokedJTIKey, jti)
+	}
+	if _, execErr := pipe.Exec(ctx); execErr != nil && !errors.Is(execErr, redis.Nil) {
+		log.Printf("jti blocklist: pipelined CAE redis error, fail-closed: %v", execErr)
+		return time.Time{}, false, false, fmt.Errorf("pipelined CAE check: %w", execErr)
+	}
+	if v, gerr := getCmd.Int64(); gerr == nil {
+		wm = time.Unix(v, 0).UTC()
+		wmOK = true
+	} else if !errors.Is(gerr, redis.Nil) {
+		log.Printf("jti blocklist: watermark redis error, fail-closed: %v", gerr)
+		return time.Time{}, false, false, fmt.Errorf("revoked-before watermark get: %w", gerr)
+	}
+	if zCmd != nil {
+		if score, zerr := zCmd.Result(); zerr == nil {
+			jtiRevoked = score > 0
+		} else if !errors.Is(zerr, redis.Nil) {
+			log.Printf("jti blocklist: redis error, fail-closed (treating as revoked): %v", zerr)
+			return time.Time{}, false, true, fmt.Errorf("jti zscore: %w", zerr)
+		}
+	}
+	return wm, wmOK, jtiRevoked, nil
+}
+
 // IsRevoked checks if a jti is in the blocklist. O(1), ~0.3ms.
 // SECURITY: fail-closed on Redis errors - if we can't check the blocklist,
 // we assume the token is revoked rather than allowing a potentially

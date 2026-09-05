@@ -939,6 +939,52 @@ func CAECheck(isRevoked func(ctx context.Context, jti string) bool) func(http.Ha
 // session in the DB but never enumerated its JTI into the ZSET, so the
 // minted token escaped the blocklist for its full TTL. Tokens with
 // iat <= the user's watermark are rejected regardless of JTI.
+// CAECheckWatermarkPipelined is the single-round-trip variant of
+// CAECheckWatermark: the injected check performs the watermark GET and
+// the jti ZScore in one pipelined Redis round trip (the two are
+// independent; the two-func variant fired them serially on 100% of
+// authenticated traffic). Fail-closed semantics unchanged (#238 R95):
+// any error rejects the request.
+func CAECheckWatermarkPipelined(check func(ctx context.Context, tenantID, userID, jti string) (wm time.Time, wmOK bool, jtiRevoked bool, err error)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := ClaimsFromContext(r.Context())
+			jti, _ := JTIFromRequest(r)
+			if claims.Subject == "" || claims.IssuedAt <= 0 {
+				if jti != "" {
+					// No watermark surface without subject/iat, but jti
+					// membership still applies.
+					_, _, jtiRevoked, cerr := check(r.Context(), claims.TenantID, claims.Subject, jti)
+					if cerr != nil {
+						writeUnauthorized(w, "revocation check unavailable")
+						return
+					}
+					if jtiRevoked {
+						writeUnauthorized(w, "session revoked (CAE)")
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			wm, wmOK, jtiRevoked, cerr := check(r.Context(), claims.TenantID, claims.Subject, jti)
+			if cerr != nil {
+				writeUnauthorized(w, "revocation check unavailable")
+				return
+			}
+			if wmOK && time.Unix(claims.IssuedAt, 0).UTC().Compare(wm) <= 0 {
+				writeUnauthorized(w, "session revoked (CAE)")
+				return
+			}
+			if jti != "" && jtiRevoked {
+				writeUnauthorized(w, "session revoked (CAE)")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func CAECheckWatermark(isRevoked func(ctx context.Context, jti string) bool,
 	revokedBefore func(ctx context.Context, tenantID, userID string) (time.Time, bool, error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
