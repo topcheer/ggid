@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/rbac"
 	"github.com/ggid/ggid/services/gateway/internal/middleware"
 	"github.com/google/uuid"
@@ -340,6 +341,13 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	})
 	tenantReq, _ := http.NewRequestWithContext(r.Context(), "POST", identityURL+"/api/v1/tenants", bytes.NewReader(tenantBody))
 	tenantReq.Header.Set("Content-Type", "application/json")
+	// (#339 R151) identity mounts RelayAuthPathOnly (#233): any request that
+	// bypasses the gateway's own proxy Director (which signs every relayed
+	// request) hits the relay gate and dies 403 on secret-bearing (helm)
+	// deployments - fresh-install bootstrap was broken end to end.
+	if len(gw.internalSecret) > 0 {
+		pkgmiddleware.SignRelayRequest(tenantReq, gw.internalSecret)
+	}
 	tenantResp, err := client.Do(tenantReq)
 	if err != nil {
 		slog.Error("bootstrap: create tenant failed", "error", err)
@@ -371,6 +379,11 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// If tenant creation failed (e.g., already exists), resolve by slug.
 	if tenantID == uuid.Nil {
 		resolveReq, _ := http.NewRequestWithContext(r.Context(), "GET", identityURL+"/api/v1/tenants/resolve?slug=default", nil)
+		// (#339 R151) whitelisted today, but sign uniformly so a future
+		// whitelist tightening cannot silently break bootstrap resume.
+		if len(gw.internalSecret) > 0 {
+			pkgmiddleware.SignRelayRequest(resolveReq, gw.internalSecret)
+		}
 		resolveResp, err := client.Do(resolveReq)
 		if err == nil {
 			resolveBody, _ := io.ReadAll(resolveResp.Body)
@@ -660,6 +673,11 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	verifyReq, _ := http.NewRequestWithContext(r.Context(), "POST", authURL+"/api/v1/auth/verify", bytes.NewReader(verifyBody))
 	verifyReq.Header.Set("Content-Type", "application/json")
 	verifyReq.Header.Set("X-Tenant-ID", tenantID.String())
+	// (#339 R151) auth's relay whitelist is health-only: /api/v1/auth/verify
+	// requires the same relay signature as identity's non-health paths.
+	if len(gw.internalSecret) > 0 {
+		pkgmiddleware.SignRelayRequest(verifyReq, gw.internalSecret)
+	}
 	verifyResp, err := client.Do(verifyReq)
 	if err != nil {
 		writeGatewayJSONError(w, http.StatusBadGateway, "credential verification failed")
