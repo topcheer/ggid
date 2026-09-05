@@ -890,10 +890,9 @@ func (gw *Gateway) Handler() http.Handler {
 	handler = middleware.BotDetect(handler)
 	handler = middleware.ContentTypeValidator(handler)
 	handler = middleware.RequestLogger(logger)(handler)
-	// API metering: record per-tenant API count + latency (async batch insert).
-	if gw.cfg.DatabaseURL != "" {
-		handler = middleware.APIMetering(gw.cfg.DatabaseURL, middleware.DefaultMeteringConfig())(handler)
-	}
+	// (#347 R162) APIMetering moved INSIDE buildAuthChain (after JWTAuth):
+	// out here it ran pre-auth and keyed every record (401s included) off
+	// the client-forgeable X-Tenant-ID header.
 	handler = middleware.Gzip(handler)
 	handler = middleware.CORS(handler)
 	// SECURITY: RateLimiter must be outside CORS so OPTIONS preflight
@@ -928,6 +927,13 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 	// after jwtMW it would execute before JWTAuth sets TenantIDKey and be a
 	// no-op for all JWT traffic (sa-114 residual).
 	h = gw.rateLimiter.TenantMiddleware(h)
+	// (#347 R162) API metering runs INSIDE (after) JWTAuth so usage records
+	// key off the VERIFIED tenant claim (TenantIDKey) instead of the raw
+	// client X-Tenant-ID header. Wrapped BEFORE jwtMW per the same
+	// wrap-order rule as TenantMiddleware above (R51 sa-114 residual).
+	if gw.cfg.DatabaseURL != "" {
+		h = middleware.APIMetering(gw.cfg.DatabaseURL, middleware.DefaultMeteringConfig())(h)
+	}
 	h = jwtMW(h)
 	if gw.apiKeyValidator != nil {
 		h = middleware.WithDBAPIKeyAuth(gw.apiKeyValidator)(h)

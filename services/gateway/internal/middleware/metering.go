@@ -5,7 +5,6 @@ package middleware
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	ggmw "github.com/ggid/ggid/pkg/middleware"
@@ -261,26 +260,21 @@ func (a *usageAggregator) requeue(batch []usageRecord) {
 	a.mu.Unlock()
 }
 
-// tenantIDFromRequest extracts tenant ID from JWT context or header.
+// tenantIDFromRequest extracts the tenant ID from the VERIFIED auth context
+// only (TenantIDKey, written by JWTAuth middleware.go:392 and API-key auth
+// apikey.go:55). (#347 R162) The old version read a metering-private context
+// key whose only setter had zero callers (dead) and then fell back to the
+// raw, unauthenticated X-Tenant-ID header - and APIMetering ran OUTSIDE the
+// auth chain, so every usage record (401s included) was keyed by whatever
+// tenant the unauthenticated caller named: zero-credential cross-tenant
+// usage/billing analytics poisoning. The middleware is now wired inside
+// buildAuthChain (after JWTAuth, R51 wrap-order pattern), so the verified
+// key is populated; unauthenticated traffic attributes to "anonymous".
 func tenantIDFromRequest(r *http.Request) string {
-	// Check context (set by JWT auth middleware)
-	if v := r.Context().Value(tenantCtxKey{}); v != nil {
-		if s, ok := v.(string); ok && s != "" {
-			return s
-		}
-	}
-	// Fallback: X-Tenant-ID header
-	if tid := r.Header.Get("X-Tenant-ID"); tid != "" {
-		return tid
+	if id, ok := TenantIDFromRequest(r); ok {
+		return id
 	}
 	return "anonymous"
-}
-
-type tenantCtxKey struct{}
-
-// WithTenant sets the tenant ID in the request context.
-func WithTenant(ctx context.Context, tenantID string) context.Context {
-	return context.WithValue(ctx, tenantCtxKey{}, tenantID)
 }
 
 type usageStatusWriter struct {
