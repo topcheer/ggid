@@ -67,7 +67,9 @@ func (p *fakePool) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 }
 
 func (p *fakePool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
-	return nil, errors.New("not implemented")
+	// (#335 R147) role/permission lookups go through Query; the honest
+	// fake shape is an empty result set, not a hard error.
+	return &emptyRows{}, nil
 }
 
 func (p *fakePool) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {

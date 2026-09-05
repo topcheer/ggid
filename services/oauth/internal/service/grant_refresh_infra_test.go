@@ -8,11 +8,11 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/ggid/ggid/pkg/errors"
-	goredis "github.com/redis/go-redis/v9"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // testRedisAdapter adapts *redis.Client to the service.RedisCmdable subset
@@ -46,7 +46,7 @@ func (p *infraErrPool) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
 	return fakeRow{scanFn: func(dest ...any) error { return stderrors.New("connection refused (simulated)") }}
 }
 func (p *infraErrPool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
-	return nil, stderrors.New("not implemented")
+	return &emptyRows{}, nil
 }
 func (p *infraErrPool) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.NewCommandTag(""), nil

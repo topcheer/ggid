@@ -164,7 +164,12 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	}
 
 	permissions, _ := s.fetchUserPermissions(ctx, tenantID, userID)
-	roles := s.fetchUserRoles(ctx, tenantID, userID)
+	roles, rolesErr := s.fetchUserRoles(ctx, tenantID, userID)
+	if rolesErr != nil {
+		// (#335 R147) fail-closed: DB error must not mint a token with
+		// empty role claims while returning success.
+		return nil, errors.Internal("fetch user roles", rolesErr)
+	}
 
 	// SECURITY (#12): intersect requested scopes with the client's registered
 	// scopes (same rule as the authorization_code grant) before safety
@@ -176,7 +181,10 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		requestedScopes = intersectScopes(req.Scope, client.Scopes)
 	}
 	filteredScopes := filterSafeScopes(requestedScopes)
-	roleKeys := s.fetchUserRoleKeys(ctx, tenantID, userID)
+	roleKeys, rkErr := s.fetchUserRoleKeys(ctx, tenantID, userID)
+	if rkErr != nil {
+		return nil, errors.Internal("fetch user role keys", rkErr)
+	}
 	scopeStr := strings.TrimSpace(joinScopes(filteredScopes) + " " + strings.Join(roleKeys, " "))
 	// Map legacy "admin" scope to "tenant:admin" for gateway RBAC compatibility.
 	scopeStr = normalizeAdminScope(scopeStr)

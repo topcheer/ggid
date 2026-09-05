@@ -26,7 +26,7 @@ func (p *mirrorPool) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	return fakeRow{scanFn: func(dest ...any) error { return stderrors.New("no rows") }}
 }
 func (p *mirrorPool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
-	return nil, stderrors.New("not implemented")
+	return &emptyRows{}, nil
 }
 func (p *mirrorPool) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	p.calls = append(p.calls, strings.TrimSpace(sql))

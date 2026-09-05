@@ -27,7 +27,7 @@ func (p *sessionsInfraPool) QueryRow(_ context.Context, _ string, _ ...any) pgx.
 	}}
 }
 func (p *sessionsInfraPool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
-	return nil, stderrors.New("not implemented")
+	return &emptyRows{}, nil
 }
 func (p *sessionsInfraPool) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.NewCommandTag(""), nil
@@ -52,7 +52,7 @@ func (p *jtiFailPool) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 	return fakeRow{scanFn: func(dest ...any) error { return stderrors.New("no rows") }}
 }
 func (p *jtiFailPool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
-	return nil, stderrors.New("not implemented")
+	return &emptyRows{}, nil
 }
 func (p *jtiFailPool) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.Contains(sql, "UPDATE sessions SET jti") {
