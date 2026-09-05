@@ -300,19 +300,23 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for _, path := range cfg.Whitelist {
 				if r.URL.Path == path || strings.HasPrefix(r.URL.Path, path) {
-					// (#337 R148) whitelisted paths are unauthenticated
-					// pass-throughs (health, /oauth/ protocol endpoints,
-					// .well-known) - a caller reaching the service
-					// directly or via a non-gateway proxy (the envoy
-					// template routes /oauth without JWT authn) must not
-					// be able to forge the gateway-injected identity
-					// headers. Strip them unconditionally: the gateway
-					// re-injects them downstream of ITS JWT validation for
-					// the paths it actually fronts; protocol endpoints
-					// legitimately use auth_ticket/PKCE, not these
-					// headers, so nothing real breaks.
-					for _, h := range trustedIdentityHeaders {
-						r.Header.Del(h)
+					// (#337 R148, revised R149) whitelisted paths are
+					// unauthenticated pass-throughs (health, /oauth/
+					// protocol endpoints, .well-known) - a caller reaching
+					// the service directly or via a non-gateway proxy (the
+					// envoy template routes /oauth without JWT authn) must
+					// not be able to forge the gateway-injected identity
+					// headers. The gateway signs EVERY relayed request
+					// (router.go #233) including /oauth/* client traffic
+					// it fronts, so: a VALID relay signature proves the
+					// request transited the gateway with its JWT-verified
+					// identity headers re-derived there - keep them (the
+					// consent approve path is header-only); an absent or
+					// invalid signature strips them unconditionally.
+					if !relaySignatureValid(cfg, r) {
+						for _, h := range trustedIdentityHeaders {
+							r.Header.Del(h)
+						}
 					}
 					next.ServeHTTP(w, r)
 					return
@@ -356,6 +360,32 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 
 // SignRelayRequest signs an outbound RELAYED request with the reserved relay
 // identity (#233 R93) - used by the gateway proxy director.
+// relaySignatureValid (#337 R149) reports whether the request carries a
+// valid, fresh, method+path-bound relay HMAC - i.e. it provably transited
+// the gateway, which re-derives the identity headers there.
+func relaySignatureValid(cfg InternalAuthConfig, r *http.Request) bool {
+	service := r.Header.Get(InternalAuthHeaderService)
+	tsStr := r.Header.Get(InternalAuthHeaderTimestamp)
+	sigHex := r.Header.Get(InternalAuthHeaderSignature)
+	if service != RelayServiceName || tsStr == "" || sigHex == "" {
+		return false
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	now := time.Now().Unix()
+	if now-ts > cfg.ReplayWindow || ts-now > cfg.ReplayWindow {
+		return false
+	}
+	reqID := r.Header.Get("X-Request-ID")
+	payload := service + "|" + tsStr + "|" + reqID + "|" + r.Method + "|" + r.URL.Path
+	if verifyHMAC(cfg.Secret, payload, sigHex) {
+		return true
+	}
+	return len(cfg.PrevSecret) > 0 && verifyHMAC(cfg.PrevSecret, payload, sigHex)
+}
+
 func SignRelayRequest(req *http.Request, secret []byte) {
 	SignInternalRequest(req, RelayServiceName, secret)
 }
