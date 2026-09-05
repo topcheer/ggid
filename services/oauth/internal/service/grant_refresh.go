@@ -272,6 +272,49 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		_ = s.tokenFamilyStore.RegisterRotation(ctx, familyID, record.ID.String(), newRecord.ID.String())
 	}
 
+	// 9b. (#336 R147) post-insert family-liveness guard: the revocation
+	// sweep (RevokeRefreshTokensByFamily) is a point-in-time UPDATE over
+	// rows that EXIST - a family revoke (session logout or theft ladder)
+	// racing this rotation between the consume at step 7 and the INSERT
+	// above lands BEFORE the insert and cannot see N+1, leaving a zombie
+	// live token in a revoked family for 30 days. Re-checking AFTER the
+	// insert closes every interleaving: if the revoke already fired we
+	// observe its effect (session revoked_at / registry theft flag) and
+	// kill N+1 with a fresh sweep; if it fires later, the sweep itself now
+	// sees N+1. Legacy rows with SessionID=uuid.Nil are covered by the
+	// registry arm.
+	{
+		revokedPost := false
+		if record.SessionID != uuid.Nil {
+			var revokedAt *time.Time
+			var serr error
+			if p := s.rlsPool(); p != nil {
+				tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: req.TenantID})
+				serr = rls.WithTenantQueryRow(tctx, p, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
+			} else if s.pool != nil {
+				serr = s.pool.QueryRow(ctx, `SELECT revoked_at FROM sessions WHERE id = $1`, record.SessionID).Scan(&revokedAt)
+			}
+			if serr == nil && revokedAt != nil {
+				revokedPost = true
+			}
+		}
+		if !revokedPost && s.tokenFamilyStore != nil && familyID != "" {
+			if fam, gerr := s.tokenFamilyStore.GetFamily(ctx, familyID); gerr == nil {
+				if td, _ := fam["theft_detected"].(bool); td {
+					revokedPost = true
+				}
+			}
+		}
+		if revokedPost {
+			slog.Warn("oauth: rotated token landed in a revoked/theft-flagged family - killing N+1",
+				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", familyID)
+			if fr, ok := s.tokenRepo.(FamilyRevoker); ok {
+				_ = fr.RevokeRefreshTokensByFamily(ctx, req.TenantID, familyID)
+			}
+			return nil, errors.Unauthenticated("session has been revoked")
+		}
+	}
+
 	resp := &TokenResponse{
 		AccessToken:  accessToken,
 		TokenType:    "Bearer",
