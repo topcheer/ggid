@@ -28,6 +28,17 @@ func (w *responseWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// Flush forwards http.Flusher so SSE/streaming handlers behind this
+// middleware keep working: embedding the http.ResponseWriter INTERFACE
+// only promotes that interface's own methods - a type assertion to
+// http.Flusher on the wrapper fails without explicit forwarding (the
+// /token-events SSE endpoint returned a hard 501 until this, #327 R141).
+func (w *responseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // panicWriter tracks whether any bytes or headers were already sent so
 // PanicRecovery can decide if writing a 500 is still possible (#144).
 type panicWriter struct {
@@ -43,6 +54,14 @@ func (w *panicWriter) WriteHeader(code int) {
 func (w *panicWriter) Write(b []byte) (int, error) {
 	w.headersSent = true
 	return w.responseWriter.Write(b)
+}
+
+// Flush forwards http.Flusher (promoted from *responseWriter) and marks
+// headers as sent: a flush puts the status line + headers on the wire, so
+// a later panic must not attempt a second WriteHeader.
+func (w *panicWriter) Flush() {
+	w.headersSent = true
+	w.responseWriter.Flush()
 }
 
 // PanicRecovery recovers from panics and returns 500 (#144 R58): the old
