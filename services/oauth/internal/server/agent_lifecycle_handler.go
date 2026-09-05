@@ -1,58 +1,37 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
-type BehavioralAlert struct {
-	AlertID   string  `json:"alert_id"`
-	Type      string  `json:"type"`
-	Severity  string  `json:"severity"`
-	Timestamp string  `json:"timestamp"`
-	Detail    string  `json:"detail"`
-}
-
-type AgentLifecycleResult struct {
-	AgentID              string            `json:"agent_id"`
-	AgentName            string            `json:"agent_name"`
-	Status               string            `json:"status"`
-	CreatedAt            string            `json:"created_at"`
-	LastActive           string            `json:"last_active"`
-	Permissions          []string          `json:"permissions"`
-	CredentialRotationDue bool             `json:"credential_rotation_due"`
-	RotationDueAt        string            `json:"rotation_due_at"`
-	BehavioralAlerts     []BehavioralAlert `json:"behavioral_alerts"`
-	RequestRate24h       int               `json:"request_rate_24h"`
-}
-
+// (#330 R143) Agent lifecycle view. This was a fabricated-data stub:
+// hardcoded 'service-agent-<id>' names, fixed timestamps, invented
+// behavioral alerts (ba-001 'unusual_scope_request', ba-002
+// 'off_hours_activity') and a fictional RequestRate24h of 4820 for ANY
+// agent id - admins saw fiction presented as governance telemetry. Per
+// the 'fabricated API -> honest 501' precedent it now fails honestly
+// until a real data source is wired.
 func handleAgentLifecycle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// Path shape: /api/v1/oauth/agents/{agentID}/<sub> - after Split,
+	// parts[0]="" then api,v1,oauth,agents,agentID,sub - the agent id is
+	// parts[5]. (The old stub read parts[4], the literal "agents", for
+	// EVERY call - every response was labeled with agent id "agents".)
 	parts := strings.Split(r.URL.Path, "/")
-	agentID := "unknown"
-	if len(parts) >= 5 {
-		agentID = parts[4]
+	if len(parts) < 6 || parts[5] == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing agent id")
+		return
 	}
-
-	result := AgentLifecycleResult{
-		AgentID:              agentID,
-		AgentName:            "service-agent-" + agentID,
-		Status:               "active",
-		CreatedAt:            "2024-12-01T00:00:00Z",
-		LastActive:           "2025-01-15T09:45:00Z",
-		Permissions:          []string{"read:users", "write:audit", "read:policies"},
-		CredentialRotationDue: false,
-		RotationDueAt:        "2025-03-01T00:00:00Z",
-		BehavioralAlerts: []BehavioralAlert{
-			{AlertID: "ba-001", Type: "unusual_scope_request", Severity: "medium", Timestamp: "2025-01-14T22:00:00Z", Detail: "Requested scope admin:write outside normal pattern"},
-			{AlertID: "ba-002", Type: "off_hours_activity", Severity: "low", Timestamp: "2025-01-13T03:00:00Z", Detail: "API calls at 3AM UTC, outside expected hours"},
-		},
-		RequestRate24h: 4820,
+	if _, err := uuid.Parse(parts[5]); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid agent id (must be UUID)")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	writeJSONError(w, http.StatusNotImplemented,
+		"agent lifecycle tracking is not implemented; this endpoint previously returned fabricated demo data")
 }

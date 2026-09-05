@@ -1,64 +1,37 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
-type BehaviorBaseline struct {
-	RequestRate int      `json:"request_rate"`
-	APIPatterns []string `json:"api_patterns"`
-	AccessHours string   `json:"access_hours"`
-}
-
-type AnomalyAlert struct {
-	AlertID   string  `json:"alert_id"`
-	Type      string  `json:"type"`
-	Severity  string  `json:"severity"`
-	Detail    string  `json:"detail"`
-	Score     float64 `json:"score"`
-}
-
-type AgentBehaviorResult struct {
-	AgentID              string           `json:"agent_id"`
-	Baseline             BehaviorBaseline `json:"baseline"`
-	Current              BehaviorBaseline `json:"current"`
-	DeviationScore       float64          `json:"deviation_score"`
-	AnomalyAlerts        []AnomalyAlert   `json:"anomaly_alerts"`
-	AutoSuspendThreshold float64          `json:"auto_suspend_threshold"`
-	SuspendRecommended   bool             `json:"suspend_recommended"`
-}
-
+// (#330 R143) Agent behavior analysis. This was a fabricated-data stub:
+// invented baseline/current profiles, a fictional DeviationScore of 0.78
+// with fabricated critical alerts (aa-001..aa-004) and
+// SuspendRecommended=true for ANY agent id - an admin acting on this
+// 'telemetry' would suspend agents based on fiction. Per the 'fabricated
+// API -> honest 501' precedent it now fails honestly until a real
+// analytics source is wired.
 func handleAgentBehavior(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// Path shape: /api/v1/oauth/agents/{agentID}/<sub> - after Split,
+	// parts[0]="" then api,v1,oauth,agents,agentID,sub - the agent id is
+	// parts[5]. (The old stub read parts[4], the literal "agents", for
+	// EVERY call - every response was labeled with agent id "agents".)
 	parts := strings.Split(r.URL.Path, "/")
-	agentID := "unknown"
-	if len(parts) >= 5 {
-		agentID = parts[4]
+	if len(parts) < 6 || parts[5] == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing agent id")
+		return
 	}
-
-	result := AgentBehaviorResult{
-		AgentID: agentID,
-		Baseline: BehaviorBaseline{
-			RequestRate: 200, APIPatterns: []string{"GET /api/v1/users", "POST /api/v1/audit"}, AccessHours: "08:00-18:00 UTC",
-		},
-		Current: BehaviorBaseline{
-			RequestRate: 1850, APIPatterns: []string{"GET /api/v1/users", "DELETE /api/v1/users", "POST /api/v1/admin"}, AccessHours: "02:00-04:00 UTC",
-		},
-		DeviationScore: 0.78,
-		AnomalyAlerts: []AnomalyAlert{
-			{AlertID: "aa-001", Type: "request_rate_spike", Severity: "critical", Detail: "9.2x normal request rate", Score: 0.91},
-			{AlertID: "aa-002", Type: "new_api_pattern", Severity: "high", Detail: "DELETE /api/v1/users not in baseline", Score: 0.82},
-			{AlertID: "aa-003", Type: "off_hours_access", Severity: "high", Detail: "Active at 2-4AM UTC, baseline is 8AM-6PM", Score: 0.75},
-			{AlertID: "aa-004", Type: "admin_endpoint_access", Severity: "critical", Detail: "POST /api/v1/admin outside normal scope", Score: 0.88},
-		},
-		AutoSuspendThreshold: 0.70,
-		SuspendRecommended:   true,
+	if _, err := uuid.Parse(parts[5]); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid agent id (must be UUID)")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	writeJSONError(w, http.StatusNotImplemented,
+		"agent behavior analysis is not implemented; this endpoint previously returned fabricated demo data")
 }

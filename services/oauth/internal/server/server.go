@@ -2613,6 +2613,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		handleAgentDriftDetect(w, r)
 	}) // /api/v1/agents/{id}/drift
 	mux.HandleFunc("/api/v1/oauth/agents/", func(w http.ResponseWriter, r *http.Request) {
+		// (#330 R143) in-service admin gate, mirroring the sibling
+		// /api/v1/agents/ tree (#222 R88): the relay signature alone left
+		// this tree reachable by any caller the gateway routes here,
+		// and these are agent-governance surfaces.
+		if !hasAdminScopeHeader(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		path := r.URL.Path
 		if strings.HasSuffix(path, "/lifecycle") {
 			handleAgentLifecycle(w, r)
