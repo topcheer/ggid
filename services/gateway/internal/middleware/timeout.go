@@ -101,8 +101,15 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 				}
 			}
 
-			// Skip timeout for health checks, well-known discovery, and WebSocket upgrades
-			if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/.well-known/") || isWebSocketUpgrade(r) {
+			// Skip timeout for health checks, well-known discovery, WebSocket
+			// upgrades, and SSE streams. (R154, sa-4/5) An absolute deadline
+			// severs every long-lived event stream at the default 30s: the
+			// oauth token-events stream (30s heartbeat) and the audit
+			// threat-feed were cleanly terminated mid-heartbeat on every
+			// cycle - R71 fixed only the buffering half (Flush forwarding),
+			// the deadline itself still applied. SSE requests carry
+			// Accept: text/event-stream; skip them like WS upgrades.
+			if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/.well-known/") || isWebSocketUpgrade(r) || isEventStreamRequest(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -163,6 +170,12 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 			}
 		})
 	}
+}
+
+// isEventStreamRequest reports whether the client asked for an SSE stream
+// (long-lived response; an absolute request deadline would sever it).
+func isEventStreamRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 }
 
 // isWebSocketUpgrade checks if the request is a WebSocket upgrade.
