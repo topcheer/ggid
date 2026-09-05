@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -14,30 +13,13 @@ type CIBAConfig struct {
 	PerClientConfig    map[string]string `json:"per_client_config"`
 }
 
+// (#53 batch 4, R145) previously returned fabricated demo data for ANY
+// caller; now admin-gated with an honest 501 until a real store exists.
 func handleCIBAConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		result := CIBAConfig{
-			Enabled:            true,
-			BindingMessage:     "Approve login from {{client_name}}",
-			MaxPollingInterval: 5,
-			RequestedExpiryMax: 120,
-			TokenDeliveryMode:  "poll",
-			PerClientConfig:    map[string]string{"banking-app": "push", "mobile-app": "ping"},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(result)
-	case http.MethodPut:
-		var req CIBAConfig
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
 	}
+	writeJSONError(w, http.StatusNotImplemented,
+		"CIBA configuration is not implemented; this endpoint previously returned fabricated demo data")
 }

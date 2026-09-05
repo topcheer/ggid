@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -24,33 +23,13 @@ type TokenRotationConfig struct {
 	} `json:"global_defaults"`
 }
 
+// (#53 batch 4, R145) previously returned fabricated demo data for ANY
+// caller; now admin-gated with an honest 501 until a real store exists.
 func handleTokenRotationConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		result := TokenRotationConfig{
-			PerClient: []TokenRotationClientConfig{
-				{ClientID: "web-console", RotationIntervalDays: 30, MaxAgeDays: 90, NotifyBeforeDays: 7, AutoRotate: true, GracePeriodHours: 24},
-				{ClientID: "mobile-app", RotationIntervalDays: 60, MaxAgeDays: 180, NotifyBeforeDays: 14, AutoRotate: true, GracePeriodHours: 48},
-				{ClientID: "service-agent-01", RotationIntervalDays: 7, MaxAgeDays: 30, NotifyBeforeDays: 2, AutoRotate: true, GracePeriodHours: 4},
-				{ClientID: "analytics-dashboard", RotationIntervalDays: 90, MaxAgeDays: 365, NotifyBeforeDays: 30, AutoRotate: false, GracePeriodHours: 72},
-			},
-		}
-		result.GlobalDefaults.DefaultRotationDays = 30
-		result.GlobalDefaults.DefaultMaxAgeDays = 90
-		result.GlobalDefaults.DefaultNotifyBefore = 7
-		result.GlobalDefaults.DefaultAutoRotate = true
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(result)
-	case http.MethodPut:
-		var req TokenRotationConfig
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"status": "updated"})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
 	}
+	writeJSONError(w, http.StatusNotImplemented,
+		"token rotation configuration is not implemented; this endpoint previously returned fabricated demo data")
 }

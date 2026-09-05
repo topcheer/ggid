@@ -7,14 +7,19 @@ import (
 )
 
 type UsagePolicy struct {
-	MaxTokensPerDay     int      `json:"max_tokens_per_day"`
-	MaxRequestsPerMin   int      `json:"max_requests_per_min"`
-	AllowedScopes       []string `json:"allowed_scopes"`
-	RateLimitStrategy   string   `json:"rate_limit_strategy"`
+	MaxTokensPerDay   int      `json:"max_tokens_per_day"`
+	MaxRequestsPerMin int      `json:"max_requests_per_min"`
+	AllowedScopes     []string `json:"allowed_scopes"`
+	RateLimitStrategy string   `json:"rate_limit_strategy"`
 }
 
 // GET/PUT /api/v1/oauth/clients/{id}/usage-policy
 func handleUsagePolicy(w http.ResponseWriter, r *http.Request) {
+	// (#53 batch 4, R145) admin gate: platform-level policy surface.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if !strings.HasSuffix(r.URL.Path, "/usage-policy") {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return

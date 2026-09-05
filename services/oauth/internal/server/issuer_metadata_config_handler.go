@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -14,19 +13,13 @@ type IssuerMetadataConfig struct {
 	RequireRequestURIRegistration bool     `json:"require_request_uri_registration"`
 }
 
+// (#53 batch 4, R145) previously returned fabricated demo data for ANY
+// caller; now admin-gated with an honest 501 until a real store exists.
 func handleIssuerMetadataConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
-	result := IssuerMetadataConfig{
-		IssuerURL:                 "https://ggid.example.com/oauth",
-		SupportedResponseTypes:    []string{"code", "token", "id_token", "code token", "code id_token", "code token id_token"},
-		SupportedSubjectTypes:     []string{"public", "pairwise"},
-		ClaimTypesSupported:       []string{"normal", "aggregated", "distributed"},
-		RequestParameterSupported: true,
-		RequireRequestURIRegistration: false,
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	writeJSONError(w, http.StatusNotImplemented,
+		"issuer metadata configuration is not implemented; this endpoint previously returned fabricated demo data")
 }

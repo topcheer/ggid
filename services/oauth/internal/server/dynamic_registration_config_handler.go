@@ -41,6 +41,11 @@ func getDynamicRegistrationConfig() DynamicRegistrationConfig {
 }
 
 func handleDynamicRegistrationConfig(w http.ResponseWriter, r *http.Request) {
+	// (#53 batch 4, R145) admin gate: platform-level policy surface.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")

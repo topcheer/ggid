@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -13,31 +12,13 @@ type RedirectURIValidationConfig struct {
 	PerClientPatterns     map[string][]string `json:"per_client_allowed_patterns"`
 }
 
+// (#53 batch 4, R145) previously returned fabricated demo data for ANY
+// caller; now admin-gated with an honest 501 until a real store exists.
 func handleRedirectURIValidationConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		result := RedirectURIValidationConfig{
-			HTTPSOnly:             true,
-			ExactMatchOnly:        false,
-			LocalhostAllowlist:    []string{"http://localhost:3000", "http://127.0.0.1:3000"},
-			CustomSchemeAllowlist: []string{"myapp://callback", "com.example.app://oauth"},
-			PerClientPatterns: map[string][]string{
-				"web-console": {"https://*.GGID.example.com/callback"},
-				"mobile-app":  {"myapp://callback"},
-			},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(result)
-	case http.MethodPut:
-		var req RedirectURIValidationConfig
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
 	}
+	writeJSONError(w, http.StatusNotImplemented,
+		"redirect URI validation configuration is not implemented; this endpoint previously returned fabricated demo data")
 }

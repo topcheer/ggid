@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -18,31 +17,13 @@ type JARConfig struct {
 	} `json:"usage_stats"`
 }
 
+// (#53 batch 4, R145) previously returned fabricated demo data for ANY
+// caller; now admin-gated with an honest 501 until a real store exists.
 func handleJARConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		result := JARConfig{
-			RequireJAR:         false,
-			JARLifetimeSeconds: 60,
-			SigningAlg:         "RS256",
-			PerClientOverride:  map[string]string{"secure-service": "ES256"},
-			EncryptionOptional: true,
-		}
-		result.UsageStats.TotalRequests = 45200
-		result.UsageStats.JARRequests = 12800
-		result.UsageStats.AdoptionRate = 28.3
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(result)
-	case http.MethodPut:
-		var req JARConfig
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
 	}
+	writeJSONError(w, http.StatusNotImplemented,
+		"JAR (JWT Secured Authorization Request) configuration is not implemented; this endpoint previously returned fabricated demo data")
 }

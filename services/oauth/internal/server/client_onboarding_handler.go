@@ -23,6 +23,11 @@ type ClientOnboardingResult struct {
 }
 
 func handleClientOnboarding(w http.ResponseWriter, r *http.Request) {
+	// (#53 batch 4, R145) admin gate: platform-level policy surface.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
