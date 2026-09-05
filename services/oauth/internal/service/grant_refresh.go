@@ -303,13 +303,21 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 				if td, _ := fam["theft_detected"].(bool); td {
 					revokedPost = true
 				}
+			} else {
+				// (sa-306) observable, not silent: a broken theft arm should
+				// leave a diagnostic trail.
+				slog.Warn("oauth: family registry lookup failed during post-insert guard",
+					"family_id", familyID, "err", gerr)
 			}
 		}
 		if revokedPost {
 			slog.Warn("oauth: rotated token landed in a revoked/theft-flagged family - killing N+1",
 				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", familyID)
 			if fr, ok := s.tokenRepo.(FamilyRevoker); ok {
-				_ = fr.RevokeRefreshTokensByFamily(ctx, req.TenantID, familyID)
+				if rerr := fr.RevokeRefreshTokensByFamily(ctx, req.TenantID, familyID); rerr != nil {
+					slog.Error("oauth: post-insert family sweep failed - zombie N+1 may survive",
+						"family_id", familyID, "err", rerr)
+				}
 			}
 			return nil, errors.Unauthenticated("session has been revoked")
 		}
