@@ -7,6 +7,9 @@ package middleware
 // (reserved, #170 confused-deputy prevention in both directions).
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -29,7 +32,11 @@ func r233Sign(req *http.Request, secret []byte) {
 	ts := time.Now().Unix()
 	req.Header.Set(InternalAuthHeaderService, RelayServiceName)
 	req.Header.Set(InternalAuthHeaderTimestamp, strconv.FormatInt(ts, 10))
-	req.Header.Set(InternalAuthHeaderSignature, ComputeSignatureBound(secret, RelayServiceName, strconv.FormatInt(ts, 10), req.Header.Get("X-Request-ID"), req.Method, req.URL.Path))
+	payload := relayPayload(RelayServiceName, strconv.FormatInt(ts, 10), req.Header.Get("X-Request-ID"), req.Method, req.URL.Path,
+		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"))
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(payload))
+	req.Header.Set(InternalAuthHeaderSignature, hex.EncodeToString(mac.Sum(nil)))
 }
 
 func TestRelayAuth_RejectsUnsigned(t *testing.T) {

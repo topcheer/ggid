@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,12 +18,22 @@ func testHandler() http.Handler {
 	})
 }
 
+// boundSig mirrors the identity-bound gateway-metering signature (#337 R149):
+// no identity headers on these synthetic requests -> empty binding parts.
+func boundSig(t *testing.T, secret []byte, tsStr, reqID string) string {
+	t.Helper()
+	payload := relayPayload("gateway-metering", tsStr, reqID, "GET", "/api/v1/users", "", "")
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(payload))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func TestInternalAuth_ValidSignature(t *testing.T) {
 	secret := []byte("test-secret")
 	cfg := InternalAuthConfig{Secret: secret}
 	ts := time.Now().Unix()
 	reqID := "req-123"
-	sig := ComputeSignatureBound(secret, "gateway-metering", strconv.FormatInt(ts, 10), reqID, "GET", "/api/v1/users")
+	sig := boundSig(t, secret, strconv.FormatInt(ts, 10), reqID)
 
 	req := httptest.NewRequest("GET", "/api/v1/users", nil)
 	req.Header.Set(InternalAuthHeaderService, "gateway-metering")
@@ -50,7 +63,7 @@ func TestInternalAuth_ExpiredTimestamp(t *testing.T) {
 	secret := []byte("test-secret")
 	cfg := InternalAuthConfig{Secret: secret, ReplayWindow: 120}
 	oldTs := time.Now().Unix() - 300 // 5 min ago
-	sig := ComputeSignatureBound(secret, "gateway-metering", strconv.FormatInt(oldTs, 10), "req-1", "GET", "/api/v1/users")
+	sig := boundSig(t, secret, strconv.FormatInt(oldTs, 10), "req-1")
 
 	req := httptest.NewRequest("GET", "/api/v1/users", nil)
 	req.Header.Set(InternalAuthHeaderService, "gateway-metering")
@@ -68,7 +81,7 @@ func TestInternalAuth_WrongSignature(t *testing.T) {
 	cfg := InternalAuthConfig{Secret: []byte("correct")}
 	ts := time.Now().Unix()
 	// Generate a valid signature with a DIFFERENT secret.
-	wrongSig := ComputeSignatureBound([]byte("wrong-secret"), "gateway-metering", strconv.FormatInt(ts, 10), "", "GET", "/api/v1/users")
+	wrongSig := boundSig(t, []byte("wrong-secret"), strconv.FormatInt(ts, 10), "")
 
 	req := httptest.NewRequest("GET", "/api/v1/users", nil)
 	req.Header.Set(InternalAuthHeaderService, "gateway-metering")
@@ -104,7 +117,7 @@ func TestInternalAuth_PrevSecret(t *testing.T) {
 	cfg := InternalAuthConfig{Secret: current, PrevSecret: prev}
 	ts := time.Now().Unix()
 	// Sign with old secret.
-	sig := ComputeSignatureBound(prev, "gateway-metering", strconv.FormatInt(ts, 10), "r1", "GET", "/api/v1/users")
+	sig := boundSig(t, prev, strconv.FormatInt(ts, 10), "r1")
 
 	req := httptest.NewRequest("GET", "/api/v1/users", nil)
 	req.Header.Set(InternalAuthHeaderService, "gateway-metering")
@@ -148,7 +161,11 @@ func TestSignInternalRequest(t *testing.T) {
 	// Verify the signature is valid.
 	ts := req.Header.Get(InternalAuthHeaderTimestamp)
 	sig := req.Header.Get(InternalAuthHeaderSignature)
-	expected := ComputeSignatureBound(secret, "gateway-metering", ts, "req-99", "GET", "/api/v1/users")
+	expected := relayPayload("gateway-metering", ts, "req-99", "GET", "/api/v1/users",
+		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"))
+	expectedMAC := hmac.New(sha256.New, secret)
+	expectedMAC.Write([]byte(expected))
+	expected = hex.EncodeToString(expectedMAC.Sum(nil))
 	if sig != expected {
 		t.Error("signature mismatch")
 	}

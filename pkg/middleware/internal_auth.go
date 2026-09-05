@@ -144,8 +144,11 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 			// Request ID used in signature (reuse X-Request-ID).
 			reqID := r.Header.Get("X-Request-ID")
 			// Bind signature to method + path to prevent replay against
-			// different endpoints within the replay window.
-			payload := service + "|" + tsStr + "|" + reqID + "|" + r.Method + "|" + r.URL.Path
+			// different endpoints within the replay window; (#337 R149
+			// hardening) the identity headers are bound too so a captured
+			// signature cannot be replayed with a swapped X-User-ID.
+			payload := relayPayload(service, tsStr, reqID, r.Method, r.URL.Path,
+				r.Header.Get("X-User-ID"), r.Header.Get("X-Tenant-ID"))
 
 			// Try current secret, then prev.
 			if !verifyHMAC(cfg.Secret, payload, sigHex) {
@@ -174,7 +177,8 @@ func SignInternalRequest(req *http.Request, serviceName string, secret []byte) {
 	if reqID == "" {
 		reqID = ""
 	}
-	payload := serviceName + "|" + tsStr + "|" + reqID + "|" + req.Method + "|" + req.URL.Path
+	payload := relayPayload(serviceName, tsStr, reqID, req.Method, req.URL.Path,
+		req.Header.Get("X-User-ID"), req.Header.Get("X-Tenant-ID"))
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payload))
 	sig := hex.EncodeToString(mac.Sum(nil))
@@ -182,6 +186,16 @@ func SignInternalRequest(req *http.Request, serviceName string, secret []byte) {
 	req.Header.Set(InternalAuthHeaderService, serviceName)
 	req.Header.Set(InternalAuthHeaderTimestamp, tsStr)
 	req.Header.Set(InternalAuthHeaderSignature, sig)
+}
+
+// relayPayload (#337 R149 hardening, sa-314) builds the signed payload.
+// Binding the identity headers into the HMAC closes the captured-signature
+// same-path identity swap: a replayed signature with X-User-ID/X-Tenant-ID
+// swapped to another user no longer verifies. Requests without identity
+// headers (pure service-to-service calls) sign empty strings uniformly on
+// both sides.
+func relayPayload(service, tsStr, reqID, method, path, userID, tenantID string) string {
+	return service + "|" + tsStr + "|" + reqID + "|" + method + "|" + path + "|" + userID + "|" + tenantID
 }
 
 // ComputeSignature computes the HMAC-SHA256 signature for the given inputs.
@@ -344,7 +358,8 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 			reqID := r.Header.Get("X-Request-ID")
-			payload := service + "|" + tsStr + "|" + reqID + "|" + r.Method + "|" + r.URL.Path
+			payload := relayPayload(service, tsStr, reqID, r.Method, r.URL.Path,
+				r.Header.Get("X-User-ID"), r.Header.Get("X-Tenant-ID"))
 			if !verifyHMAC(cfg.Secret, payload, sigHex) {
 				if len(cfg.PrevSecret) > 0 && verifyHMAC(cfg.PrevSecret, payload, sigHex) {
 					next.ServeHTTP(w, r)
@@ -379,7 +394,8 @@ func relaySignatureValid(cfg InternalAuthConfig, r *http.Request) bool {
 		return false
 	}
 	reqID := r.Header.Get("X-Request-ID")
-	payload := service + "|" + tsStr + "|" + reqID + "|" + r.Method + "|" + r.URL.Path
+	payload := relayPayload(service, tsStr, reqID, r.Method, r.URL.Path,
+		r.Header.Get("X-User-ID"), r.Header.Get("X-Tenant-ID"))
 	if verifyHMAC(cfg.Secret, payload, sigHex) {
 		return true
 	}

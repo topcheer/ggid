@@ -86,6 +86,26 @@ func TestRelayAuthPathOnly_WhitelistStripsOnForgedSignature(t *testing.T) {
 	}
 }
 
+func TestRelayAuthPathOnly_WhitelistStripsOnHeaderSwapReplay(t *testing.T) {
+	handler, captured := r339Chain(t)
+	req := httptest.NewRequest(http.MethodGet, "/oauth/consent?client_id=x", nil)
+	// Sign as the gateway would for user A, then swap the header to user B
+	// (captured-signature identity swap within the replay window).
+	req.Header.Set("X-User-ID", "user-A")
+	req.Header.Set("X-Tenant-ID", "tenant-A")
+	SignRelayRequest(req, []byte("test-secret"))
+	req.Header.Set("X-User-ID", "user-B")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("whitelisted path still passes through (strip is silent), got %d", rec.Code)
+	}
+	if got := (*captured)["X-User-ID"]; got != "" {
+		t.Errorf("identity-swapped replay must strip identity headers, got %q", got)
+	}
+}
+
 func TestRelayAuthPathOnly_NonWhitelistUnaffected(t *testing.T) {
 	handler, _ := r339Chain(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/something", nil)
