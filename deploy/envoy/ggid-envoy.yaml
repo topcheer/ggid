@@ -48,6 +48,17 @@ static_resources:
                   prefix: "/oauth"
                 route:
                   cluster: ggid_oauth
+                  # (#337 R148) /oauth protocol endpoints are unauthenticated
+                  # (jwt_authn only guards /api/v1): strip client-supplied
+                  # gateway-identity headers so they cannot be forged -
+                  # oauth itself also strips them on whitelisted paths.
+                  request_headers_to_remove:
+                  - x-user-id
+                  - x-tenant-id
+                  - x-scopes
+                  - x-user-role
+                  - x-is-admin
+                  - x-user-scopes
           http_filters:
           # JWT authentication via GGID JWKS
           - name: envoy.filters.http.jwt_authn

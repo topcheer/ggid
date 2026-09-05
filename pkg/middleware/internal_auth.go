@@ -280,6 +280,12 @@ const RelayServiceName = "gateway-relay"
 // method+path (#233 R93). /internal/ paths pass through untouched (they stay
 // under InternalAuthPathOnly with service-specific identities). When no
 // secret is configured it is a no-op (dev mode), matching InternalAuthPathOnly.
+// trustedIdentityHeaders (#337) are the gateway-injected identity headers:
+// they must never be honored on an unauthenticated (whitelisted) path.
+var trustedIdentityHeaders = []string{
+	"X-User-ID", "X-Tenant-ID", "X-Scopes", "X-User-Role", "X-Is-Admin", "X-User-Scopes",
+}
+
 func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 	if len(cfg.Secret) == 0 {
 		cfg.Secret = LoadInternalSecret()
@@ -294,6 +300,20 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for _, path := range cfg.Whitelist {
 				if r.URL.Path == path || strings.HasPrefix(r.URL.Path, path) {
+					// (#337 R148) whitelisted paths are unauthenticated
+					// pass-throughs (health, /oauth/ protocol endpoints,
+					// .well-known) - a caller reaching the service
+					// directly or via a non-gateway proxy (the envoy
+					// template routes /oauth without JWT authn) must not
+					// be able to forge the gateway-injected identity
+					// headers. Strip them unconditionally: the gateway
+					// re-injects them downstream of ITS JWT validation for
+					// the paths it actually fronts; protocol endpoints
+					// legitimately use auth_ticket/PKCE, not these
+					// headers, so nothing real breaks.
+					for _, h := range trustedIdentityHeaders {
+						r.Header.Del(h)
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
