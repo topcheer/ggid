@@ -301,10 +301,14 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
-		Handler: middleware.PanicRecovery(middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
+			// (#338 R148) the login/consent HTML pages are renderable on the
+			// direct port - deny framing outright (clickjacking of the IdP
+			// credential/consent submission) beyond SecurityHeaders' DENY.
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 			protectedHandler.ServeHTTP(w, r)
-		}))),
+		})))),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
