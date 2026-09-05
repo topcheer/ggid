@@ -124,3 +124,56 @@ func TestInjectTenantContext(t *testing.T) {
 		t.Fatal("expected error for missing tenant")
 	}
 }
+
+// (#342 R158) The discovery issuer override must never trust the raw client
+// Host header (the gateway forwards it verbatim while stripping
+// X-Forwarded-Host), and must never clobber an explicitly configured public
+// issuer.
+func TestOverrideDiscoveryIssuer_ClientHostNotTrusted(t *testing.T) {
+	cfg := &domain.OIDCDiscoveryConfig{
+		Issuer:                "http://localhost:9005",
+		AuthorizationEndpoint: "http://localhost:9005/oauth/authorize",
+		TokenEndpoint:         "http://localhost:9005/oauth/token",
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://attacker.example/.well-known/openid-configuration", nil)
+	r.Host = "attacker.example"
+	overrideDiscoveryIssuer(cfg, r)
+	if cfg.Issuer != "http://localhost:9005" {
+		t.Fatalf("client-controlled Host must not rewrite issuer, got %q", cfg.Issuer)
+	}
+	if cfg.AuthorizationEndpoint != "http://localhost:9005/oauth/authorize" {
+		t.Fatalf("client-controlled Host must not rewrite endpoints, got %q", cfg.AuthorizationEndpoint)
+	}
+}
+
+func TestOverrideDiscoveryIssuer_TrustedForwardedHost(t *testing.T) {
+	cfg := &domain.OIDCDiscoveryConfig{
+		Issuer:                "http://localhost:9005",
+		AuthorizationEndpoint: "http://localhost:9005/oauth/authorize",
+	}
+	r := httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil)
+	r.Host = "internal-oauth:9005" // internal hop host - must be ignored
+	r.Header.Set("X-Forwarded-Host", "sso.example.com")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	overrideDiscoveryIssuer(cfg, r)
+	if cfg.Issuer != "https://sso.example.com" {
+		t.Fatalf("trusted X-Forwarded-Host should adapt internal issuer, got %q", cfg.Issuer)
+	}
+	if cfg.AuthorizationEndpoint != "https://sso.example.com/oauth/authorize" {
+		t.Fatalf("endpoints should follow adapted issuer, got %q", cfg.AuthorizationEndpoint)
+	}
+}
+
+func TestOverrideDiscoveryIssuer_ConfiguredPublicIssuerKept(t *testing.T) {
+	cfg := &domain.OIDCDiscoveryConfig{
+		Issuer:                "https://ggid.iot2.win",
+		AuthorizationEndpoint: "https://ggid.iot2.win/oauth/authorize",
+	}
+	r := httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil)
+	r.Header.Set("X-Forwarded-Host", "anything.example")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	overrideDiscoveryIssuer(cfg, r)
+	if cfg.Issuer != "https://ggid.iot2.win" {
+		t.Fatalf("explicitly configured public issuer must never be overridden, got %q", cfg.Issuer)
+	}
+}

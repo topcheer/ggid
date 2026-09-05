@@ -3114,21 +3114,28 @@ func overrideDiscoveryIssuer(config *domain.OIDCDiscoveryConfig, r *http.Request
 		}
 	}
 
-	// Determine the public host.
+	// (#342 R158) Trust ONLY X-Forwarded-Host from the reverse proxy/gateway:
+	// the gateway strips client-supplied X-Forwarded-Host (R89) and forwards
+	// the raw client Host verbatim, so the old r.Host fallback let any
+	// unauthenticated request rewrite the issuer + all endpoint URLs to an
+	// attacker-chosen host. Behind the gateway X-Forwarded-Host is empty and
+	// the configured issuer is served untouched; a trusted proxy that sets
+	// it still gets correct multi-domain behavior.
 	host := r.Header.Get("X-Forwarded-Host")
 	if host == "" {
-		host = r.Host
+		return // nothing trusted to override with
 	}
-	if host == "" {
-		return // nothing to override
+
+	// (#342 R158) Never override an explicitly configured public issuer
+	// (helm/terraform set OAUTH_ISSUER; the old unconditional branch
+	// clobbered it on every response). Only internal/dev-default issuers
+	// adapt to the forwarded host.
+	if !shouldOverrideIssuer(config.Issuer) {
+		return
 	}
 
 	publicURL := scheme + "://" + host
 	originalIssuer := config.Issuer
-
-	// Always override: trust X-Forwarded-Host from the reverse proxy/gateway.
-	// This ensures correct issuer URLs regardless of OAUTH_ISSUER env config,
-	// supporting multi-domain deployments and zero-config domain adaptation.
 	if publicURL == originalIssuer {
 		return // already correct
 	}
