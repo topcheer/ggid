@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
@@ -128,28 +130,24 @@ func listCacheKey(r *http.Request) string {
 		tenantID = tc.TenantID.String()
 	}
 	auth := r.Header.Get("Authorization")
-	authHash := fnv1aShort(auth)
+	authHash := authHashLong(auth)
 	return "listcache:" + tenantID + ":" + authHash + ":" + r.URL.Path + "?" + r.URL.RawQuery
 }
 
-// fnv1aShort returns an 8-char hex hash for cache key uniqueness.
-func fnv1aShort(s string) string {
+// authHashLong returns a 16-byte hex (SHA-256 truncated) of the
+// Authorization header. (#53-adjacent R145) the previous 32-bit FNV-1a
+// (8 hex chars) made the Authorization hash the ONLY per-user
+// discriminator in the cache key: birthday-bound ~65k distinct tokens on
+// the same tenant+path within the 30s TTL -> ~50% chance two users share
+// an entry and one receives the other's cached list response. The
+// middleware is currently unwired; this fixes the collision surface
+// before any wiring, so the leak can never ship.
+func authHashLong(s string) string {
 	if s == "" {
 		return "anon"
 	}
-	var hash uint32 = 2166136261
-	for i := 0; i < len(s); i++ {
-		hash ^= uint32(s[i])
-		hash *= 16777619
-	}
-	hash ^= uint32(len(s))
-	const hex = "0123456789abcdef"
-	buf := make([]byte, 8)
-	for i := 7; i >= 0; i-- {
-		buf[i] = hex[hash&0xf]
-		hash >>= 4
-	}
-	return string(buf)
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 // captureWriter captures response body for caching while passing headers through.

@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -21,10 +22,10 @@ func TestIsListEndpoint(t *testing.T) {
 		// Not list endpoints
 		{"/api/v1/users/550e8400-e29b-41d4-a716-446655440000", false},
 		{"/api/v1/auth/verify", false}, // login doesn't end with plural
-		{"/api/v1/metrics", false},   // excluded
-		{"/api/v1/stats", false},     // excluded
-		{"/healthz", false},          // not /api/v1/
-		{"/api/v1/user", false},      // singular
+		{"/api/v1/metrics", false},     // excluded
+		{"/api/v1/stats", false},       // excluded
+		{"/healthz", false},            // not /api/v1/
+		{"/api/v1/user", false},        // singular
 	}
 	for _, tt := range tests {
 		got := isListEndpoint(tt.path)
@@ -58,25 +59,25 @@ func TestSplitURLPath(t *testing.T) {
 	}
 }
 
-func TestFnv1aShort(t *testing.T) {
+func TestAuthHashLong_Deterministic(t *testing.T) {
 	// Same input → same hash
-	h1 := fnv1aShort("Bearer abc123")
-	h2 := fnv1aShort("Bearer abc123")
+	h1 := authHashLong("Bearer abc123")
+	h2 := authHashLong("Bearer abc123")
 	if h1 != h2 {
 		t.Errorf("fnv1aShort not deterministic: %s vs %s", h1, h2)
 	}
 	// Different input → different hash
-	h3 := fnv1aShort("Bearer xyz789")
+	h3 := authHashLong("Bearer xyz789")
 	if h1 == h3 {
 		t.Error("fnv1aShort collision for different inputs")
 	}
 	// Empty → "anon"
-	if fnv1aShort("") != "anon" {
-		t.Errorf("fnv1aShort('') = %q, want 'anon'", fnv1aShort(""))
+	if authHashLong("") != "anon" {
+		t.Errorf("authHashLong('') = %q, want 'anon'", authHashLong(""))
 	}
-	// Length is 8 hex chars
-	if len(h1) != 8 {
-		t.Errorf("fnv1aShort length = %d, want 8", len(h1))
+	// Length is 16 hex chars (SHA-256 truncated to 64 bits, R145)
+	if len(h1) != 16 {
+		t.Errorf("authHashLong length = %d, want 16", len(h1))
 	}
 }
 
@@ -137,5 +138,27 @@ func TestListCacheKey_TenantIsolation(t *testing.T) {
 
 	if k1 == k2 {
 		t.Error("different tenants should have different cache keys")
+	}
+}
+
+// (#53-adjacent R145) regression: the per-user discriminator in the list
+// cache key must not collide across distinct tokens at realistic scale -
+// the old 32-bit FNV hit ~50% collision probability at 65k tokens.
+func TestAuthHashLong_CollisionResistance(t *testing.T) {
+	seen := make(map[string]string, 20000)
+	for i := 0; i < 20000; i++ {
+		tok := "Bearer token-" + strconv.Itoa(i)
+		h := authHashLong(tok)
+		if prev, dup := seen[h]; dup {
+			t.Fatalf("collision at %d tokens: %q vs %q -> %s", i, prev, tok, h)
+		}
+		seen[h] = tok
+	}
+	// Length sanity: 16 hex chars (64 bits), not the old 8.
+	if len(authHashLong("Bearer abc")) != 16 {
+		t.Fatal("expected 16-hex-char digest")
+	}
+	if authHashLong("") != "anon" {
+		t.Fatal("empty header must stay 'anon'")
 	}
 }
