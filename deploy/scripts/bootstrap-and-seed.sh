@@ -165,12 +165,15 @@ echo "Tenant ID: $TENANT_ID"
 
 # ── Console OAuth client (if identity bootstrap was used) ──
 echo "[bonus] Creating console OAuth client..."
+# (#328 R142) redirect_uris must be REAL URIs: authorize validates strict
+# exact-membership with no public-client bypass, and the old empty array
+# left every console authorize/passwordless flow 400-dead after seeding.
 kubectl exec -n $NAMESPACE $PGPOD -- psql -U ggid -d ggid -c "
 INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled)
 SELECT '$TENANT_ID', 'gcid-console', '', 'GGID Console', 'public',
   ARRAY['password','authorization_code','refresh_token'],
-  ARRAY['code','token'], ARRAY[]::text[],
+  ARRAY['code','token'], ARRAY['$BASE_URL/auth/callback','http://ggid-console.localhost/auth/callback']::text[],
   ARRAY['admin','openid','profile','email','offline_access'],
   'none', true
-WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id='$TENANT_ID')
+WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id='$TENANT_ID' AND client_id='gcid-console')
 ON CONFLICT DO NOTHING;" 2>&1 | grep -v "^$" || true
