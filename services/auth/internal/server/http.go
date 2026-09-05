@@ -25,6 +25,7 @@ import (
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/httputil"
 	"github.com/ggid/ggid/pkg/i18n"
+	ggidmw "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/social"
 	"github.com/ggid/ggid/pkg/sysconfig"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
@@ -608,13 +609,13 @@ func (h *Handler) registerRoutes() {
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// PanicRecovery — catch panics so a single bad request cannot crash the process.
-	defer func() {
-		if rvr := recover(); rvr != nil {
-			log.Printf("PANIC recovered in auth handler: %v", rvr)
-			writeError(w, http.StatusInternalServerError, "internal server error")
-		}
-	}()
+	// (#326 R140) standard panic recovery from pkg/middleware: the old
+	// hand-rolled recover (log.Printf!) carried no stack, method, path, or
+	// request-id and had no headersSent guard.
+	ggidmw.PanicRecovery(ggidmw.RequestID(http.HandlerFunc(h.serve))).ServeHTTP(w, r)
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	// Inject tenant context from X-Tenant-ID header
 	if tenantIDStr := r.Header.Get("X-Tenant-ID"); tenantIDStr != "" {
 		tenantID, err := uuid.Parse(tenantIDStr)

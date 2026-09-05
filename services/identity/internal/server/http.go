@@ -21,6 +21,7 @@ import (
 
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/httputil"
+	ggidmw "github.com/ggid/ggid/pkg/middleware"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/ggid/ggid/services/identity/internal/idpconfig"
@@ -463,13 +464,13 @@ func (h *HTTPHandler) registerRoutes() {
 // ServeHTTP implements http.Handler.
 // SCIM token auth middleware wraps /scim/v2/ paths for bearer token verification.
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// PanicRecovery — catch panics so a single bad request cannot crash the process.
-	defer func() {
-		if rvr := recover(); rvr != nil {
-			slog.Error("PANIC recovered in identity handler", "error", rvr)
-			writeJSONError(w, http.StatusInternalServerError, "internal server error")
-		}
-	}()
+	// (#326 R140) standard panic recovery from pkg/middleware: the old
+	// hand-rolled recover logged only the panic value (no stack, no
+	// method/path/request-id) and had no headersSent guard.
+	ggidmw.PanicRecovery(ggidmw.RequestID(http.HandlerFunc(h.serve))).ServeHTTP(w, r)
+}
+
+func (h *HTTPHandler) serve(w http.ResponseWriter, r *http.Request) {
 	// Inject tenant context from X-Tenant-ID header (same pattern as auth/audit).
 	if tenantIDStr := r.Header.Get("X-Tenant-ID"); tenantIDStr != "" {
 		if tenantID, err := uuid.Parse(tenantIDStr); err == nil {

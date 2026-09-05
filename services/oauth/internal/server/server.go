@@ -272,18 +272,13 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	trustValidator := NewTrustChainValidator(pool)
 	handler := buildHandler(oauthSvc, cfg, rotatingKP, auditPub, trustValidator, pool)
 
-	// Wrap with panic recovery so a single bad request cannot crash the process.
-	wrappedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if rvr := recover(); rvr != nil {
-				slog.Error("PANIC recovered in oauth handler", "error", rvr)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(map[string]string{"error": "internal server error"})
-			}
-		}()
-		handler.ServeHTTP(w, r)
-	})
+	// (#326 R140) panic recovery now comes from the standard
+	// pkg/middleware chain (outermost, below): the hand-rolled recover
+	// logged only the panic value (no stack/method/path/request-id), wrote
+	// headers unconditionally even on already-streamed responses (SSE
+	// /token-events), and sat INSIDE RelayAuth/InternalAuth so panics in
+	// those middlewares were not recovered at all.
+	wrappedHandler := handler
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
 	// (#233 R93 tranche 5 / #R99 F2) InternalAuthPathOnly was a permanent
@@ -306,10 +301,10 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.PanicRecovery(middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			protectedHandler.ServeHTTP(w, r)
-		}),
+		}))),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
