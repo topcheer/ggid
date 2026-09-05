@@ -23,7 +23,7 @@ export function useConsentDashboard(baseUrl: string = "") {
   const fetchData = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const res = await fetch(baseUrl + "/api/v1/oauth/consent-dashboard");
+      const res = await fetch(baseUrl + "/api/v1/oauth/consents/dashboard");
       if (!res.ok) throw new Error("HTTP " + res.status);
       setData(await res.json());
     } catch (e: any) { setError(e.message); }
@@ -33,7 +33,7 @@ export function useConsentDashboard(baseUrl: string = "") {
   const revoke = useCallback(async (clientId: string) => {
     setLoading(true); setError(null);
     try {
-      const res = await fetch(baseUrl + "/api/v1/oauth/consent-dashboard/" + clientId + "/revoke", { method: "POST" });
+      const res = await fetch(baseUrl + "/api/v1/oauth/consents/dashboard/" + clientId + "/revoke", { method: "POST" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       return true;
     } catch (e: any) { setError(e.message); return false; }

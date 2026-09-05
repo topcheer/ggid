@@ -17,7 +17,7 @@ export function useTokenBindingStats(baseUrl: string = "") {
   const fetchStats = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const res = await fetch(`${baseUrl}/api/v1/oauth/token-binding-stats`);
+      const res = await fetch(`${baseUrl}/api/v1/oauth/stats/token-binding`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setData(await res.json());
     } catch (e: any) { setError(e.message); }
