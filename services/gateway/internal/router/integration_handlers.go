@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -169,6 +170,29 @@ func (gw *Gateway) serviceURL(prefix string) string {
 // - Default roles (admin, viewer, auditor)
 // - Default policies (password policy, SoD rules)
 // Returns admin token + tenant ID.
+// buildConsoleRedirectURIs (#328 R142) derives the gcid-console seed's
+// redirect_uris: an explicitly provided absolute console_redirect_uri wins
+// (scheme must be http/https - same rule as DCR validation); otherwise both
+// scheme variants of the bootstrap request's Host are registered, since the
+// shipped deployment serves the console same-origin with the gateway and the
+// console's authorize/passwordless flows always send
+// <origin>/auth/callback. NEVER empty: OAuthClient.ValidateRedirectURI is
+// strict exact-membership with no public-client bypass
+// (domain/models.go:97), so an empty list makes every authorize 400
+// 'redirect_uri not registered'.
+func buildConsoleRedirectURIs(explicit, requestHost string) []string {
+	if explicit != "" {
+		if p, err := url.Parse(explicit); err == nil && (p.Scheme == "http" || p.Scheme == "https") && p.Host != "" {
+			return []string{explicit}
+		}
+	}
+	host := requestHost
+	if host == "" {
+		host = "localhost"
+	}
+	return []string{"https://" + host + "/auth/callback", "http://" + host + "/auth/callback"}
+}
+
 func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -597,15 +621,21 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// CIAM register seeds 'ggid-console' (double-g) - a different string the
 	// console never uses; both spellings now seed side by side harmlessly
 	// via ON CONFLICT DO NOTHING.
+	// (#328 R142) redirect_uris must be REAL URIs, never empty: authorize
+	// validates strict exact-membership (no public-client bypass), and the
+	// R138 seed's ARRAY[]::text[] left the OIDC authorization_code +
+	// passwordless flows 400-dead after bootstrap - the #324 fix had only
+	// moved the failure from invalid_client to invalid_redirect_uri.
+	consoleRedirectURIs := buildConsoleRedirectURIs(req.ConsoleRedirectURI, r.Host)
 	if _, oerr := tx.Exec(r.Context(),
 		`INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled)
 		 SELECT $1, 'gcid-console', '', 'GGID Console', 'public',
 		   ARRAY['password','authorization_code','refresh_token'],
-		   ARRAY['code','token'], ARRAY[]::text[],
+		   ARRAY['code','token'], $2::text[],
 		   ARRAY['admin','openid','profile','email','offline_access'],
 		   'none', true
 		 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id = $1 AND client_id = 'gcid-console')`,
-		tenantID); oerr != nil {
+		tenantID, consoleRedirectURIs); oerr != nil {
 		slog.Error("bootstrap: console client seed failed", "error", oerr)
 		compensateUser("console client seed", oerr)
 		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed console OAuth client")

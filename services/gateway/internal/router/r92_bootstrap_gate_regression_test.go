@@ -114,3 +114,49 @@ func TestSystemBootstrap_GateBeforeValidation(t *testing.T) {
 		t.Fatalf("non-loopback must be 403 before validation runs, got %d", w.Code)
 	}
 }
+
+// (#328 R142) the gcid-console seed must NEVER carry an empty
+// redirect_uris list: OAuthClient.ValidateRedirectURI is strict
+// exact-membership with no public-client bypass, so an empty list made
+// every console authorize/passwordless flow 400 after bootstrap.
+func TestBuildConsoleRedirectURIs(t *testing.T) {
+	// Explicit absolute URI wins verbatim.
+	got := buildConsoleRedirectURIs("https://console.example.com/auth/callback", "gw:8080")
+	if len(got) != 1 || got[0] != "https://console.example.com/auth/callback" {
+		t.Fatalf("explicit absolute URI must win, got %v", got)
+	}
+	// Relative/garbage explicit values fall back to Host derivation.
+	for _, bad := range []string{"/auth/callback", "ftp://x/cb", "not a uri"} {
+		got = buildConsoleRedirectURIs(bad, "iam.example.com")
+		if len(got) != 2 || got[0] != "https://iam.example.com/auth/callback" || got[1] != "http://iam.example.com/auth/callback" {
+			t.Fatalf("bad explicit %q must fall back to host derivation, got %v", bad, got)
+		}
+	}
+	// Empty explicit + empty host still yields non-empty, never the dead [].
+	got = buildConsoleRedirectURIs("", "")
+	if len(got) == 0 {
+		t.Fatal("derived list must never be empty (empty list = 100% dead authorize)")
+	}
+	if got[0] != "https://localhost/auth/callback" {
+		t.Fatalf("empty host should default to localhost, got %v", got)
+	}
+	// The console's runtime shape (<origin>/auth/callback) must be an exact
+	// member of the derived list - replicating the domain model's
+	// ValidateRedirectURI loop (exact-membership; oauth's internal package
+	// cannot be imported from the gateway tree).
+	derived := buildConsoleRedirectURIs("", "iam.example.com")
+	contains := func(uri string) bool {
+		for _, r := range derived {
+			if r == uri {
+				return true
+			}
+		}
+		return false
+	}
+	if !contains("https://iam.example.com/auth/callback") {
+		t.Fatal("derived list must contain the console callback exactly")
+	}
+	if contains("https://evil.example.com/auth/callback") {
+		t.Fatal("exact-membership must reject an unregistered host")
+	}
+}
