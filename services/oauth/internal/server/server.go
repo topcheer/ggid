@@ -636,11 +636,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			IsolationLevel: tenant.IsolationShared,
 		})
 
-		client, err := oauthSvc.GetClient(ctx, clientID)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client", "error_description": "client not found"})
-			return
-		}
+		// (R152, sa-323/325 P2) earlyClient fetched the identical row at the
+		// top of this handler (same client_id + tenant); re-querying it here
+		// cost a second BEGIN/RLS/SELECT/COMMIT transaction per authorize.
+		client := earlyClient
 		if err := enforceFAPIAuthorize(client, r); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "request validation failed"})
 			return

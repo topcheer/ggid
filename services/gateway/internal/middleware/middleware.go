@@ -460,13 +460,15 @@ func extractTenantFromSubdomain(host, domainSuffix string) uuid.UUID {
 
 // JWKSClient manages JWT key verification with caching and optional JWKS endpoint refresh.
 type JWKSClient struct {
-	jwksURL     string
-	publicKey   *rsa.PublicKey
-	keyID       string
-	keys        map[string]*rsa.PublicKey
-	keyProvider crypto.KeyProvider
-	mu          sync.RWMutex
-	httpClient  *http.Client
+	jwksURL         string
+	missMu          sync.Mutex
+	lastMissRefresh time.Time
+	publicKey       *rsa.PublicKey
+	keyID           string
+	keys            map[string]*rsa.PublicKey
+	keyProvider     crypto.KeyProvider
+	mu              sync.RWMutex
+	httpClient      *http.Client
 }
 
 // NewJWKSClient creates a JWKS client. If jwksURL is empty, uses the static public key.
@@ -576,15 +578,45 @@ func (c *JWKSClient) refreshJWKS() error {
 
 // GetKey returns the RSA public key for the given key ID.
 func (c *JWKSClient) GetKey(keyID string) (*rsa.PublicKey, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if key, ok := c.keys[keyID]; ok {
+	if key, ok := c.lookupKey(keyID); ok {
+		return key, nil
+	}
+	// (R152, sa-323/325) kid miss after an issuer-side rotation previously
+	// waited up to the 15m ticker: every gateway pod rejected all new-kid
+	// tokens for that window. Standard RFC 7517 practice: on miss, fetch
+	// once (rate-limited to one attempt per 30s) and retry the lookup.
+	c.refreshOnMiss()
+	if key, ok := c.lookupKey(keyID); ok {
 		return key, nil
 	}
 	if c.publicKey != nil {
 		return c.publicKey, nil
 	}
 	return nil, fmt.Errorf("key not found for kid: %s", keyID)
+}
+
+// lookupKey is the plain map read under RLock.
+func (c *JWKSClient) lookupKey(keyID string) (*rsa.PublicKey, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	key, ok := c.keys[keyID]
+	return key, ok
+}
+
+// refreshOnMiss triggers one immediate JWKS fetch per 30s window; failures
+// are swallowed (the ticker remains the steady-state source).
+func (c *JWKSClient) refreshOnMiss() {
+	if c.jwksURL == "" {
+		return
+	}
+	c.missMu.Lock()
+	if time.Since(c.lastMissRefresh) < 30*time.Second {
+		c.missMu.Unlock()
+		return
+	}
+	c.lastMissRefresh = time.Now()
+	c.missMu.Unlock()
+	_ = c.refreshJWKS()
 }
 
 // UpdatePublicKey replaces the cached static public key.
