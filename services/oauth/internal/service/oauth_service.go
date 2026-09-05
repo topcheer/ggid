@@ -490,20 +490,25 @@ func (s *OAuthService) GetDiscoveryConfig() *domain.OIDCDiscoveryConfig {
 func (s *OAuthService) GetJWKS() *domain.JWKSResponse {
 	var keys []domain.JWKSKey
 
-	// Current signing key
-	key, err := publicKeyToJWK(s.keyProvider.Metadata().KeyID, s.keyProvider.Public())
-	if err == nil {
-		keys = append(keys, key)
-	}
-
-	// Previous key (if within grace period) — check if provider supports rotation
+	// (#329 R143) assemble from a single-lock snapshot: the previous
+	// four independent locked reads (Metadata/Public/PreviousPublicKey/
+	// PreviousKeyID) could interleave with RotateKey and publish a torn
+	// keyset missing the NEW kid (or dropping the old one early).
 	if rkp, ok := s.keyProvider.(*RotatingKeyProvider); ok {
-		if prevPub := rkp.PreviousPublicKey(); prevPub != nil {
-			if prevKid := rkp.PreviousKeyID(); prevKid != "" {
-				if prevKey, err := publicKeyToJWK(prevKid, prevPub); err == nil {
-					keys = append(keys, prevKey)
-				}
+		curPub, curKid, prevPub, prevKid := rkp.JWKSSnapshot()
+		if key, err := publicKeyToJWK(curKid, curPub); err == nil {
+			keys = append(keys, key)
+		}
+		if prevPub != nil && prevKid != "" {
+			if prevKey, err := publicKeyToJWK(prevKid, prevPub); err == nil {
+				keys = append(keys, prevKey)
 			}
+		}
+	} else {
+		// Non-rotating provider: single key, no interleaving surface.
+		key, err := publicKeyToJWK(s.keyProvider.Metadata().KeyID, s.keyProvider.Public())
+		if err == nil {
+			keys = append(keys, key)
 		}
 	}
 

@@ -146,6 +146,25 @@ func (r *RotatingKeyProvider) PreviousKeyID() string {
 	return r.previousID
 }
 
+// JWKSSnapshot (#329 R143) returns the current and (grace-period)
+// previous key material under a SINGLE RLock. GetJWKS previously read
+// Metadata()/Public()/PreviousPublicKey()/PreviousKeyID() as four
+// independent locked reads - a RotateKey interleaving between them
+// produced a keyset of [K0, K0] (new kid missing) or dropped the old
+// kid while its tokens still circulated; verifiers cached that broken
+// keyset for a full refresh TTL.
+func (r *RotatingKeyProvider) JWKSSnapshot() (cur *rsa.PublicKey, curKid string, prev *rsa.PublicKey, prevKid string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	cur = &r.current.PublicKey
+	curKid = r.currentID
+	if r.previous != nil && time.Since(r.rotatedAt) <= r.gracePeriod {
+		prev = &r.previous.PublicKey
+		prevKid = r.previousID
+	}
+	return
+}
+
 // IsGracePeriodExpired returns true if the previous key has aged out.
 func (r *RotatingKeyProvider) IsGracePeriodExpired() bool {
 	r.mu.RLock()
