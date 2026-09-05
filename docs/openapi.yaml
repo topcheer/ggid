@@ -2949,39 +2949,17 @@ components:
   /api/v1/oauth/token-rotation/config:
     get:
       tags: [Configuration]
-      summary: Get token rotation configuration
+      summary: Get token rotation configuration (admin scope; currently 501 Not Implemented)
       security:
         - BearerAuth: []
       responses:
-        '200':
-          description: Token rotation config
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  per_client:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        client_id:
-                          type: string
-                        rotation_interval:
-                          type: integer
-                        max_age:
-                          type: integer
-                        notify_before:
-                          type: integer
-                        auto_rotate:
-                          type: boolean
-                        grace_period:
-                          type: integer
-                  global_defaults:
-                    type: object
+        '403':
+          description: Forbidden (admin scope required)
+        '501':
+          description: Not Implemented - this endpoint previously returned fabricated demo data and is pending a real store
     put:
       tags: [Configuration]
-      summary: Update token rotation configuration
+      summary: Update token rotation configuration (admin scope; currently 501 Not Implemented)
       security:
         - BearerAuth: []
       requestBody:
@@ -2990,16 +2968,11 @@ components:
           application/json:
             schema:
               type: object
-              properties:
-                per_client:
-                  type: array
-                  items:
-                    type: object
-                global_defaults:
-                  type: object
       responses:
-        '200':
-          description: Configuration updated
+        '403':
+          description: Forbidden (admin scope required)
+        '501':
+          description: Not Implemented - the previous 200 response was a fabricated success with zero persistence
 
 security:
   - BearerAuth: []

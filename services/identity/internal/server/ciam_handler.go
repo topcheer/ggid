@@ -192,7 +192,7 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		`INSERT INTO oauth_clients (id, tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, scopes, token_endpoint_auth_method, enabled)
 		 VALUES ($1, $2, $3, '', 'GGID Console', 'public',
 			 ARRAY['authorization_code','refresh_token','password'],
-			 ARRAY['code','token','id_token'],
+			 ARRAY['code'],
 			 ARRAY['openid','profile','email','offline_access'],
 			 'none', true)
 		 ON CONFLICT (tenant_id, client_id) DO NOTHING`,

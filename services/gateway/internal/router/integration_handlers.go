@@ -631,8 +631,8 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		`INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled)
 		 SELECT $1, 'gcid-console', '', 'GGID Console', 'public',
 		   ARRAY['password','authorization_code','refresh_token'],
-		   ARRAY['code','token'], $2::text[],
-		   ARRAY['admin','openid','profile','email','offline_access'],
+		   ARRAY['code'], $2::text[],
+		   ARRAY['openid','profile','email','offline_access'],
 		   'none', true
 		 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id = $1 AND client_id = 'gcid-console')`,
 		tenantID, consoleRedirectURIs); oerr != nil {

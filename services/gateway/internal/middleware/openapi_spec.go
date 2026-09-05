@@ -51,6 +51,20 @@ func op(tags []string, summary string) *OpenAPIOperation {
 	}
 }
 
+// op501 creates an OpenAPIOperation for an endpoint that is admin-gated
+// and returns an honest 501 (#53 batch 4 / #334): it advertises 403
+// (missing admin scope) and 501 (not implemented) instead of 200.
+func op501(tags []string, summary string) *OpenAPIOperation {
+	return &OpenAPIOperation{
+		Tags:    tags,
+		Summary: summary + " (admin scope; currently 501 Not Implemented)",
+		Responses: map[string]OpenAPIResponse{
+			"403": {Description: "Forbidden (admin scope required)"},
+			"501": {Description: "Not Implemented - this endpoint previously returned fabricated demo data and is pending a real store"},
+		},
+	}
+}
+
 type OpenAPIComponents struct {
 	SecuritySchemes map[string]OpenAPISecurityScheme `json:"securitySchemes"`
 	Schemas         map[string]SchemaRef             `json:"schemas,omitempty"`
@@ -446,12 +460,12 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/.well-known/oauth-protected-resource"] = OpenAPIPath{Get: op([]string{"MCP"}, "RFC 9728 protected resource metadata for MCP auto-discovery")}
 	m["/api/v1/oauth/.well-known/openid-configuration"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth .Well Known Openid Configuration")}
 	m["/api/v1/oauth/agents/"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Agents")}
-	m["/api/v1/oauth/analytics/summary"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Analytics Summary")}
+	m["/api/v1/oauth/analytics/summary"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Analytics Summary")}
 	m["/api/v1/oauth/audience-mismatches"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Audience Mismatches")}
 	m["/api/v1/oauth/authorize"] = OpenAPIPath{Get: op([]string{"OAuth"}, "OAuth 2.0 authorize endpoint"), Post: op([]string{"OAuth"}, "OAuth 2.0 authorize (POST)")}
 	m["/api/v1/oauth/backchannel"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Backchannel")}
 	m["/api/v1/oauth/backchannel-logout"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Backchannel Logout")}
-	m["/api/v1/oauth/ciba/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Ciba Config")}
+	m["/api/v1/oauth/ciba/config"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Ciba Config")}
 	m["/api/v1/oauth/client-cert"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Client Cert")}
 	m["/api/v1/oauth/client-events"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Client Events")}
 	m["/api/v1/oauth/client-lifecycle/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Client Lifecycle Config")}
@@ -463,15 +477,15 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/clients/{id}"] = OpenAPIPath{Get: op([]string{"OAuth"}, "Get OAuth client"), Put: op([]string{"OAuth"}, "Update OAuth client"), Delete: op([]string{"OAuth"}, "Delete OAuth client")}
 	m["/api/v1/oauth/consent/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consent")}
 	m["/api/v1/oauth/consent/admin-override"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consent Admin Override")}
-	m["/api/v1/oauth/consent/analytics"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consent Analytics")}
+	m["/api/v1/oauth/consent/analytics"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Consent Analytics")}
 	m["/api/v1/oauth/consent/config"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consent Config")}
 	m["/api/v1/oauth/consent/list"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consent List")}
-	m["/api/v1/oauth/consents/dashboard"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consents Dashboard")}
+	m["/api/v1/oauth/consents/dashboard"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Consents Dashboard")}
 	m["/api/v1/oauth/consents/history"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Consents History")}
 	m["/api/v1/oauth/device"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Device")}
 	m["/api/v1/oauth/device/approve"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Device Approve")}
 	m["/api/v1/oauth/device_authorization"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Device Authorization")}
-	m["/api/v1/oauth/dpop/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Dpop Config")}
+	m["/api/v1/oauth/dpop/config"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Dpop Config")}
 	m["/api/v1/oauth/dpop/verify"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Dpop Verify")}
 	m["/api/v1/oauth/dynamic-registration/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Dynamic Registration Config")}
 	m["/api/v1/oauth/fapi-config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Fapi Config")}
@@ -481,24 +495,24 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/introspect/batch"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Introspect Batch")}
 	m["/api/v1/oauth/introspection/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Introspection Config")}
 	m["/api/v1/oauth/introspection/stats"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Introspection Stats")}
-	m["/api/v1/oauth/issuer/metadata"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Issuer Metadata")}
-	m["/api/v1/oauth/jar/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Jar Config")}
+	m["/api/v1/oauth/issuer/metadata"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Issuer Metadata")}
+	m["/api/v1/oauth/jar/config"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Jar Config")}
 	m["/api/v1/oauth/jwks"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Jwks")}
 	m["/api/v1/oauth/jwks/rotate"] = OpenAPIPath{Put: op([]string{"Auth"}, "V1 Oauth Jwks Rotate")}
 	m["/api/v1/oauth/jwks/rotation-status"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Jwks Rotation Status")}
-	m["/api/v1/oauth/oidc-federation/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Oidc Federation Config")}
+	m["/api/v1/oauth/oidc-federation/config"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Oidc Federation Config")}
 	m["/api/v1/oauth/oidc/claim-mapping"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Oidc Claim Mapping")}
-	m["/api/v1/oauth/onboarding-checklist"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Onboarding Checklist")}
+	m["/api/v1/oauth/onboarding-checklist"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Onboarding Checklist")}
 	m["/api/v1/oauth/par"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Par")}
 	m["/api/v1/oauth/par/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Par")}
-	m["/api/v1/oauth/par/config"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Par Config")}
+	m["/api/v1/oauth/par/config"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Par Config")}
 	m["/api/v1/oauth/rar/consent-preview"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Rar Consent Preview")}
-	m["/api/v1/oauth/redirect-uri-validation/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Redirect Uri Validation Config")}
+	m["/api/v1/oauth/redirect-uri-validation/config"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Redirect Uri Validation Config")}
 	m["/api/v1/oauth/register"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Register")}
 	m["/api/v1/oauth/resource-allowed"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Resource Allowed")}
 	m["/api/v1/oauth/resource-indicator"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Resource Indicator")}
 	m["/api/v1/oauth/revoke"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Revoke token (RFC 7009)")}
-	m["/api/v1/oauth/rotation-policy"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Rotation Policy")}
+	m["/api/v1/oauth/rotation-policy"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Rotation Policy")}
 	m["/api/v1/oauth/scope-delegation"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scope Delegation")}
 	m["/api/v1/oauth/scope-drift"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scope Drift")}
 	m["/api/v1/oauth/scope-lifecycle"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scope Lifecycle")}
@@ -509,19 +523,19 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/scopes/resolve-dependencies"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Scopes Resolve Dependencies")}
 	m["/api/v1/oauth/secret-compare"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Secret Compare")}
 	m["/api/v1/oauth/secret-history"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Secret History")}
-	m["/api/v1/oauth/stats/authorize-flow"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Stats Authorize Flow")}
-	m["/api/v1/oauth/stats/backchannel-logout"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Stats Backchannel Logout")}
-	m["/api/v1/oauth/stats/grant-types"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Stats Grant Types")}
+	m["/api/v1/oauth/stats/authorize-flow"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Stats Authorize Flow")}
+	m["/api/v1/oauth/stats/backchannel-logout"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Backchannel Logout")}
+	m["/api/v1/oauth/stats/grant-types"] = OpenAPIPath{Get: op501([]string{"Auth"}, "V1 Oauth Stats Grant Types")}
 	m["/api/v1/oauth/stats/oauth-2-1-audit"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Stats Oauth 2 1 Audit")}
-	m["/api/v1/oauth/stats/token-binding"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Stats Token Binding")}
-	m["/api/v1/oauth/stats/token-revocation"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Stats Token Revocation")}
+	m["/api/v1/oauth/stats/token-binding"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Binding")}
+	m["/api/v1/oauth/stats/token-revocation"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Revocation")}
 	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token)")}
 	m["/api/v1/oauth/token-entropy"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Entropy")}
 	m["/api/v1/oauth/token-events/stream"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Events Stream")}
 	m["/api/v1/oauth/token-families/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Families")}
 	m["/api/v1/oauth/token-lifetime"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Lifetime")}
-	m["/api/v1/oauth/token-lifetime/analytics"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Lifetime Analytics")}
-	m["/api/v1/oauth/token-rotation/config"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Rotation Config")}
+	m["/api/v1/oauth/token-lifetime/analytics"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Token Lifetime Analytics")}
+	m["/api/v1/oauth/token-rotation/config"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Token Rotation Config")}
 	m["/api/v1/oauth/token-scope-diff"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Scope Diff")}
 	m["/api/v1/oauth/token/claims"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Claims")}
 	m["/api/v1/oauth/token/downscope"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Downscope")}

@@ -3528,6 +3528,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/audience-mismatches:
     get:
       tags: [OAuth]
@@ -3563,6 +3564,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/client-cert:
     get:
       tags: [OAuth]
@@ -3640,6 +3642,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/consent/config:
     get:
       tags: [OAuth]
@@ -3661,6 +3664,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/consents/history:
     get:
       tags: [OAuth]
@@ -3696,6 +3700,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/dpop/verify:
     get:
       tags: [OAuth]
@@ -3766,6 +3771,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/jar/config:
     get:
       tags: [OAuth]
@@ -3773,6 +3779,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/jwks:
     get:
       tags: [OAuth]
@@ -3801,6 +3808,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/oidc/claim-mapping:
     get:
       tags: [OAuth]
@@ -3815,6 +3823,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/par:
     get:
       tags: [OAuth]
@@ -3836,6 +3845,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/rar/consent-preview:
     get:
       tags: [OAuth]
@@ -3850,6 +3860,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/register:
     get:
       tags: [OAuth]
@@ -3892,6 +3903,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/scope-delegation:
     get:
       tags: [OAuth]
@@ -3969,6 +3981,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/stats/backchannel-logout:
     get:
       tags: [OAuth]
@@ -3976,6 +3989,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/stats/grant-types:
     get:
       tags: [OAuth]
@@ -3983,6 +3997,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/stats/oauth-2-1-audit:
     get:
       tags: [OAuth]
@@ -3997,6 +4012,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/stats/token-revocation:
     get:
       tags: [OAuth]
@@ -4004,6 +4020,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/token:
     get:
       tags: [OAuth]
@@ -4053,6 +4070,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/token-rotation/config:
     get:
       tags: [OAuth]
@@ -4060,6 +4078,7 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: 'Not Implemented (admin scope; previously fabricated demo data)' }
   /api/v1/oauth/token-scope-diff:
     get:
       tags: [OAuth]

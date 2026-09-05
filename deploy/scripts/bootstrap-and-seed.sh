@@ -56,13 +56,13 @@ ON CONFLICT (id) DO NOTHING;" 2>&1 | grep -v "^$" || true
 echo "[3/7] Creating OAuth clients..."
 kubectl exec -n $NAMESPACE $PGPOD -- psql -U ggid -d ggid -c "
 INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled) VALUES
-('1effd2c4-fc5a-4b2e-85b7-307bb4978bad', 'erp-go-demo', '', 'Go ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
+('1effd2c4-fc5a-4b2e-85b7-307bb4978bad', 'erp-go-demo', '', 'Go ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
 ('b1a2329f-223f-43bb-8cd1-4cdfa3d88570', 'erp-node-m2m', '', 'Node ERP M2M', 'public', ARRAY['client_credentials'], ARRAY[]::text[], ARRAY[]::text[], ARRAY['erp_admin'], 'none', true),
-('c2bab17d-e3ce-4a6b-bd48-c3be1e62cf8e', 'erp-python-demo', '', 'Python ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
-('536a18c2-dc0b-4889-853e-48f5e39356bd', 'erp-csharp-demo', '', 'C# ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
-('8aa627c3-d760-4976-a7db-3309cdce41b4', 'erp-java-demo', '', 'Java ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
-('a9a252cf-014f-4272-b2d5-5bcbc6b0126e', 'erp-ruby-demo', '', 'Ruby ERP Demo', 'public', ARRAY['password','device_code','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
-('d8cc70a0-60dc-4bac-afc6-0c539d95931d', 'erp-rust-exchange', '', 'Rust ERP Exchange', 'public', ARRAY['password','urn:ietf:params:oauth:grant-type:token-exchange','refresh_token'], ARRAY['code','token'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true)
+('c2bab17d-e3ce-4a6b-bd48-c3be1e62cf8e', 'erp-python-demo', '', 'Python ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
+('536a18c2-dc0b-4889-853e-48f5e39356bd', 'erp-csharp-demo', '', 'C# ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
+('8aa627c3-d760-4976-a7db-3309cdce41b4', 'erp-java-demo', '', 'Java ERP Demo', 'public', ARRAY['password','authorization_code','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
+('a9a252cf-014f-4272-b2d5-5bcbc6b0126e', 'erp-ruby-demo', '', 'Ruby ERP Demo', 'public', ARRAY['password','device_code','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true),
+('d8cc70a0-60dc-4bac-afc6-0c539d95931d', 'erp-rust-exchange', '', 'Rust ERP Exchange', 'public', ARRAY['password','urn:ietf:params:oauth:grant-type:token-exchange','refresh_token'], ARRAY['code'], ARRAY[]::text[], ARRAY['erp_admin','offline_access','openid','profile','email'], 'none', true)
 ON CONFLICT (tenant_id, client_id) DO NOTHING;" 2>&1 | grep -v "^$" || true
 
 # ── 5. Create demo users via auth register API ──
@@ -172,7 +172,7 @@ kubectl exec -n $NAMESPACE $PGPOD -- psql -U ggid -d ggid -c "
 INSERT INTO oauth_clients (tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, redirect_uris, scopes, token_endpoint_auth_method, enabled)
 SELECT '$TENANT_ID', 'gcid-console', '', 'GGID Console', 'public',
   ARRAY['password','authorization_code','refresh_token'],
-  ARRAY['code','token'], ARRAY['$BASE_URL/auth/callback','http://ggid-console.localhost/auth/callback']::text[],
+  ARRAY['code'], ARRAY['$BASE_URL/auth/callback','http://ggid-console.localhost/auth/callback']::text[],
   ARRAY['openid','profile','email','offline_access'],
   'none', true
 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE tenant_id='$TENANT_ID' AND client_id='gcid-console')
