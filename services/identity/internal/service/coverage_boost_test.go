@@ -973,3 +973,18 @@ func TestAllMethodsMissingTenantContext(t *testing.T) {
 		t.Error("ActivateUser should fail without tenant context")
 	}
 }
+
+// (#346 R161) The ASCII email gate lives at the single write funnel so JIT /
+// SCIM single + bulk / bulk_import / CSV / bootstrap paths (which call
+// CreateUser directly, bypassing HTTP gates) cannot persist homoglyph twins.
+func TestCreateUser_NonASCIIEmailRejected(t *testing.T) {
+	svc := NewIdentityService(newErrorInjectRepo())
+	for _, email := range []string{"admin\xC2\xAD@x.com", "\xD0\xB0dmin@x.com", "admin@x\xE2\x82\xAC.com"} {
+		_, err := svc.CreateUser(testCtx(testTenantID), &domain.CreateUserInput{
+			Email: email, Username: "u1", Password: "Passw0rd!123",
+		})
+		if err == nil {
+			t.Fatalf("expected rejection for non-ASCII email %q", email)
+		}
+	}
+}

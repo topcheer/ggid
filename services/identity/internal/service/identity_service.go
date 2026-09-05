@@ -79,6 +79,22 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		return nil, gerr.InvalidArgument("input field exceeds maximum length")
 	}
 
+	// SECURITY (#346 R161): ASCII-only emails at the same single write
+	// boundary. The HTTP-layer gates (auth register, createUser handler)
+	// miss the six direct callers of this funnel (JIT provisioning, SCIM
+	// single + bulk - which validates nothing at all, bulk_import, CSV
+	// import, system bootstrap). mail.ParseAddress is RFC 6532 and accepts
+	// non-ASCII that renders pixel-identical to ASCII (U+00AD soft hyphen,
+	// Cyrillic homoglyphs); lower() below is byte-equivalence for non-ASCII,
+	// so homoglyph twins of any existing email pass every uniqueness check.
+	// IDN domains arrive punycode-encoded (xn--) on the wire, so rejecting
+	// >0x7F is safe for legitimate traffic.
+	for i := 0; i < len(input.Email); i++ {
+		if input.Email[i] > 0x7F {
+			return nil, gerr.InvalidArgument("email must contain only ASCII characters")
+		}
+	}
+
 	// SECURITY (#250 R100): normalize the email at the single write boundary
 	// every creation path funnels through (direct, JIT, SCIM, registration).
 	// Emails were stored verbatim while the UNIQUE(tenant_id,email) is
