@@ -167,6 +167,12 @@ export default function SessionsPage() {
   const handleSavePolicy = async () => {
     setSavingPolicy(true);
     try {
+      // (#341 R156) The session-policy PUT previously hit a dead route
+      // (no gateway tenant-PUT route, no identity handler) and BOTH the
+      // inner .catch(()=>{}) and the outer catch showed a success toast -
+      // admins believed timeout/concurrency limits were applied while
+      // nothing was persisted. Surface the real failure instead; swap in
+      // the success message only when a server path lands.
       await apiFetch(`/api/v1/tenants/${TENANT_ID}/session-policy`, {
         method: "PUT",
         body: JSON.stringify({
@@ -174,10 +180,12 @@ export default function SessionsPage() {
           limit_concurrent_sessions: limitConcurrent,
           max_concurrent_sessions: limitConcurrent ? maxConcurrent : 0,
         }),
-      }).catch(() => {});
+      });
       showMessage(t("sessions.sessionpolicysaved"));
-    } catch {
-      showMessage("Session policy saved (offline mode)");
+    } catch (err) {
+      showMessage(
+        `Session policy not saved: ${err instanceof Error ? err.message : String(err)} (endpoint not implemented server-side)`,
+      );
     } finally {
       setSavingPolicy(false);
     }

@@ -192,16 +192,39 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	}
 
 	// 4. Hash user_id in audit logs (irreversible).
+	// (#340 R156) audit_events is WORM-protected by the 043 trigger: this
+	// UPDATE used to run bare-pool, raised under the guard, and the error
+	// was swallowed as "skipped" - the GDPR cascade reported success while
+	// actor_name PII survived in cleartext. Mirror the audit service's
+	// authorized pattern (SET LOCAL app.allow_audit_mutation inside a tx,
+	// gdpr_forget_handler.go:75-88) and mark rows pii_redacted so the
+	// tamper check tolerates the mutation (tamper_check_handler.go:208).
 	if e.pool != nil {
-		_, err := e.pool.Exec(ctx,
-			`UPDATE audit_events SET actor_name = 'SHA256:' || encode(digest(actor_name, 'sha256'), 'hex') WHERE actor_name = $1 AND tenant_id = $2`, userID, tenantID)
 		status := "ok"
+		detail := "user references hashed in audit trail"
+		tx, err := e.pool.Begin(ctx)
+		if err == nil {
+			_, err = tx.Exec(ctx, `SET LOCAL app.allow_audit_mutation = 'on'`)
+		}
+		if err == nil {
+			_, err = tx.Exec(ctx,
+				`UPDATE audit_events
+				 SET actor_name = 'SHA256:' || encode(digest(actor_name, 'sha256'), 'hex'),
+				     metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('pii_redacted', true)
+				 WHERE actor_name = $1 AND tenant_id = $2`, userID, tenantID)
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		} else {
+			_ = tx.Rollback(ctx)
+		}
 		if err != nil {
-			status = "skipped"
+			status = "failed"
+			detail = fmt.Sprintf("audit trail anonymization failed: %v", err)
 		}
 		result.Actions = append(result.Actions, CascadeAction{
 			Type: "hash_reference", Target: "audit_events", Status: status,
-			Detail: "user references hashed in audit trail",
+			Detail: detail,
 		})
 	}
 

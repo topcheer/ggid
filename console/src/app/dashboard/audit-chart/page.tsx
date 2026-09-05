@@ -30,10 +30,19 @@ export default function AuditChartPage() {
   useEffect(() => {
     (async () => {
       try {
-        const data = await apiFetch<{ hourly?: HourBucket[]; top_types?: TopItem[]; top_users?: TopItem[] }>("/api/v1/audit/stats/chart").catch(() => null);
-        setHourly(data?.hourly ?? []);
-        setTopTypes(data?.top_types ?? []);
-        setTopUsers(data?.top_users ?? []);
+        // (#341 R156) This page called /api/v1/audit/stats/chart, which is
+        // registered nowhere (audit serves /api/v1/audit/stats only), so the
+        // 404 was swallowed and every card rendered zeros. Call the live
+        // endpoint and map its shape (hourly_buckets/action_breakdown/
+        // top_actors) into the chart fields.
+        const data = await apiFetch<{
+          hourly_buckets?: { hour: string; count: number }[];
+          action_breakdown?: { action: string; count: number }[];
+          top_actors?: { actor_name: string; count: number }[];
+        }>("/api/v1/audit/stats");
+        setHourly((data?.hourly_buckets ?? []).map((b) => ({ hour: b.hour, count: b.count })));
+        setTopTypes((data?.action_breakdown ?? []).map((a) => ({ name: a.action, count: a.count })));
+        setTopUsers((data?.top_actors ?? []).map((a) => ({ name: a.actor_name || "unknown", count: a.count })));
       } catch {
         setError("Failed to load audit chart data");
       } finally {
