@@ -115,19 +115,41 @@ services:
       - -c
       - |
         apk add --no-cache postgresql-client
+        # (#344 R160) The old guard skipped ALL migrations whenever any table
+        # existed, so deployments bootstrapped by an older image never received
+        # later migrations (059/063 TOTP last_used_* columns => every MFA call
+        # failed; 043 WORM trigger silently absent). Track versions in
+        # schema_migrations (same table shape as pkg/db EnsureMigrationsTable)
+        # and apply only pending files, strictly.
+        psql "$$DATABASE_URL" -q -c "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
         TABLES=$$(psql "$$DATABASE_URL" -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" | tr -d ' ')
-        if [ "$$TABLES" -gt 0 ]; then
-          echo "Database already initialized ($$TABLES tables), skipping migrations"
-        else
-          # (#13) Apply in NUMERIC version order - the shell glob is lexical
-          # (01_all_up.sql sorts AFTER 010_itdr.sql) and 013_sessions_jti.sql
-          # ALTERs a table 01_all_up.sql creates, so fresh installs abort.
-          for f in $$(ls /migrations/*.sql | sed 's|.*/||' | sort -n | sed 's|^|/migrations/|'); do
-            echo "applying $$f"
-            psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$$f"
-          done
-          echo 'Migrations complete'
+        RECORDED=$$(psql "$$DATABASE_URL" -t -c "SELECT count(*) FROM schema_migrations" | tr -d ' ')
+        if [ "$$TABLES" -gt 0 ] && [ "$$RECORDED" -eq 0 ]; then
+          # Legacy DB bootstrapped by the old table-count guard: the operator
+          # must baseline it once (MIGRATE_BASELINE_VERSION = highest migration
+          # version the old image shipped, visible in its /migrations dir).
+          if [ -z "$$MIGRATE_BASELINE_VERSION" ]; then
+            echo 'ERROR: existing schema without migration history. Set MIGRATE_BASELINE_VERSION to the highest migration version this database already has (numeric prefix of the last file in the OLD image /migrations), then restart to apply the rest.' >&2
+            exit 1
+          fi
+          echo "Baselining legacy schema at version $$MIGRATE_BASELINE_VERSION"
+          psql "$$DATABASE_URL" -q -c "INSERT INTO schema_migrations(version) SELECT generate_series(1, $$MIGRATE_BASELINE_VERSION) ON CONFLICT DO NOTHING"
         fi
+        # (#13) Apply in NUMERIC version order - the shell glob is lexical
+        # (01_all_up.sql sorts AFTER 010_itdr.sql) and 013_sessions_jti.sql
+        # ALTERs a table 01_all_up.sql creates, so fresh installs abort.
+        for f in $$(ls /migrations/*.sql | sed 's|.*/||' | sort -n | sed 's|^|/migrations/|'); do
+          V=$$(basename "$$f" | sed 's|_.*||')
+          APPLIED=$$(psql "$$DATABASE_URL" -t -A -c "SELECT count(*) FROM schema_migrations WHERE version = $$V")
+          if [ "$$APPLIED" != "0" ]; then
+            echo "skip $$f (version $$V already applied)"
+            continue
+          fi
+          echo "applying $$f"
+          psql "$$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$$f" && \
+            psql "$$DATABASE_URL" -q -c "INSERT INTO schema_migrations(version) VALUES ($$V) ON CONFLICT DO NOTHING"
+        done
+        echo 'Migrations complete'
     volumes:
       - ..:/app
       - ./migrations:/migrations:ro
