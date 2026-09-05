@@ -2633,22 +2633,27 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 	})
 	mux.HandleFunc("/api/v1/oauth/introspection/config", func(w http.ResponseWriter, r *http.Request) {
+		// (#331 R144) admin gate, mirroring the sibling agents tree (#330
+		// R143) and fapi config (R227): introspection config is a
+		// platform-level policy surface.
+		if !hasAdminScopeHeader(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, map[string]any{"ttl_seconds": 30, "enabled": true})
+			// Honest 501: the old hardcoded {30, true} was fabricated -
+			// no introspection config store exists.
+			writeJSONError(w, http.StatusNotImplemented,
+				"introspection config is not implemented; this endpoint previously returned hardcoded values")
 		case http.MethodPut:
-			var req struct {
-				TTLSeconds int   `json:"ttl_seconds"`
-				Enabled    *bool `json:"enabled"`
-			}
-			json.NewDecoder(r.Body).Decode(&req)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ttl_seconds": req.TTLSeconds,
-				"enabled":     true,
-				"updated":     true,
-			})
+			// Honest 501: the old handler discarded the decode error,
+			// applied no bounds to ttl_seconds, and echoed
+			// {updated:true} while persisting nothing.
+			writeJSONError(w, http.StatusNotImplemented,
+				"introspection config updates are not implemented; the previous response was a fabricated success")
 		default:
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method not allowed"}})
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	})
 

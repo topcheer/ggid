@@ -59,3 +59,37 @@ func TestOAuthAgentsTree_AdminGateAndHonest501(t *testing.T) {
 		t.Errorf("junk agent id: got %d, want 400", w.Code)
 	}
 }
+
+// (#331 R144) introspection/config: same family as #330 - must be admin
+// gated and fail honestly (the old GET returned hardcoded {30,true} and
+// PUT fabricated {updated:true} while persisting nothing).
+func TestIntrospectionConfig_AdminGateAndHonest501(t *testing.T) {
+	h := buildHandler(nil, nil, nil, nil, nil, nil)
+	tenant := uuid.New().String()
+
+	do := func(method, scopes string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/oauth/introspection/config", nil)
+		req.Header.Set("X-Tenant-ID", tenant)
+		if scopes != "" {
+			req.Header.Set("X-Scopes", scopes)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// No admin scope -> 403 both methods.
+	if w := do(http.MethodGet, ""); w.Code != http.StatusForbidden {
+		t.Errorf("GET no-scope: got %d, want 403", w.Code)
+	}
+	if w := do(http.MethodPut, "openid users:read"); w.Code != http.StatusForbidden {
+		t.Errorf("PUT non-admin: got %d, want 403", w.Code)
+	}
+	// Admin scope -> honest 501s (no fabricated config/success).
+	if w := do(http.MethodGet, "tenant:admin"); w.Code != http.StatusNotImplemented {
+		t.Errorf("GET admin: got %d, want 501", w.Code)
+	}
+	if w := do(http.MethodPut, "tenant:admin"); w.Code != http.StatusNotImplemented {
+		t.Errorf("PUT admin: got %d, want 501", w.Code)
+	}
+}
