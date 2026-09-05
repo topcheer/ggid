@@ -108,16 +108,19 @@ function SchedulesTab({ schedules, setSchedules }: { schedules: Schedule[]; setS
   const toggle = async (id: string) => {
     const s = schedules.find((x: any) => x.id === id);
     if (!s) return;
+    // (#341 family, R157) update the list only when the server accepted the
+    // PUT (the old code called an undefined load() and the catch flipped the
+    // state anyway - fake success on failure).
     try {
-      await fetch(`${API_BASE}/api/v1/identity/review-schedules/${id}`, {
+      const res = await fetch(`${API_BASE}/api/v1/identity/review-schedules/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify({ enabled: !s.enabled }),
       });
-      load();
-    } catch {
-      setSchedules(schedules.map((s: any) => s.id === id ? { ...s, enabled: !s.enabled } : s));
-    }
+      if (res.ok) {
+        setSchedules(schedules.map((x: any) => x.id === id ? { ...x, enabled: !x.enabled } : x));
+      }
+    } catch { /* keep the enforced state visible */ }
   };
 
   if (schedules.length === 0) {
@@ -171,11 +174,26 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
     if (!frequency) { setError(t("reviewSchedules.create.selectFrequency")); return; }
     setSubmitting(true);
     try {
-      await fetch(`${API_BASE}/api/v1/identity/review-schedules`, {
+      // (#341 family, R157) fetch does not throw on 4xx - the old flow
+      // called onCreated() unconditionally, so every server rejection
+      // (missing X-Tenant-ID, invalid schedule) still closed the tab as
+      // success and the compliance cadence silently never existed.
+      const res = await fetch(`${API_BASE}/api/v1/identity/review-schedules`, {
         method: "POST", headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify({ name, scope, frequency, reviewer, start_date: startDate }),
       });
-    } catch { /* ok */ }
+      if (!res.ok) {
+        let detail = `${res.status}`;
+        try { const b = await res.json(); if (b?.error || b?.message) detail = b.error || b.message; } catch { /* ignore */ }
+        setError(`${t("reviewSchedules.create.title")}: ${detail}`);
+        setSubmitting(false);
+        return;
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSubmitting(false);
+      return;
+    }
     setSubmitting(false);
     onCreated();
   };

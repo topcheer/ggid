@@ -107,6 +107,9 @@ export default function ConditionalAccessPage() {
             onToggle={async (id) => {
               const p = policies.find((x: any) => x.id === id);
               if (!p) return;
+              // (#341 family, R157) the old catch flipped the UI state
+              // anyway (fake success). Refetch on failure so the list
+              // reflects the enforced server state.
               try {
                 await fetch(`${API_BASE}/api/v1/auth/conditional-access/${id}`, {
                   method: "PUT",
@@ -115,7 +118,7 @@ export default function ConditionalAccessPage() {
                 });
                 load();
               } catch {
-                setPolicies(policies.map((x: any) => x.id === id ? { ...x, enabled: !x.enabled } : x));
+                load();
               }
             }}
             onMove={(id, dir) => {
@@ -125,6 +128,9 @@ export default function ConditionalAccessPage() {
               if (target >= 0 && target < next.length) { [next[idx], next[target]] = [next[target], next[idx]]; setPolicies(next); }
             }}
             onDelete={async (id) => {
+              // (#341 family, R157) the old catch removed the policy from
+              // the UI even when the server DELETE failed, hiding a policy
+              // that remained enforced. Refetch on failure.
               try {
                 await fetch(`${API_BASE}/api/v1/auth/conditional-access/${id}`, {
                   method: "DELETE",
@@ -132,7 +138,7 @@ export default function ConditionalAccessPage() {
                 });
                 load();
               } catch {
-                setPolicies(policies.filter((p: any) => p.id !== id));
+                load();
               }
             }}
           />
