@@ -84,8 +84,18 @@ func (c *HTTPIdentityClient) getUserByExactParam(ctx context.Context, tenantID u
 		return nil, fmt.Errorf("identity service unreachable: %w", err)
 	}
 	defer resp.Body.Close()
+	// (#355 R167) 5xx used to collapse into (nil, nil) = "user does not
+	// exist": during any LB 503 window ForgotPassword/magic-link/verify-
+	// email silently no-oped with a MISLEADING "user not found" log. Only
+	// 4xx (404/410) is a true not-found; >=500 propagates so callers can
+	// log the outage (their responses stay generic either way - no
+	// existence leak). Mirrors the GetUserByID :126 non-200 propagation.
+	if resp.StatusCode >= 500 {
+		slog.Error("identity outage: exact-param lookup 5xx", "status", resp.StatusCode, "param", param)
+		return nil, fmt.Errorf("identity service returned %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil
+		return nil, nil // true not-found (404/410)
 	}
 	var list struct {
 		Users []struct {
@@ -98,7 +108,8 @@ func (c *HTTPIdentityClient) getUserByExactParam(ctx context.Context, tenantID u
 		} `json:"users"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return nil, nil
+		slog.Error("identity degraded: exact-param decode failed", "param", param, "err", err)
+		return nil, fmt.Errorf("identity response decode failed: %w", err)
 	}
 	for _, u := range list.Users {
 		uid, err := uuid.Parse(u.ID)

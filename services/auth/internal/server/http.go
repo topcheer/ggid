@@ -2053,6 +2053,12 @@ func (h *Handler) magicLink(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.authSvc.LookupUser(ctx, tenantID, body.Email)
 	if err != nil || user == nil {
+		// (#355 R167) err was discarded entirely - an identity 5xx made
+		// magic-link silently dead with zero logs. Response stays generic
+		// (no existence leak); only the log gains the outage signal.
+		if err != nil {
+			slog.Error("magic-link lookup failed", "err", err, "email_hint_len", len(body.Email))
+		}
 		// Don't reveal whether email exists — return 200.
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "sent",
@@ -2151,6 +2157,10 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	} else {
 		user, err := h.authSvc.LookupUser(r.Context(), tc.TenantID, body.Email)
 		if err != nil || user == nil {
+			// (#355 R167) same silent-err swallow as magic link.
+			if err != nil {
+				slog.Error("verify-email lookup failed", "err", err, "email_hint_len", len(body.Email))
+			}
 			// Don't reveal whether email exists.
 			writeJSON(w, http.StatusOK, map[string]string{
 				"status":  "sent",
