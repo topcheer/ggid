@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"strings"
 
+	"crypto/sha1"
+	"crypto/sha256"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/scrypt"
-	"crypto/sha1"
-	"crypto/sha256"
 )
 
 // Format names for supported hash algorithms.
@@ -133,6 +133,13 @@ func verifyPBKDF2(password, encoded string) (bool, error) {
 			return false, fmt.Errorf("pbkdf2: invalid hash encoding: %w", err)
 		}
 	}
+	// (#364 R173) an EMPTY digest decoded to a zero-length slice with a
+	// nil error - keyLen 0 made ConstantTimeCompare([], []) return 1, so
+	// a stored hash with a trailing empty digest field matched ANY
+	// password (fail-open). Empty digests are malformed, period.
+	if len(expectedHash) == 0 {
+		return false, fmt.Errorf("pbkdf2: empty digest")
+	}
 
 	// Determine hash function by variant in parts[1].
 	h := sha256.New
@@ -180,6 +187,9 @@ func verifyScrypt(password, encoded string) (bool, error) {
 		}
 	}
 
+	if len(expectedHash) == 0 { // (#364) empty digest matched ANY password
+		return false, fmt.Errorf("scrypt: empty digest")
+	}
 	computed, err := scrypt.Key([]byte(password), salt, N, r, p, len(expectedHash))
 	if err != nil {
 		return false, fmt.Errorf("scrypt: key derivation failed: %w", err)
@@ -265,6 +275,9 @@ func verifyGGIDArgon2id(password, encoded string) (bool, error) {
 			return false, fmt.Errorf("argon2id: invalid hash base64: %w", err)
 		}
 	}
+	if len(expectedHash) == 0 { // (#364) empty digest matched ANY password
+		return false, fmt.Errorf("argon2id: empty digest")
+	}
 
 	computed := argon2.IDKey([]byte(password), salt, uint32(iter), uint32(mem), uint8(par), uint32(len(expectedHash)))
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
@@ -317,6 +330,9 @@ func verifyPHCArgon2id(password, encoded string) (bool, error) {
 		}
 	}
 
+	if len(expectedHash) == 0 { // (#364) empty digest matched ANY password
+		return false, fmt.Errorf("argon2id: empty PHC digest")
+	}
 	computed := argon2.IDKey([]byte(password), salt, t, mem, uint8(p), uint32(len(expectedHash)))
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
 }

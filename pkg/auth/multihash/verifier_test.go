@@ -245,3 +245,26 @@ func TestVerifyUnknownFormat(t *testing.T) {
 		t.Error("expected error for unknown format")
 	}
 }
+
+// (#364 R173) regression: a stored hash whose digest field is EMPTY used
+// to decode to a zero-length slice with a nil error - keyLen 0 made
+// ConstantTimeCompare([], []) return 1 - matching ANY password. All four
+// format families must treat an empty digest as malformed (error, which
+// callers treat as reject), never as a universal match.
+func TestVerifyPassword_EmptyDigestNeverMatches(t *testing.T) {
+	malformed := []string{
+		"$pbkdf2$1$c2FsdA==$",
+		"$scrypt$1024$1$1$c2FsdA==$",
+		"$argon2id$v=19$m=65536,t=3,p=1$c2FsdA==$",
+		"argon2id$1$65536$3$c2FsdA.",
+	}
+	for _, h := range malformed {
+		ok, _, err := VerifyPassword("any-password-at-all", h)
+		if ok {
+			t.Fatalf("empty-digest hash %q must never match", h)
+		}
+		if err == nil {
+			t.Fatalf("empty-digest hash %q must be rejected as malformed, got nil error", h)
+		}
+	}
+}
