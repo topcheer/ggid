@@ -102,9 +102,23 @@ func (r *CredentialRepository) Create(ctx context.Context, c *domain.Credential)
 		// (#137 R56) tenant predicate added: identity owns the users
 		// table and every sibling write carries it - this was the only
 		// unscoped UPDATE.
+		// (#381 R187 bonus P2, R188) the sync error used to be swallowed
+		// (`_ = err`, "Non-fatal") which left a committed credential with
+		// a STALE users.password_hash - and LocalProvider authenticates
+		// against users.password_hash, so the user's OLD password remained
+		// valid after a password change. Compensation-first: roll back the
+		// credential we just inserted, then fail loudly - the caller
+		// surfaces a retryable error instead of a silent half-state.
 		if _, err := r.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1 AND tenant_id = $3`, c.UserID, c.Secret, c.TenantID); err != nil {
-			// Non-fatal: credential is already saved. Log but don't fail.
-			_ = err
+			slog.Error("credential create: users.password_hash sync failed - compensating",
+				"user_id", c.UserID, "tenant_id", c.TenantID, "error", err)
+			if _, delErr := r.db.Exec(ctx,
+				`DELETE FROM credentials WHERE tenant_id = $1 AND user_id = $2 AND type = $3 AND identifier = $4`,
+				c.TenantID, c.UserID, c.Type, c.Identifier); delErr != nil {
+				slog.Error("credential create: compensation delete ALSO failed - manual reconciliation needed",
+					"user_id", c.UserID, "tenant_id", c.TenantID, "delete_error", delErr, "sync_error", err)
+			}
+			return fmt.Errorf("sync users.password_hash: %w", err)
 		}
 	}
 	return nil
