@@ -84,7 +84,12 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 	// Ensure DB table exists on first call (lazy init, once per process).
 	// (#140 R57) pass the pool so the one-time load can actually read
 	// geofence_rules (was a no-op - rules never survived restarts).
-	ensureGeofenceTable(r.Context(), h.pool)
+	if err := ensureGeofenceTable(r.Context(), h.pool); err != nil {
+		// (#376 R180) fail closed: deciding geo policy against an empty
+		// store (first-load failed) silently allows everything.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "geofence store unavailable"})
+		return
+	}
 
 	switch r.Method {
 	case http.MethodGet:
@@ -319,45 +324,66 @@ done:
 	writeJSON(w, http.StatusOK, result)
 }
 
-var geofenceTableOnce sync.Once
+var (
+	geofenceLoadMu sync.Mutex
+	geofenceLoaded bool
+)
 
 // (#140 R57) the in-memory store was NEVER loaded from geofence_rules -
 // every rule vanished on restart regardless of INSERT success; the DB
 // write was decorative. Load once per process on first use.
-func ensureGeofenceTable(ctx context.Context, pool *pgxpool.Pool) {
+//
+// (#376 R180) sync.Once was the wrong tool: the FIRST transient DB error
+// consumed the token with a bare unlogged return, leaving the store empty
+// and checkGeofence fail-open (no rules = allow) for the entire process
+// lifetime - one DB blip at startup silently disabled every geo policy.
+// Now: the load is retried on failure (next request re-attempts), errors
+// are logged loudly, a partial rows.Err() batch is DISCARDED (not merged
+// - merging dropped some tenants' deny rules), and callers get an error
+// so they can 503 instead of deciding against an empty ruleset.
+func ensureGeofenceTable(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
-		return
+		return nil
 	}
-	geofenceTableOnce.Do(func() {
-		rows, err := pool.Query(ctx, `
-			SELECT id, tenant_id, name, allowed_countries, denied_regions, action, priority, enabled, created_at
-			FROM geofence_rules`)
-		if err != nil {
-			return // best-effort; migration 049 owns DDL
+	geofenceLoadMu.Lock()
+	defer geofenceLoadMu.Unlock()
+	if geofenceLoaded {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT id, tenant_id, name, allowed_countries, denied_regions, action, priority, enabled, created_at
+		FROM geofence_rules`)
+	if err != nil {
+		log.Printf("geofence rules load failed (will retry on next request): %v", err)
+		return fmt.Errorf("geofence load: %w", err)
+	}
+	defer rows.Close()
+	loaded := map[string]*geofenceRule{}
+	for rows.Next() {
+		var r geofenceRule
+		var createdAt time.Time
+		if err := rows.Scan(&r.ID, &r.TenantID, &r.Name, &r.AllowedCountries,
+			&r.DeniedRegions, &r.Action, &r.Priority, &r.Enabled, &createdAt); err != nil {
+			continue
 		}
-		defer rows.Close()
-		loaded := map[string]*geofenceRule{}
-		for rows.Next() {
-			var r geofenceRule
-			var createdAt time.Time
-			if err := rows.Scan(&r.ID, &r.TenantID, &r.Name, &r.AllowedCountries,
-				&r.DeniedRegions, &r.Action, &r.Priority, &r.Enabled, &createdAt); err != nil {
-				continue
-			}
-			r.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-			loaded[r.ID] = &r
+		r.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		loaded[r.ID] = &r
+	}
+	if err := rows.Err(); err != nil {
+		// (#376 R180) partial rulesets are dangerous: the missing subset's
+		// deny rules would silently not apply. Discard and retry later.
+		log.Printf("geofence rules load: rows error (partial batch discarded): %v", err) // (#172 R69)
+		return fmt.Errorf("geofence load rows: %w", err)
+	}
+	geofenceStore.Lock()
+	for id, r := range loaded {
+		if _, exists := geofenceStore.rules[id]; !exists {
+			geofenceStore.rules[id] = r
 		}
-		if err := rows.Err(); err != nil {
-			log.Printf("geofence rules load: rows error: %v", err) // (#172 R69)
-		}
-		geofenceStore.Lock()
-		for id, r := range loaded {
-			if _, exists := geofenceStore.rules[id]; !exists {
-				geofenceStore.rules[id] = r
-			}
-		}
-		geofenceStore.Unlock()
-	})
+	}
+	geofenceStore.Unlock()
+	geofenceLoaded = true
+	return nil
 }
 
 // Suppress unused import warning for fmt (used in error formatting elsewhere).
