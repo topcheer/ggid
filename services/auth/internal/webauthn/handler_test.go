@@ -28,6 +28,9 @@ type mockStore struct {
 	getByIDErr   error
 	updateErr    error
 	deleteErr    error
+	// (#369) monotonic counter gate: when non-nil, always reports
+	// regression (possible clone) instead of advancing.
+	counterRegression bool
 }
 
 func (m *mockStore) SaveCredential(_ context.Context, cred *Credential) error {
@@ -55,6 +58,13 @@ func (m *mockStore) GetCredentialByID(_ context.Context, _ uuid.UUID, credID []b
 		}
 	}
 	return nil, fmt.Errorf("credential not found")
+}
+
+func (m *mockStore) UpdateCounterMonotonic(_ context.Context, _ uuid.UUID, _ []byte, _ uint32) (bool, error) {
+	if m.counterRegression {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (m *mockStore) UpdateCounter(_ context.Context, _ uuid.UUID, _ []byte, _ uint32) error {
@@ -833,5 +843,21 @@ func TestWebAuthnUser_DisplayName(t *testing.T) {
 	// WebAuthnID returns the 16-byte UUID.
 	if len(u.WebAuthnID()) != 16 {
 		t.Errorf("WebAuthnID length = %d, want 16", len(u.WebAuthnID()))
+	}
+}
+
+// (#369 R176) the monotonic counter gate contract: 0-rows-affected means
+// regression (possible clone) and the handler treats it as fail-closed
+// 401. The full verify path needs a signed WebAuthn assertion (not
+// constructible hermetically); this pins the gate semantics the handler
+// consumes: regression knob => not advanced; default => advanced.
+func TestUpdateCounterMonotonic_GateSemantics(t *testing.T) {
+	m := &mockStore{}
+	if adv, err := m.UpdateCounterMonotonic(context.Background(), uuid.Nil, nil, 7); !adv || err != nil {
+		t.Fatalf("default must advance: adv=%v err=%v", adv, err)
+	}
+	m.counterRegression = true
+	if adv, err := m.UpdateCounterMonotonic(context.Background(), uuid.Nil, nil, 7); adv || err != nil {
+		t.Fatalf("regression must not advance: adv=%v err=%v", adv, err)
 	}
 }

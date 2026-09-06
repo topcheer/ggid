@@ -81,6 +81,26 @@ func (s *pgWebAuthnCredentialStore) UpdateCounter(ctx context.Context, tenantID 
 	return err
 }
 
+// UpdateCounterMonotonic advances the clone-detection counter atomically
+// (#369 R176). The WA-2 check used to be read(N)-compare-write(N+k) in Go:
+// two concurrent assertions both read N, both passed the Go compare, and
+// the unconditional SET could land out of order and roll the counter BACK
+// - after which a cloned authenticator presenting the expected next
+// counter sailed through. Here the write itself is the gate: the UPDATE
+// only fires when it ADVANCES the counter (or first use), and 0 rows
+// affected means a regression => the caller rejects as a possible clone.
+func (s *pgWebAuthnCredentialStore) UpdateCounterMonotonic(ctx context.Context, tenantID uuid.UUID, credID []byte, counter uint32) (bool, error) {
+	now := time.Now()
+	ct, err := s.pool.Exec(ctx, `
+		UPDATE webauthn_credentials SET counter = $3, last_used_at = $4
+		WHERE tenant_id = $1 AND credential_id = $2 AND (counter = 0 OR counter < $3)
+	`, tenantID, credID, counter, now)
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
+}
+
 func (s *pgWebAuthnCredentialStore) UpdateLastUsed(ctx context.Context, tenantID uuid.UUID, credID []byte, lastUsedAt time.Time) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE webauthn_credentials SET last_used_at = $3

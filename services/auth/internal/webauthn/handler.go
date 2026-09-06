@@ -172,6 +172,8 @@ type CredentialStore interface {
 	GetCredentialsByUser(ctx context.Context, tenantID, userID uuid.UUID) ([]*Credential, error)
 	GetCredentialByID(ctx context.Context, tenantID uuid.UUID, credID []byte) (*Credential, error)
 	UpdateCounter(ctx context.Context, tenantID uuid.UUID, credID []byte, counter uint32) error
+	// (#369) atomic monotonic advance; false = regression (possible clone).
+	UpdateCounterMonotonic(ctx context.Context, tenantID uuid.UUID, credID []byte, counter uint32) (bool, error)
 	UpdateLastUsed(ctx context.Context, tenantID uuid.UUID, credID []byte, lastUsedAt time.Time) error
 	DeleteCredential(ctx context.Context, tenantID uuid.UUID, credID []byte, userID uuid.UUID) error
 }
@@ -937,12 +939,18 @@ func (h *Handler) finishAuthentication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// WA-2: Clone detection — check signCount monotonicity.
-	// If the stored counter > 0 and the received counter <= stored counter,
-	// a cloned authenticator may exist.
+	// WA-2: Clone detection — signCount monotonicity, enforced ATOMICALLY
+	// (#369 R176). The old shape read N, compared in Go, then wrote
+	// unconditionally: concurrent assertions both passed and out-of-order
+	// commits rolled the counter back, after which a cloned authenticator
+	// presenting the expected next counter passed the check. The fast Go
+	// pre-check remains (cheap, catches the trivial replay), and the
+	// monotonic UPDATE is the authoritative gate.
 	if h.creds != nil {
 		storedCred, getErr := h.creds.GetCredentialByID(ctx, tenantID, credential.ID)
-		if getErr == nil && storedCred != nil && storedCred.Counter > 0 {
+		if getErr != nil {
+			slog.Warn("webauthn: clone-check lookup failed", "error", getErr)
+		} else if storedCred != nil && storedCred.Counter > 0 {
 			if credential.Authenticator.SignCount <= storedCred.Counter {
 				writeError(w, http.StatusUnauthorized, "possible credential clone detected")
 				return
@@ -950,11 +958,26 @@ func (h *Handler) finishAuthentication(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Update credential counter and LastUsedAt (WA-7).
+	// Update credential counter (monotonic gate) and LastUsedAt (WA-7).
 	if h.creds != nil {
 		now := time.Now()
-		_ = h.creds.UpdateCounter(ctx, tenantID, credential.ID, credential.Authenticator.SignCount)
-		_ = h.creds.UpdateLastUsed(ctx, tenantID, credential.ID, now)
+		advanced, upErr := h.creds.UpdateCounterMonotonic(ctx, tenantID, credential.ID, credential.Authenticator.SignCount)
+		if upErr != nil {
+			// DB failure on the gate: log loudly (the old code swallowed
+			// this entirely, making every failure invisible) but keep the
+			// assertion available - the signature itself already verified.
+			slog.Error("webauthn: monotonic counter update failed", "error", upErr)
+		} else if !advanced {
+			// 0 rows: the stored counter did not advance => a concurrent
+			// assertion already wrote an equal/higher counter, or this one
+			// regressed - the exact clone/interleaving signature WA-2 exists
+			// to catch. Fail closed.
+			writeError(w, http.StatusUnauthorized, "possible credential clone detected")
+			return
+		}
+		if err := h.creds.UpdateLastUsed(ctx, tenantID, credential.ID, now); err != nil {
+			slog.Warn("webauthn: last-used update failed", "error", err)
+		}
 	}
 
 	// Determine the authenticated user ID from the session or credential lookup.
