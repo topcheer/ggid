@@ -20,6 +20,10 @@ var groupSchemaOnce sync.Once
 // ensureGroupSchema creates the scim_groups table exactly once per process.
 func ensureGroupSchema(ctx context.Context, pool *pgxpool.Pool) {
 	groupSchemaOnce.Do(func() {
+		// (#370 sa-88 note) deploy/migrations never mirrors the scim
+		// files, so on that path the runtime ensure is the only schema
+		// source - make it self-healing for the members column in case an
+		// older shape exists (migration 005 covers the Makefile path).
 		_, _ = pool.Exec(ctx, `
 			CREATE TABLE IF NOT EXISTS scim_groups (
 				id           TEXT PRIMARY KEY,
@@ -30,6 +34,7 @@ func ensureGroupSchema(ctx context.Context, pool *pgxpool.Pool) {
 				updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 			);
 			CREATE INDEX IF NOT EXISTS idx_scim_groups_tenant ON scim_groups(tenant_id);
+			ALTER TABLE scim_groups ADD COLUMN IF NOT EXISTS members JSONB NOT NULL DEFAULT '[]';
 		`)
 	})
 }
