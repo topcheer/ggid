@@ -191,29 +191,46 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 		}
 		// Assign role if specified.
 		if user.RoleID != "" {
-			if roleUUID, err := uuid.Parse(user.RoleID); err == nil && h.svc.Pool() != nil {
-				// SECURITY: Verify the role belongs to the caller's tenant
-				// before assigning it. Without this, an attacker can assign
-				// any role_id from another tenant, escalating privileges.
-				var roleTenant uuid.UUID
-				err := h.svc.Pool().QueryRow(r.Context(),
-					`SELECT tenant_id FROM roles WHERE id = $1`, roleUUID).Scan(&roleTenant)
-				if err != nil {
-					result.Failed++
-					result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "invalid role_id"})
-					continue
-				}
-				if roleTenant != tc.TenantID {
-					result.Failed++
-					result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "role does not belong to tenant"})
-					continue
-				}
-				_, execErr := h.svc.Pool().Exec(r.Context(),
-					`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-					createdUser.ID, roleUUID)
-				if execErr != nil {
-					slog.Error("bulk import: role assignment failed", "user_id", createdUser.ID, "role", roleUUID, "error", execErr)
-				}
+			// (#366 R175) malformed role id / missing pool used to skip the whole
+			// role block silently while Imported++ still counted the user (NoRole,
+			// 403 everywhere, retry poisoned by username 409).
+			roleUUID, perr := uuid.Parse(user.RoleID)
+			if perr != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "invalid role_id"})
+				continue
+			}
+			if h.svc.Pool() == nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "role assignment unavailable"})
+				continue
+			}
+			// SECURITY: Verify the role belongs to the caller's tenant
+			// before assigning it. Without this, an attacker can assign
+			// any role_id from another tenant, escalating privileges.
+			var roleTenant uuid.UUID
+			err := h.svc.Pool().QueryRow(r.Context(),
+				`SELECT tenant_id FROM roles WHERE id = $1`, roleUUID).Scan(&roleTenant)
+			if err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "invalid role_id"})
+				continue
+			}
+			if roleTenant != tc.TenantID {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "role does not belong to tenant"})
+				continue
+			}
+			_, execErr := h.svc.Pool().Exec(r.Context(),
+				`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+				createdUser.ID, roleUUID)
+			if execErr != nil {
+				// (#366) surface it in the per-item report instead of counting
+				// the user as Imported (NoRole + unrepairable via 409 retry).
+				slog.Error("bulk import: role assignment failed", "user_id", createdUser.ID, "role", roleUUID, "error", execErr)
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "role assignment failed"})
+				continue
 			}
 		}
 		slog.Info("bulk import user created", "email", pii.MaskEmail(user.Email), "user_id", createdUser.ID, "role", user.RoleID)
