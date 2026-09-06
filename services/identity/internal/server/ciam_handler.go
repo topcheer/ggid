@@ -162,29 +162,59 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		DisplayName: adminName,
 	})
 	if err != nil {
-		// User might already exist (idempotent retry)
-		slog.Warn("B2B register: create admin user", "error", err, "tenant", tenantIDStr)
+		// (#365 R173) this used to log Warn and fall into a bare 409 while
+		// the TENANT row (and its slug) stayed committed - every retry hit
+		// the slug ON CONFLICT and 409'd forever, permanently poisoning the
+		// org name on a PUBLIC surface. CreateUser failure is now FATAL:
+		// compensate by deleting the just-created tenant row (CreateUser
+		// owns its own repo tx so an outer wrap is impossible - option B),
+		// then fail 500 so the client can actually retry.
+		slog.Error("B2B register: create admin user failed - compensating tenant", "error", err, "tenant", tenantIDStr)
+		if _, delErr := pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tenantID); delErr != nil {
+			// compensation failed: the slug stays occupied; surface it loudly.
+			slog.Error("B2B register: tenant compensation DELETE failed (slug stays occupied)", "tenant", tenantIDStr, "error", delErr)
+		}
+		writeJSONError(w, http.StatusInternalServerError, "failed to create admin user; please retry")
+		return
 	}
 	if user == nil {
 		writeJSONError(w, http.StatusConflict, "admin user already exists")
 		return
 	}
 
-	// 3. Insert credential (password hash)
+	// 3. Insert email-keyed credential (username-keyed one comes from
+	// CreateUser). (#365) both failure modes used to be swallowed into a
+	// 201; hash failure is now fatal (the admin asked for a password we
+	// cannot store), Exec error propagates.
 	hash, err := crypto.HashPassword(req.Admin.Password)
 	if err != nil {
 		slog.Error("B2B register: hash password failed", "error", err)
-	} else {
-		_, _ = pool.Exec(ctx,
-			`INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
-			 VALUES ($1, $2, 'password', $3, $4, true)
-			 ON CONFLICT DO NOTHING`,
-			tenantID, user.ID, req.Admin.Email, hash)
+		writeJSONError(w, http.StatusInternalServerError, "failed to hash admin password")
+		return
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
+		 VALUES ($1, $2, 'password', $3, $4, true)
+		 ON CONFLICT DO NOTHING`,
+		tenantID, user.ID, req.Admin.Email, hash); err != nil {
+		slog.Error("B2B register: credential insert failed", "error", err, "tenant", tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to store admin credential")
+		return
 	}
 
-	// 4. Create default roles + assign admin
-	seedDefaultRoles(ctx, pool, tenantID)
-	assignAdminRole(ctx, pool, tenantID, user.ID)
+	// 4. Create default roles + assign admin. (#365) the admin user used
+	// to come back 'active' with NO admin role when seeding silently
+	// failed - and the 409-on-retry meant it could never be repaired.
+	if err := seedDefaultRoles(ctx, pool, tenantID); err != nil {
+		slog.Error("B2B register: seed default roles failed", "error", err, "tenant", tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to seed roles")
+		return
+	}
+	if err := assignAdminRole(ctx, pool, tenantID, user.ID); err != nil {
+		slog.Error("B2B register: assign admin role failed", "error", err, "tenant", tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to assign admin role")
+		return
+	}
 
 	// 5. Create default OAuth client (ggid-console, public)
 	clientID := "ggid-console"
@@ -229,7 +259,10 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 }
 
 // seedDefaultRoles creates the standard role hierarchy for a new tenant.
-func seedDefaultRoles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) {
+// (#365 R173) both helpers now PROPAGATE errors - the old fire-and-forget
+// shape could return an 'active' admin with no admin role, unrepairable
+// because retry hits the username 409.
+func seedDefaultRoles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
 	roles := []struct{ key, name, desc string }{
 		{"admin", "Administrator", "Full system access"},
 		{"tenant:admin", "Tenant Administrator", "Manage tenant users and settings"},
@@ -237,21 +270,23 @@ func seedDefaultRoles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUI
 		{"viewer", "Viewer", "Read-only access"},
 	}
 	for _, role := range roles {
-		_, _ = pool.Exec(ctx,
+		if _, err := pool.Exec(ctx,
 			`INSERT INTO roles (tenant_id, key, name, description, system_role)
 			 VALUES ($1, $2, $3, $4, true)
 			 ON CONFLICT DO NOTHING`,
-			tenantID, role.key, role.name, role.desc)
+			tenantID, role.key, role.name, role.desc); err != nil {
+			return fmt.Errorf("seed role %s: %w", role.key, err)
+		}
 	}
+	return nil
 }
 
 // assignAdminRole assigns the admin role to a user within a tenant.
-func assignAdminRole(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) {
+func assignAdminRole(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID) error {
 	var roleIDStr string
 	if err := pool.QueryRow(ctx,
 		`SELECT id::text FROM roles WHERE tenant_id = $1 AND key = 'admin'`, tenantID).Scan(&roleIDStr); err != nil {
-		slog.Error("B2B register: get admin role failed", "error", err)
-		return
+		return fmt.Errorf("get admin role: %w", err)
 	}
 	roleID, _ := uuid.Parse(roleIDStr)
 	if _, err := pool.Exec(ctx,
@@ -259,8 +294,9 @@ func assignAdminRole(ctx context.Context, pool *pgxpool.Pool, tenantID, userID u
 		 VALUES ($1, $2, 'tenant', $3, $1)
 		 ON CONFLICT DO NOTHING`,
 		userID, roleID, tenantID); err != nil {
-		slog.Error("B2B register: assign admin role failed", "error", err, "user_id", userID)
+		return fmt.Errorf("assign admin role: %w", err)
 	}
+	return nil
 }
 
 // handleCIAMMetrics returns aggregated CIAM metrics.
