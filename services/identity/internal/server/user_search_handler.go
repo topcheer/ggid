@@ -52,6 +52,13 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 
 	searchFilter := &domain.ListUsersFilter{
 		Search: query,
+		// (#378 R182) the parsed limit/offset were parsed but never applied:
+		// the repo always ran LIMIT 20 OFFSET 0 while the handler sliced the
+		// 20-row window with corpus-total clamps - page>=2 panicked (slice
+		// bounds or nil *User past len) and every other offset silently
+		// returned window-1 data. Push the page into the SQL.
+		PageSize: limit,
+		Offset:   offset,
 	}
 
 	if status != "" {
@@ -85,14 +92,14 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 	if total == 0 {
 		total = len(users)
 	}
-	end := offset + limit
-	if end > total {
-		end = total
+	// (#378 R182) the repo window IS the requested page now (PageSize/
+	// Offset flow into the SQL), so no re-slicing by offset - a defensive
+	// cap against len(users) can only shorten, never panic.
+	end := limit
+	if end > len(users) {
+		end = len(users)
 	}
-	if offset > total {
-		offset = total
-	}
-	page := users[offset:end]
+	page := users[:end]
 
 	userList := make([]map[string]any, 0, len(page))
 	for _, u := range page {
