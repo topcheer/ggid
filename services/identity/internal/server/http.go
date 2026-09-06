@@ -31,6 +31,48 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// applyUsersListPaging (#354 R166, extracted for testability) parses the
+// page_size/limit/offset/page query params. page_size and limit are
+// aliases capped at 1000; offset at 100000; the page-derived offset gets
+// the SAME 100000 cap - page previously overwrote the clamped offset
+// unconditionally, so page=999999999 pushed a ~1e12 OFFSET into PG (deep
+// scan + per-request COUNT) and MaxInt64 overflowed (n-1)*pageSize
+// negative -> PG error surfaced as 500 instead of a 400. Parse errors are
+// checked; garbage falls through as page 1.
+func applyUsersListPaging(q url.Values, pageSize, offset *int) {
+	for _, key := range []string{"page_size", "limit"} { // Console alias
+		if v := q.Get(key); v != "" {
+			var n int
+			if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+				if n > 1000 {
+					n = 1000 // cap to prevent DoS
+				}
+				if n > 0 {
+					*pageSize = n
+				}
+			}
+		}
+	}
+	if off := q.Get("offset"); off != "" {
+		var n int
+		if _, err := fmt.Sscanf(off, "%d", &n); err == nil && n >= 0 && n <= 100000 {
+			*offset = n
+		}
+	}
+	if pg := q.Get("page"); pg != "" {
+		var n int
+		if _, err := fmt.Sscanf(pg, "%d", &n); err == nil && n > 0 && *pageSize > 0 {
+			off := (n - 1) * *pageSize
+			// MaxInt64 page wraps negative BEFORE the high-side clamp -
+			// overflow implies an astronomically deep page, clamp it too.
+			if off > 100000 || off < 0 {
+				off = 100000
+			}
+			*offset = off
+		}
+	}
+}
+
 // compile-time interface assertion
 var _ http.Handler = (*HTTPHandler)(nil)
 
@@ -901,41 +943,7 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 	if s := q.Get("email"); s != "" {
 		filter.EmailExact = s
 	}
-	if ps := q.Get("page_size"); ps != "" {
-		var n int
-		fmt.Sscanf(ps, "%d", &n)
-		if n > 1000 {
-			n = 1000 // cap to prevent DoS
-		}
-		if n > 0 {
-			filter.PageSize = n
-		}
-	}
-	// Also accept "limit" as an alias (Console convention)
-	if ps := q.Get("limit"); ps != "" {
-		var n int
-		fmt.Sscanf(ps, "%d", &n)
-		if n > 1000 {
-			n = 1000 // cap to prevent DoS
-		}
-		if n > 0 {
-			filter.PageSize = n
-		}
-	}
-	if off := q.Get("offset"); off != "" {
-		var n int
-		fmt.Sscanf(off, "%d", &n)
-		if n >= 0 && n <= 100000 {
-			filter.Offset = n
-		}
-	}
-	if pg := q.Get("page"); pg != "" {
-		var n int
-		fmt.Sscanf(pg, "%d", &n)
-		if n > 0 && filter.PageSize > 0 {
-			filter.Offset = (n - 1) * filter.PageSize
-		}
-	}
+	applyUsersListPaging(q, &filter.PageSize, &filter.Offset)
 
 	// Multi-criteria filtering.
 	if st := q.Get("status"); st != "" {
