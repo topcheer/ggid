@@ -24,12 +24,12 @@ type RelationTuple struct {
 
 // CheckRequest is the input for a ReBAC permission check.
 type CheckRequest struct {
-	TenantID   uuid.UUID
-	Namespace  string // e.g. "document"
-	Object     string // e.g. "report-q4"
-	Relation   string // e.g. "can_view" (permission) or "viewer" (direct relation)
-	Subject    string // e.g. "user:alice"
-	MaxDepth   int    // traversal depth limit (default 25)
+	TenantID  uuid.UUID
+	Namespace string // e.g. "document"
+	Object    string // e.g. "report-q4"
+	Relation  string // e.g. "can_view" (permission) or "viewer" (direct relation)
+	Subject   string // e.g. "user:alice"
+	MaxDepth  int    // traversal depth limit (default 25)
 }
 
 // CheckResponse is the result of a ReBAC permission check.
@@ -108,16 +108,24 @@ func (r *relationTupleRepo) ReadTuples(ctx context.Context, tenantID uuid.UUID, 
 	args := []any{tenantID}
 	idx := 2
 	if ns != "" {
-		query += fmt.Sprintf(" AND namespace = $%d", idx); args = append(args, ns); idx++
+		query += fmt.Sprintf(" AND namespace = $%d", idx)
+		args = append(args, ns)
+		idx++
 	}
 	if obj != "" {
-		query += fmt.Sprintf(" AND object = $%d", idx); args = append(args, obj); idx++
+		query += fmt.Sprintf(" AND object = $%d", idx)
+		args = append(args, obj)
+		idx++
 	}
 	if rel != "" {
-		query += fmt.Sprintf(" AND relation = $%d", idx); args = append(args, rel); idx++
+		query += fmt.Sprintf(" AND relation = $%d", idx)
+		args = append(args, rel)
+		idx++
 	}
 	if subj != "" {
-		query += fmt.Sprintf(" AND subject = $%d", idx); args = append(args, subj); idx++
+		query += fmt.Sprintf(" AND subject = $%d", idx)
+		args = append(args, subj)
+		idx++
 	}
 	_ = idx // suppress ineffectual assignment lint
 	query += " ORDER BY created_at DESC LIMIT 100"
@@ -135,6 +143,12 @@ func (r *relationTupleRepo) ReadTuples(ctx context.Context, tenantID uuid.UUID, 
 			continue
 		}
 		result = append(result, &t)
+	}
+	// (R181 sa-103/sa-105) a mid-iteration connection drop returned a
+	// truncated tuple set with nil error - the Check engine then decided
+	// authz over a partial graph (silent wrong-deny).
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read tuples: %w", err)
 	}
 	return result, nil
 }
@@ -162,6 +176,11 @@ func (r *relationTupleRepo) DirectSubjects(ctx context.Context, tenantID uuid.UU
 			continue
 		}
 		subjects = append(subjects, s)
+	}
+	// (R181 sa-103/sa-105) DirectSubjects feeds the Check engine: a
+	// partial set here silently denies legitimate access.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("direct subjects: %w", err)
 	}
 	return subjects, nil
 }

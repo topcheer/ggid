@@ -170,10 +170,7 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		// owns its own repo tx so an outer wrap is impossible - option B),
 		// then fail 500 so the client can actually retry.
 		slog.Error("B2B register: create admin user failed - compensating tenant", "error", err, "tenant", tenantIDStr)
-		if _, delErr := pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tenantID); delErr != nil {
-			// compensation failed: the slug stays occupied; surface it loudly.
-			slog.Error("B2B register: tenant compensation DELETE failed (slug stays occupied)", "tenant", tenantIDStr, "error", delErr)
-		}
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
 		writeJSONError(w, http.StatusInternalServerError, "failed to create admin user; please retry")
 		return
 	}
@@ -189,6 +186,9 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 	hash, err := crypto.HashPassword(req.Admin.Password)
 	if err != nil {
 		slog.Error("B2B register: hash password failed", "error", err)
+		// (#365 R181) the admin user row already exists - compensate the
+		// tenant like step 2 so the slug is not permanently poisoned.
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
 		writeJSONError(w, http.StatusInternalServerError, "failed to hash admin password")
 		return
 	}
@@ -198,7 +198,11 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		 ON CONFLICT DO NOTHING`,
 		tenantID, user.ID, req.Admin.Email, hash); err != nil {
 		slog.Error("B2B register: credential insert failed", "error", err, "tenant", tenantIDStr)
-		writeJSONError(w, http.StatusInternalServerError, "failed to store admin credential")
+		// (#365 R181) tenant+user are committed by now; without compensation
+		// every retry 409s on the slug forever (the exact #365 poisoning),
+		// and the stored admin has no login credential.
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to store admin credential; please retry")
 		return
 	}
 
@@ -207,12 +211,16 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 	// failed - and the 409-on-retry meant it could never be repaired.
 	if err := seedDefaultRoles(ctx, pool, tenantID); err != nil {
 		slog.Error("B2B register: seed default roles failed", "error", err, "tenant", tenantIDStr)
-		writeJSONError(w, http.StatusInternalServerError, "failed to seed roles")
+		// (#365 R181) uncompensated: a credential-bearing admin with no
+		// roles AND a poisoned slug - manual DB surgery only.
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to seed roles; please retry")
 		return
 	}
 	if err := assignAdminRole(ctx, pool, tenantID, user.ID); err != nil {
 		slog.Error("B2B register: assign admin role failed", "error", err, "tenant", tenantIDStr)
-		writeJSONError(w, http.StatusInternalServerError, "failed to assign admin role")
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to assign admin role; please retry")
 		return
 	}
 
@@ -276,6 +284,19 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 // (#365 R173) both helpers now PROPAGATE errors - the old fire-and-forget
 // shape could return an 'active' admin with no admin role, unrepairable
 // because retry hits the username 409.
+// compensateTenant deletes the just-created tenant row so a failed B2B
+// registration does not permanently poison the org slug (#365 R181:
+// steps 3/4a/4b used to 500 without it - every retry hit the slug ON
+// CONFLICT and 409'd forever on the PUBLIC self-registration surface).
+// CreateUser owns its own repo tx, so an outer transaction is impossible
+// (option B, per the step-2 precedent).
+func compensateTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, tenantIDStr string) {
+	if _, delErr := pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tenantID); delErr != nil {
+		// compensation failed: the slug stays occupied; surface it loudly.
+		slog.Error("B2B register: tenant compensation DELETE failed (slug stays occupied)", "tenant", tenantIDStr, "error", delErr)
+	}
+}
+
 func seedDefaultRoles(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
 	roles := []struct{ key, name, desc string }{
 		{"admin", "Administrator", "Full system access"},

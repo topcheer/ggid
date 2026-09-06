@@ -2,8 +2,8 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,41 +12,41 @@ import (
 
 // ProtectedApp represents a ZTNA-protected application.
 type ProtectedApp struct {
-	ID                  uuid.UUID      `json:"id"`
-	TenantID            uuid.UUID      `json:"tenant_id"`
-	Name                string         `json:"name"`
-	Slug                string         `json:"slug"`
-	UpstreamURL         string         `json:"upstream_url"`
-	Icon                string         `json:"icon,omitempty"`
-	Description         string         `json:"description,omitempty"`
-	AuthMode            string         `json:"auth_mode"`
-	AccessPolicy        map[string]any `json:"access_policy"`
+	ID                  uuid.UUID        `json:"id"`
+	TenantID            uuid.UUID        `json:"tenant_id"`
+	Name                string           `json:"name"`
+	Slug                string           `json:"slug"`
+	UpstreamURL         string           `json:"upstream_url"`
+	Icon                string           `json:"icon,omitempty"`
+	Description         string           `json:"description,omitempty"`
+	AuthMode            string           `json:"auth_mode"`
+	AccessPolicy        map[string]any   `json:"access_policy"`
 	InjectHeaders       []map[string]any `json:"inject_headers"`
-	HealthCheckPath     string         `json:"health_check_path"`
-	HealthCheckInterval int            `json:"health_check_interval"`
-	HealthStatus        string         `json:"health_status"`
-	RateLimitPerMin     int            `json:"rate_limit_per_min"`
-	Enabled             bool           `json:"enabled"`
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
+	HealthCheckPath     string           `json:"health_check_path"`
+	HealthCheckInterval int              `json:"health_check_interval"`
+	HealthStatus        string           `json:"health_status"`
+	RateLimitPerMin     int              `json:"rate_limit_per_min"`
+	Enabled             bool             `json:"enabled"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
 }
 
 // AppAccessLog records a single access to a protected app.
 type AppAccessLog struct {
-	ID             uuid.UUID `json:"id"`
-	TenantID       uuid.UUID `json:"tenant_id"`
-	AppID          uuid.UUID `json:"app_id"`
+	ID             uuid.UUID  `json:"id"`
+	TenantID       uuid.UUID  `json:"tenant_id"`
+	AppID          uuid.UUID  `json:"app_id"`
 	UserID         *uuid.UUID `json:"user_id,omitempty"`
-	UserName       string    `json:"user_name,omitempty"`
-	Method         string    `json:"method"`
-	Path           string    `json:"path"`
-	StatusCode     int       `json:"status_code"`
-	ResponseTimeMs int       `json:"response_time_ms,omitempty"`
-	IPAddress      string    `json:"ip_address,omitempty"`
-	UserAgent      string    `json:"user_agent,omitempty"`
-	PDPDecision    string    `json:"pdp_decision,omitempty"`
-	PDPReason      string    `json:"pdp_reason,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	UserName       string     `json:"user_name,omitempty"`
+	Method         string     `json:"method"`
+	Path           string     `json:"path"`
+	StatusCode     int        `json:"status_code"`
+	ResponseTimeMs int        `json:"response_time_ms,omitempty"`
+	IPAddress      string     `json:"ip_address,omitempty"`
+	UserAgent      string     `json:"user_agent,omitempty"`
+	PDPDecision    string     `json:"pdp_decision,omitempty"`
+	PDPReason      string     `json:"pdp_reason,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // accessBrokerRepo manages protected apps and access logs.
@@ -226,6 +226,9 @@ func (r *accessBrokerRepo) ListAccessLogs(ctx context.Context, tenantID uuid.UUI
 			continue
 		}
 		logs = append(logs, &l)
+	}
+	if err := rows.Err(); err != nil { // (R181) truncated list with nil error on mid-iteration drop
+		return nil, fmt.Errorf("list access logs: %w", err)
 	}
 	return logs, nil
 }
