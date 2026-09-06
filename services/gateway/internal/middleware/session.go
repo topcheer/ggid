@@ -2,9 +2,10 @@ package middleware
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/pkg/httputil"
@@ -201,7 +202,13 @@ func sessionKey(sessionID string) string {
 
 func isPublicPath(path string) bool {
 	for _, p := range publicPathPrefixes {
-		if path == p || (len(path) > len(p) && path[:len(p)] == p) {
+		// (R187, R186 whitelistMatch family - 5th site) non-slash entries
+		// are EXACT matches; slash-suffix entries are prefixes. The old
+		// bare prefix match let /oauth/token also skip the session check
+		// for /oauth/token-events-style siblings and /api/v1/auth/verify
+		// for /verifyX. Mirrors router.go publicExactPaths (#164 R66),
+		// which derives the same semantics from the same list.
+		if p == path || (strings.HasSuffix(p, "/") && strings.HasPrefix(path, p)) {
 			return true
 		}
 	}
