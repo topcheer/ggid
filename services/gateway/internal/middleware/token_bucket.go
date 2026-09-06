@@ -34,6 +34,17 @@ func NewTokenBucket(maxTokens, refillPerSec float64) *TokenBucket {
 	}
 }
 
+// lastActivity (#352 R165) snapshots lastRefill under the bucket's own
+// lock. Cleanup previously read the field holding only the limiter mutex -
+// two different mutexes guarding one multi-word time.Time is a data race
+// (torn read could delete an ACTIVE bucket = rate-limit reset for a
+// throttled client). Lock order tbl.mu -> tb.mu is safe; no reverse order.
+func (tb *TokenBucket) lastActivity() time.Time {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return tb.lastRefill
+}
+
 // Allow tries to consume one token. Returns true if allowed, false if rate limited.
 func (tb *TokenBucket) Allow() bool {
 	tb.mu.Lock()
@@ -316,7 +327,7 @@ func (tbl *TenantBucketLimiter) Cleanup(maxAge time.Duration) {
 	defer tbl.mu.Unlock()
 	cutoff := time.Now().Add(-maxAge)
 	for k, b := range tbl.buckets {
-		if b.lastRefill.Before(cutoff) {
+		if b.lastActivity().Before(cutoff) {
 			delete(tbl.buckets, k)
 		}
 	}
