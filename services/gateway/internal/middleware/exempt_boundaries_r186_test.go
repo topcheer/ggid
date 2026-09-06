@@ -52,3 +52,25 @@ func TestIsRBACExempt_DelimiterBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// (R187) 5th whitelistMatch-family site: session isPublicPath.
+func TestIsPublicPath_DelimiterBoundaries(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+		desc string
+	}{
+		{"/oauth/token", true, "exact"},
+		{"/oauth/token-events", false, "non-slash entry must NOT exempt siblings"},
+		{"/api/v1/auth/verify", true, "exact"},
+		{"/api/v1/auth/verifyX", false, "suffix-glued sibling rejected"},
+		{"/oauth/.well-known/oauth-authorization-server", true, "slash entry keeps prefix"},
+		{"/healthz", true, "trailing exact check"},
+		{"/api/v1/users", false, "protected path"},
+	}
+	for _, c := range cases {
+		if got := isPublicPath(c.path); got != c.want {
+			t.Errorf("%s: isPublicPath(%q) = %v, want %v", c.desc, c.path, got, c.want)
+		}
+	}
+}
