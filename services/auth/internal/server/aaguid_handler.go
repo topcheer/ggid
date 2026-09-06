@@ -69,6 +69,21 @@ func (h *Handler) addAAGUID(w http.ResponseWriter, r *http.Request) {
 	if req.Status == "" {
 		req.Status = repository.AAGUIDStatusApproved
 	}
+	// (R188 sa-132/sa-134 P2) status used to pass through verbatim: a
+	// capitalized 'Approved' was stored with 201 while IsApproved compares
+	// == 'approved' - the entry was LISTED but silently denied, and POST
+	// is an upsert so garbage could flip an existing approved row. Mirror
+	// of hr_connector_handler.go's enum whitelist.
+	validStatuses := map[string]bool{
+		repository.AAGUIDStatusApproved:   true,
+		repository.AAGUIDStatusDenied:     true,
+		repository.AAGUIDStatusDeprecated: true,
+	}
+	if !validStatuses[req.Status] {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR",
+			"status must be approved, denied, or deprecated")
+		return
+	}
 
 	rec := &repository.AAGUIDRecord{
 		AAGUID:      req.AAGUID,
