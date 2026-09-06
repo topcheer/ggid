@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+import "github.com/ggid/ggid/pkg/errors"
 
 // RoleRepository manages role persistence.
 type RoleRepository struct {
@@ -26,10 +27,17 @@ func (r *RoleRepository) Create(ctx context.Context, role *domain.Role) error {
 		INSERT INTO roles (tenant_id, key, name, description, system_role, parent_role_id)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, created_at, updated_at`
-	return r.db.QueryRow(ctx, query,
+	err := r.db.QueryRow(ctx, query,
 		role.TenantID, role.Key, role.Name, role.Description,
 		role.SystemRole, role.ParentRoleID,
 	).Scan(&role.ID, &role.CreatedAt, &role.UpdatedAt)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return errors.AlreadyExists("role", role.Key) // #357: was 500
+		}
+		return err
+	}
+	return nil
 }
 
 // GetByID retrieves a role by its ID and tenant.

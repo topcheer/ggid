@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+import "github.com/ggid/ggid/pkg/errors"
 
 // PermissionRepository manages permission persistence.
 type PermissionRepository struct {
@@ -24,9 +25,16 @@ func (r *PermissionRepository) Create(ctx context.Context, perm *domain.Permissi
 		INSERT INTO permissions (tenant_id, key, name, resource_type, action, description, system_perm)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id`
-	return r.db.QueryRow(ctx, query,
+	err := r.db.QueryRow(ctx, query,
 		perm.TenantID, perm.Key, perm.Name, perm.ResourceType, perm.Action, perm.Description, perm.SystemPerm,
 	).Scan(&perm.ID)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return errors.AlreadyExists("permission", perm.Key) // #357: was 500
+		}
+		return err
+	}
+	return nil
 }
 
 // ListByTenant returns permissions for a tenant with pagination.
