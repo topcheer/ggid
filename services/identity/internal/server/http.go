@@ -998,7 +998,14 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 		// on users:default:<tenant> and returned the wrong user within
 		// the 30s TTL while poisoning the console's default list.
 		filter.UsernameExact == "" && filter.EmailExact == "" &&
-		filter.PageSize == 50 && filter.Offset == 0 {
+		filter.PageSize == 50 && filter.Offset == 0 &&
+		// (R186 sa-123/sa-125) sort_by/sort_order were parsed but NOT
+		// part of the guard: a sorted request cached its body under
+		// users:default:<tenant> and every default-list reader in the
+		// tenant got the sorted order (and page-1 window when total>50)
+		// for the 30s TTL. Guard on the RAW query params, not the parsed
+		// filter - sort_order=asc with empty sort_by must also skip.
+		!q.Has("sort_by") && !q.Has("sort_order") {
 		if tc, e := ggidtenant.FromContext(ctx); e == nil {
 			cacheKey = "users:default:" + tc.TenantID.String()
 			if cached, ok := globalTTLCache.Get(cacheKey); ok {

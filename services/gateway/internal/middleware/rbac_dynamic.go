@@ -104,7 +104,12 @@ func isRBACExempt(path string) bool {
 	exemptMu.RLock()
 	defer exemptMu.RUnlock()
 	for _, p := range exemptPrefixes {
-		if strings.HasPrefix(path, p) {
+		// (R186, R185 whitelistMatch family) non-slash entries are exact
+		// matches only; slash-suffix entries are prefixes. Bare
+		// strings.HasPrefix let /api/v1/oauth/token also exempt
+		// /oauth/token-events/... (each colliding route today has an
+		// independent in-service gate, so latent hygiene only).
+		if p == path || (strings.HasSuffix(p, "/") && strings.HasPrefix(path, p)) {
 			return true
 		}
 	}
@@ -346,7 +351,12 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 	// paths are exempt (see SelfServicePaths). Deep sub-resources like
 	// /users/me/settings are NOT exempt and must match a dynamic rule.
 	if SelfServicePaths[path] ||
-		strings.HasPrefix(path, "/api/v1/tenants/resolve") {
+		// (R186, R185 family) exact match only: bare HasPrefix also
+		// classified /tenants/resolveX and /tenants/resolve/<sub> as
+		// public - identity's relay gate already delimiter-bounds its
+		// whitelist (whitelistMatch, 985bfbf80); the gateway classifier
+		// must not over-match either.
+		path == "/api/v1/tenants/resolve" {
 		return false, false // not handled → static fallback
 	}
 

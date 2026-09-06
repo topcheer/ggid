@@ -120,8 +120,10 @@ func IsAdminEndpoint(path string) bool {
 			if SelfServicePaths[path] {
 				return false
 			}
-			// Allow tenant resolve (public lookup)
-			if strings.HasPrefix(path, "/api/v1/tenants/resolve") {
+			// Allow tenant resolve (public lookup) - exact match only
+			// (R186, R185 whitelistMatch family): bare HasPrefix also
+			// treated /tenants/resolveX and /resolve/<sub> as public.
+			if path == "/api/v1/tenants/resolve" {
 				return false
 			}
 			return true
