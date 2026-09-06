@@ -104,6 +104,9 @@ func (m *mockRepo) UpdateUser(_ context.Context, _ uuid.UUID, id uuid.UUID, inpu
 	if input.Phone != nil {
 		u.Phone = *input.Phone
 	}
+	if input.Email != nil { // (#375 R180) email updates now reach the repo normalized
+		u.Email = *input.Email
+	}
 	if input.DisplayName != nil {
 		u.DisplayName = *input.DisplayName
 	}

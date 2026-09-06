@@ -300,8 +300,23 @@ func (s *IdentityService) UpdateUser(ctx context.Context, id uuid.UUID, input *d
 			return nil, err
 		}
 	}
-	if input.Email != nil && len(*input.Email) > 320 {
-		return nil, gerr.InvalidArgument("email exceeds maximum length")
+	if input.Email != nil {
+		// SECURITY (#375 R180): the update path used to pass Email through
+		// with a length check only - the SCIM PUT/bulk PATCH producers ship
+		// raw emails[0].Value, and users_tenant_email_uk is case-sensitive,
+		// so User@x.com coexisted with user@x.com and the lower-equality
+		// read lookups (password reset, JIT, social bind) resolved
+		// arbitrarily between the twins - the exact #250 R100 case-twin
+		// split, reopened via update. Normalize identically to CreateUser
+		// and dedup against the tenant excluding the user being edited.
+		e := strings.ToLower(strings.TrimSpace(*input.Email))
+		if len(e) > 320 {
+			return nil, gerr.InvalidArgument("email exceeds maximum length")
+		}
+		if existing, _ := s.repo.GetUserByEmail(ctx, tc.TenantID, e); existing != nil && existing.ID != id {
+			return nil, gerr.AlreadyExists("email", "")
+		}
+		input.Email = &e
 	}
 	if input.DisplayName != nil && len(*input.DisplayName) > 255 {
 		return nil, gerr.InvalidArgument("display name exceeds maximum length")
