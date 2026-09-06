@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"sync"
 	"time"
-
-	"github.com/ggid/ggid/services/identity/internal/domain"
 )
 
 // directoryHealthIssue represents a data quality issue in the user directory.
@@ -33,7 +31,7 @@ func (h *HTTPHandler) handleDirectoryHealth(w http.ResponseWriter, r *http.Reque
 
 	// Query real user data from the identity service.
 	ctx := r.Context()
-	result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{PageSize: 1000})
+	users, err := h.listUsersCapped(ctx) // (R183) PageSize:1000 was clamped to 20 by the repo - health stats ran on a 20-row sample
 	if err != nil {
 		// Fall back to empty data if service is unavailable.
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -50,15 +48,12 @@ func (h *HTTPHandler) handleDirectoryHealth(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	totalUsers := 0
+	totalUsers := len(users)
 	staleAccounts := 0
-	if result != nil {
-		totalUsers = result.Total
-		for _, u := range result.Users {
-			// Stale: no login in 90+ days.
-			if u.LastLoginAt != nil && now.Sub(*u.LastLoginAt) > 90*24*time.Hour {
-				staleAccounts++
-			}
+	for _, u := range users {
+		// Stale: no login in 90+ days.
+		if u.LastLoginAt != nil && now.Sub(*u.LastLoginAt) > 90*24*time.Hour {
+			staleAccounts++
 		}
 	}
 

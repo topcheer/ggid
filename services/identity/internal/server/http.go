@@ -1030,24 +1030,23 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 		users[i] = m
 	}
 
-	// Cache the response if caching is enabled.
+	// Cache the response if caching is enabled. (R183 sa-112/sa-113) the
+	// cached body used to omit has_more, so the SAME endpoint flipped
+	// between a 4-key and 3-key envelope every 30s TTL cycle. Build ONE
+	// body used by both the cache and the live write.
+	respBody := map[string]any{
+		"users":       users,
+		"total":       result.Total,
+		"next_offset": result.NextOffset,
+		"has_more":    result.NextOffset > 0,
+	}
 	if cacheKey != "" {
-		respBody := map[string]any{
-			"users":       users,
-			"total":       result.Total,
-			"next_offset": result.NextOffset,
-		}
 		if data, err := json.Marshal(respBody); err == nil {
 			globalTTLCache.Set(cacheKey, data, 30*time.Second)
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"users":       users,
-		"total":       result.Total,
-		"next_offset": result.NextOffset,
-		"has_more":    result.NextOffset > 0,
-	})
+	writeJSON(w, http.StatusOK, respBody)
 }
 
 func (h *HTTPHandler) deleteUser(ctx context.Context, userID uuid.UUID, w http.ResponseWriter, r *http.Request) {

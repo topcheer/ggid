@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -21,6 +22,41 @@ type searchResult struct {
 
 // GET /api/v1/users/smart-search?q=X&limit=10
 // Ranked search across username, email, display_name, phone.
+// listUsersCapped accumulates the full user corpus for corpus-wide
+// computations (smart search, directory health) by paging with the repo's
+// VALID page size: the repo silently clamps PageSize>100 back to 20
+// (pg_repo.go:382-384), so the old single `PageSize: 1000` request fetched
+// only 20 rows while the callers believed they had everything. We page at
+// 100 until a short page or the repo-reported total, hard-capped at 1000
+// users to bound memory.
+func (h *HTTPHandler) listUsersCapped(ctx context.Context) ([]*domain.User, error) {
+	const (
+		pageSize = 100 // must stay <= the repo clamp
+		maxUsers = 1000
+	)
+	var all []*domain.User
+	for offset := 0; len(all) < maxUsers; offset += pageSize {
+		result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{PageSize: pageSize, Offset: offset})
+		if err != nil {
+			return nil, err
+		}
+		if result == nil || len(result.Users) == 0 {
+			break
+		}
+		all = append(all, result.Users...)
+		if result.Total > 0 && len(all) >= result.Total {
+			break
+		}
+		if len(result.Users) < pageSize {
+			break // short page: corpus exhausted
+		}
+	}
+	if len(all) > maxUsers {
+		all = all[:maxUsers]
+	}
+	return all, nil
+}
+
 func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -51,8 +87,8 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{PageSize: 1000})
-	if err != nil || result == nil {
+	result, err := h.listUsersCapped(ctx)
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"query":   query,
 			"results": []searchResult{},
@@ -62,7 +98,7 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var scored []searchResult
-	for _, u := range result.Users {
+	for _, u := range result {
 		var matchType string
 		var score float64
 
