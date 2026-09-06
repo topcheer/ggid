@@ -185,18 +185,24 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 				WHERE (expires_at < NOW() OR (revoked = true AND revoked_at < NOW() - INTERVAL '7 days'))
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired/revoked refresh tokens", tag.RowsAffected())
+			} else {
+				log.Printf("cleanup: exec failed (will retry next tick): %v", err)
 			}
 			// Delete used/expired auth codes.
 			if tag, err := pool.Exec(ctx, `
 				DELETE FROM oauth_authorization_codes WHERE used = true OR expires_at < NOW()
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired auth codes", tag.RowsAffected())
+			} else {
+				log.Printf("cleanup: exec failed (will retry next tick): %v", err)
 			}
 			// Delete expired id-token records.
 			if tag, err := pool.Exec(ctx, `
 				DELETE FROM oidc_id_tokens WHERE expires_at < NOW()
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired id-token records", tag.RowsAffected())
+			} else {
+				log.Printf("cleanup: exec failed (will retry next tick): %v", err)
 			}
 			// Delete revoked OIDC refresh tokens after 7-day retention window,
 			// and expired tokens after 30 days. Keeps revoked_at for forensics.
@@ -206,6 +212,8 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 				OR created_at < NOW() - INTERVAL '30 days'
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired/revoked oidc_refresh_tokens", tag.RowsAffected())
+			} else {
+				log.Printf("cleanup: exec failed (will retry next tick): %v", err)
 			}
 		}
 	}
