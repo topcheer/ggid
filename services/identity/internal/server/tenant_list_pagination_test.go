@@ -45,3 +45,16 @@ func TestBuildTenantListQuery_Pagination(t *testing.T) {
 		t.Errorf("missing tenant header must yield empty query, got: %s", q)
 	}
 }
+
+// (#362 R171) the listing must carry the FULL corpus total through the
+// page window (COUNT(*) OVER()) - the old response emitted total=len(page
+// rows), hiding every tenant past page 1 from paginators and the console
+// admin page.
+func TestBuildTenantListQuery_CarriesCorpusTotal(t *testing.T) {
+	for _, admin := range []bool{true, false} {
+		q, _ := buildTenantListQuery(admin, "tid-1", "", "")
+		if !strings.Contains(q, "COUNT(*) OVER()") {
+			t.Fatalf("admin=%v query must include COUNT(*) OVER() for a true total, got: %s", admin, q)
+		}
+	}
+}

@@ -15,10 +15,27 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := r.URL.Query().Get("q")
-	status := r.URL.Query().Get("status")
-	limitStr := r.URL.Query().Get("limit")
-	offsetStr := r.URL.Query().Get("offset")
+	q := r.URL.Query()
+	query := q.Get("q")
+	status := q.Get("status")
+	// (#362 R171) page/page_size used to be SILENTLY ignored here (only
+	// limit/offset were read) - a client paging uniformly with the /users
+	// dialect always got the first 20 rows. Accept both dialects: explicit
+	// limit/offset wins, else derive from page/page_size.
+	limitStr := q.Get("limit")
+	offsetStr := q.Get("offset")
+	if limitStr == "" && q.Get("page_size") != "" {
+		limitStr = q.Get("page_size")
+	}
+	if offsetStr == "" && q.Get("page") != "" {
+		ps := 20
+		if n, err := strconv.Atoi(limitStr); err == nil && n > 0 {
+			ps = n
+		}
+		if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 1 {
+			offsetStr = strconv.Itoa((p - 1) * ps)
+		}
+	}
 
 	limit := 20
 	offset := 0
@@ -64,7 +81,10 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	users := result.Users
-	total := len(users)
+	total := result.Total // (#362): corpus total, not the fetched-window length
+	if total == 0 {
+		total = len(users)
+	}
 	end := offset + limit
 	if end > total {
 		end = total

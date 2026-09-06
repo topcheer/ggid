@@ -516,11 +516,12 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	tenants := []map[string]any{}
+	corpusTotal := 0
 	for rows.Next() {
 		var id, name, slug, plan, status string
 		var maxUsers int
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&id, &name, &slug, &plan, &status, &maxUsers, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&id, &name, &slug, &plan, &status, &maxUsers, &createdAt, &updatedAt, &corpusTotal); err != nil {
 			continue
 		}
 		tenants = append(tenants, map[string]any{
@@ -542,7 +543,7 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tenants": tenants,
-		"total":   len(tenants),
+		"total":   corpusTotal, // (#362): true corpus count, not rows-in-page
 	})
 }
 
@@ -757,7 +758,11 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 // everyone else is pinned to their own tenant (fail-closed on missing
 // header: returns empty query).
 func buildTenantListQuery(isPlatformAdmin bool, headerTID, pageStr, pageSizeStr string) (string, []interface{}) {
-	query := `SELECT id::text, name, slug, plan::text, status::text, max_users, created_at, updated_at FROM tenants`
+	// (#362 R171) COUNT(*) OVER() carries the FULL corpus total through
+	// the paginated window - the old response emitted total=len(page rows),
+	// hiding every tenant past page 1 from paginators (and the console
+	// admin page, which fetches without page params).
+	query := `SELECT id::text, name, slug, plan::text, status::text, max_users, created_at, updated_at, COUNT(*) OVER() FROM tenants`
 	args := []interface{}{}
 	if !isPlatformAdmin {
 		if headerTID == "" {
