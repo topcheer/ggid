@@ -216,9 +216,15 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 5. Create default OAuth client (ggid-console, public)
+	// 5. Create default OAuth client (ggid-console, public). (#365 R174
+	// follow-up, sa-77 note) this INSERT was the last swallowed write in
+	// the 6-step flow: a silent failure left the tenant WITHOUT its
+	// ggid-console OIDC client - console login broken, unrepairable via
+	// retry (slug 409). Propagate: the tenant is created, roles assigned,
+	// so a 500 here is actionable (admin can re-run the console-client
+	// seed) instead of a silently half-built tenant.
 	clientID := "ggid-console"
-	_, _ = pool.Exec(ctx,
+	if _, err := pool.Exec(ctx,
 		`INSERT INTO oauth_clients (id, tenant_id, client_id, client_secret_hash, name, type, grant_types, response_types, scopes, token_endpoint_auth_method, enabled)
 		 VALUES ($1, $2, $3, '', 'GGID Console', 'public',
 			 ARRAY['authorization_code','refresh_token','password'],
@@ -226,7 +232,11 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 			 ARRAY['openid','profile','email','offline_access'],
 			 'none', true)
 		 ON CONFLICT (tenant_id, client_id) DO NOTHING`,
-		uuid.New(), tenantID, clientID)
+		uuid.New(), tenantID, clientID); err != nil {
+		slog.Error("B2B register: oauth client seed failed (tenant usable but console client missing - reseed via admin)", "error", err, "tenant", tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "tenant created but console client seeding failed - contact administrator")
+		return
+	}
 
 	// 6. Store branding if provided
 	if req.Branding != nil {
@@ -240,11 +250,15 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		_, _ = pool.Exec(ctx,
+		// (#365 R174 follow-up) cosmetic-only: log loudly instead of
+		// swallowing, but do NOT fail the registration over branding.
+		if _, err := pool.Exec(ctx,
 			`INSERT INTO tenant_branding (tenant_id, primary_color, logo_url, custom_domain)
 			 VALUES ($1, $2, $3, $4)
 			 ON CONFLICT (tenant_id) DO UPDATE SET primary_color = $2, logo_url = $3, custom_domain = $4`,
-			tenantID, req.Branding.PrimaryColor, req.Branding.LogoURL, req.CustomDomain)
+			tenantID, req.Branding.PrimaryColor, req.Branding.LogoURL, req.CustomDomain); err != nil {
+			slog.Error("B2B register: branding insert failed (cosmetic, tenant proceeds with defaults)", "error", err, "tenant", tenantIDStr)
+		}
 	}
 
 	slog.Info("B2B self-register complete", "org", req.OrgName, "tenant_id", tenantIDStr, "admin", pii.MaskEmail(req.Admin.Email))
