@@ -95,7 +95,17 @@ func (c *HTTPIdentityClient) getUserByExactParam(ctx context.Context, tenantID u
 		return nil, fmt.Errorf("identity service returned %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil // true not-found (404/410)
+		// (#356 R168) the R167 >=500 fix left every <500 non-200 folded
+		// into not-found. 403 is REACHABLE in-deployment: /api/v1/users is
+		// behind RelayAuthPathOnly (not whitelisted), which rejects HMAC
+		// rotation-mismatch/skew with 403 - that must not read as "user
+		// does not exist". Only 404/410 is a true not-found now; anything
+		// else propagates (callers keep the generic 200 response).
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, nil // true not-found
+		}
+		slog.Error("identity rejected exact-param lookup", "status", resp.StatusCode, "param", param)
+		return nil, fmt.Errorf("identity service returned %d", resp.StatusCode)
 	}
 	var list struct {
 		Users []struct {

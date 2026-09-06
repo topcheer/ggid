@@ -43,6 +43,18 @@ func TestGetUser_5xxPropagates404IsNotFound(t *testing.T) {
 			t.Fatalf("no user on outage, got %v", u)
 		}
 	})
+	t.Run("403 relay-reject propagates as error", func(t *testing.T) {
+		// (#356 R168) RelayAuthPathOnly rejects HMAC mismatch with 403 on
+		// this route - must NOT read as "user does not exist".
+		c := mk(http.StatusForbidden)
+		u, err := c.GetUser(context.Background(), tid, email)
+		if err == nil {
+			t.Fatalf("403 must surface an error, got user=%v err=nil", u)
+		}
+		if u != nil {
+			t.Fatalf("no user on 403, got %v", u)
+		}
+	})
 	t.Run("404 stays not-found", func(t *testing.T) {
 		c := mk(http.StatusNotFound)
 		u, err := c.GetUser(context.Background(), tid, email)
@@ -51,6 +63,13 @@ func TestGetUser_5xxPropagates404IsNotFound(t *testing.T) {
 		}
 		if u != nil {
 			t.Fatalf("expected nil user, got %v", u)
+		}
+	})
+	t.Run("410 gone stays not-found", func(t *testing.T) {
+		c := mk(http.StatusGone)
+		u, err := c.GetUser(context.Background(), tid, email)
+		if err != nil || u != nil {
+			t.Fatalf("410 is not-found (nil,nil), got user=%v err=%v", u, err)
 		}
 	})
 }
