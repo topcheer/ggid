@@ -1008,3 +1008,30 @@ func TestRecordFailedLogin_CounterAlwaysHasTTL(t *testing.T) {
 		t.Errorf("#193: bfusers key must have a positive TTL (got %v)", ttl)
 	}
 }
+
+// (#367 R175) a merely-WEAK new password must NOT burn the reset token:
+// Validate now runs before ConsumeResetToken (destructive GETDEL), so the
+// corrected retry with the SAME token must still succeed. The old order
+// consumed the token and the corrected retry answered 'invalid or expired'.
+func TestResetPassword_WeakPasswordDoesNotBurnToken(t *testing.T) {
+	env := newTaTestEnv(t)
+	ctx := env.ctx()
+	userID := uuid.New()
+	cred := &domain.Credential{
+		ID: uuid.New(), TenantID: env.tenantID, UserID: userID, Identifier: "u", Enabled: true,
+	}
+	env.credRepo.byUserID[userID] = cred
+
+	token, err := env.svc.passwordService.IssueResetToken(ctx, userID, env.tenantID)
+	if err != nil {
+		t.Fatalf("IssueResetToken: %v", err)
+	}
+	// First attempt: weak password -> policy error, token MUST survive.
+	if err := env.svc.ResetPassword(ctx, token, "weak"); err == nil {
+		t.Fatal("weak password must be rejected")
+	}
+	// Corrected retry with the SAME token must now succeed.
+	if err := env.svc.ResetPassword(ctx, token, "N3w!Password123"); err != nil {
+		t.Fatalf("token must not be burned by a weak-password rejection: %v", err)
+	}
+}

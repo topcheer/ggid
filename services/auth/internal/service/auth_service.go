@@ -469,6 +469,17 @@ func (s *AuthService) ForgotPassword(ctx context.Context, tenantID uuid.UUID, em
 
 // ResetPassword completes the password reset flow using a reset token.
 func (s *AuthService) ResetPassword(ctx context.Context, resetToken, newPassword string) error {
+	// 0. (#367 R175) validate the POLICY shape of the new password BEFORE
+	// consuming the token: ConsumeResetToken is a destructive GETDEL, so a
+	// merely-weak first attempt used to burn the link and the corrected
+	// retry then answered 'invalid or expired' - conflating the user's own
+	// failed attempt with a forged/expired token. Validate is a pure policy
+	// read and does not touch the token. (CheckHistory needs tenantID/userID
+	// from the consume, so only Validate hoists.)
+	if err := s.passwordService.Validate(newPassword); err != nil {
+		return err
+	}
+
 	// 1. Consume reset token
 	tenantID, userID, err := s.passwordService.ConsumeResetToken(ctx, resetToken)
 	if err != nil {
