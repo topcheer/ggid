@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/ggid/ggid/services/identity/internal/service"
@@ -515,7 +516,11 @@ func (h *Handler) createUser(ctx context.Context, w http.ResponseWriter, r *http
 	}
 
 	if h.svc == nil {
-		writeSCIMErrorWithType(w, http.StatusConflict, ScimTypeUniqueness, "user already exists or service unavailable")
+		// (#380 R187 sa-129/sa-130) wiring failure is a service-side
+		// condition: 409+uniqueness made provisioning engines treat it as
+		// 'name taken, no retry' (RFC 7644 reserves 409 for duplicates;
+		// docs/api/scim-api.md documents the same).
+		writeSCIMError(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
@@ -525,8 +530,21 @@ func (h *Handler) createUser(ctx context.Context, w http.ResponseWriter, r *http
 		DisplayName: scimUser.DisplayName,
 		ExternalID:  scimUser.ExternalID,
 	})
-	if err != nil || user == nil {
-		writeSCIMErrorWithType(w, http.StatusConflict, ScimTypeUniqueness, "user already exists or service unavailable")
+	if err != nil {
+		// (#380) classify: duplicates -> 409 uniqueness; everything else
+		// is internal (REST twin http.go createUser classifies the same
+		// way via ggiderrors.WriteAPIError; CreateUser returns
+		// gerr.AlreadyExists on 23505 duplicates).
+		if ge, ok := ggiderrors.AsGGIDError(err); ok && ge.Code == ggiderrors.ErrAlreadyExists {
+			writeSCIMErrorWithType(w, http.StatusConflict, ScimTypeUniqueness, "user already exists")
+			return
+		}
+		slog.Warn("SCIM create user failed", "error", err) // parity with deleteUser
+		writeSCIMError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if user == nil {
+		writeSCIMError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 

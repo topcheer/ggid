@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/ggid/ggid/services/identity/internal/repository"
 	"github.com/google/uuid"
 )
 
@@ -231,29 +232,12 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	tenantID := tc.TenantID.String()
-	deletions := []struct{ name, sql string }{
-		{"credentials", `DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2`},
-		{"passkey_credentials", `DELETE FROM passkey_credentials WHERE user_id = $1 AND tenant_id = $2`},
-		{"user_roles", `DELETE FROM user_roles WHERE user_id = $1 AND tenant_id = $2`},
-		{"sessions", `DELETE FROM sessions WHERE user_id = $1 AND tenant_id = $2`},
-		{"user_emails", `DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2`},
-		{"mfa_devices", `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`},
-		{"webauthn_credentials", `DELETE FROM webauthn_credentials WHERE user_id = $1 AND tenant_id = $2`},
-		{"backup_codes", `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`},
-		{"api_keys", `DELETE FROM api_keys WHERE user_id = $1 AND tenant_id = $2`},
-		{"refresh_tokens", `DELETE FROM refresh_tokens WHERE user_id = $1 AND tenant_id = $2`},
-		{"oauth_authorization_codes", `DELETE FROM oauth_authorization_codes WHERE user_id = $1 AND tenant_id = $2`},
-		{"password_history", `DELETE FROM password_history WHERE user_id = $1 AND tenant_id = $2`},
-		{"email_verification_tokens", `DELETE FROM email_verification_tokens WHERE user_id = $1 AND tenant_id = $2`},
-		{"scim_group_members", `DELETE FROM scim_group_members WHERE user_id = $1 AND tenant_id = $2`},
-		{"oidc_refresh_tokens", `DELETE FROM oidc_refresh_tokens WHERE user_id = $1 AND tenant_id = $2`},
-		{"oidc_id_tokens", `DELETE FROM oidc_id_tokens WHERE user_id = $1 AND tenant_id = $2`},
-	}
-	for _, d := range deletions {
-		if _, err := tx.Exec(r.Context(), d.sql, userID, tenantID); err != nil {
-			slog.Error("GDPR delete: failed to clean up table", "table", d.name, "error", err)
+	deletions := repository.UserOwnedTables // (#379 R187) single source of truth - was a 16-table hand-synced copy
+	for _, name := range deletions {
+		if _, err := tx.Exec(r.Context(), "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", userID, tenantID); err != nil {
+			slog.Error("GDPR delete: failed to clean up table", "table", name, "error", err)
 			tx.Rollback(r.Context())
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete user data from " + d.name})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete user data from " + name})
 			return
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/ggid/ggid/pkg/rbac"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
+	"github.com/ggid/ggid/services/identity/internal/repository"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -709,32 +710,37 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 	}
 
 	// Delete all tenant-scoped data
-	tenantTables := []struct{ name, sql string }{
-		{"password_history", `DELETE FROM password_history WHERE tenant_id = $1::uuid`},
-		{"email_verification_tokens", `DELETE FROM email_verification_tokens WHERE tenant_id = $1::uuid`},
-		{"credentials", `DELETE FROM credentials WHERE tenant_id = $1::uuid`},
-		{"sessions", `DELETE FROM sessions WHERE tenant_id = $1::uuid`},
-		{"mfa_devices", `DELETE FROM mfa_devices WHERE tenant_id = $1::uuid`},
-		{"webauthn_credentials", `DELETE FROM webauthn_credentials WHERE tenant_id = $1::uuid`},
-		{"backup_codes", `DELETE FROM backup_codes WHERE tenant_id = $1::uuid`},
-		{"api_keys", `DELETE FROM api_keys WHERE tenant_id = $1::uuid`},
-		{"refresh_tokens", `DELETE FROM refresh_tokens WHERE tenant_id = $1::uuid`},
-		{"oauth_authorization_codes", `DELETE FROM oauth_authorization_codes WHERE tenant_id = $1::uuid`},
+	// (#379 R187 sa-128/sa-130) the user-owned prefix derives from
+	// repository.UserOwnedTables - this copy previously missed
+	// scim_group_members/oidc_refresh_tokens/oidc_id_tokens (orphaning live
+	// token rows) and swallowed EVERY per-table error with `continue`,
+	// so lock/RLS denials silently skipped cleanup. Now only a genuinely
+	// missing table (42P01) is skippable; everything else fails the wipe.
+	tenantTables := make([]struct{ name, sql string }, 0, len(repository.UserOwnedTables)+8)
+	for _, name := range repository.UserOwnedTables {
+		tenantTables = append(tenantTables, struct{ name, sql string }{name, "DELETE FROM " + name + " WHERE tenant_id = $1::uuid"})
+	}
+	tenantTables = append(tenantTables, []struct{ name, sql string }{
 		{"oauth_clients", `DELETE FROM oauth_clients WHERE tenant_id = $1::uuid`},
 		{"role_permissions", `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE tenant_id = $1::uuid)`},
-		{"user_roles", `DELETE FROM user_roles WHERE tenant_id = $1::uuid`},
 		{"audit_events", `DELETE FROM audit_events WHERE tenant_id = $1::uuid`},
 		{"roles", `DELETE FROM roles WHERE tenant_id = $1::uuid`},
-		{"user_emails", `DELETE FROM user_emails WHERE tenant_id = $1::uuid`},
 		{"user_external_identities", `DELETE FROM user_external_identities WHERE tenant_id = $1::uuid`},
 		{"users", `DELETE FROM users WHERE tenant_id = $1::uuid`},
 		{"conditional_access_store", `DELETE FROM conditional_access_store WHERE tenant_id = $1::uuid`},
 		{"tenant_branding", `DELETE FROM tenant_branding WHERE tenant_id = $1::uuid`},
-	}
+	}...)
 	for _, t := range tenantTables {
 		if _, err := tx.Exec(r.Context(), t.sql, tenantUUID); err != nil {
-			// Non-fatal: some tables may not exist or have no rows
-			continue
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+				// table genuinely absent in this deployment - safe to skip
+				continue
+			}
+			slog.Error("tenant delete: cleanup failed", "table", t.name, "error", err)
+			tx.Rollback(r.Context())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed for " + t.name})
+			return
 		}
 	}
 
