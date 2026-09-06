@@ -3,6 +3,7 @@ package httpserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -33,17 +34,22 @@ func TestOrgServer_AccessMatrix(t *testing.T) {
 func TestOrgServer_TeamsExport(t *testing.T) {
 	mux := newTestOrgMux()
 
-	t.Run("GET returns JSON teams", func(t *testing.T) {
+	// (#372 R179) the export endpoint used to return fabricated demo rows
+	// with zero gates; the regression pins the NEW honest contract:
+	// unauthenticated -> 403 (ownership gate), authenticated -> real
+	// store data (empty for a foreign org, CSV still CSV).
+	t.Run("GET without tenant is denied", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/teams/export", nil)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 without verified tenant, got %d: %s", rr.Code, rr.Body.String())
 		}
 	})
 
-	t.Run("GET CSV returns CSV", func(t *testing.T) {
+	t.Run("GET CSV with tenant returns CSV", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/teams/export?format=csv", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
@@ -52,6 +58,9 @@ func TestOrgServer_TeamsExport(t *testing.T) {
 		ct := rr.Header().Get("Content-Type")
 		if ct != "text/csv" {
 			t.Fatalf("expected text/csv, got %s", ct)
+		}
+		if strings.Contains(rr.Body.String(), "jane@example.com") {
+			t.Fatal("fabricated demo row leaked into export")
 		}
 	})
 
