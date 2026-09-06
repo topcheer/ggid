@@ -162,15 +162,7 @@ func (r *pgRepo) GetUserByID(ctx context.Context, tenantID, id uuid.UUID) (*doma
 		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "get user", err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		// (#359 R169) bare commit: a failed COMMIT (conn drop at the
-		// boundary, deadlock abort, ctx-cancel) rolled the tx back via the
-		// deferred Rollback but still returned 200 - with a false audit
-		// 'user.status_change success' and an SCIM etag from a row that
-		// was never persisted. Precedent: CreateUser :105 returns the
-		// commit error; mfa_pg_repo.go:220 checks it.
-		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "commit update user", err)
-	}
+	tx.Commit(ctx) // read-only tx: commit result irrelevant (#359 note)
 	return user, nil
 }
 
@@ -205,9 +197,7 @@ func (r *pgRepo) getUserByColumn(ctx context.Context, tenantID uuid.UUID, where,
 		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "get user", err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "commit set user status", err)
-	}
+	tx.Commit(ctx) // read-only tx: commit result irrelevant (#359 note)
 	return user, nil
 }
 
@@ -255,7 +245,15 @@ func (r *pgRepo) UpdateUser(ctx context.Context, tenantID, id uuid.UUID, input *
 		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "update user", err)
 	}
 
-	tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		// (#359 R169) bare commit: a failed COMMIT (conn drop at the
+		// boundary, deadlock abort, ctx-cancel) rolled the tx back via the
+		// deferred Rollback but still returned 200 - with a false audit
+		// 'user.status_change success' and an SCIM etag from a row that
+		// was never persisted. Precedent: CreateUser :105 returns the
+		// commit error; mfa_pg_repo.go:220 checks it.
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "commit update user", err)
+	}
 	return user, nil
 }
 
@@ -545,7 +543,9 @@ RETURNING %s`, userColumns)
 		}
 	}
 
-	tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "commit set user status", err)
+	}
 	return user, nil
 }
 

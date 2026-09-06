@@ -173,16 +173,23 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 		return
 	}
 
-	// (#358 R169) job-state writes use a FRESH short context, decoupled from
-	// the 30-min work ctx: when the work deadline fires mid-loop the old code
-	// called repo.Complete on the EXPIRED ctx, which failed (error only
-	// logged) and stranded the job at 'processing' forever - the 'failed'
-	// status documented at the enum had zero writers and no reaper existed.
-	wctx, wcancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer wcancel()
+	// (#358 R169) job-state writes use a FRESH short context DERIVED PER
+	// WRITE, decoupled from the 30-min work ctx: when the work deadline
+	// fires mid-loop the old code called repo.Complete on the EXPIRED ctx,
+	// which failed (error only logged) and stranded the job at 'processing'
+	// forever. (sa-62 catch: deriving ONE 30s wctx up front expires ~166
+	// rows into every real job - the same stranding, sooner. Fresh per
+	// write, explicit cancel; defer is unusable inside the row loop.)
+	stateWriteCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 30*time.Second)
+	}
 
-	if err := repo.StartProcessing(wctx, jobID); err != nil {
-		slog.Error("failed to mark job as processing", "job_id", jobID, "error", err)
+	if wctx, wcancel := stateWriteCtx(); true {
+		err := repo.StartProcessing(wctx, jobID)
+		wcancel()
+		if err != nil {
+			slog.Error("failed to mark job as processing", "job_id", jobID, "error", err)
+		}
 	}
 
 	var importErrors []ImportRowError
@@ -199,8 +206,12 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 			importErrors = append(importErrors, ImportRowError{
 				Row: 0, Error: "quota service unavailable; import aborted",
 			})
-			if err := repo.Complete(wctx, jobID, 0, len(records), importErrors); err != nil {
-				slog.Error("failed to complete (abort) import job", "job_id", jobID, "error", err)
+			if wctx, wcancel := stateWriteCtx(); true {
+				err := repo.Complete(wctx, jobID, 0, len(records), importErrors)
+				wcancel()
+				if err != nil {
+					slog.Error("failed to complete (abort) import job", "job_id", jobID, "error", err)
+				}
 			}
 			return
 		}
@@ -208,8 +219,12 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 			importErrors = append(importErrors, ImportRowError{
 				Row: 0, Error: fmt.Sprintf("import exceeds remaining user quota (%d rows, %d remaining)", len(records), remaining),
 			})
-			if err := repo.Complete(wctx, jobID, 0, len(records), importErrors); err != nil {
-				slog.Error("failed to complete (quota) import job", "job_id", jobID, "error", err)
+			if wctx, wcancel := stateWriteCtx(); true {
+				err := repo.Complete(wctx, jobID, 0, len(records), importErrors)
+				wcancel()
+				if err != nil {
+					slog.Error("failed to complete (quota) import job", "job_id", jobID, "error", err)
+				}
 			}
 			return
 		}
@@ -284,7 +299,10 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 
 		// Commit progress every 100 rows.
 		if (i+1)%100 == 0 {
-			_ = repo.UpdateProgress(wctx, jobID, imported, failed, importErrors)
+			if wctx, wcancel := stateWriteCtx(); true {
+				_ = repo.UpdateProgress(wctx, jobID, imported, failed, importErrors)
+				wcancel()
+			}
 		}
 	}
 
@@ -293,11 +311,16 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 	// (the old check-then-act pattern here both raced and, with the service
 	// claim in place, would have double-counted every imported user).
 
-	// Mark job as complete (wctx: terminal write must survive an expired
-	// work deadline - a single transient failure here used to strand the
-	// job at 'processing' with the counts frozen at the last tick).
-	if err := repo.Complete(wctx, jobID, imported, failed, importErrors); err != nil {
-		slog.Error("failed to complete import job", "job_id", jobID, "error", err)
+	// Mark job as complete (fresh per-write ctx: terminal write must
+	// survive an expired work deadline - a single transient failure here
+	// used to strand the job at 'processing' with the counts frozen at the
+	// last tick).
+	if wctx, wcancel := stateWriteCtx(); true {
+		err := repo.Complete(wctx, jobID, imported, failed, importErrors)
+		wcancel()
+		if err != nil {
+			slog.Error("failed to complete import job", "job_id", jobID, "error", err)
+		}
 	}
 
 	slog.Info("import job completed",
