@@ -167,6 +167,8 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DATABASE_URL: "postgres://ggid:ggid@postgres:5432/ggid?sslmode=disable"
     ports:
       # (#211 R83) Loopback-only, mirroring the #9 oauth fix: the in-service
@@ -194,6 +196,8 @@ services:
       keygen:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DATABASE_URL: "postgres://${DB_USER:-ggid}:${DB_PASSWORD:-ggid}@${DB_HOST:-postgres}:${DB_PORT:-5432}/${DB_DATABASE:-ggid}?sslmode=${DB_SSL_MODE:-disable}"
       REDIS_ADDR: "${REDIS_HOST:-redis}:${REDIS_PORT:-6379}"
       AUTH_HTTP_ADDR: ":9001"
@@ -232,6 +236,8 @@ services:
       audit:
         condition: service_started
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       GATEWAY_ADDR: ":8080"
       JWT_PUBLIC_KEY_PATH: "/configs/rsa_public.pem"
       AUTH_SERVICE_URL: "http://auth:9001"
@@ -260,6 +266,8 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DB_HOST: "${DB_HOST:-postgres}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "${DB_USER:-ggid}"
@@ -289,6 +297,8 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DB_HOST: "${DB_HOST:-postgres}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "${DB_USER:-ggid}"
@@ -320,6 +330,8 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DB_HOST: "${DB_HOST:-postgres}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "${DB_USER:-ggid}"
@@ -354,6 +366,8 @@ services:
       keygen:
         condition: service_completed_successfully
     environment:
+      # (#351 R164) LoadInternalSecret Fatal without this (dev opt-in)
+      GGID_ENV: "dev"
       DATABASE_URL: "postgres://ggid:ggid@postgres:5432/ggid?sslmode=disable"
       REDIS_ADDR: "redis:6379"
       OAUTH_PRIVATE_KEY_PATH: "/configs/rsa_private.pem"

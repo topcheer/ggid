@@ -40,7 +40,12 @@ services:
       - NEXT_PUBLIC_API_URL=
       - NEXT_PUBLIC_TENANT_ID=
       # Security (change in production!)
-      - INTERNAL_AUTH_SECRET=${INTERNAL_AUTH_SECRET:-change-me-in-production}
+      # (#351 R164) was INTERNAL_AUTH_SECRET - a dead var name nothing reads
+      # (LoadInternalSecret only reads GGID_INTERNAL_SECRET), so every GGID
+      # process in the all-in-one image hit the fail-closed boot Fatal.
+      # dev = documented dev-secret opt-in; production needs a real secret.
+      - GGID_ENV=${GGID_ENV:-dev}
+      - GGID_INTERNAL_SECRET=${GGID_INTERNAL_SECRET:-}
       # Optional: External SMTP
       # - SMTP_HOST=smtp.gmail.com
       # - SMTP_PORT=587
