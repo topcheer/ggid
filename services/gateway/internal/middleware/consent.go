@@ -124,7 +124,12 @@ func isConsentExempt(path string) bool {
 		"/api/v1/tenants/",     // tenant CRUD doesn't need consent (admin can manage tenants)
 	}
 	for _, prefix := range exemptPrefixes {
-		if strings.HasPrefix(path, prefix) {
+		// (R186 whitelistMatch family) non-slash entries are exact
+		// matches only; slash-suffix entries are prefixes. Bare
+		// HasPrefix let /api/v1/auth/register also exempt
+		// /auth/registerX and /api/v1/tenants/resolve also exempt
+		// /tenants/resolve-anything (latent: consent check skipped).
+		if prefix == path || (strings.HasSuffix(prefix, "/") && strings.HasPrefix(path, prefix)) {
 			return true
 		}
 	}

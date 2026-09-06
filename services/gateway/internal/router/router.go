@@ -1070,8 +1070,10 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 		if middleware.SelfServicePaths[path] {
 			return true
 		}
-		// Allow /api/v1/tenants/resolve (public lookup)
-		if strings.HasPrefix(path, "/api/v1/tenants/resolve") {
+		// Allow /api/v1/tenants/resolve (public lookup) - exact match
+		// only (R186 whitelistMatch family): bare HasPrefix also treated
+		// /tenants/resolveX and /tenants/resolve/<sub> as public.
+		if path == "/api/v1/tenants/resolve" {
 			return true
 		}
 		// Permission-key bypass: a non-admin user with a fine-grained
