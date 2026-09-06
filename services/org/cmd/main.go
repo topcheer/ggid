@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	pb "github.com/ggid/ggid/api/gen/org/v1"
 	"github.com/ggid/ggid/pkg/audit"
@@ -130,6 +131,16 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		// (#361 R171) static "ready" lied as readiness while the process
+		// held a DB pool that could be dead. Mirror audit's /readyz: ping
+		// with a short timeout, 503 when unreachable.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("database unreachable"))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ready"))
 	})

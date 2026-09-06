@@ -228,7 +228,11 @@ func (gw *Gateway) buildHealthChecker() {
 		if name == "" {
 			name = strings.TrimPrefix(prefix, "/")
 		}
-		services[name] = backendURL + "/healthz"
+		// (#361 R171) probe READINESS, not liveness: /healthz on the
+		// backends is an unconditional 200 (process alive) while their
+		// /readyz pings the DB - probing /healthz made the gateway report
+		// ready during DB outages, routing traffic to dead instances.
+		services[name] = backendURL + "/readyz"
 	}
 	gw.healthChecker = healthcheck.NewChecker(services)
 }
