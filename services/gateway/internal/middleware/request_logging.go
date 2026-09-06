@@ -9,7 +9,7 @@ import (
 
 // LogEntry is a structured log entry for an HTTP request.
 type LogEntry struct {
-	Timestamp  string `json:"timestamp"`
+	Timestamp string `json:"timestamp"`
 	Method    string `json:"method"`
 	Path      string `json:"path"`
 	Status    int    `json:"status"`
@@ -24,7 +24,7 @@ type LogEntry struct {
 type LogLevel int
 
 const (
-	LogLevelInfo  LogLevel = iota
+	LogLevelInfo LogLevel = iota
 	LogLevelWarn
 	LogLevelError
 )
@@ -101,6 +101,17 @@ func (w *loggingResponseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// (#377 R181) Flush forwards the embedded Flusher so SSE/streaming
+// responses pass through the logging wrapper unbuffered - without it,
+// sub-4KB events stalled in bufio and real-time streams (token-events)
+// batched through the gateway.
+func (w *loggingResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		w.captured = true
+		f.Flush()
+	}
+}
+
 // RequestLogging returns middleware that logs each request as structured JSON.
 // It uses info level for 2xx, warn for 4xx, error for 5xx.
 // Health check requests (/healthz) are not logged.
@@ -119,11 +130,11 @@ func RequestLogging(logger Logger) func(http.Handler) http.Handler {
 			next.ServeHTTP(lw, r)
 
 			entry := LogEntry{
-				Method:    r.Method,
-				Path:      r.URL.Path,
-				Status:    lw.status,
-				Latency:   time.Since(start).String(),
-				BytesOut:  lw.bytes,
+				Method:   r.Method,
+				Path:     r.URL.Path,
+				Status:   lw.status,
+				Latency:  time.Since(start).String(),
+				BytesOut: lw.bytes,
 			}
 
 			// Extract context values
