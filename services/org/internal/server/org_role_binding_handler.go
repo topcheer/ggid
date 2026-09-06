@@ -108,12 +108,23 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 			CreatedBy string `json:"created_by"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 		if req.UserID == "" || req.RoleID == "" {
 			writeJSONError(w, http.StatusBadRequest, "user_id and role_id are required")
+			return
+		}
+		// (#360 R170) arbitrary non-UUID strings used to be Stored as-is -
+		// phantom authorization records (registry has zero enforcement
+		// consumers today, but future ones may assume UUID shape).
+		if _, err := uuid.Parse(req.UserID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "user_id must be a valid UUID")
+			return
+		}
+		if _, err := uuid.Parse(req.RoleID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "role_id must be a valid UUID")
 			return
 		}
 
@@ -152,14 +163,25 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "binding_id is required")
 			return
 		}
-		// SECURITY: verify binding belongs to this org before delete
-		val, ok := orgRoleBindings.LoadAndDelete(bindingID)
+		// (#360 R170) SECURITY: verify binding belongs to this org BEFORE
+		// delete. The old LoadAndDelete-then-check sequence DESTROYED the
+		// record from the global map even when the OrgID check then 404'd -
+		// a same-tenant admin could delete ANOTHER org's binding by ID.
+		// Load -> verify -> CompareAndDelete: the pointer-value comparison
+		// closes the race window atomically (POST always stores a fresh
+		// pointer, no ABA).
+		val, ok := orgRoleBindings.Load(bindingID)
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "binding not found")
 			return
 		}
 		b := val.(*OrgRoleBinding)
 		if b.OrgID != orgID {
+			writeJSONError(w, http.StatusNotFound, "binding not found")
+			return
+		}
+		if !orgRoleBindings.CompareAndDelete(bindingID, val) {
+			// Raced: another request deleted it first.
 			writeJSONError(w, http.StatusNotFound, "binding not found")
 			return
 		}

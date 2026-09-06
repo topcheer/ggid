@@ -52,7 +52,7 @@ func TestOrgRoleBinding_WriteRequiresAdminScope(t *testing.T) {
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, "/api/v1/organizations/00000000-0000-0000-0000-000000000001/role-bindings",
-			strings.NewReader(`{"user_id":"u1","role_id":"r1"}`))
+			strings.NewReader(`{"user_id":"22222222-2222-2222-2222-222222222222","role_id":"33333333-3333-3333-3333-333333333333"}`))
 		req.Header.Set("X-Tenant-ID", tenant)
 		if tc.scopes != "" {
 			req.Header.Set("X-Scopes", tc.scopes)
