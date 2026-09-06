@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ggid/ggid/pkg/pii"
 )
 
 type StoredCredential struct {
@@ -126,21 +129,29 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 		credVault[req.UserID][req.Key] = cred
 		credVaultMu.Unlock()
 
-		// DB persistence
+		// DB persistence. (#368-family R178) both persistence arms used to
+		// swallow their errors: the in-memory map already holds the value
+		// so reads kept working until restart, then the entry silently
+		// vanished - the exact silent-success shape. Log loudly instead;
+		// keep the 201 because the in-memory store DID succeed.
 		if h.pool != nil {
 			vaultID := req.UserID + ":" + req.Key
-			_, _ = h.pool.Exec(r.Context(), `
+			if _, perr := h.pool.Exec(r.Context(), `
 				INSERT INTO auth_credential_vault (id, user_id, cred_key, encrypted_value, cred_type)
 				VALUES ($1, $2, $3, $4, $5)
 				ON CONFLICT (id) DO UPDATE SET encrypted_value = $4, updated_at = NOW()`,
-				vaultID, req.UserID, req.Key, encVal, "secret")
+				vaultID, req.UserID, req.Key, encVal, "secret"); perr != nil {
+				slog.Error("vault: DB persist failed (entry lost on restart)", "error", perr, "user_id", pii.MaskUUID(req.UserID), "cred_key", req.Key)
+			}
 		} else if h.memMapRepo != nil {
 			vaultID := req.UserID + ":" + req.Key
-			h.memMapRepo.StoreJSON(r.Context(), "auth_credvault_json", vaultID, map[string]any{
+			if perr := h.memMapRepo.StoreJSON(r.Context(), "auth_credvault_json", vaultID, map[string]any{
 				"id": vaultID, "user_id": req.UserID,
 				"cred_key": req.Key, "encrypted_value": encVal,
 				"created_at": now, "updated_at": now,
-			})
+			}); perr != nil {
+				slog.Error("vault: memmap persist failed (entry lost on restart)", "error", perr, "user_id", pii.MaskUUID(req.UserID), "cred_key", req.Key)
+			}
 		}
 
 		writeJSON(w, http.StatusCreated, map[string]any{
