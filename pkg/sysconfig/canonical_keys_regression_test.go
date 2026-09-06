@@ -110,18 +110,22 @@ func TestReset_CanonicalizesAndDeletesBothSpellings(t *testing.T) {
 // message must not pin stale enforcement config forever. An entry older
 // than posTTL must NOT be served from cache.
 func TestGet_StaleSuccessEntryNotServed(t *testing.T) {
+	// Pin the ACTUAL Get path (sa-84 note 2): with a nil pool a reload
+	// falls back to defaults, so Get on a STALE success entry must return
+	// the reloaded (default) config - not the stale cached bytes. A fresh
+	// entry is served as-is.
 	s := &pgStore{negTTL: 3 * time.Second, posTTL: 60 * time.Second}
-	s.cache.Store("t1", &cacheEntry{cfg: DefaultSystemConfig(), loadedAt: time.Now().Add(-2 * time.Minute)})
-	// Pool is nil: a reload attempt would fail-closed to defaults via the
-	// negative path - either way the STALE entry must not be returned
-	// directly, proving the age check fired before the cache hit.
-	if v, ok := s.cache.Load("t1"); ok {
-		if e := v.(*cacheEntry); !e.failed() && time.Since(e.loadedAt) < s.posTTL {
-			t.Fatalf("precondition: entry should be stale")
-		}
+	stale := DefaultSystemConfig()
+	stale.AuthSessionIdleTimeout = 999 * time.Minute // marker that must NOT come back
+	s.cache.Store("t1", &cacheEntry{cfg: stale, loadedAt: time.Now().Add(-2 * time.Minute)})
+	got := s.Get("t1")
+	if got.AuthSessionIdleTimeout == 999*time.Minute {
+		t.Fatalf("stale success entry was served from cache; posTTL fall-through did not fire")
 	}
-	fresh := &cacheEntry{cfg: DefaultSystemConfig(), loadedAt: time.Now()}
-	if time.Since(fresh.loadedAt) >= s.posTTL {
-		t.Fatalf("fresh entry must be within posTTL")
+	fresh := stale
+	s.cache.Store("t2", &cacheEntry{cfg: fresh, loadedAt: time.Now()})
+	got2 := s.Get("t2")
+	if got2.AuthSessionIdleTimeout != 999*time.Minute {
+		t.Fatalf("fresh entry must be served as-is, got idle=%v", got2.AuthSessionIdleTimeout)
 	}
 }

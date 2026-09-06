@@ -326,7 +326,10 @@ func (s *pgStore) subscribe() {
 		if cfg, err := s.loadFromDB(ctx, payload.TenantID); err != nil {
 			s.cache.Delete(payload.TenantID)
 		} else {
-			s.cache.Store(payload.TenantID, &cacheEntry{cfg: cfg})
+			// (#368 sa-84 note) 4th success store: stamp loadedAt here too, or every
+			// broadcast leaves an instantly-stale entry forcing one redundant
+			// reload per tenant on the next Get.
+			s.cache.Store(payload.TenantID, &cacheEntry{cfg: cfg, loadedAt: time.Now()})
 		}
 		cancel()
 		log.Printf("sysconfig: hot-reloaded config for tenant %s (key=%s)", payload.TenantID, payload.Key)
