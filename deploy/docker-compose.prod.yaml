@@ -137,7 +137,8 @@ services:
         condition: service_healthy
     working_dir: /app
     environment:
-      # (#351 R164) required: LoadInternalSecret Fatal without it (fail-closed)
+      # (#351 R164) migrate is psql-only (no Go binary) - these two are
+      # inert here; kept for uniformity with the 7 real consumers.
       GGID_ENV: "production"
       GGID_INTERNAL_SECRET: "${GGID_INTERNAL_SECRET:?set GGID_INTERNAL_SECRET (min 16 chars)}"
       DATABASE_URL: "postgres://${POSTGRES_USER:-ggid}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ggid}?sslmode=disable"
