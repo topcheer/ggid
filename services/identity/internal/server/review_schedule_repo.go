@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -118,8 +119,17 @@ func (r *reviewScheduleRepo) Update(ctx context.Context, s *ReviewSchedule) erro
 }
 
 func (r *reviewScheduleRepo) Delete(ctx context.Context, id, tenantID string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM review_schedules WHERE id = $1 AND tenant_id = $2`, id, tenantID)
-	return err
+	ct, err := r.pool.Exec(ctx, `DELETE FROM review_schedules WHERE id = $1 AND tenant_id = $2`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	// (#363 R171) 0 rows affected used to return nil -> handler 204 - the
+	// service-wide semantics for deleting a MISSING resource is 404
+	// (tenants), not a silent no-op success.
+	if ct.RowsAffected() == 0 {
+		return ggiderrors.NotFound("review schedule", id)
+	}
+	return nil
 }
 
 // ListDue returns all enabled schedules whose next_run_at has passed.
@@ -362,6 +372,10 @@ func (h *HTTPHandler) reviewSchedDelete(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err := h.reviewSchedRepo.Delete(r.Context(), id, tc.TenantID.String()); err != nil {
+		if ge, ok := ggiderrors.AsGGIDError(err); ok && ge.Code == ggiderrors.ErrNotFound {
+			writeJSONError(w, http.StatusNotFound, "schedule not found")
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, "failed to delete schedule")
 		return
 	}

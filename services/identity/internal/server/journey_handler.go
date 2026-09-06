@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"net/http"
 	"strings"
 	"time"
@@ -152,8 +153,15 @@ func (r *journeyRepo) Delete(ctx context.Context, id, tenantID string) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `DELETE FROM journeys WHERE id=$1 AND tenant_id=$2`, id, tenantID)
-	return err
+	ct, err := r.pool.Exec(ctx, `DELETE FROM journeys WHERE id=$1 AND tenant_id=$2`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	// (#363 R171) match tenants' 404-on-missing semantics (was silent 204).
+	if ct.RowsAffected() == 0 {
+		return ggiderrors.NotFound("journey", id)
+	}
+	return nil
 }
 
 // callerTenantID returns the verified caller's tenant ("" when absent).
@@ -323,6 +331,10 @@ func (h *HTTPHandler) journeyDelete(w http.ResponseWriter, r *http.Request, id s
 	}
 	if h.journeyRepo != nil {
 		if err := h.journeyRepo.Delete(r.Context(), id, tenantID); err != nil {
+			if ge, ok := ggiderrors.AsGGIDError(err); ok && ge.Code == ggiderrors.ErrNotFound {
+				writeJSONError(w, http.StatusNotFound, "journey not found")
+				return
+			}
 			writeJSONError(w, http.StatusInternalServerError, "failed to delete")
 			return
 		}
