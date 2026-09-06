@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -128,6 +129,10 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("ProcessImportRecords panic", "error", r, "job_id", job.ID)
+				// (#358 R169) a panic used to strand the job at 'processing'
+				// forever (recover only logged). Write a terminal state so
+				// the job-status escape hatch works.
+				h.markImportJobAborted(job.ID, fmt.Sprintf("internal panic (%v)", r))
 			}
 		}()
 		// Allow up to 30 minutes for 10K records (~180ms/record).
@@ -371,4 +376,27 @@ func validateRecords(records []ImportUserRecord) *ValidationReport {
 	}
 
 	return report
+}
+
+// markImportJobAborted (#358 R169) writes a terminal state for an import
+// job whose processing goroutine died (panic). Fresh short ctx - the work
+// ctx may be expired or cancelled. Best-effort: guarded by its own recover
+// because this runs inside a deferred handler, where a second panic would
+// crash the process.
+func (h *HTTPHandler) markImportJobAborted(jobID, reason string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("import abort-marker write panicked", "job_id", jobID, "error", r)
+		}
+	}()
+	if h.importJobRepo == nil {
+		return
+	}
+	fctx, fcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer fcancel()
+	if err := h.importJobRepo.Complete(fctx, jobID, 0, 0, []ImportRowError{{
+		Row: 0, Error: "job aborted: " + reason,
+	}}); err != nil {
+		slog.Error("failed to write import abort marker", "job_id", jobID, "error", err)
+	}
 }

@@ -173,7 +173,15 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 		return
 	}
 
-	if err := repo.StartProcessing(ctx, jobID); err != nil {
+	// (#358 R169) job-state writes use a FRESH short context, decoupled from
+	// the 30-min work ctx: when the work deadline fires mid-loop the old code
+	// called repo.Complete on the EXPIRED ctx, which failed (error only
+	// logged) and stranded the job at 'processing' forever - the 'failed'
+	// status documented at the enum had zero writers and no reaper existed.
+	wctx, wcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer wcancel()
+
+	if err := repo.StartProcessing(wctx, jobID); err != nil {
 		slog.Error("failed to mark job as processing", "job_id", jobID, "error", err)
 	}
 
@@ -191,20 +199,37 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 			importErrors = append(importErrors, ImportRowError{
 				Row: 0, Error: "quota service unavailable; import aborted",
 			})
-			_ = repo.Complete(ctx, jobID, 0, len(records), importErrors)
+			if err := repo.Complete(wctx, jobID, 0, len(records), importErrors); err != nil {
+				slog.Error("failed to complete (abort) import job", "job_id", jobID, "error", err)
+			}
 			return
 		}
 		if !allowed || remaining < len(records) {
 			importErrors = append(importErrors, ImportRowError{
 				Row: 0, Error: fmt.Sprintf("import exceeds remaining user quota (%d rows, %d remaining)", len(records), remaining),
 			})
-			_ = repo.Complete(ctx, jobID, 0, len(records), importErrors)
+			if err := repo.Complete(wctx, jobID, 0, len(records), importErrors); err != nil {
+				slog.Error("failed to complete (quota) import job", "job_id", jobID, "error", err)
+			}
 			return
 		}
 	}
 
 	for i, rec := range records {
 		rowNum := i + 1
+
+		// (#358 R169) work-deadline exhaustion previously ran the loop to
+		// the end failing every remaining row AND stranded the job (see
+		// wctx note above). Stop cleanly at the deadline with a visible
+		// marker row; already-imported counts survive via the wctx write.
+		if err := ctx.Err(); err != nil {
+			importErrors = append(importErrors, ImportRowError{
+				Row: rowNum, Username: rec.Username,
+				Error: fmt.Sprintf("job aborted: work deadline exceeded (%v); remaining rows not processed", err),
+			})
+			failed += len(records) - i
+			break
+		}
 
 		// Validate email format.
 		if rec.Email == "" || !isValidEmail(rec.Email) {
@@ -259,7 +284,7 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 
 		// Commit progress every 100 rows.
 		if (i+1)%100 == 0 {
-			_ = repo.UpdateProgress(ctx, jobID, imported, failed, importErrors)
+			_ = repo.UpdateProgress(wctx, jobID, imported, failed, importErrors)
 		}
 	}
 
@@ -268,8 +293,10 @@ func (h *HTTPHandler) ProcessImportRecords(ctx context.Context, jobID string, te
 	// (the old check-then-act pattern here both raced and, with the service
 	// claim in place, would have double-counted every imported user).
 
-	// Mark job as complete.
-	if err := repo.Complete(ctx, jobID, imported, failed, importErrors); err != nil {
+	// Mark job as complete (wctx: terminal write must survive an expired
+	// work deadline - a single transient failure here used to strand the
+	// job at 'processing' with the counts frozen at the last tick).
+	if err := repo.Complete(wctx, jobID, imported, failed, importErrors); err != nil {
 		slog.Error("failed to complete import job", "job_id", jobID, "error", err)
 	}
 
