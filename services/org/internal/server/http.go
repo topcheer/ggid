@@ -888,6 +888,14 @@ func (s *HTTPServer) createTeam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, teamToJSON(created))
 }
 
+// parseIntDefault parses a query param with a fallback (#374 R179).
+func parseIntDefault(v string, def int) int {
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return n
+	}
+	return def
+}
+
 func (s *HTTPServer) listTeams(w http.ResponseWriter, r *http.Request) {
 	orgIDStr := r.URL.Query().Get("org_id")
 	if orgIDStr == "" {
@@ -904,7 +912,11 @@ func (s *HTTPServer) listTeams(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	teams, err := s.teamSvc.List(r.Context(), orgID, 1, 100)
+	// (#374 R179) the handler used to hardcode (1, 100) and omit any
+	// total - teams beyond the 100th were unreachable AND undetectable.
+	page := parseIntDefault(r.URL.Query().Get("page"), 1)
+	pageSize := parseIntDefault(r.URL.Query().Get("page_size"), 50)
+	teams, total, err := s.teamSvc.List(r.Context(), orgID, page, pageSize)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -913,7 +925,7 @@ func (s *HTTPServer) listTeams(w http.ResponseWriter, r *http.Request) {
 	for i, t := range teams {
 		result[i] = teamToJSON(t)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"teams": result})
+	writeJSON(w, http.StatusOK, map[string]any{"teams": result, "total": total})
 }
 
 func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.UUID) {

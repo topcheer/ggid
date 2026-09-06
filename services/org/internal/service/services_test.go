@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
-	"strings"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ggid/ggid/services/org/internal/domain"
@@ -252,15 +252,15 @@ func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Team, e
 	return nil, errors.New("not found")
 }
 
-func (m *mockTeamRepo) ListByOrg(_ context.Context, _ uuid.UUID, _, _ int) ([]*domain.Team, error) {
+func (m *mockTeamRepo) ListByOrg(_ context.Context, _ uuid.UUID, _, _ int) ([]*domain.Team, int, error) {
 	if m.listErr != nil {
-		return nil, m.listErr
+		return nil, 0, m.listErr
 	}
 	var result []*domain.Team
 	for _, t := range m.teams {
 		result = append(result, t)
 	}
-	return result, nil
+	return result, len(result), nil
 }
 
 func (m *mockTeamRepo) Delete(_ context.Context, id uuid.UUID) error {
@@ -930,7 +930,7 @@ func TestDeptService_List(t *testing.T) {
 
 func TestTeamService_List(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	_, err := svc.List(context.Background(), uuid.New(), 1, 50)
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50) // (#374) total added
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1101,7 +1101,7 @@ func TestTeamService_Create_RepoError(t *testing.T) {
 func TestTeamService_List_PageSizeClamping(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	// pageSize > 200 should be clamped to 50
-	_, err := svc.List(context.Background(), uuid.New(), 1, 500)
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 500) // (#374) total added
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1166,7 +1166,7 @@ func TestTeamService_Update_RepoError(t *testing.T) {
 func TestTeamService_List_RepoError(t *testing.T) {
 	repo := &mockTeamRepo{listErr: errors.New("db error")}
 	svc := NewTeamService(repo)
-	_, err := svc.List(context.Background(), uuid.New(), 1, 50)
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50) // (#374) total added
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1175,7 +1175,7 @@ func TestTeamService_List_RepoError(t *testing.T) {
 func TestTeamService_List_ZeroPageSize(t *testing.T) {
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}}
 	svc := NewTeamService(repo)
-	_, err := svc.List(context.Background(), uuid.New(), 1, 0)
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 0)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}

@@ -138,7 +138,7 @@ func (r *MembershipRepository) List(ctx context.Context, filter ListMembersFilte
 		n++
 	}
 
-	query += fmt.Sprintf(` ORDER BY joined_at DESC NULLS LAST LIMIT $%d OFFSET $%d`, n, n+1)
+	query += fmt.Sprintf(` ORDER BY joined_at DESC NULLS LAST, id DESC LIMIT $%d OFFSET $%d`, n, n+1)
 	args = append(args, limit, offset)
 
 	rows, err := r.db.Query(ctx, query, args...)

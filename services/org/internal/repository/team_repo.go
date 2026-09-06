@@ -42,25 +42,32 @@ func (r *TeamRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Tea
 
 // ListByOrg lists teams within an organization.
 // NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; handler-layer validateObjectTenant is the effective guard (see #56).
-func (r *TeamRepository) ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, error) {
+func (r *TeamRepository) ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, int, error) {
+	// (#374 R179) COUNT(*) OVER() carries the full corpus total through
+	// the paged query (#362 pattern) so the handler can expose truncation
+	// instead of a silent 100-cap.
 	query := `
-		SELECT id, org_id, name, description, created_by, created_at
-		FROM teams WHERE org_id = $1 AND tenant_id = (SELECT tenant_id FROM teams WHERE org_id = $1 LIMIT 1) ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+		SELECT id, org_id, name, description, created_by, created_at, COUNT(*) OVER()
+		FROM teams WHERE org_id = $1 AND tenant_id = (SELECT tenant_id FROM teams WHERE org_id = $1 LIMIT 1) ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, orgID, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list teams: %w", err)
+		return nil, 0, fmt.Errorf("list teams: %w", err)
 	}
 	defer rows.Close()
 
 	var teams []*domain.Team
+	total := 0
 	for rows.Next() {
 		t := &domain.Team{}
-		if err := rows.Scan(&t.ID, &t.OrgID, &t.Name, &t.Description, &t.CreatedBy, &t.CreatedAt); err != nil {
-			return nil, err
+		if err := rows.Scan(&t.ID, &t.OrgID, &t.Name, &t.Description, &t.CreatedBy, &t.CreatedAt, &total); err != nil {
+			return nil, 0, err
 		}
 		teams = append(teams, t)
 	}
-	return teams, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return teams, total, nil
 }
 
 // Delete removes a team.

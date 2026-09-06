@@ -93,6 +93,7 @@ func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department) error 
 	m.depts[dept.ID] = dept
 	return nil
 }
+
 // UpdatePathPrefix satisfies service.DeptRepo (#83 R37 atomic cascade).
 func (m *mockDeptRepo) UpdatePathPrefix(_ context.Context, oldPrefix, newPrefix string) error {
 	return nil
@@ -121,14 +122,14 @@ func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Team, e
 	}
 	return nil, errTestNotFound
 }
-func (m *mockTeamRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _, _ int) ([]*domain.Team, error) {
+func (m *mockTeamRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _, _ int) ([]*domain.Team, int, error) {
 	var result []*domain.Team
 	for _, t := range m.teams {
 		if t.OrgID == orgID {
 			result = append(result, t)
 		}
 	}
-	return result, nil
+	return result, len(result), nil
 }
 func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team) error {
 	m.teams[team.ID] = team

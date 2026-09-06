@@ -613,7 +613,7 @@ func (h *TeamHandler) ListTeams(ctx context.Context, req *pb.ListTeamsRequest) (
 	}
 	page := parsePageToken(req.GetPageToken())
 	pageSize := int(req.GetPageSize())
-	teams, err := h.svc.List(ctx, orgID, page, pageSize)
+	teams, _, err := h.svc.List(ctx, orgID, page, pageSize) // total unused: pb ListResponse has no total field yet (#374)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}

@@ -87,7 +87,7 @@ func (r *OrgRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID, li
 	query := `
 		SELECT id, tenant_id, parent_id, name, path::text, metadata, created_at, updated_at
 		FROM organizations WHERE tenant_id = $1
-		ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+		ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, tenantID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list organizations: %w", err)

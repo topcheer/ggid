@@ -48,7 +48,7 @@ type DeptRepo interface {
 type TeamRepo interface {
 	Create(ctx context.Context, team *domain.Team) error
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Team, error)
-	ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, error)
+	ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, int, error)
 	Update(ctx context.Context, team *domain.Team) error
 	Delete(ctx context.Context, id uuid.UUID) error
 }
@@ -262,7 +262,7 @@ func (s *TeamService) Get(ctx context.Context, id uuid.UUID) (*domain.Team, erro
 	return s.repo.GetByID(ctx, id)
 }
 
-func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize int) ([]*domain.Team, error) {
+func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize int) ([]*domain.Team, int, error) {
 	if pageSize <= 0 || pageSize > 200 {
 		pageSize = 50
 	}

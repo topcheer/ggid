@@ -384,9 +384,13 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		pageSize = 20
 	}
 
+	// (#373 R179) unique secondary key: the default created_at (and
+	// updated_at) are NOT unique - tied rows may reorder between page
+	// boundaries under OFFSET paging, silently duplicating or dropping
+	// rows. id keeps the total order stable.
 	query := fmt.Sprintf(
-		"SELECT %s FROM users WHERE %s ORDER BY %s %s LIMIT $%d OFFSET $%d",
-		userColumns, whereClause, sortBy, orderDir, argIdx, argIdx+1,
+		"SELECT %s FROM users WHERE %s ORDER BY %s %s, id %s LIMIT $%d OFFSET $%d",
+		userColumns, whereClause, sortBy, orderDir, orderDir, argIdx, argIdx+1,
 	)
 	args = append(args, pageSize, filter.Offset)
 
