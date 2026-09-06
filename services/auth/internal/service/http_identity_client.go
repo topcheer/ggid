@@ -148,16 +148,25 @@ func (c *HTTPIdentityClient) GetUserByID(ctx context.Context, tenantID, userID u
 // GetUserRoles fetches the user's assigned role keys from the Identity Service.
 // Calls GET /api/v1/users/{id}/roles and extracts role keys.
 // Falls back to ["user"] on any error to ensure users always get basic access.
+// (#353 R166) the fallback is a DELIBERATE availability choice (social/JIT
+// login survives a partial identity outage) but it was completely silent -
+// every outage minted baseline ["user"] JWTs with zero log/metric/sentinel,
+// so admins lost elevation invisibly and callers could not distinguish
+// degradation from a genuine user. Each degraded branch now logs an error;
+// if fail-closed is ever preferred, switch these returns to wrapped errors
+// and let callers decide.
 func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID uuid.UUID) ([]string, error) {
 	url := fmt.Sprintf("%s/api/v1/users/%s/roles", c.baseURL, userID)
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.Header.Set("X-Tenant-ID", tenantID.String())
 	resp, err := c.client.Do(req)
 	if err != nil {
+		slog.Error("identity outage: degraded roles fallback", "user_id", userID, "err", err)
 		return []string{"user"}, nil // degraded mode — give basic access
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		slog.Error("identity degraded: roles lookup non-200", "user_id", userID, "status", resp.StatusCode)
 		return []string{"user"}, nil
 	}
 	var result struct {
@@ -167,10 +176,11 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		} `json:"roles"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		slog.Error("identity degraded: roles decode failed", "user_id", userID, "err", err)
 		return []string{"user"}, nil
 	}
 	if len(result.Roles) == 0 {
-		return []string{"user"}, nil
+		return []string{"user"}, nil // legit empty, not degradation
 	}
 	scopes := make([]string, 0, len(result.Roles)+1)
 
@@ -212,6 +222,7 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		scopes = append(scopes, key)
 	}
 	if len(scopes) == 0 {
+		slog.Warn("identity degraded: all roles filtered as platform-reserved, falling back", "user_id", userID)
 		return []string{"user"}, nil
 	}
 	return scopes, nil
@@ -226,10 +237,12 @@ func (c *HTTPIdentityClient) GetUserPermissions(ctx context.Context, tenantID, u
 	req.Header.Set("X-Tenant-ID", tenantID.String())
 	resp, err := c.client.Do(req)
 	if err != nil {
+		slog.Error("identity outage: degraded permissions fallback", "user_id", userID, "err", err)
 		return nil, nil // degraded mode
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		slog.Error("identity degraded: permissions lookup non-200", "user_id", userID, "status", resp.StatusCode)
 		return nil, nil
 	}
 	var result struct {
@@ -238,6 +251,7 @@ func (c *HTTPIdentityClient) GetUserPermissions(ctx context.Context, tenantID, u
 		} `json:"permissions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		slog.Error("identity degraded: permissions decode failed", "user_id", userID, "err", err)
 		return nil, nil
 	}
 	perms := make([]string, 0, len(result.Permissions))
