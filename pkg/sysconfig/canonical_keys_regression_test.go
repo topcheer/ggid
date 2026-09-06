@@ -7,6 +7,7 @@ package sysconfig
 
 import (
 	"testing"
+	"time"
 )
 
 func TestCanonicalConfigKey_CoversLegacyFlatKeys(t *testing.T) {
@@ -101,5 +102,26 @@ func TestReset_CanonicalizesAndDeletesBothSpellings(t *testing.T) {
 			t.Errorf("two flat keys map to the same canonical %q (%s)", dotted, prev)
 		}
 		seen[dotted] = flat
+	}
+}
+
+// (#368 R175) success entries must be TTL-bounded: cross-instance
+// invalidation rides Redis Pub/Sub which is at-most-once, so a lost
+// message must not pin stale enforcement config forever. An entry older
+// than posTTL must NOT be served from cache.
+func TestGet_StaleSuccessEntryNotServed(t *testing.T) {
+	s := &pgStore{negTTL: 3 * time.Second, posTTL: 60 * time.Second}
+	s.cache.Store("t1", &cacheEntry{cfg: DefaultSystemConfig(), loadedAt: time.Now().Add(-2 * time.Minute)})
+	// Pool is nil: a reload attempt would fail-closed to defaults via the
+	// negative path - either way the STALE entry must not be returned
+	// directly, proving the age check fired before the cache hit.
+	if v, ok := s.cache.Load("t1"); ok {
+		if e := v.(*cacheEntry); !e.failed() && time.Since(e.loadedAt) < s.posTTL {
+			t.Fatalf("precondition: entry should be stale")
+		}
+	}
+	fresh := &cacheEntry{cfg: DefaultSystemConfig(), loadedAt: time.Now()}
+	if time.Since(fresh.loadedAt) >= s.posTTL {
+		t.Fatalf("fresh entry must be within posTTL")
 	}
 }

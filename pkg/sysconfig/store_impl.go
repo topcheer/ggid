@@ -41,6 +41,7 @@ type pgStore struct {
 	cache   sync.Map // tenantID → *cacheEntry
 	sfGroup singleflightGroup
 	negTTL  time.Duration // how long a failed load suppresses re-queries
+	posTTL  time.Duration // (#368) bounded staleness for SUCCESS entries
 }
 
 // singleflightGroup collapses concurrent loads per tenant (#134).
@@ -58,6 +59,7 @@ func (sg *singleflightGroup) Do(key string, fn func() (any, error)) (any, error,
 type cacheEntry struct {
 	cfg      SystemConfig
 	failedAt time.Time // zero on success entries
+	loadedAt time.Time // (#368) success-entry freshness bound
 }
 
 func (e *cacheEntry) failed() bool { return !e.failedAt.IsZero() }
@@ -66,7 +68,7 @@ func (e *cacheEntry) failed() bool { return !e.failedAt.IsZero() }
 // pool: PostgreSQL connection for persistence.
 // rdb: Redis client for caching + Pub/Sub. May be nil (degrades to DB-only).
 func NewStore(pool *pgxpool.Pool, rdb *redis.Client) Store {
-	s := &pgStore{pool: pool, rdb: rdb, negTTL: 3 * time.Second}
+	s := &pgStore{pool: pool, rdb: rdb, negTTL: 3 * time.Second, posTTL: 60 * time.Second}
 	if rdb != nil {
 		go s.subscribe()
 	}
@@ -83,7 +85,16 @@ func (s *pgStore) Get(tenantID string) SystemConfig {
 				return e.cfg
 			}
 			if !e.failed() {
-				return e.cfg
+				// (#368 R175) cross-instance invalidation travels over Redis
+				// Pub/Sub, which is at-most-once: a lost message (publish
+				// during a Redis blip, or a subscriber reconnect window)
+				// used to pin the OLD enforcement config on this replica
+				// until restart. A bounded success TTL re-queries at most
+				// once per posTTL, converging any missed invalidation.
+				if time.Since(e.loadedAt) < s.posTTL {
+					return e.cfg
+				}
+				// stale success entry: fall through to reload.
 			}
 			// stale failure entry past the window: fall through to reload.
 		}
@@ -107,7 +118,7 @@ func (s *pgStore) Get(tenantID string) SystemConfig {
 		s.cache.Store(tenantID, &cacheEntry{cfg: cfg, failedAt: time.Now()})
 		return cfg
 	}
-	s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
+	s.cache.Store(tenantID, &cacheEntry{cfg: cfg, loadedAt: time.Now()})
 	return cfg
 }
 
@@ -253,7 +264,7 @@ func (s *pgStore) Set(ctx context.Context, tenantID, key, value string) error {
 	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
 		s.cache.Delete(tenantID)
 	} else {
-		s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
+		s.cache.Store(tenantID, &cacheEntry{cfg: cfg, loadedAt: time.Now()})
 	}
 	// Broadcast change
 	s.broadcast(ctx, tenantID, canonical)
@@ -279,7 +290,7 @@ func (s *pgStore) Reset(ctx context.Context, tenantID, key string) error {
 	if cfg, err := s.loadFromDB(ctx, tenantID); err != nil {
 		s.cache.Delete(tenantID)
 	} else {
-		s.cache.Store(tenantID, &cacheEntry{cfg: cfg})
+		s.cache.Store(tenantID, &cacheEntry{cfg: cfg, loadedAt: time.Now()})
 	}
 	s.broadcast(ctx, tenantID, key)
 	return nil
