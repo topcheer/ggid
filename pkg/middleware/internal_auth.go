@@ -87,7 +87,7 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Check whitelist.
 			for _, path := range cfg.Whitelist {
-				if r.URL.Path == path || strings.HasPrefix(r.URL.Path, path) {
+				if whitelistMatch(r.URL.Path, path) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -319,6 +319,21 @@ var relayAllowedServices = map[string]bool{
 	"auth-service":   true,
 }
 
+// whitelistMatch reports whether request path p matches a whitelist
+// entry. Entries NOT ending in '/' are EXACT matches only; entries
+// ending in '/' are prefix matches. (R185 sa-119/sa-121) the old bare
+// strings.HasPrefix over-matched: whitelist entry
+// "/api/v1/tenants/resolve" also skipped the relay HMAC gate for
+// "/resolveX" AND "/resolve/<sub>". Latent-only today (downstream
+// fail-closed), but the first future non-UUID-keyed handler under the
+// prefix would become silently unauthenticated.
+func whitelistMatch(p, entry string) bool {
+	if p == entry {
+		return true
+	}
+	return strings.HasSuffix(entry, "/") && strings.HasPrefix(p, entry)
+}
+
 func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 	if len(cfg.Secret) == 0 {
 		cfg.Secret = LoadInternalSecret()
@@ -332,7 +347,7 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for _, path := range cfg.Whitelist {
-				if r.URL.Path == path || strings.HasPrefix(r.URL.Path, path) {
+				if whitelistMatch(r.URL.Path, path) {
 					// (#337 R148, revised R149) whitelisted paths are
 					// unauthenticated pass-throughs (health, /oauth/
 					// protocol endpoints, .well-known) - a caller reaching

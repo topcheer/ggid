@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -40,11 +41,16 @@ func (h *HTTPHandler) handleDeprovision(ctx context.Context, userID uuid.UUID, w
 	// "failed" step and STILL returned 200 {status:"deprovisioned"}.
 	_, err = h.svc.DeactivateUser(ctx, userID)
 	if err != nil {
+		// (R185 sa-120/sa-121) err.Error() inlines the raw pgx cause
+		// (host/user/dbname via the pkg/errors 'code: message: %v' format)
+		// into an admin-reachable 500 body - and this body was the ONLY
+		// error record server-side, so the slog line is not optional.
+		slog.Error("deprovision: deactivate failed", "user_id", userID.String(), "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"status":  "failed",
 			"user_id": userID.String(),
 			"steps": []map[string]any{{
-				"step": "deactivate", "status": "failed", "error": err.Error(),
+				"step": "deactivate", "status": "failed", "error": "deactivation failed",
 			}},
 		})
 		return
