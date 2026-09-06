@@ -284,13 +284,25 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 			return
 		}
 
-		// Apply each operation, then persist once.
+		// Apply each operation, then persist once. (#370 R176) the PATCH
+		// arm now enforces the SAME invariants as createGroup (:163-174):
+		// displayName non-empty and <=255 (VARCHAR(255) overflow used to
+		// surface as a generic 500), and the 10000-member cap (a single
+		// PATCH could exceed the create ceiling).
 		for _, op := range patch.Operations {
 			opPath := strings.ToLower(strings.TrimSpace(op.Path))
 			switch strings.ToLower(op.Op) {
 			case "replace":
 				if opPath == "displayname" {
 					if name, ok := op.Value.(string); ok {
+						if name == "" {
+							writeSCIMError(w, http.StatusBadRequest, "displayName must not be empty")
+							return
+						}
+						if len(name) > 255 {
+							writeSCIMError(w, http.StatusBadRequest, "displayName exceeds 255 characters")
+							return
+						}
 						group.DisplayName = name
 					}
 				} else if opPath == "members" {
@@ -328,6 +340,10 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 			}
 		}
 
+		if len(group.Members) > 10000 {
+			writeSCIMError(w, http.StatusBadRequest, "members exceed 10000 entries")
+			return
+		}
 		if err := dbUpdateGroup(r.Context(), pool, tc.TenantID, group); err != nil {
 			writeSCIMError(w, http.StatusInternalServerError, "failed to update group")
 			return

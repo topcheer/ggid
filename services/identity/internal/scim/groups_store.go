@@ -47,9 +47,10 @@ func dbCreateGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, 
 // dbGetGroup loads a SCIM group by ID. Returns nil when not found.
 func dbGetGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, id string) (*SCIMGroup, error) {
 	var displayName string
+	var membersJSON []byte
 	err := pool.QueryRow(ctx, `
-		SELECT display_name FROM scim_groups WHERE id = $1 AND tenant_id = $2
-	`, id, tenantID).Scan(&displayName)
+		SELECT display_name, COALESCE(members, '[]'::jsonb) FROM scim_groups WHERE id = $1 AND tenant_id = $2
+	`, id, tenantID).Scan(&displayName, &membersJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +59,13 @@ func dbGetGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, id 
 		ID:          id,
 		DisplayName: displayName,
 		Meta:        SCIMMeta{ResourceType: "Group", Location: "/scim/v2/Groups/" + id},
+	}
+	// (#370 R176) load EXISTING members: dbGetGroup used to select only
+	// display_name, so every PATCH started from Members=nil and the
+	// wholesale update silently DROPPED all stored members - a PATCH 'add'
+	// was a destructive replace in disguise.
+	if len(membersJSON) > 0 {
+		_ = json.Unmarshal(membersJSON, &g.Members)
 	}
 	return g, nil
 }
@@ -77,7 +85,7 @@ func dbListGroups(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (
 	var out []SCIMGroup
 	for rows.Next() {
 		var (
-			id, name   string
+			id, name string
 		)
 		if err := rows.Scan(&id, &name); err != nil {
 			continue
