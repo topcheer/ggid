@@ -145,6 +145,9 @@ func (r *accessBrokerRepo) ListApps(ctx context.Context, tenantID uuid.UUID) ([]
 		}
 		apps = append(apps, app)
 	}
+	if err := rows.Err(); err != nil { // (R181 sa-106 followup) truncated list with nil error on mid-iteration drop
+		return nil, fmt.Errorf("list apps: %w", err)
+	}
 	return apps, nil
 }
 
