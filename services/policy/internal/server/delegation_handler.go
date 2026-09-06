@@ -37,6 +37,14 @@ func (s *HTTPServer) handleDelegate(w http.ResponseWriter, r *http.Request) {
 	if hours <= 0 {
 		hours = 24 * time.Hour // default 24h
 	}
+	// (#177 family, R184 sa-117 residual) mirror the delegated_admin 720h
+	// cap: this sibling path accepted unbounded MaxDurationH while
+	// delegated_admin_handler.go rejects >720h - same family, admin-only
+	// and in-memory-store mitigated, but the asymmetry invited drift.
+	if hours > 720*time.Hour {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max_duration_hours exceeds the 720h maximum"})
+		return
+	}
 	// SECURITY: Use caller's identity as delegator, not request body value.
 	delegatorIDStr := r.Header.Get("X-User-ID")
 	if delegatorIDStr == "" {

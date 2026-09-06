@@ -177,6 +177,12 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// (R183 sa-113 V4 residual) 'total' must be the MATCH count, not the
+	// returned-page length: it was computed after truncation, so a generic
+	// paginator always saw exactly one page and could never discover
+	// overflow. Capture the pre-truncation count first.
+	totalMatches := len(scored)
+
 	// Apply limit
 	if len(scored) > limit {
 		scored = scored[:limit]
@@ -191,7 +197,7 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":              query,
 		"results":            scored,
-		"total":              len(scored),
+		"total":              totalMatches,
 		"match_type_summary": matchTypeSummary,
 	})
 }
