@@ -3,10 +3,12 @@ package posture
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -28,30 +30,30 @@ type PosturePolicy struct {
 
 // PostureInput is the raw device telemetry for evaluation.
 type PostureInput struct {
-	DeviceID       string `json:"device_id"`
-	OSVersion      string `json:"os_version"`
-	DiskEncrypted  bool   `json:"disk_encrypted"`
-	Jailbroken     bool   `json:"jailbroken"`
-	ScreenLock     bool   `json:"screen_lock"`
-	MDMEnrolled    bool   `json:"mdm_enrolled"`
-	CertValid      bool   `json:"cert_valid"`
+	DeviceID      string `json:"device_id"`
+	OSVersion     string `json:"os_version"`
+	DiskEncrypted bool   `json:"disk_encrypted"`
+	Jailbroken    bool   `json:"jailbroken"`
+	ScreenLock    bool   `json:"screen_lock"`
+	MDMEnrolled   bool   `json:"mdm_enrolled"`
+	CertValid     bool   `json:"cert_valid"`
 }
 
 // PostureResult is the evaluation outcome.
 type PostureResult struct {
-	DeviceID   string           `json:"device_id"`
-	Score      int              `json:"score"`       // 0-100
-	Compliant  bool             `json:"compliant"`
-	Action     string           `json:"action"`      // allow | step_up | block
-	Checks     []CheckResult    `json:"checks"`
-	EvaluatedAt time.Time       `json:"evaluated_at"`
+	DeviceID    string        `json:"device_id"`
+	Score       int           `json:"score"` // 0-100
+	Compliant   bool          `json:"compliant"`
+	Action      string        `json:"action"` // allow | step_up | block
+	Checks      []CheckResult `json:"checks"`
+	EvaluatedAt time.Time     `json:"evaluated_at"`
 }
 
 // CheckResult is the outcome of a single posture check.
 type CheckResult struct {
-	Name    string `json:"name"`
-	Passed  bool   `json:"passed"`
-	Detail  string `json:"detail"`
+	Name   string `json:"name"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail"`
 }
 
 // DefaultPosturePolicy returns a production-ready default policy.
@@ -73,8 +75,8 @@ func DefaultPosturePolicy(tenantID string) PosturePolicy {
 
 // Engine evaluates device posture against policies.
 type Engine struct {
-	pool    *pgxpool.Pool
-	mu      sync.RWMutex
+	pool     *pgxpool.Pool
+	mu       sync.RWMutex
 	policies map[string]PosturePolicy // tenantID → policy
 }
 
@@ -292,7 +294,14 @@ func (e *Engine) GetLatestScore(ctx context.Context, tenantID, deviceID string) 
 		`SELECT device_id, score, checks, evaluated_at FROM device_posture_scores WHERE tenant_id=$1 AND device_id=$2 ORDER BY evaluated_at DESC LIMIT 1`,
 		tenantID, deviceID).Scan(&result.DeviceID, &result.Score, &checksJSON, &result.EvaluatedAt)
 	if err != nil {
-		return nil, nil
+		// (#371 R177) 'no data' and 'store failed' are different answers:
+		// the old return-nil-nil collapsed a PG outage into 404 at the
+		// handler, keeping 5xx metrics flat while every posture read
+		// said 'no record'.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("posture latest score: %w", err)
 	}
 	_ = json.Unmarshal(checksJSON, &result.Checks)
 	result.Compliant = result.Score >= e.GetPolicy(tenantID).MinScore

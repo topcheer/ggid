@@ -1787,6 +1787,9 @@ func (gw *Gateway) SetPostureDropHandler(fn func(ctx context.Context, tenantID, 
 func (gw *Gateway) handlePostureEvaluate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if gw.postureEngine == nil {
+		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
+		// with an error body - the live '200-masks-error' family.
+		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
 		return
 	}
@@ -1807,7 +1810,17 @@ func (gw *Gateway) handlePostureEvaluate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result := gw.postureEngine.Evaluate(tenantID, input)
-	gw.postureEngine.PersistResult(r.Context(), tenantID, result)
+	// (#371 R177) the durable write is the ONLY audit/history record of
+	// this evaluation - a swallowed failure meant 200 + sessions revoked +
+	// no history row anywhere (double silence: the engine does not log
+	// either). Surface it: log loudly and mark the response. The revocation
+	// below is intentionally NOT gated on persist success - it is the
+	// safety action; losing the record must not let a non-compliant device
+	// keep its sessions.
+	persistErr := gw.postureEngine.PersistResult(r.Context(), tenantID, result)
+	if persistErr != nil {
+		slog.Error("posture: persist result failed (history lost)", "error", persistErr, "tenant", tenantID, "device", result.DeviceID, "score", result.Score)
+	}
 
 	// Posture drop: when device is non-compliant or blocked, revoke sessions.
 	if !result.Compliant || result.Action == "block" {
@@ -1822,12 +1835,19 @@ func (gw *Gateway) handlePostureEvaluate(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	_ = json.NewEncoder(w).Encode(result)
+	resp := struct {
+		posture.PostureResult
+		Persisted bool `json:"persisted"`
+	}{PostureResult: result, Persisted: persistErr == nil}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (gw *Gateway) handlePostureGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if gw.postureEngine == nil {
+		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
+		// with an error body - the live '200-masks-error' family.
+		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
 		return
 	}
@@ -1841,7 +1861,14 @@ func (gw *Gateway) handlePostureGet(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "tenant context required"})
 		return
 	}
-	result, _ := gw.postureEngine.GetLatestScore(r.Context(), tenantID, deviceID)
+	result, gsErr := gw.postureEngine.GetLatestScore(r.Context(), tenantID, deviceID)
+	if gsErr != nil {
+		// (#371 R177) store failure is a 503, not a 404: masking an
+		// outage as 'no data' kept 5xx metrics flat (monitoring blind).
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture store unavailable"})
+		return
+	}
 	if result == nil {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "no posture data for device"})
@@ -1853,6 +1880,9 @@ func (gw *Gateway) handlePostureGet(w http.ResponseWriter, r *http.Request) {
 func (gw *Gateway) handlePostureGetPolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if gw.postureEngine == nil {
+		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
+		// with an error body - the live '200-masks-error' family.
+		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
 		return
 	}

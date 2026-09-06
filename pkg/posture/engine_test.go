@@ -1,6 +1,9 @@
 package posture
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestEvaluate_FullyCompliant(t *testing.T) {
 	engine := NewEngine(nil)
@@ -156,5 +159,17 @@ func TestEvaluate_StepUpAction(t *testing.T) {
 
 	if result.Action != "step_up" {
 		t.Fatalf("expected step_up, got %s", result.Action)
+	}
+}
+
+// (#371 R177) 'no data' and 'store failed' are different answers:
+// GetLatestScore must collapse ONLY pgx.ErrNoRows into (nil, nil) so a
+// store outage surfaces as an error (handler 503) instead of a 404 that
+// keeps 5xx metrics flat. With no pool the contract stays (nil, nil).
+func TestGetLatestScore_NilPoolIsNoData(t *testing.T) {
+	e := &Engine{}
+	res, err := e.GetLatestScore(context.Background(), "t", "d")
+	if res != nil || err != nil {
+		t.Fatalf("nil pool must be (nil, nil), got res=%v err=%v", res, err)
 	}
 }
