@@ -14,6 +14,15 @@ import (
 // PUT  /api/v1/admin/config/{key}    — update a config key
 // POST /api/v1/admin/config/{key}/reset — reset a key to default
 func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
+	// (#410 R211) config writes are admin territory: auth.max_attempts,
+	// session_timeout_minutes, gateway.rate_limit_tokens are tenant-wide
+	// security baselines - the ungated PUT/reset let any authenticated
+	// user weaken them (4th instance of the #409 family; identity's
+	// system_config_handler gates the same sys_config table).
+	if r.Method != http.MethodGet && !hasAdminScope(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 	tenantID := tenantIDFromRequest(r)
 
 	// GET — list all
