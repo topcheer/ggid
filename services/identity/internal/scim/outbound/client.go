@@ -4,16 +4,33 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// SCIMStatusError (#385 R189 sa-136/sa-138) carries the HTTP status out of
+// executeSCIM so Execute's retry loop can classify permanent 4xx (no retry)
+// from transient 408/429/5xx (retryable). Previously every >=400 collapsed
+// into one error class and permanent failures were re-issued twice.
+type SCIMStatusError struct {
+	Op   string
+	Code int
+}
+
+func (e *SCIMStatusError) Error() string { return "SCIM " + e.Op + " returned " + strconv.Itoa(e.Code) }
+
+// Retryable: 408 request-timeout and 429 rate-limit are worth retrying;
+// other 4xx are permanent; 5xx are downstream trouble worth another attempt.
+func (e *SCIMStatusError) Retryable() bool { return e.Code == 408 || e.Code == 429 || e.Code >= 500 }
 
 // Target represents a downstream SCIM endpoint.
 type Target struct {
@@ -227,6 +244,22 @@ func (c *Client) Execute(ctx context.Context, targetName string, op SCIMOperatio
 			return logEntry, nil
 		}
 		lastErr = err
+		// (#385 R189 sa-136/sa-138) do not retry permanent SCIM failures:
+		// a 4xx (except 408/429) means the request itself is wrong (409
+		// duplicate, 400 schema, 401 expired token) - retrying re-issued the
+		// non-idempotent POST /Users up to twice, duplicating downstream
+		// users on ambiguous timeouts and burning 3s of backoff per op that
+		// had already received its answer.
+		var scimErr *SCIMStatusError
+		if errors.As(err, &scimErr) && !scimErr.Retryable() {
+			logEntry.Status = "failed"
+			logEntry.Error = err.Error()
+			if breaker != nil {
+				breaker.recordFailure()
+			}
+			c.persistLog(context.WithoutCancel(ctx), logEntry)
+			return logEntry, err
+		}
 		// Exponential backoff.
 		backoff := time.Duration(1<<attempt) * time.Second
 		select {
@@ -272,7 +305,7 @@ func (c *Client) executeSCIM(ctx context.Context, target *Target, op SCIMOperati
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("SCIM create returned %d", resp.StatusCode)
+			return "", &SCIMStatusError{Op: "create", Code: resp.StatusCode}
 		}
 		// Extract SCIM user ID from response.
 		var result struct {
@@ -291,7 +324,7 @@ func (c *Client) executeSCIM(ctx context.Context, target *Target, op SCIMOperati
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("SCIM update returned %d", resp.StatusCode)
+			return "", &SCIMStatusError{Op: "update", Code: resp.StatusCode}
 		}
 		return user.ID, nil
 
@@ -310,6 +343,14 @@ func (c *Client) executeSCIM(ctx context.Context, target *Target, op SCIMOperati
 			return "", err
 		}
 		defer resp.Body.Close()
+		// (#385) disable used to return (user.ID, nil) for ANY status: a
+		// 401 expired token or downstream 500 logged Status "ok", reset the
+		// circuit breaker, and persisted a green SyncLog while the offboarded
+		// employee stayed ACTIVE downstream - a deprovisioning compliance
+		// hole with forged-green evidence.
+		if resp.StatusCode >= 400 {
+			return "", &SCIMStatusError{Op: "disable", Code: resp.StatusCode}
+		}
 		return user.ID, nil
 
 	case OpDeleteUser:
@@ -320,6 +361,14 @@ func (c *Client) executeSCIM(ctx context.Context, target *Target, op SCIMOperati
 			return "", err
 		}
 		defer resp.Body.Close()
+		// (#385) same guard as disable; 404 is idempotent success per SCIM
+		// semantics - the resource is already gone, which is the goal.
+		if resp.StatusCode == 404 {
+			return user.ID, nil
+		}
+		if resp.StatusCode >= 400 {
+			return "", &SCIMStatusError{Op: "delete", Code: resp.StatusCode}
+		}
 		return user.ID, nil
 
 	case OpAddToGroup, OpRemoveFromGroup:
