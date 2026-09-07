@@ -1,10 +1,10 @@
 package server
 
 import (
-	"github.com/jackc/pgx/v5"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"strings"
 
@@ -14,15 +14,15 @@ import (
 
 // AttributeMapping defines how legacy system attributes/groups map to GGID roles.
 type AttributeMapping struct {
-	ID             string `json:"id"`
-	TenantID       string `json:"tenant_id"`
-	SourceType     string `json:"source_type"`     // ldap, scim, custom_db, csv
-	SourceAttribute string `json:"source_attribute"` // e.g. "memberOf", "department"
-	SourceValue    string `json:"source_value"`     // e.g. "CN=Admins,OU=Groups"
-	GGIDRole       string `json:"ggid_role"`        // e.g. "admin", "developer", "viewer"
-	GGIDAttribute  string `json:"ggid_attribute,omitempty"` // optional: map to a custom attribute
-	Priority       int    `json:"priority"`         // higher = evaluated first
-	Enabled        bool   `json:"enabled"`
+	ID              string `json:"id"`
+	TenantID        string `json:"tenant_id"`
+	SourceType      string `json:"source_type"`              // ldap, scim, custom_db, csv
+	SourceAttribute string `json:"source_attribute"`         // e.g. "memberOf", "department"
+	SourceValue     string `json:"source_value"`             // e.g. "CN=Admins,OU=Groups"
+	GGIDRole        string `json:"ggid_role"`                // e.g. "admin", "developer", "viewer"
+	GGIDAttribute   string `json:"ggid_attribute,omitempty"` // optional: map to a custom attribute
+	Priority        int    `json:"priority"`                 // higher = evaluated first
+	Enabled         bool   `json:"enabled"`
 }
 
 // attributeMappingRepo manages attribute_mappings in PostgreSQL.
@@ -145,10 +145,15 @@ func (r *attributeMappingRepo) Delete(ctx context.Context, tenantID uuid.UUID, i
 
 // ResolveMappings applies attribute mappings to a set of legacy attributes
 // and returns the GGID roles and custom attributes to assign.
-func (r *attributeMappingRepo) ResolveMappings(ctx context.Context, tenantID uuid.UUID, legacyAttrs map[string][]string) (roles []string, attrs map[string]string) {
-	mappings, err := r.List(ctx, tenantID)
-	if err != nil {
-		return nil, nil
+// (#R192 ledger V2, sa-144/sa-146) previously the List error was swallowed
+// into (nil, nil) and the signature had NO error channel: a PG blip made
+// TestMapping report matched:0 for a working mapping (falsified diagnostic),
+// and any future login-path consumer would silently strip all mapped roles
+// (fail-open authz downgrade). The error channel closes that trap.
+func (r *attributeMappingRepo) ResolveMappings(ctx context.Context, tenantID uuid.UUID, legacyAttrs map[string][]string) (roles []string, attrs map[string]string, err error) {
+	mappings, lerr := r.List(ctx, tenantID)
+	if lerr != nil {
+		return nil, nil, fmt.Errorf("resolve mappings: %w", lerr)
 	}
 
 	seen := make(map[string]bool)
@@ -175,7 +180,7 @@ func (r *attributeMappingRepo) ResolveMappings(ctx context.Context, tenantID uui
 			}
 		}
 	}
-	return roles, attrs
+	return roles, attrs, nil
 }
 
 // matchValue checks if the source value matches (exact or wildcard suffix).
@@ -192,15 +197,18 @@ func matchValue(pattern, value string) bool {
 
 // TestMappingResult is the response from the test endpoint.
 type TestMappingResult struct {
-	InputAttributes  map[string][]string `json:"input_attributes"`
-	ResolvedRoles    []string            `json:"resolved_roles"`
-	ResolvedAttrs    map[string]string   `json:"resolved_attributes"`
-	MatchedMappings  int                 `json:"matched_mappings"`
+	InputAttributes map[string][]string `json:"input_attributes"`
+	ResolvedRoles   []string            `json:"resolved_roles"`
+	ResolvedAttrs   map[string]string   `json:"resolved_attributes"`
+	MatchedMappings int                 `json:"matched_mappings"`
 }
 
 // TestMapping simulates applying mappings to a sample input.
 func (r *attributeMappingRepo) TestMapping(ctx context.Context, tenantID uuid.UUID, input map[string][]string) (*TestMappingResult, error) {
-	roles, attrs := r.ResolveMappings(ctx, tenantID, input)
+	roles, attrs, rerr := r.ResolveMappings(ctx, tenantID, input)
+	if rerr != nil {
+		return nil, rerr
+	}
 	matched := 0
 	if len(roles) > 0 || len(attrs) > 0 {
 		matched = len(roles) + len(attrs)

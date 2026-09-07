@@ -8,15 +8,15 @@ import (
 )
 
 type BreachWarning struct {
-	UserID    string    `json:"user_id"`
-	Warning   bool      `json:"warning"`
-	BreachCount int     `json:"breach_count"`
-	LastCheck time.Time `json:"last_check"`
-	ForcedChange bool   `json:"forced_password_change"`
+	UserID       string    `json:"user_id"`
+	Warning      bool      `json:"warning"`
+	BreachCount  int       `json:"breach_count"`
+	LastCheck    time.Time `json:"last_check"`
+	ForcedChange bool      `json:"forced_password_change"`
 }
 
 var (
-	breachWarnMu sync.RWMutex
+	breachWarnMu   sync.RWMutex
 	breachWarnings = make(map[string]*BreachWarning)
 )
 
@@ -38,7 +38,16 @@ func (h *Handler) handleBreachWarnings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// Try PG first
 		if h.memMapRepo != nil {
-			if row, _ := h.memMapRepo.GetJSON(r.Context(), "auth_breach_warnings_json", userID); row != nil {
+			row, gerr := h.memMapRepo.GetJSON(r.Context(), "auth_breach_warnings_json", userID)
+			// (#R192 ledger V1) an unreadable store must fail visibly: the
+			// zero-value fallback below would answer a clean
+			// breach_warning:false while the DB is down - a breach control
+			// never defaults to "no breach" on infrastructure failure.
+			if gerr != nil {
+				writeError(w, http.StatusServiceUnavailable, "breach state unavailable")
+				return
+			}
+			if row != nil {
 				warning, _ := row["warning"].(bool)
 				breachCount, _ := row["breach_count"].(float64)
 				forcedChange, _ := row["forced_password_change"].(bool)
@@ -55,12 +64,12 @@ func (h *Handler) handleBreachWarnings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":              userID,
-		"breach_warning":       warn.Warning,
-		"breach_count":         warn.BreachCount,
+		"user_id":                userID,
+		"breach_warning":         warn.Warning,
+		"breach_count":           warn.BreachCount,
 		"forced_password_change": warn.ForcedChange,
-		"last_check":           warn.LastCheck.Format(time.RFC3339),
-		"redirect_to_change":   warn.Warning,
+		"last_check":             warn.LastCheck.Format(time.RFC3339),
+		"redirect_to_change":     warn.Warning,
 	})
 }
 

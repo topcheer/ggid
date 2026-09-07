@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -518,7 +520,16 @@ func (r *authMemoryMapRepo) GetJSON(ctx context.Context, table, id string) (map[
 	var created time.Time
 	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT data, created_at FROM %s WHERE id = $1`, table), id).Scan(&data, &created)
 	if err != nil {
-		return nil, nil
+		// (#R192 ledger V1, sa-144/sa-146) previously ANY error collapsed to
+		// (nil, nil): a transient PG failure was indistinguishable from "row
+		// absent", so callers defaulted to zero-value fallbacks - worst case
+		// breach_warnings answered a clean 200 breach_warning:false while the
+		// store was down (fail-open on a security control). Only a genuine
+		// missing row is "not found"; infrastructure errors now surface.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("getjson %s: %w", table, err)
 	}
 	var m map[string]any
 	json.Unmarshal(data, &m)
