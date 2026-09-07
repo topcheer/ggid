@@ -575,8 +575,34 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Gateway management API ---
-	if r.URL.Path == "/api/v1/gateway/routes" && r.Method == http.MethodGet {
-		gw.handleGetRoutes(w, r)
+	// (#389 R195 sa-157/sa-158) GET /gateway/routes + /gateway/middleware
+	// ran ungated in this pre-auth dispatch: any anonymous caller could dump
+	// the full route table (in-cluster backend URLs, per-route timeouts) and
+	// the middleware chain description. The R47 (#110) fix below gated only
+	// /routes/reload - these two GET siblings now share the exact JWTAuth +
+	// platform:admin posture.
+	if (r.URL.Path == "/api/v1/gateway/routes" && r.Method == http.MethodGet) ||
+		(r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet) {
+		if gw.jwks == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+			return
+		}
+		jwtMW := middleware.JWTAuth(gw.jwks, false, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gw.hasPlatformAdminScope(r) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+				return
+			}
+			if r.URL.Path == "/api/v1/gateway/routes" {
+				gw.handleGetRoutes(w, r)
+				return
+			}
+			middleware.MiddlewareChainHandler().ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == "/api/v1/gateway/routes/reload" && r.Method == http.MethodPost {
@@ -600,10 +626,6 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			gw.handleReloadRoutes(w, r)
 		})).ServeHTTP(w, r)
-		return
-	}
-	if r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet {
-		middleware.MiddlewareChainHandler().ServeHTTP(w, r)
 		return
 	}
 	// Dashboard aggregate stats

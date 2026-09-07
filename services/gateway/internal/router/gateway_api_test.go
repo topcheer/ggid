@@ -15,9 +15,10 @@ func TestGateway_GetRoutes(t *testing.T) {
 		"/api/v1/test": "http://localhost:9999",
 		"/api/v1/auth": "http://localhost:9001",
 	}
-	gw := New(cfg, nil)
+	gw := newTestGateway(t) // (#389 R195) JWKS-wired: routes GET is admin-gated now
+	gw.cfg.Routes = cfg.Routes
 
-	req := httptest.NewRequest("GET", "/api/v1/gateway/routes", nil)
+	req := adminRequest("GET", "/api/v1/gateway/routes")
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 
@@ -79,7 +80,7 @@ func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 	})
 
 	// Before reload
-	req1 := httptest.NewRequest("GET", "/api/v1/gateway/routes", nil)
+	req1 := adminRequest("GET", "/api/v1/gateway/routes")
 	w1 := httptest.NewRecorder()
 	gw.ServeHTTP(w1, req1)
 	var resp1 RoutesResponse
@@ -100,7 +101,7 @@ func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 	}
 
 	// After reload
-	req3 := httptest.NewRequest("GET", "/api/v1/gateway/routes", nil)
+	req3 := adminRequest("GET", "/api/v1/gateway/routes")
 	w3 := httptest.NewRecorder()
 	gw.ServeHTTP(w3, req3)
 	var resp3 RoutesResponse
@@ -144,7 +145,7 @@ func TestGateway_RouteVersionIncrements(t *testing.T) {
 	})
 
 	// Get initial version
-	req1 := httptest.NewRequest("GET", "/api/v1/gateway/routes", nil)
+	req1 := adminRequest("GET", "/api/v1/gateway/routes")
 	w1 := httptest.NewRecorder()
 	gw.ServeHTTP(w1, req1)
 	var resp1 RoutesResponse
@@ -157,7 +158,7 @@ func TestGateway_RouteVersionIncrements(t *testing.T) {
 	gw.ServeHTTP(w2, req2)
 
 	// Check version incremented
-	req3 := httptest.NewRequest("GET", "/api/v1/gateway/routes", nil)
+	req3 := adminRequest("GET", "/api/v1/gateway/routes")
 	w3 := httptest.NewRecorder()
 	gw.ServeHTTP(w3, req3)
 	var resp3 RoutesResponse

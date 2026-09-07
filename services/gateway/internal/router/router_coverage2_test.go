@@ -73,7 +73,7 @@ func TestGateway_StatsNotConfigured(t *testing.T) {
 func TestGateway_MiddlewareChainEndpoint(t *testing.T) {
 	gw := newTestGateway(t)
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/v1/gateway/middleware", nil)
+	r := adminRequest("GET", "/api/v1/gateway/middleware")
 	gw.ServeHTTP(w, r)
 
 	if w.Code != http.StatusOK {
