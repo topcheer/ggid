@@ -780,6 +780,13 @@ func buildTenantListQuery(isPlatformAdmin bool, headerTID, pageStr, pageSizeStr 
 	query += ` ORDER BY created_at DESC`
 	if isPlatformAdmin {
 		page := parseIntDefault(pageStr, 1)
+		// (#R191 sa-142 below-bar) a huge page (e.g. MaxInt64) makes
+		// (page-1)*pageSize wrap int64 negative -> PG 'OFFSET must not be
+		// negative' -> 500. Same class the audit tree fixed at its http.go;
+		// clamp the page to a sane maximum instead of trusting the caller.
+		if page > 1_000_000 {
+			page = 1_000_000
+		}
 		pageSize := parseIntDefault(pageSizeStr, 100)
 		if pageSize > 500 {
 			pageSize = 500

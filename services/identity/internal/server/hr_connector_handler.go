@@ -245,6 +245,16 @@ func (h *HTTPHandler) handleHRSyncLog(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if l := r.URL.Query().Get("limit"); l != "" {
 		fmt.Sscanf(l, "%d", &limit)
+		// (#R191 sa-142 below-bar) handler-level clamp mirroring the repo
+		// layer's [1,100] guard (defense-in-depth, sibling smart_search
+		// already clamps at the handler): Sscanf error is discarded above,
+		// so only the parsed range needs enforcing here.
+		if limit < 1 {
+			limit = 50
+		}
+		if limit > 100 {
+			limit = 100
+		}
 	}
 	var log []map[string]any
 	if h.hrConnectorRepo != nil {
