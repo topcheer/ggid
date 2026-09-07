@@ -292,3 +292,7 @@ func (w *usageStatusWriter) Flush() {
 		f.Flush()
 	}
 }
+
+// Unwrap (#386 R192) same Hijack-chain hardening as the other wrappers - the
+// metering writer sits on API paths that could proxy upgrades too.
+func (w *usageStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

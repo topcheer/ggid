@@ -112,6 +112,13 @@ func (w *loggingResponseWriter) Flush() {
 	}
 }
 
+// Unwrap (#386 R192 sa-145/sa-146) lets http.ResponseController reach the
+// underlying writer's interfaces - without it, Hijack died at this layer for
+// EVERY proxied WebSocket upgrade passing RequestLogger (the ZTNA /app/
+// reverse proxy's 101 responses came back as 502 "can't switch protocols
+// using non-Hijacker ResponseWriter").
+func (w *loggingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // RequestLogging returns middleware that logs each request as structured JSON.
 // It uses info level for 2xx, warn for 4xx, error for 5xx.
 // Health check requests (/healthz) are not logged.

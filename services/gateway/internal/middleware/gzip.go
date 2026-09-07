@@ -25,6 +25,15 @@ func Gzip(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// (#386 R192 sa-145/sa-146) ZTNA-proxied apps live under /app/ - the
+		// proxied upstream sets its own Content-Encoding, and wrapping the
+		// writer here both breaks SSE flush forwarding (gzipResponseWriter
+		// had no Flush) and blocks Hijack for WebSocket upgrades. Also skip
+		// protocol upgrades / event streams on ANY path for the same reason.
+		if strings.HasPrefix(r.URL.Path, "/app/") || isWebSocketUpgrade(r) || isEventStreamRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			next.ServeHTTP(w, r)
 			return
@@ -93,6 +102,24 @@ func (g *gzipResponseWriter) Close() {
 		g.writer.Close()
 		g.writer.Reset(io.Discard)
 		g.pool.Put(g.writer)
+	}
+}
+
+// Unwrap (#386 R192) lets http.ResponseController reach the underlying
+// writer's interfaces (Hijacker for proxied protocol upgrades) through the
+// gzip wrapper.
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+// Flush (#386 R192) forwards flushes for streaming responses that were
+// already wrapped before the request-path skips above existed: Z_SYNC_FLUSH
+// pushes buffered events to the client, then the underlying Flusher (if any)
+// flushes the connection. No-op when compression never engaged.
+func (g *gzipResponseWriter) Flush() {
+	if g.writer != nil {
+		g.writer.Flush() // Z_SYNC_FLUSH: emits buffered data, keeps stream open
+	}
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
 	}
 }
 
