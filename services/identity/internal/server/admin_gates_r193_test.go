@@ -22,6 +22,14 @@ func TestVCHandlers_RequireAdminScope(t *testing.T) {
 				t.Errorf("issue without admin scope must 403, got %d", w.Code)
 			}
 		}},
+		{"list", func() {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/vc", nil)
+			w := httptest.NewRecorder()
+			h.handleVCList(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Errorf("list without admin scope must 403, got %d", w.Code)
+			}
+		}},
 		{"revoke", func() {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/identity/vc/vc-1", nil)
 			w := httptest.NewRecorder()
