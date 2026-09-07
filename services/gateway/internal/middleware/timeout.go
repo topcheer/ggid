@@ -44,6 +44,25 @@ func (w *timeoutResponseWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// writeTimeout emits the 504 on the real writer under the SAME lock that
+// serializes WriteHeader (#R199 sa-172 P2, fixed R202): the timeout branch
+// used to release mu and then read headerSet unlocked - a handler that
+// concurrently passed the timedOut check could set headerSet while the
+// branch read a stale false, producing a double WriteHeader on the
+// underlying writer plus a textbook data race.
+func (w *timeoutResponseWriter) writeTimeout(timeout time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.headerSet || w.timedOut {
+		return // handler already committed a status (or we already fired)
+	}
+	w.timedOut = true
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-Timeout", timeout.String())
+	w.ResponseWriter.WriteHeader(http.StatusGatewayTimeout)
+	w.ResponseWriter.Write([]byte(`{"error":"gateway_timeout","message":"request exceeded timeout","timeout":"` + timeout.String() + `"}`))
+}
+
 func (w *timeoutResponseWriter) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -157,16 +176,7 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 				default:
 				}
 			case <-ctx.Done():
-				tw.mu.Lock()
-				tw.timedOut = true
-				tw.mu.Unlock()
-
-				if !tw.headerSet {
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("X-Request-Timeout", timeout.String())
-					w.WriteHeader(http.StatusGatewayTimeout)
-					w.Write([]byte(`{"error":"gateway_timeout","message":"request exceeded timeout","timeout":"` + timeout.String() + `"}`))
-				}
+				tw.writeTimeout(timeout) // locked check-and-emit (#R202)
 			}
 		})
 	}
