@@ -81,14 +81,15 @@ func (r *pdpRepo) LogDecision(ctx context.Context, resp *AuthorizeResponse, req 
 		ctxJSON, resp.EvaluatedBy, resp.CacheHit, resp.LatencyMs)
 }
 
-func (r *pdpRepo) ListDecisions(ctx context.Context, limit, offset int) ([]map[string]any, error) {
+func (r *pdpRepo) ListDecisions(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]map[string]any, error) {
 	if r.pool == nil {
 		return []map[string]any{}, nil
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id,subject,resource,action,decision,deny_reason,risk_score,risk_overlay,cache_hit,latency_ms,created_at FROM policy_decisions ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset)
+	// (#400 R206) tenant-scoped: cross-tenant decision logs must not leak.
+	rows, err := r.pool.Query(ctx, `SELECT id,subject,resource,action,decision,deny_reason,risk_score,risk_overlay,cache_hit,latency_ms,created_at FROM policy_decisions WHERE tenant_id = $3 ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -396,13 +397,23 @@ func (s *HTTPServer) handlePDPDecisions(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#400 R206) tenant scoping: this list used to return EVERY tenant's
+	// decision log to any admin (the R30 fix covered handleDecisionLog but
+	// missed this endpoint). Fail-closed X-Tenant-ID, mirroring
+	// handleRoleByID.
+	tidStr := r.Header.Get("X-Tenant-ID")
+	tid, err := uuid.Parse(tidStr)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, "valid X-Tenant-ID header required")
+		return
+	}
 	limit := 50
 	if l := r.URL.Query().Get("limit"); l != "" {
 		fmt.Sscanf(l, "%d", &limit)
 	}
 	var decisions []map[string]any
 	if s.pdpRepo != nil {
-		decisions, _ = s.pdpRepo.ListDecisions(r.Context(), limit, 0)
+		decisions, _ = s.pdpRepo.ListDecisions(r.Context(), tid, limit, 0)
 	}
 	if decisions == nil {
 		decisions = []map[string]any{}

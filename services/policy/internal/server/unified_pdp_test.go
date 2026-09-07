@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"github.com/google/uuid"
+
 	"testing"
 )
 
@@ -36,9 +38,13 @@ func TestPDPCache_SetGet(t *testing.T) {
 func TestPDPRepo_NilPool(t *testing.T) {
 	repo := NewPDPRepo(nil)
 	repo.LogDecision(nil, &AuthorizeResponse{DecisionID: "test"}, &AuthorizeRequest{Subject: "s", Resource: "r", Action: "a"})
-	decisions, err := repo.ListDecisions(nil, 10, 0)
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if len(decisions) != 0 { t.Error("nil pool should return empty") }
+	decisions, err := repo.ListDecisions(nil, uuid.UUID{}, 10, 0) // (#400 R206) tenant-scoped signature
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if len(decisions) != 0 {
+		t.Error("nil pool should return empty")
+	}
 }
 
 func TestFlushPDPCache(t *testing.T) {
@@ -50,6 +56,10 @@ func TestFlushPDPCache(t *testing.T) {
 }
 
 func TestBoolToDecision(t *testing.T) {
-	if boolToDecision(true) != "allow" { t.Error("true should be allow") }
-	if boolToDecision(false) != "deny" { t.Error("false should be deny") }
+	if boolToDecision(true) != "allow" {
+		t.Error("true should be allow")
+	}
+	if boolToDecision(false) != "deny" {
+		t.Error("false should be deny")
+	}
 }
