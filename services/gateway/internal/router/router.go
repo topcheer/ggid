@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
@@ -139,6 +140,16 @@ func parseTrustedProxies(cidrs []string) (out []*net.IPNet) {
 	return out
 }
 
+func atomicPointerTo(nets []*net.IPNet) (p *[]*net.IPNet) { return &nets }
+
+// loadTrustedProxies snapshots the current trust list for a Director call.
+func (gw *Gateway) loadTrustedProxies() []*net.IPNet {
+	if p := gw.trustedProxies.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // rederiveClientIP (#394 R202) restores the trusted-proxy contract the R25
 // strip broke: unconditionally strip client-supplied X-Real-IP/XFF (anti-
 // spoof), then re-inject a value ONLY the gateway vouches for - the honest
@@ -165,9 +176,12 @@ func rederiveClientIP(req *http.Request, trusted []*net.IPNet) string {
 }
 
 type Gateway struct {
-	cfg             *config.Config
-	jwks            *middleware.JWKSClient
-	trustedProxies  []*net.IPNet // (#394 R202) parsed once in New
+	cfg  *config.Config
+	jwks *middleware.JWKSClient
+	// (#394 R202 / R204 residue) parsed trust list; atomic because
+	// Directors read it on request goroutines OUTSIDE gw.mu while a
+	// reload swaps it - a bare slice-header field would be a data race.
+	trustedProxies  atomic.Pointer[[]*net.IPNet]
 	proxies         map[string]*httputil.ReverseProxy
 	timeouts        map[string]time.Duration
 	healthChecker   *healthcheck.Checker
@@ -212,9 +226,9 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 	middleware.SetRBACExemptPrefixes(publicPaths)
 
 	gw := &Gateway{
-		cfg:             cfg,
-		jwks:            jwks,
-		trustedProxies:  parseTrustedProxies(cfg.TrustedProxies), // (#394 R202)
+		cfg:  cfg,
+		jwks: jwks,
+
 		proxies:         make(map[string]*httputil.ReverseProxy),
 		timeouts:        make(map[string]time.Duration),
 		rateLimiter:     middleware.NewTenantBucketLimiter(middleware.DefaultBucketRateLimitConfig()),
@@ -228,6 +242,8 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 			return cur
 		}(),
 	}
+	// (#394 R202 / R204) atomic.Pointer cannot be set in a struct literal.
+	gw.trustedProxies.Store(atomicPointerTo(parseTrustedProxies(cfg.TrustedProxies)))
 	gw.buildProxies()
 	gw.buildHealthChecker()
 	// Start background cleanup for rate limiter buckets (10min interval, 30min maxAge).
@@ -345,7 +361,7 @@ func (gw *Gateway) buildProxies() {
 			req.Header.Del("X-Tenant-ID")
 			// (#394 R202) capture the gateway-vouched client IP BEFORE the
 			// strip block deletes the headers it may legitimately come from.
-			clientIP := rederiveClientIP(req, gw.trustedProxies)
+			clientIP := rederiveClientIP(req, gw.loadTrustedProxies())
 			// SECURITY: strip rate-limiting dimension headers to prevent spoofing.
 			req.Header.Del("X-Tier")
 			req.Header.Del("X-API-Key")
@@ -1364,6 +1380,11 @@ func (gw *Gateway) handleReloadRoutes(w http.ResponseWriter, _ *http.Request) {
 
 	gw.mu.Lock()
 	gw.cfg = newCfg
+	// (#394 residue, R204) rebuild the parsed trust list so a reload picks
+	// up trusted_proxies changes instead of requiring a restart (same
+	// lock discipline as the rest of the swap; Directors read the field
+	// under RLock-protected request paths).
+	gw.trustedProxies.Store(atomicPointerTo(parseTrustedProxies(newCfg.TrustedProxies)))
 	gw.proxies = make(map[string]*httputil.ReverseProxy)
 	gw.timeouts = make(map[string]time.Duration)
 	gw.buildProxiesLocked()
@@ -1643,7 +1664,7 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		req.Header.Del("X-Tier")
 		req.Header.Del("X-API-Key")
 		// (#394 R202) capture BEFORE stripping (see primary Director).
-		clientIP := rederiveClientIP(req, gw.trustedProxies)
+		clientIP := rederiveClientIP(req, gw.loadTrustedProxies())
 		req.Header.Del("X-Real-IP")
 		// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
 		req.Header.Del("X-Forwarded-For")
