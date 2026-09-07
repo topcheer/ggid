@@ -240,6 +240,17 @@ func (h *Handler) handleSAMLConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getSAMLConfig(w http.ResponseWriter, r *http.Request) {
+	// (#387 R193) SECURITY: reading SAML trust configuration requires admin
+	// scope, mirroring putSAMLConfig - the stored blob is platform-global
+	// (no tenant filter) and carries the IdP certificate plus whatever the
+	// admin PUT stored. The gateway's router.go comment has claimed this
+	// endpoint "requires admin auth" since r4, but only the publicPaths
+	// removal ever landed, leaving the GET JWT-only: any tenant's Viewer or
+	// NoRole user could read the whole trust config.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if h.pool == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"saml_config": map[string]any{}})
 		return

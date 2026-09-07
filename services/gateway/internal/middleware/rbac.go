@@ -56,6 +56,8 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/identity/tuples",           // #207 R81: ReBAC tuple writes are a privilege primitive (in-service gate mirrors)
 	"/api/v1/access-requests/",          // #208 R81: IGA request resolution is an admin decision (in-service gate mirrors)
 	"/api/v1/orgs",                      // #214 R84: org structure/membership mutations (in-service gate mirrors)
+	"/api/v1/auth/saml/config",          // #387 R193: SAML trust config (incl. IdP cert) read/write admin-only (in-service gate mirrors; r4 ledger claimed this but only the publicPaths removal landed)
+	"/api/v1/identity/vc",               // #388 R193: VC mint/revoke is a platform signing primitive (in-service gate mirrors the sdjwt family)
 	"/api/v1/organizations",             // #214 R84: org alias
 	"/api/v1/org/",                      // #214 R84: org alias (subpaths)
 	"/api/v1/departments",               // #214 R84: structural CRUD (in-service gate mirrors)

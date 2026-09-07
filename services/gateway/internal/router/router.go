@@ -969,6 +969,8 @@ var AdminOnlyPaths = []string{
 	"/api/v1/auth/credential-stuffing/", // Credential stuffing config (admin)
 	"/api/v1/mdm/devices",               // MDM device management
 	"/api/v1/identity/devices/",         // Device posture management
+	"/api/v1/auth/saml/config",          // #387 R193: SAML trust config read/write admin-only
+	"/api/v1/identity/vc",               // #388 R193: VC mint/revoke is a platform signing primitive
 	// Paths rewritten to /api/v1/audit/* before proxying — RBAC runs first.
 	"/api/v1/access-reviews", // → /api/v1/audit/access-reviews
 	"/api/v1/activity",       // → /api/v1/audit/activity
