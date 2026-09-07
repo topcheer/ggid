@@ -582,7 +582,14 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// /routes/reload - these two GET siblings now share the exact JWTAuth +
 	// platform:admin posture.
 	if (r.URL.Path == "/api/v1/gateway/routes" && r.Method == http.MethodGet) ||
-		(r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet) {
+		(r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet) ||
+		// (#391 R196 sa-160/sa-162) the same family, one commit short of
+		// #389: AllTiers() hands an attacker the exact per-dimension
+		// throttle budget (evasion tuning), Snapshot() the traffic
+		// telemetry. /rate-limits/status stays any-auth (caller-scoped
+		// usage); the PUT arm was already gated (R227/R399).
+		(r.URL.Path == "/api/v1/gateway/rate-limits" && r.Method == http.MethodGet) ||
+		(r.URL.Path == "/api/v1/gateway/stats" && r.Method == http.MethodGet) {
 		if gw.jwks == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -599,6 +606,19 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if r.URL.Path == "/api/v1/gateway/routes" {
 				gw.handleGetRoutes(w, r)
+				return
+			}
+			if r.URL.Path == "/api/v1/gateway/rate-limits" {
+				gw.handleGetRateLimits(w, r)
+				return
+			}
+			if r.URL.Path == "/api/v1/gateway/stats" {
+				if gw.stats != nil {
+					gw.stats.StatsHandler().ServeHTTP(w, r)
+				} else {
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "stats not configured"})
+				}
 				return
 			}
 			middleware.MiddlewareChainHandler().ServeHTTP(w, r)
@@ -675,20 +695,9 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gw.handleTenantDetail(w, r)
 		return
 	}
-	if r.URL.Path == "/api/v1/gateway/stats" && r.Method == http.MethodGet {
-		if gw.stats != nil {
-			gw.stats.StatsHandler().ServeHTTP(w, r)
-		} else {
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "stats not configured"})
-		}
-		return
-	}
+	// (#391 R196) the stats + rate-limits GET dispatches above moved into
+	// the admin-gated block; only the caller-scoped status GET remains here.
 	// 5-dimensional rate limit endpoints.
-	if r.URL.Path == "/api/v1/gateway/rate-limits" && r.Method == http.MethodGet {
-		gw.handleGetRateLimits(w, r)
-		return
-	}
 	if r.URL.Path == "/api/v1/gateway/rate-limits/status" && r.Method == http.MethodGet {
 		gw.handleRateLimitStatus(w, r)
 		return
