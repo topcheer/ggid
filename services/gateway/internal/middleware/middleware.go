@@ -390,6 +390,7 @@ func TenantResolver(domainSuffix string) func(http.Handler) http.Handler {
 				}
 				ctx := tenant.WithContext(r.Context(), tc)
 				ctx = context.WithValue(ctx, TenantIDKey, tenantID.String())
+				noteRequestIdentity(r, "", tenantID.String()) // (#384) visible to the outer RequestLogger
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -855,6 +856,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			ctx := r.Context()
 			if sub, _ := claims["sub"].(string); sub != "" {
 				ctx = context.WithValue(ctx, UserIDKey, sub)
+				noteRequestIdentity(r, sub, "") // (#384) visible to the outer RequestLogger
 			}
 			// Tenant boundary enforcement: if JWT has tenant_id and request
 			// has X-Tenant-ID header, they must match unless the user is a
@@ -906,6 +908,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				if existing, ok := ctx.Value(TenantIDKey).(string); !ok || existing == "" {
 					ctx = context.WithValue(ctx, TenantIDKey, jwtTenantID)
 				}
+				noteRequestIdentity(r, "", jwtTenantID) // (#384) visible to the outer RequestLogger
 			}
 			if jti, _ := claims["jti"].(string); jti != "" {
 				ctx = context.WithValue(ctx, JTIKey, jti)

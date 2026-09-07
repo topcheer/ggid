@@ -54,6 +54,7 @@ func APIKeyAuth(validator APIKeyValidator) func(http.Handler) http.Handler {
 			ctx := r.Context()
 			ctx = context.WithValue(ctx, TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, UserIDKey, userID)
+			noteRequestIdentity(r, userID, tenantID) // (#384) visible to the outer RequestLogger
 			ctx = context.WithValue(ctx, APIKeyScopesKey, scopes)
 			// Store the validated API key so downstream middleware (e.g.
 			// MultiDimRateLimit) can key on it without trusting the raw

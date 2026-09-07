@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,18 +74,63 @@ func (sl *StructuredLogger) Emit(rec any) {
 	sl.logger.Println(string(data))
 }
 
+// requestMetaKey is the context key for the per-request identity holder.
+type requestMetaKeyType struct{}
+
+var requestMetaKey requestMetaKeyType
+
+// RequestMeta (#384 R189 sa-137/sa-138) is a mutable identity holder the
+// RequestLogger injects BEFORE calling next. Go contexts are one-way: every
+// inner middleware's r.WithContext enrichment never propagates back up to
+// the logger's captured request, so user_id/tenant_id were empty on 100%
+// of gateway access logs. Inner middlewares now also note their identity
+// into this shared pointer (JWTAuth, TenantResolver, APIKey auth), and the
+// logger reads it after next returns.
+type RequestMeta struct {
+	mu     sync.Mutex
+	userID string
+	tenant string
+}
+
+// note records non-empty values only (empty args are no-ops).
+func (m *RequestMeta) note(userID, tenant string) {
+	if userID == "" && tenant == "" {
+		return
+	}
+	m.mu.Lock()
+	if userID != "" {
+		m.userID = userID
+	}
+	if tenant != "" {
+		m.tenant = tenant
+	}
+	m.mu.Unlock()
+}
+
+// noteRequestIdentity lets any inner middleware annotate the request's
+// RequestMeta if present; absent holder (tests, non-gateway chains) is a no-op.
+func noteRequestIdentity(r *http.Request, userID, tenant string) {
+	if m, _ := r.Context().Value(requestMetaKey).(*RequestMeta); m != nil {
+		m.note(userID, tenant)
+	}
+}
+
 // RequestLogger is structured logging middleware that replaces the basic
 // log.Printf-based Logging middleware.  It outputs one JSON line per request.
 func RequestLogger(sl *StructuredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			// (#384) inject the identity holder so inner middlewares can
+			// annotate what the one-way context cannot carry back up.
+			meta := &RequestMeta{}
+			r = r.WithContext(context.WithValue(r.Context(), requestMetaKey, meta))
 			sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(sr, r)
 
 			requestID, _ := r.Context().Value(RequestIDKey).(string)
-			tenantID, _ := TenantIDFromRequest(r)
-			userID, _ := r.Context().Value(UserIDKey).(string)
+			tenantID := meta.tenant
+			userID := meta.userID
 
 			rec := LogRecord{
 				Timestamp:  start.UTC().Format(time.RFC3339Nano),
