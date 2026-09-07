@@ -80,6 +80,16 @@ func (h *Handler) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#R197 ledger V1, sa-164/sa-166 P2) entry-count cap, mirroring
+	// tap_handler.go:203 (100) and policy http.go:704 (1000): the byte cap
+	// alone allowed ~26k UserIDs (1MB / ~40B per UUID string) each fanning
+	// into a serial DB+Redis+refresh-token RevokeUser roundtrip inside a
+	// single admin request.
+	if len(req.UserIDs) > 100 || len(req.SessionIDs) > 100 {
+		writeError(w, http.StatusBadRequest, "at most 100 user_ids and 100 session_ids per request")
+		return
+	}
+
 	if req.Reason == "" {
 		req.Reason = "admin_batch_revocation"
 	}

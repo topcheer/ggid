@@ -349,7 +349,19 @@ func (s *HTTPServer) EvaluateAuthorize(ctx context.Context, req *AuthorizeReques
 					slog.Error("pdp log decision panic recovered", "error", r)
 				}
 			}()
-			s.pdpRepo.LogDecision(context.Background(), resp, req)
+			// (#R197, closes the r385 ledger item on its 6th re-recording -
+			// the fix never landed, R45-DLP lesson again) detached audit
+			// writers carried recover but NO deadline: on a degraded pool the
+			// per-miss goroutine parked forever on Acquire and piled up at PDP
+			// QPS, silently (errors dropped). 5s bounds the park; the write
+			// itself stays best-effort - a dropped decision log must never
+			// take the decision path down with it.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// (repo API returns no error - the timeout is the only
+			// guard; a timed-out write fails silently by design,
+			// decision logs are best-effort.)
+			s.pdpRepo.LogDecision(ctx, resp, req)
 		}()
 	}
 

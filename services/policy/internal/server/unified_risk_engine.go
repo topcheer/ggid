@@ -254,7 +254,19 @@ func (s *HTTPServer) EvaluateRisk(ctx context.Context, req *RiskEvaluationReques
 					slog.Error("risk log score panic recovered", "error", r)
 				}
 			}()
-			s.riskRepo.LogScore(context.Background(), resp, req)
+			// (#R197, closes the r385 ledger item on its 6th re-recording -
+			// the fix never landed, R45-DLP lesson again) detached audit
+			// writers carried recover but NO deadline: on a degraded pool the
+			// per-miss goroutine parked forever on Acquire and piled up at PDP
+			// QPS, silently (errors dropped). 5s bounds the park; the write
+			// itself stays best-effort - a dropped decision log must never
+			// take the decision path down with it.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// (repo API returns no error - the timeout is the only
+			// guard; a timed-out write fails silently by design,
+			// decision logs are best-effort.)
+			s.riskRepo.LogScore(ctx, resp, req)
 		}()
 	}
 	return resp
@@ -311,7 +323,7 @@ func (s *HTTPServer) handleRiskPolicy(w http.ResponseWriter, r *http.Request) {
 		var p RiskPolicy
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
