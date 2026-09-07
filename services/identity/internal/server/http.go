@@ -244,6 +244,14 @@ func (h *HTTPHandler) registerRoutes() {
 			writeJSONError(w, http.StatusBadRequest, "valid user_id query param required")
 			return
 		}
+		// (#401 R207) the raw query param used to reach the handler with no
+		// caller comparison - any authenticated user could enumerate anyone's
+		// attribute history (PII), and cross-tenant for admins (#400
+		// precedent). Self-read passes; other targets need admin scope.
+		if r.Header.Get("X-User-ID") != uid.String() && !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required to read another user's history")
+			return
+		}
 		h.handleAttributeHistory(r.Context(), uid, w, r)
 	})
 	h.mux.HandleFunc("/api/v1/users/attestation/pending", h.handleAttestationPending)

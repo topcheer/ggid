@@ -1,6 +1,8 @@
 package server
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+
 	"context"
 	"net/http"
 	"time"
@@ -18,17 +20,24 @@ type AttributeChange struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-func RecordAttributeChange(userID, field, oldVal, newVal, changedBy string) {
+func RecordAttributeChange(tenantID, userID, field, oldVal, newVal, changedBy string) {
 	c := &AttributeChange{
 		ID: uuid.New().String(), UserID: userID, Field: field,
 		OldValue: oldVal, NewValue: newVal, ChangedBy: changedBy,
 		ChangedAt: time.Now().UTC(),
 	}
 	if globalIdentityMap != nil {
-		globalIdentityMap.Store(nil, "identity_attribute_history", c.ID, map[string]any{
+		data := map[string]any{
 			"user_id": c.UserID, "field": c.Field, "old_value": c.OldValue,
 			"new_value": c.NewValue, "changed_by": c.ChangedBy,
-		})
+		}
+		// (#401 R207) the table has carried a tenant_id column since the
+		// schema was created but the writer never populated it - store it so
+		// the reader can scope rows (cross-tenant reads otherwise leak PII).
+		if tenantID != "" {
+			data["tenant_id"] = tenantID
+		}
+		globalIdentityMap.Store(nil, "identity_attribute_history", c.ID, data)
 	}
 }
 
@@ -44,10 +53,20 @@ func (h *HTTPHandler) handleAttributeHistory(ctx context.Context, userID uuid.UU
 		return
 	}
 	field := r.URL.Query().Get("field")
+	// (#401 R207) fail-closed tenant scoping, mirroring the R158 delegation
+	// sibling: rows are matched on caller tenant in addition to user_id.
+	tc, tcErr := ggidtenant.FromContext(ctx)
+	if tcErr != nil || tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 	var result []map[string]any
 	if h.identityPolicyMap != nil {
 		rows, _ := h.identityPolicyMap.List(r.Context(), "identity_attribute_history")
 		for _, row := range rows {
+			if rowTenant := getString(row, "tenant_id"); rowTenant != "" && rowTenant != tc.TenantID.String() {
+				continue
+			}
 			if getString(row, "user_id") != userID.String() {
 				continue
 			}
@@ -57,6 +76,8 @@ func (h *HTTPHandler) handleAttributeHistory(ctx context.Context, userID uuid.UU
 			result = append(result, row)
 		}
 	}
-	if result == nil { result = []map[string]any{} }
+	if result == nil {
+		result = []map[string]any{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user_id": userID.String(), "changes": result, "count": len(result)})
 }
