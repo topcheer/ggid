@@ -28,12 +28,25 @@ func (h *Handler) handleDLPPoliciesCRUD(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodGet:
 		h.listDLPPolicies(w, r)
-	case http.MethodPost:
-		h.createDLPPolicy(w, r)
-	case http.MethodPut:
-		h.updateDLPPolicy(w, r)
-	case http.MethodDelete:
-		h.deleteDLPPolicy(w, r)
+	case http.MethodPost, http.MethodPut, http.MethodDelete:
+		// (#390 R196, sa-160/sa-162; R45 sa-83 recorded this ungated but
+		// the fix never landed) DLP rules control PII masking/redaction -
+		// the identity-service twin has required admin scope since #113
+		// R48; these mutations write DURABLE rows (auth_dlp_policies table
+		// in the map-repo's Postgres) with no tenant dimension, so any
+		// authenticated user could rewrite the masking policy family-wide.
+		// Mirrors the twin's posture: mutations admin-only, GET stays any.
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+		if r.Method == http.MethodPost {
+			h.createDLPPolicy(w, r)
+		} else if r.Method == http.MethodPut {
+			h.updateDLPPolicy(w, r)
+		} else {
+			h.deleteDLPPolicy(w, r)
+		}
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
