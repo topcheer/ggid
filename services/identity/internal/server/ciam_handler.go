@@ -284,6 +284,16 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 // (#365 R173) both helpers now PROPAGATE errors - the old fire-and-forget
 // shape could return an 'active' admin with no admin role, unrepairable
 // because retry hits the username 409.
+// compensationCtx (#393 R202) detaches cleanup work from the request's
+// cancellation: the step failure that triggers compensation is very often
+// context.Canceled itself (client abort / LB timeout), and pgx would fail
+// the DELETE on the same canceled ctx instantly - leaving the tenant row
+// committed and the slug permanently 409-poisoned (the exact #365 outcome,
+// resurrected precisely when the network is flakiest).
+func compensationCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
 // compensateTenant deletes the just-created tenant row so a failed B2B
 // registration does not permanently poison the org slug (#365 R181:
 // steps 3/4a/4b used to 500 without it - every retry hit the slug ON
@@ -291,7 +301,12 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 // CreateUser owns its own repo tx, so an outer transaction is impossible
 // (option B, per the step-2 precedent).
 func compensateTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, tenantIDStr string) {
-	if _, delErr := pool.Exec(ctx, `DELETE FROM tenants WHERE id = $1`, tenantID); delErr != nil {
+	// (#393 R202) the compensation must NOT inherit the request's
+	// cancellation - see compensationCtx. Detach like the auth twin's
+	// compensateUser (r136 #323).
+	compCtx, cancel := compensationCtx(ctx)
+	defer cancel()
+	if _, delErr := pool.Exec(compCtx, `DELETE FROM tenants WHERE id = $1`, tenantID); delErr != nil {
 		// compensation failed: the slug stays occupied; surface it loudly.
 		slog.Error("B2B register: tenant compensation DELETE failed (slug stays occupied)", "tenant", tenantIDStr, "error", delErr)
 	}
