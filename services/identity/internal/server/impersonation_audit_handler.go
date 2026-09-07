@@ -1,6 +1,8 @@
 package server
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+
 	"net/http"
 	"sync"
 	"time"
@@ -63,7 +65,21 @@ func (h *HTTPHandler) handleImpersonationAudit(w http.ResponseWriter, r *http.Re
 	// SECURITY (R10): caller tenant from context is mandatory and always
 	// applied — the optional query param previously let a tenant admin
 	// enumerate every tenant's impersonation records.
-	tenantID := r.Header.Get("X-Tenant-ID")
+	// (#404 R208) the R10 comment claims context-mandatory tenant but the
+	// code read the RAW header (spoofable) - honor the comment with
+	// FromContext fail-closed, and add the admin gate both sibling ledger
+	// readers already have (#275 R111 notification-log, #287 R117
+	// privileged-ops).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tc, tcErr := ggidtenant.FromContext(r.Context())
+	if tcErr != nil || tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	tenantID := tc.TenantID.String()
 	if tenantID == "" {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
