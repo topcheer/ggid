@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -100,7 +100,7 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 		for key, values := range r.URL.Query() {
 			for _, val := range values {
 				if typ, pattern := DetectMaliciousInput(val); typ != "" {
-					rejectInput(w, typ, pattern, key)
+					rejectInput(w, r, typ, pattern, key)
 					return
 				}
 			}
@@ -120,10 +120,13 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 				cappedBody := http.MaxBytesReader(w, r.Body, cfg.MaxBodySize)
 				body, err := io.ReadAll(cappedBody)
 				if err != nil {
-					// MaxBytesReader overflow surfaces as "http: request body
-					// too large" - report 413, anything else is a client read
-					// failure.
-					http.Error(w, `{"error":"request body too large"}`, http.StatusRequestEntityTooLarge)
+					// (#408 R210) MaxBytesReader overflow surfaces as
+					// "http: request body too large" - report 413; other
+					// read errors also abort the request, so the honest
+					// uniform-envelope response is 413 via WriteError (the
+					// old http.Error wrote a JSON string as text/plain and
+					// made the error field polymorphic across the chain).
+					WriteError(w, r, http.StatusRequestEntityTooLarge, "INVALID_ARGUMENT", "request body too large")
 					return
 				}
 				r.Body.Close()
@@ -131,7 +134,7 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 				// Scan body content for patterns.
 				bodyStr := string(body)
 				if typ, pattern := DetectMaliciousInput(bodyStr); typ != "" {
-					rejectInput(w, typ, pattern, "body")
+					rejectInput(w, r, typ, pattern, "body")
 					return
 				}
 
@@ -145,14 +148,11 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func rejectInput(w http.ResponseWriter, typ, pattern, field string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
-	json.NewEncoder(w).Encode(map[string]any{
-		"error":      "malicious input detected",
-		"type":       typ,
-		"field":      field,
-		"pattern":    pattern,
-		"request_id": "input-validation",
-	})
+func rejectInput(w http.ResponseWriter, r *http.Request, typ, pattern, field string) {
+	// (#408 R210) use the chain-wide WriteError envelope: the old flat
+	// {"error":"<string>"} shape made the error field polymorphic
+	// (string here, object everywhere else) and the fixed pseudo
+	// request_id broke error correlation.
+	WriteError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT",
+		fmt.Sprintf("malicious input detected (%s in %s)", typ, field))
 }
