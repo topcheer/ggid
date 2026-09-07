@@ -138,6 +138,7 @@ func (h *HTTPHandler) pcTriggerScan(w http.ResponseWriter, r *http.Request) {
 
 	count, err := h.pcRepo.RunScan(r.Context(), tc.TenantID, req.UserPermissions, req.UserRoles, req.ActiveUserIDs)
 	if err != nil {
+		slog.Error("privilege creep scan failed", "error", err) // (#R199 V1 sa-175 gap)
 		writeJSONError(w, http.StatusInternalServerError, "scan failed")
 		return
 	}

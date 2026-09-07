@@ -43,6 +43,7 @@ func (h *HTTPHandler) handleVCIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := vcIssuer.SignVC(vc, req.IssuerDID); err != nil {
+		slog.Error("vc sign failed", "error", err) // (#R199 V1 sa-175 gap)
 		writeJSONError(w, http.StatusInternalServerError, "signing failed")
 		return
 	}

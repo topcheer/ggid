@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -309,6 +310,7 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 		p.Enabled = true
 		if h.dlpPolicyRepo != nil {
 			if err := h.dlpPolicyRepo.Create(r.Context(), &p); err != nil {
+				slog.Error("dlp policy create failed", "error", err) // (#R199 V1 sa-175 gap)
 				writeJSONError(w, http.StatusInternalServerError, "failed")
 				return
 			}
@@ -346,6 +348,7 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 		p.TenantID = tc.TenantID
 		if h.dlpPolicyRepo != nil {
 			if err := h.dlpPolicyRepo.Update(r.Context(), &p); err != nil {
+				slog.Error("dlp policy update failed", "error", err) // (#R199 V1 sa-175 gap)
 				writeJSONError(w, http.StatusInternalServerError, "failed")
 				return
 			}
