@@ -11,6 +11,15 @@ import (
 var vcIssuer = service.NewVCIssuer()
 
 func (h *HTTPHandler) handleVCIssue(w http.ResponseWriter, r *http.Request) {
+	// (#388 R193) SECURITY: issuance is admin-only - the sdjwt family
+	// pattern (sdjwt_handler.go #114 R48): any authenticated user could
+	// mint arbitrary issuer/subject/claims credentials signed with a
+	// platform-held ed25519 key, because EnsureKey generates a key for ANY
+	// self-reported issuer DID.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -64,6 +73,11 @@ func (h *HTTPHandler) handleVCVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleVCList(w http.ResponseWriter, r *http.Request) {
+	// (#388 R193) admin-only: lists platform-issued credentials.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -75,6 +89,13 @@ func (h *HTTPHandler) handleVCList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleVCRevoke(w http.ResponseWriter, r *http.Request) {
+	// (#388 R193) SECURITY: revocation is admin-only - previously ANY
+	// authenticated user could revoke ANY issuer's credential by ID with no
+	// ownership check (integrity primitive).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
