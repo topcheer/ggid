@@ -30,6 +30,14 @@ var (
 )
 
 func (h *Handler) handleEnrollmentCampaigns(w http.ResponseWriter, r *http.Request) {
+	// (#397 R205) campaign CRUD is an admin configuration surface: any
+	// tenant member with a valid JWT used to reach this (gateway static
+	// fallback default-allows unknown prefixes) and write the shared
+	// store rendered in other tenants' admin console. Mirror #309 CAE.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// Check for /{id} sub-path
 	path := r.URL.Path
 	if len(path) > len("/api/v1/auth/enrollment/campaigns/") {

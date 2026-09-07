@@ -44,6 +44,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/impersonate",      // Impersonation (platform admin only)
 	"/api/v1/auth/impersonate", // Auth service impersonation endpoint
 	// Admin-level management endpoints (self-service variants are in publicPaths)
+	"/api/v1/auth/enrollment/campaigns", // (#397 R205) campaign CRUD is admin config
 	"/api/v1/auth/mfa/factors",          // MFA factor configuration
 	"/api/v1/auth/mfa/admin/",           // Admin MFA management for other users
 	"/api/v1/auth/credentials/",         // Credential vault
