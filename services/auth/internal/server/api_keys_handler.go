@@ -74,6 +74,19 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 	// Management gate for tenant-wide operations (list/rotate/revoke):
 	// admin or explicit api-keys management scope required.
 	canManage := isAdmin || hasAPIKeyScope
+	// (#398 R205) action-sensitive variant: HasPrefix(sc, "api-keys:")
+	// alone used to satisfy the DESTRUCTIVE arms too, so a read-only
+	// inventory key (api-keys:read, mintable via the create-arm
+	// whitelist) could rotate/revoke every key in the tenant. Narrow
+	// read scopes keep the List arm (inventory audit is legitimate);
+	// rotate/revoke require a management-grade scope or admin.
+	canRotateRevoke := isAdmin
+	for _, sc := range callerScopes {
+		switch sc {
+		case "api-keys:manage", "api-keys:write", "api-keys:rotate":
+			canRotateRevoke = true
+		}
+	}
 
 	switch {
 	// --- List ---
@@ -202,7 +215,7 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/v1/auth/api-keys/") && r.Method == http.MethodPost:
 		// (#60 R30) Same management gate: rotating another user's key
 		// replaces the credential that caller was never entitled to.
-		if !canManage {
+		if !canRotateRevoke {
 			writeError(w, http.StatusForbidden, "api-keys management scope required")
 			return
 		}
@@ -251,7 +264,7 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/v1/auth/api-keys/") && r.Method == http.MethodDelete:
 		// (#60 R30) Same management gate: revoking another user's key is
 		// a tenant-wide denial-of-service in the wrong hands.
-		if !canManage {
+		if !canRotateRevoke {
 			writeError(w, http.StatusForbidden, "api-keys management scope required")
 			return
 		}
