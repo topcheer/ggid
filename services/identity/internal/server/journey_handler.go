@@ -306,6 +306,23 @@ func (h *HTTPHandler) journeyUpdate(w http.ResponseWriter, r *http.Request, id s
 		writeJSONError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	// (#395 R203) mirror the create arm's validation: the PUT used to
+	// decode the whole JourneyDefinition with zero checks, so a partial
+	// body like {"name":"x"} silently zero-overwrote description/
+	// definition and stored an empty status that the list filter
+	// (AND status = $2) could never match again.
+	if update.Name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	switch update.Status {
+	case "":
+		update.Status = "draft" // same default as create
+	case "draft", "active", "archived":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "status must be draft, active, or archived")
+		return
+	}
 	update.ID = id
 	// (#105 R45) IDOR fix: update is tenant-scoped; body TenantID is never
 	// trusted (rows outside the caller's tenant are simply not matched).

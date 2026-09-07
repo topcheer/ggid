@@ -122,6 +122,13 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
 			return
 		}
+		// (#395 R203) same required-field contract as the create arm just
+		// above: the PUT used to accept an empty event/action and persist
+		// dead triggers that never match any event.
+		if req.Event == "" || req.Action == "" {
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "event and action required")
+			return
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
