@@ -1,8 +1,11 @@
 package server
 
 import (
+	"log/slog"
+
 	"encoding/json"
 	"fmt"
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"net/http"
 	"strings"
 
@@ -72,6 +75,7 @@ func (h *HTTPHandler) ztnaCreateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	app.Enabled = true
 	if err := h.abRepo.CreateApp(r.Context(), &app); err != nil {
+		slog.Error("ztna app create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to create app")
 		return
 	}
@@ -86,6 +90,7 @@ func (h *HTTPHandler) ztnaListApps(w http.ResponseWriter, r *http.Request) {
 	}
 	apps, err := h.abRepo.ListApps(r.Context(), tc.TenantID)
 	if err != nil {
+		slog.Error("ztna apps list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed")
 		return
 	}
@@ -122,12 +127,21 @@ func (h *HTTPHandler) ztnaAppByID(w http.ResponseWriter, r *http.Request) {
 		app.ID = appID
 		app.TenantID = tc.TenantID
 		if err := h.abRepo.UpdateApp(r.Context(), &app); err != nil {
+			slog.Error("ztna app update failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, app)
 	case http.MethodDelete:
 		if err := h.abRepo.DeleteApp(r.Context(), appID, tc.TenantID); err != nil {
+			// (#R199 V1, sa-172/sa-174) map not-found to 404 like
+			// journeyDelete:334 - a benign missing-app DELETE must not be
+			// reported as a server fault.
+			if ge, ok := ggiderrors.AsGGIDError(err); ok && ge.Code == ggiderrors.ErrNotFound {
+				writeJSONError(w, http.StatusNotFound, "not found")
+				return
+			}
+			slog.Error("ztna app delete failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed")
 			return
 		}
@@ -151,6 +165,7 @@ func (h *HTTPHandler) ztnaListLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	logs, err := h.abRepo.ListAccessLogs(r.Context(), tc.TenantID, appID, 50)
 	if err != nil {
+		slog.Error("ztna access logs list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed")
 		return
 	}

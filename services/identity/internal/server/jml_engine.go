@@ -374,6 +374,7 @@ func (h *HTTPHandler) jmlCreateRule(w http.ResponseWriter, r *http.Request) {
 		rule.Enabled = *req.Enabled
 	}
 	if err := h.lifecycleRepo.CreateRule(r.Context(), tc.TenantID, &rule); err != nil {
+		slog.Error("jml rule create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to create rule")
 		return
 	}
@@ -389,6 +390,7 @@ func (h *HTTPHandler) jmlListRules(w http.ResponseWriter, r *http.Request) {
 	trigger := r.URL.Query().Get("trigger")
 	rules, err := h.lifecycleRepo.ListRules(r.Context(), tc.TenantID, trigger)
 	if err != nil {
+		slog.Error("jml rule list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to list rules")
 		return
 	}
@@ -449,6 +451,7 @@ func (h *HTTPHandler) jmlListExecutions(w http.ResponseWriter, r *http.Request) 
 	}
 	execs, err := h.lifecycleRepo.ListExecutions(r.Context(), tc.TenantID, userID)
 	if err != nil {
+		slog.Error("jml execution list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to list executions")
 		return
 	}

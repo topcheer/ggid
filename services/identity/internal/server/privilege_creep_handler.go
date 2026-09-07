@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -59,6 +60,7 @@ func (h *HTTPHandler) pcListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	alerts, err := h.pcRepo.ListAlerts(r.Context(), tc.TenantID)
 	if err != nil {
+		slog.Error("privilege creep alerts list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to list alerts")
 		return
 	}
@@ -189,6 +191,7 @@ func (h *HTTPHandler) handlePrivilegeBaseline(w http.ResponseWriter, r *http.Req
 		StandardPermissions: req.StandardPermissions,
 	}
 	if err := h.pcRepo.SetBaseline(r.Context(), baseline); err != nil {
+		slog.Error("privilege creep baseline set failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to set baseline")
 		return
 	}

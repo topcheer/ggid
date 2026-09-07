@@ -299,6 +299,7 @@ func (h *HTTPHandler) jitCreateMapping(w http.ResponseWriter, r *http.Request) {
 	m.Enabled = true
 	if h.jitRepo != nil {
 		if err := h.jitRepo.Create(r.Context(), &m); err != nil {
+			slog.Error("jit mapping create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed")
 			return
 		}

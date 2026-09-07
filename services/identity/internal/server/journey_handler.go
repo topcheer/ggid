@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -248,6 +249,7 @@ func (h *HTTPHandler) journeyCreate(w http.ResponseWriter, r *http.Request) {
 	j.UpdatedAt = j.CreatedAt
 	if h.journeyRepo != nil {
 		if err := h.journeyRepo.Create(r.Context(), &j); err != nil {
+			slog.Error("journey create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed to create journey")
 			return
 		}
@@ -263,6 +265,7 @@ func (h *HTTPHandler) journeyList(w http.ResponseWriter, r *http.Request) {
 		var err error
 		journeys, err = h.journeyRepo.List(r.Context(), tc.TenantID.String(), status)
 		if err != nil {
+			slog.Error("journey list failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed to list")
 			return
 		}
@@ -314,6 +317,7 @@ func (h *HTTPHandler) journeyUpdate(w http.ResponseWriter, r *http.Request, id s
 	update.TenantID = tenantID
 	if h.journeyRepo != nil {
 		if err := h.journeyRepo.Update(r.Context(), &update); err != nil {
+			slog.Error("journey update failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed to update")
 			return
 		}
@@ -335,6 +339,7 @@ func (h *HTTPHandler) journeyDelete(w http.ResponseWriter, r *http.Request, id s
 				writeJSONError(w, http.StatusNotFound, "journey not found")
 				return
 			}
+			slog.Error("journey delete failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 			writeJSONError(w, http.StatusInternalServerError, "failed to delete")
 			return
 		}

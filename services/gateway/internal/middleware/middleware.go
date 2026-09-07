@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -815,6 +816,17 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			}, parseOpts...)
 
 			if err != nil || !token.Valid {
+				// (#R199 V2, sa-172/sa-174 P2) the client response stays
+				// collapsed (no oracle) but the SERVER side must tell a
+				// signature failure apart from ordinary expiry - forged
+				// signature / kid-probe / alg-confusion attempts were
+				// indistinguishable from token churn in ops output, with
+				// zero log anywhere in the gateway.
+				if errors.Is(err, jwt.ErrTokenSignatureInvalid) ||
+					errors.Is(err, jwt.ErrTokenMalformed) ||
+					errors.Is(err, jwt.ErrTokenUnverifiable) {
+					slog.Warn("jwt signature-class validation failure", "error", err)
+				}
 				if required {
 					writeUnauthorized(w, "invalid or expired token")
 					return

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -37,6 +38,7 @@ func (h *HTTPHandler) handleVCIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	vc, err := vcIssuer.IssueVC(req.IssuerDID, req.SubjectDID, req.CredentialType, req.Claims)
 	if err != nil {
+		slog.Error("vc issue failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 		writeJSONError(w, http.StatusInternalServerError, "failed to issue credential")
 		return
 	}

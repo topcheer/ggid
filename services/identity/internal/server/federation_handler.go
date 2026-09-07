@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -65,6 +66,7 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 		e.Enabled = true
 		if h.fedRepo != nil {
 			if err := h.fedRepo.CreateEntity(r.Context(), &e); err != nil {
+				slog.Error("federation entity create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 				writeJSONError(w, http.StatusInternalServerError, "failed")
 				return
 			}
@@ -82,7 +84,14 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		idStr := r.URL.Query().Get("id")
 		if id, err := uuid.Parse(idStr); err == nil && h.fedRepo != nil && tc != nil {
-			h.fedRepo.DeleteEntity(r.Context(), id, tc.TenantID)
+			// (#R199 V1, sa-174) the repo error was discarded outright and a
+			// 204 was written unconditionally - a failed delete masqueraded
+			// as success.
+			if err := h.fedRepo.DeleteEntity(r.Context(), id, tc.TenantID); err != nil {
+				slog.Error("federation entity delete failed", "error", err)
+				writeJSONError(w, http.StatusInternalServerError, "failed")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -116,6 +125,7 @@ func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) 
 		if h.fedRepo != nil {
 			if err := h.fedRepo.CreateTransformRule(r.Context(), &t); err != nil {
 				// (#113 R48) error no longer swallowed into a fabricated 201.
+				slog.Error("federation transform rule create failed", "error", err) // (#R199 V1) boundary log was missing - the bare 500 was the only record
 				writeJSONError(w, http.StatusInternalServerError, "failed")
 				return
 			}
