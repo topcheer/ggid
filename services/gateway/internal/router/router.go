@@ -1045,7 +1045,13 @@ func (gw *Gateway) Handler() http.Handler {
 // jwtRequired controls whether JWTAuth rejects missing tokens (protected paths)
 // or passes through (public paths). All other middleware layers are identical.
 func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
-	jwtMW := middleware.JWTAuth(gw.jwks, jwtRequired, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+	// (#399 R206 sa-11 follow-up) the 4th per-request jwtMW build: snapshot
+	// issuer/audience under the reload lock like the three in Handler()
+	// (bare gw.cfg field reads race handleReloadRoutes' pointer swap).
+	gw.mu.RLock()
+	issuer, audience := gw.cfg.JWTIssuer, gw.cfg.JWTAudience
+	gw.mu.RUnlock()
+	jwtMW := middleware.JWTAuth(gw.jwks, jwtRequired, issuer, audience)
 	h := middleware.RequireAdminScope(gw)
 	h = middleware.CheckConsent(gw.cfg.DatabaseURL)(h)
 	if gw.caeCheck != nil {
