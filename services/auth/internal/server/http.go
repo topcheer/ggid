@@ -3089,10 +3089,15 @@ func (h *Handler) mfaWebAuthnFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "mfa_webauthn_enrolled",
-		"message": "WebAuthn second factor enrolled successfully",
-	})
+	// (#53 R190, sa-139 falsification) this used to return 200
+	// "mfa_webauthn_enrolled" WITHOUT reading the body or storing anything -
+	// a placebo enrollment of a security control: the MFA begin twin points
+	// at the REAL /webauthn/register/begin, but the finish faked success, so
+	// a user following the advertised flow believed a second factor existed
+	// that was never persisted. Proxy to the real registration finish (same
+	// wiring as /auth/webauthn/register/finish: X-User-ID fallback + the
+	// AAGUID-gated FinishRegistrationProxy); 503 if WebAuthn is down.
+	h.handleWebAuthnRegisterFinishAlias(w, r)
 }
 
 // --- IdP Federation ---
