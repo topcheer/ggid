@@ -21,6 +21,15 @@ type MultiHashRehashRequest struct {
 // during migration. It verifies the password against the old hash,
 // then generates and returns a new Argon2id hash.
 func (h *Handler) handleMultiHashRehash(w http.ResponseWriter, r *http.Request) {
+	// (#402 R208) admin gate: this endpoint verifies a candidate password
+	// against ANY tenant user's real stored hash and returns match=true/
+	// false - without the gate it is an online brute-force oracle that
+	// bypasses the login path's lockout policy entirely. The in-file
+	// anti-oracle comment only covered the client-supplied old_hash half.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
