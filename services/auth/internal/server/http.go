@@ -418,6 +418,11 @@ func (h *Handler) registerRoutes() {
 		log.Printf("warning: webauthn init failed: %v", err)
 	} else {
 		h.waHandler = webauthnHandler
+		// (#383 R189) allowlist enforcement gate - order-safe with
+		// SetAAGUIDAllowlistRepo whichever runs first.
+		if h.aaguidAllowlistRepo != nil {
+			webauthnHandler.SetAAGUIDGate(h.aaguidAllowlistRepo)
+		}
 		webauthnHandler.RegisterRoutes(h.mux)
 	}
 

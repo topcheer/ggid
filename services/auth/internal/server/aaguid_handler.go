@@ -21,6 +21,11 @@ type aaguidRequest struct {
 // SetAAGUIDAllowlistRepo injects the DB-backed repository.
 func (h *Handler) SetAAGUIDAllowlistRepo(repo *repository.AAGUIDAllowlistRepository) {
 	h.aaguidAllowlistRepo = repo
+	// (#383 R189) wire the gate into WebAuthn registration finish if the
+	// handler already exists (order-safe with the http.go construction side).
+	if h.waHandler != nil {
+		h.waHandler.SetAAGUIDGate(repo)
+	}
 }
 
 // handleAAGUIDAllowlist handles GET/POST/DELETE for /api/v1/auth/webauthn/aaguid.

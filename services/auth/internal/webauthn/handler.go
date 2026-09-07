@@ -191,6 +191,45 @@ type Handler struct {
 	iosAppIDs      []string         // WA-12: iOS app IDs for universal links
 	ticketIssuer   AuthTicketIssuer // Creates auth ticket after passkey verification
 	sessionBackend SessionBackend   // Redis-backed session persistence
+	aaguidGate     AAGUIDGate       // (#383 R188 dead-hook audit, wired R189) allowlist enforcement
+}
+
+// AAGUIDGate (#383 R188 sa-134 dead-hook audit, wired R189): enforces the
+// WebAuthn authenticator allowlist at registration finish. The admin allowlist
+// API (add/list/remove + SeedDefaults) has existed since WA-14 while
+// CheckAAGUIDDuringRegistration had ZERO callers - operators could populate a
+// list that was never consulted (placebo control). Nil gate = allow all; the
+// repository implementation also fails OPEN on empty list and DB error, so
+// wiring cannot lock out tenants that never opt in.
+type AAGUIDGate interface {
+	IsApproved(ctx context.Context, aaguid string) bool
+}
+
+// SetAAGUIDGate injects the allowlist gate post-construction (order-safe with
+// server.Handler.SetAAGUIDAllowlistRepo whichever runs first).
+func (h *Handler) SetAAGUIDGate(gate AAGUIDGate) { h.aaguidGate = gate }
+
+// credentialAAGUID formats the authenticator AAGUID bytes as a UUID string;
+// all-zero/short/empty values return "" (the repo's IsApproved("") allows).
+func credentialAAGUID(b []byte) string {
+	if len(b) != 16 {
+		return ""
+	}
+	for _, x := range b {
+		if x != 0 {
+			return uuid.UUID(b).String()
+		}
+	}
+	return ""
+}
+
+// aaguidApproved is the registration-finish guard: nil gate or nil credential
+// allows (fail-open, consistent with the repo's empty/error semantics).
+func (h *Handler) aaguidApproved(ctx context.Context, credential *webauthn.Credential) bool {
+	if h.aaguidGate == nil || credential == nil {
+		return true
+	}
+	return h.aaguidGate.IsApproved(ctx, credentialAAGUID(credential.Authenticator.AAGUID))
 }
 
 // HandlerOption configures a Handler at construction time.
@@ -705,6 +744,16 @@ func (h *Handler) finishRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("WebAuthn finishRegistration: CreateCredential OK", "user_id", userID, "cred_id_len", len(credential.ID))
+
+	// (#383) allowlist enforcement - the admin API existed but nothing
+	// consulted it. Empty allowlist / DB error / nil gate all allow; only a
+	// populated list missing this AAGUID denies.
+	if !h.aaguidApproved(ctx, credential) {
+		slog.Warn("WebAuthn finishRegistration: authenticator not in approved allowlist",
+			"user_id", userID, "aaguid", credentialAAGUID(credential.Authenticator.AAGUID))
+		writeError(w, http.StatusForbidden, "authenticator not in approved allowlist")
+		return
+	}
 
 	// Persist the credential if store is available.
 	if h.creds != nil {
