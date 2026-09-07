@@ -6,14 +6,20 @@ import (
 	"testing"
 )
 
-// (#389 R195) GET /gateway/routes + /gateway/middleware ran ungated in the
-// pre-auth dispatch (only /routes/reload had been gated by R47) - any
-// anonymous caller could dump the full route table (in-cluster backend
-// URLs, per-route timeouts) and the middleware chain description.
+// (#389 R195 + #391 R196) management GETs under /gateway/* ran ungated in
+// the pre-auth dispatch (only /routes/reload had been gated by R47) - each
+// leaked admin material to anonymous callers: the route table (#389), the
+// middleware chain (#389), the rate-limit tier budget (#391), traffic
+// telemetry (#391).
 func TestGateway_ManagementGETs_RequirePlatformAdmin(t *testing.T) {
 	gw := newTestGateway(t) // JWKS-wired
 
-	for _, path := range []string{"/api/v1/gateway/routes", "/api/v1/gateway/middleware"} {
+	for _, path := range []string{
+		"/api/v1/gateway/routes",
+		"/api/v1/gateway/middleware",
+		"/api/v1/gateway/rate-limits", // (#391 R196) evasion-tuning tier dump
+		"/api/v1/gateway/stats",       // (#391 R196) traffic telemetry
+	} {
 		// Anonymous: must not reach the handler.
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()

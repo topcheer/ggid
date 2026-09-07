@@ -53,10 +53,10 @@ func TestGateway_JWKSEndpoint(t *testing.T) {
 
 // Test gateway stats endpoint with no stats configured
 func TestGateway_StatsNotConfigured(t *testing.T) {
-	gw := newTestGateway(t) // no stats configured
+	gw := newTestGateway(t) // no stats configured; (#391 R196) stats GET is admin-gated now
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/v1/gateway/stats", nil)
+	r := adminRequest("GET", "/api/v1/gateway/stats")
 	gw.ServeHTTP(w, r)
 
 	if w.Code != http.StatusOK {

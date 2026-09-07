@@ -104,13 +104,10 @@ func TestServeHTTP_GraphQLConfigured(t *testing.T) {
 }
 
 func TestServeHTTP_StatsConfigured(t *testing.T) {
-	cfg := config.Default()
-	cfg.Routes = map[string]string{}
-	jwks, _ := middleware.NewJWKSClient("", "")
-	gw := New(cfg, jwks)
+	gw := newTestGateway(t) // (#391 R196) admin gate verifies the adminRequest token's key
 	gw.stats = middleware.NewStatsCollector()
 
-	req := httptest.NewRequest("GET", "/api/v1/gateway/stats", nil)
+	req := adminRequest("GET", "/api/v1/gateway/stats") // (#391 R196) admin-gated now
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -286,7 +283,7 @@ func TestReloadRoutes_SuccessWithVersion(t *testing.T) {
 func TestMatchBackend_OverlappingPrefixes(t *testing.T) {
 	cfg := config.Default()
 	cfg.Routes = map[string]string{
-		"/api/v1":      "http://localhost:18001",
+		"/api/v1":       "http://localhost:18001",
 		"/api/v1/users": "http://localhost:18002",
 	}
 	jwks, _ := middleware.NewJWKSClient("", "")
