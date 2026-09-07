@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+
 	"net/http"
 	"sync"
 	"time"
@@ -10,11 +12,14 @@ import (
 
 // sodViolationRecord tracks a detected SoD violation with detection timestamp.
 type sodViolationRecord struct {
-	UserID         string    `json:"user_id"`
-	ConflictingRoles []string `json:"conflicting_roles"`
-	RuleID         string    `json:"rule_id"`
-	Reason         string    `json:"reason"`
-	DetectedAt     time.Time `json:"detected_at"`
+	UserID           string    `json:"user_id"`
+	ConflictingRoles []string  `json:"conflicting_roles"`
+	RuleID           string    `json:"rule_id"`
+	Reason           string    `json:"reason"`
+	DetectedAt       time.Time `json:"detected_at"`
+	// (#403 R208) the store is shared across tenants: without a tenant
+	// dimension every reader leaks other tenants' role-conflict topology.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // sodViolationStore holds detected violations keyed by a composite key.
@@ -24,7 +29,7 @@ var (
 )
 
 // RecordSoDViolation stores a violation for later reporting.
-func RecordSoDViolation(userID string, roles []string, ruleID, reason string) {
+func RecordSoDViolation(tenantID, userID string, roles []string, ruleID, reason string) {
 	sodViolationsMu.Lock()
 	defer sodViolationsMu.Unlock()
 	sodViolationsByUser[userID] = append(sodViolationsByUser[userID], &sodViolationRecord{
@@ -33,6 +38,7 @@ func RecordSoDViolation(userID string, roles []string, ruleID, reason string) {
 		RuleID:           ruleID,
 		Reason:           reason,
 		DetectedAt:       time.Now().UTC(),
+		TenantID:         tenantID, // (#403 R208) populate so readers can scope
 	})
 }
 
@@ -46,6 +52,17 @@ func (s *HTTPServer) handleSoDViolations(w http.ResponseWriter, r *http.Request)
 
 	userFilter := r.URL.Query().Get("user_id")
 
+	// (#403 R208) fail-closed tenant scoping, mirroring the R158/#401
+	// pattern: the doc comment promised an optional tenant filter that was
+	// never implemented, and the gateway admin prefix is not a tenant
+	// boundary (#400 precedent).
+	tc, tcErr := ggidtenant.FromContext(r.Context())
+	if tcErr != nil || tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	tenantScope := tc.TenantID.String()
+
 	// Collect violations from store
 	sodViolationsMu.RLock()
 	result := []*sodViolationRecord{}
@@ -53,7 +70,12 @@ func (s *HTTPServer) handleSoDViolations(w http.ResponseWriter, r *http.Request)
 		if userFilter != "" && uid != userFilter {
 			continue
 		}
-		result = append(result, violations...)
+		for _, v := range violations {
+			if v.TenantID != tenantScope {
+				continue // foreign-tenant or unscoped row: never emit
+			}
+			result = append(result, v)
+		}
 	}
 	sodViolationsMu.RUnlock()
 
@@ -62,9 +84,9 @@ func (s *HTTPServer) handleSoDViolations(w http.ResponseWriter, r *http.Request)
 	sodRules := service.GetSoDRules()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"violations":       result,
-		"violation_count":  len(result),
-		"active_rules":     sodRules,
-		"rule_count":       len(sodRules),
+		"violations":      result,
+		"violation_count": len(result),
+		"active_rules":    sodRules,
+		"rule_count":      len(sodRules),
 	})
 }
