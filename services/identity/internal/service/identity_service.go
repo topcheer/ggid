@@ -113,6 +113,14 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 		return nil, err
 	}
 
+	// SECURITY (R200 sa-176): lowercase the username at the same write
+	// boundary as the email above - login_orchestrator lowercases the
+	// identifier before the exact-match lookup, so a mixed-case "Alice"
+	// created via admin/SCIM/JIT could never log in by username, and the
+	// case-sensitive dup-check let Alice/alice coexist as twin accounts
+	// (same shape as the #250 email twins; #258 fixed only the LDAP path).
+	input.Username = strings.ToLower(strings.TrimSpace(input.Username))
+
 	// Check for existing username or email.
 	if existing, _ := s.repo.GetUserByUsername(ctx, tc.TenantID, input.Username); existing != nil {
 		return nil, gerr.AlreadyExists("user", "")

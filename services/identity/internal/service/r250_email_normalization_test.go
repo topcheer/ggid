@@ -18,8 +18,9 @@ import (
 
 type r250FakeRepo struct {
 	repository.UserRepository
-	created   []*domain.User
-	addedMail string
+	created        []*domain.User
+	addedMail      string
+	probedUsername string // (R201) dup-check probe capture
 }
 
 func (f *r250FakeRepo) Pool() *pgxpool.Pool { return nil }
@@ -27,6 +28,7 @@ func (f *r250FakeRepo) ListUserEmails(ctx context.Context, t, uid uuid.UUID) ([]
 	return nil, nil
 }
 func (f *r250FakeRepo) GetUserByUsername(ctx context.Context, t uuid.UUID, u string) (*domain.User, error) {
+	f.probedUsername = u // (R201) capture the probe form
 	return nil, nil
 }
 func (f *r250FakeRepo) GetUserByEmail(ctx context.Context, t uuid.UUID, e string) (*domain.User, error) {
@@ -105,13 +107,13 @@ func TestAddUserEmail_Normalizes(t *testing.T) {
 // re-opened the #255 ambiguous namespace).
 func TestSanitizeLDAPUsername(t *testing.T) {
 	cases := map[string]string{
-		"bob.smith":    "bob.smith",    // already safe
-		"Bob.Smith":    "bob.smith",    // lowercased
+		"bob.smith":    "bob.smith",   // already safe
+		"Bob.Smith":    "bob.smith",   // lowercased
 		"bob@evil.com": "bobevil.com", // @ stripped (removed)
-		"  alice  ":    "alice",        // trimmed
-		"+15551234567": "15551234567",    // '+' stripped
-		"bob smith":    "bobsmith",     // space stripped
-		"%%":           "",             // nothing survives
+		"  alice  ":    "alice",       // trimmed
+		"+15551234567": "15551234567", // '+' stripped
+		"bob smith":    "bobsmith",    // space stripped
+		"%%":           "",            // nothing survives
 	}
 	for raw, want := range cases {
 		if got := sanitizeLDAPUsername(raw); got != want {

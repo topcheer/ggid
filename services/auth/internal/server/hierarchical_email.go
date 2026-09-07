@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/smtp"
+	"time"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/ggid/ggid/services/auth/internal/service"
@@ -94,12 +96,34 @@ func (h *HierarchicalEmailSender) SendEmail(msg EmailMessage) error {
 
 func sendViaSMTP(cfg EmailConfig, msg EmailMessage) error {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-	auth := smtp.PlainAuth("", cfg.Username, cfg.APIKey, cfg.Host)
+	// (#R201, sa-179 residue) smtp.SendMail has no deadline - the #313 R129
+	// timeout fix landed in email_provider.sendSMTP but never here, so a
+	// blackholed hierarchical-scope host pinned the caller for minutes.
+	// Mirror the R129 shape: bounded dial, deadline handed to the client.
+	timeout := cfg.smtpTimeout()
+	var auth smtp.Auth
+	if cfg.Username != "" {
+		auth = smtp.PlainAuth("", cfg.Username, cfg.APIKey, cfg.Host)
+	}
 
 	body := fmt.Sprintf("To: %s\r\nFrom: %s\r\nSubject: %s\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
 		msg.To, cfg.From, msg.Subject, renderEmailBody(msg))
 
-	return smtp.SendMail(addr, auth, cfg.From, []string{msg.To}, []byte(body))
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if serr := conn.SetDeadline(time.Now().Add(timeout)); serr != nil {
+		return serr
+	}
+	c, cerr := smtp.NewClient(conn, cfg.Host)
+	if cerr != nil {
+		return cerr
+	}
+	defer c.Close()
+	return sendWithClient(c, cfg.Host, auth, cfg.From, []string{msg.To}, []byte(body))
 }
 
 func renderEmailBody(msg EmailMessage) string {
