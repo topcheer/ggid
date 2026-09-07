@@ -1,6 +1,8 @@
 package server
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -10,7 +12,6 @@ import (
 
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/identity/internal/domain"
-	"github.com/google/uuid"
 )
 
 // POST /api/v1/users/jit-provision
@@ -54,19 +55,22 @@ func (h *HTTPHandler) handleJITProvision(ctx context.Context, w http.ResponseWri
 		return
 	}
 
-	// SECURITY (R10): derive the tenant from the caller context — never
-	// trust body tenant_id (a tenant admin could provision users into
-	// other tenants; a parse failure silently produced uuid.Nil).
-	callerTenant := r.Header.Get("X-Tenant-ID")
-	if callerTenant == "" {
+	// SECURITY (R10, #405 R209): derive the tenant from the caller context —
+	// never trust body tenant_id (a tenant admin could provision users into
+	// other tenants; a parse failure silently produced uuid.Nil). The code
+	// previously read the RAW header despite this comment claiming context
+	// derivation (#404 family) and had no admin gate at all - user creation
+	// is admin territory (mirror the accepted delegation shape).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tc, tcErr := ggidtenant.FromContext(ctx)
+	if tcErr != nil || tc == nil {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
-	tenantID, err := uuid.Parse(callerTenant)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid tenant context")
-		return
-	}
+	tenantID := tc.TenantID
 	if req.Username == "" {
 		// (#255 R103) derive from the email LOCAL PART - full emails are
 		// no longer valid usernames (charset rule).
