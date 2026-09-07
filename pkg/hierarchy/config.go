@@ -7,10 +7,12 @@ package hierarchy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -47,9 +49,20 @@ type ResolvedConfig struct {
 // GetConfig performs a hierarchical lookup: app → tenant → instance → default.
 // Returns the first enabled configuration found, or the provided default if none.
 func GetConfig(ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uuid.UUID, clientID *string, defaultConfig *ProviderConfig) (*ResolvedConfig, error) {
+	// (#R195 ledger V1, sa-156/sa-158) per-scope errors used to fall
+	// through silently: a full DB outage was indistinguishable from "never
+	// configured", and callers (hierarchical password policy, provider
+	// status) silently degraded to weaker code defaults or reported
+	// configured providers as unavailable. Only a genuine missing row may
+	// fall through to the next scope; any other error aborts the lookup
+	// with the wrapped cause so callers can distinguish degraded from
+	// unconfigured.
 	// 1. Try app-level
 	if tenantID != nil && clientID != nil {
 		cfg, err := queryConfig(ctx, pool, key, ScopeApp, tenantID, clientID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("hierarchy app-scope lookup %q: %w", key, err)
+		}
 		if err == nil && cfg != nil && cfg.Enabled {
 			return &ResolvedConfig{*cfg, "app"}, nil
 		}
@@ -58,6 +71,9 @@ func GetConfig(ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uu
 	// 2. Try tenant-level
 	if tenantID != nil {
 		cfg, err := queryConfig(ctx, pool, key, ScopeTenant, tenantID, nil)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("hierarchy tenant-scope lookup %q: %w", key, err)
+		}
 		if err == nil && cfg != nil && cfg.Enabled {
 			return &ResolvedConfig{*cfg, "tenant"}, nil
 		}
@@ -65,6 +81,9 @@ func GetConfig(ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uu
 
 	// 3. Try instance-level
 	cfg, err := queryConfig(ctx, pool, key, ScopeInstance, nil, nil)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("hierarchy instance-scope lookup %q: %w", key, err)
+	}
 	if err == nil && cfg != nil && cfg.Enabled {
 		return &ResolvedConfig{*cfg, "instance"}, nil
 	}
