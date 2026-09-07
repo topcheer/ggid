@@ -613,7 +613,14 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "admin scope required"})
 			return
 		}
-		jwtMW := middleware.JWTAuth(gw.jwks, false, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+		// (#399 R206) snapshot issuer/audience under the reload lock:
+		// bare gw.cfg field reads race handleReloadRoutes' pointer swap
+		// (same family as the timeouts fix above; values stay valid
+		// across reloads but the race is detectable under -race).
+		gw.mu.RLock()
+		issuer, audience := gw.cfg.JWTIssuer, gw.cfg.JWTAudience
+		gw.mu.RUnlock()
+		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
 				w.Header().Set("Content-Type", "application/json")
@@ -662,7 +669,14 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
 			return
 		}
-		jwtMW := middleware.JWTAuth(gw.jwks, false, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+		// (#399 R206) snapshot issuer/audience under the reload lock:
+		// bare gw.cfg field reads race handleReloadRoutes' pointer swap
+		// (same family as the timeouts fix above; values stay valid
+		// across reloads but the race is detectable under -race).
+		gw.mu.RLock()
+		issuer, audience := gw.cfg.JWTIssuer, gw.cfg.JWTAudience
+		gw.mu.RUnlock()
+		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
 				w.Header().Set("Content-Type", "application/json")
@@ -702,7 +716,14 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
 			return
 		}
-		jwtMW := middleware.JWTAuth(gw.jwks, false, gw.cfg.JWTIssuer, gw.cfg.JWTAudience)
+		// (#399 R206) snapshot issuer/audience under the reload lock:
+		// bare gw.cfg field reads race handleReloadRoutes' pointer swap
+		// (same family as the timeouts fix above; values stay valid
+		// across reloads but the race is detectable under -race).
+		gw.mu.RLock()
+		issuer, audience := gw.cfg.JWTIssuer, gw.cfg.JWTAudience
+		gw.mu.RUnlock()
+		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
 				w.Header().Set("Content-Type", "application/json")
@@ -870,8 +891,15 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = strings.Replace(r.URL.Path, "/api/v1/"+strings.TrimPrefix(prefix, "/api/v1/"), "/api/v1/audit/"+strings.TrimPrefix(prefix, "/api/v1/"), 1)
 	}
 
-	// Apply per-route timeout if configured
-	if to, ok := gw.timeouts[prefix]; ok && to > 0 {
+	// (#399 R206) snapshot the timeout under the reload lock: this bare
+	// read raced handleReloadRoutes' map swap - concurrent map read is a
+	// runtime FATAL that kills the whole gateway. serveProxiedWithGuards
+	// (#245 R97) fixed the same race on its path; the canonical dispatch
+	// path was missed.
+	gw.mu.RLock()
+	to, ok := gw.timeouts[prefix]
+	gw.mu.RUnlock()
+	if ok && to > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), to)
 		defer cancel()
 		r = r.WithContext(ctx)
