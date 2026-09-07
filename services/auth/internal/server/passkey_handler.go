@@ -12,43 +12,43 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
 type PasskeyRegistrationSession struct {
-	SessionID    string    `json:"session_id"`
-	UserID       string    `json:"user_id"`
-	Challenge    string    `json:"challenge"`
-	RPID         string    `json:"rp_id"`
-	CreatedAt    time.Time `json:"created_at"`
-	Status       string    `json:"status"`
+	SessionID string    `json:"session_id"`
+	UserID    string    `json:"user_id"`
+	Challenge string    `json:"challenge"`
+	RPID      string    `json:"rp_id"`
+	CreatedAt time.Time `json:"created_at"`
+	Status    string    `json:"status"`
 }
 
 type PasskeyAuthSession struct {
-	SessionID    string    `json:"session_id"`
-	Challenge    string    `json:"challenge"`
-	RPID         string    `json:"rp_id"`
-	CreatedAt    time.Time `json:"created_at"`
-	Status       string    `json:"status"`
+	SessionID string    `json:"session_id"`
+	Challenge string    `json:"challenge"`
+	RPID      string    `json:"rp_id"`
+	CreatedAt time.Time `json:"created_at"`
+	Status    string    `json:"status"`
 }
 
 type PasskeyCredential struct {
-	ID         string    `json:"id"`
-	UserID     string    `json:"user_id"`
-	PublicKey  string    `json:"public_key"`
-	Counter    int       `json:"counter"`
-	CreatedAt  time.Time `json:"created_at"`
-	Revoked    bool      `json:"revoked"`
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	PublicKey string    `json:"public_key"`
+	Counter   int       `json:"counter"`
+	CreatedAt time.Time `json:"created_at"`
+	Revoked   bool      `json:"revoked"`
 }
 
 var (
-	pkRegSessions   = make(map[string]*PasskeyRegistrationSession)
-	pkAuthSessions  = make(map[string]*PasskeyAuthSession)
-	pkCredentials   = make(map[string]*PasskeyCredential)
-	pkMu            sync.RWMutex
-	pkSeq           int
+	pkRegSessions  = make(map[string]*PasskeyRegistrationSession)
+	pkAuthSessions = make(map[string]*PasskeyAuthSession)
+	pkCredentials  = make(map[string]*PasskeyCredential)
+	pkMu           sync.RWMutex
+	pkSeq          int
 )
 
 // resolveWebAuthnRPID reads RP ID from sys_config DB table first, falls back to env.
@@ -109,18 +109,29 @@ func (h *Handler) handlePasskeyRevoke(w http.ResponseWriter, r *http.Request) {
 	if tokenStr := strings.TrimPrefix(authHeader, "Bearer "); tokenStr != authHeader {
 		claims := jwt.MapClaims{}
 		_, parseErr := jwt.ParseWithClaims(tokenStr, claims, func(tok *jwt.Token) (any, error) {
-			if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok { return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"]) }; return h.authSvc.PublicKey(), nil
+			if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+			}
+			return h.authSvc.PublicKey(), nil
 		})
 		if parseErr == nil {
 			userID, _ = claims["sub"].(string)
 		}
 	}
 
-	// Revoke in DB - must verify tenant ownership
+	// Revoke - must verify tenant AND user ownership (#406 R209): the
+	// extracted userID was never used, so any tenant user could revoke
+	// anyone's passkey (the memory branch checked ownership - the DB path
+	// just missed the predicate). Fail closed before either store when the
+	// caller id could not be established.
+	if userID == "" {
+		writeError(w, http.StatusForbidden, "authenticated caller required")
+		return
+	}
 	if h.pool != nil {
 		tag, err := h.pool.Exec(r.Context(), `
 			UPDATE auth_passkey_credentials SET revoked = true
-			WHERE id = $1 AND tenant_id = $2`, id, tc.TenantID)
+			WHERE id = $1 AND tenant_id = $2 AND user_id = $3`, id, tc.TenantID, userID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to revoke passkey")
 			return
@@ -138,7 +149,7 @@ func (h *Handler) handlePasskeyRevoke(w http.ResponseWriter, r *http.Request) {
 		if !ok || cred.UserID != userID {
 			writeError(w, http.StatusNotFound, "passkey not found")
 			return
-			}
+		}
 		cred.Revoked = true
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -158,25 +169,26 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#406 R209) scope to the caller (both DB and in-memory paths): user_id
+	// used to be an OPTIONAL filter, so an empty query enumerated every
+	// tenant user's credential ids - the exact primitive the revoke arm
+	// needed. Self-listing only; admins list via the webauthn admin surface.
+	caller := r.Header.Get("X-User-ID")
+	if caller == "" {
+		writeError(w, http.StatusForbidden, "authenticated caller required")
+		return
+	}
+
 	// Query from DB
 	if h.pool != nil {
-		userID := r.URL.Query().Get("user_id")
-		// BUG FIX: Always require tenant_id in WHERE clause
-		// Remove ($1 = '' OR user_id = $1) pattern that leaks all tenants' data
 		query := `
 			SELECT id, credential_id, device_name, platform, created_at,
 			       COALESCE(last_used, created_at), transports::text, backup_eligible
 			FROM auth_passkey_credentials
-			WHERE revoked = false AND tenant_id = $1`
-		args := []any{tc.TenantID}
-		
-		// If user_id provided, filter by it as well
-		if userID != "" {
-			query += ` AND user_id = $2`
-			args = append(args, userID)
-		}
+			WHERE revoked = false AND tenant_id = $1 AND user_id = $2`
+		args := []any{tc.TenantID, caller}
 		query += ` ORDER BY created_at DESC`
-		
+
 		rows, err := h.pool.Query(r.Context(), query, args...)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to query passkeys")
@@ -196,15 +208,15 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 			var transports []string
 			_ = json.Unmarshal([]byte(transportsStr), &transports)
 			passkeys = append(passkeys, map[string]any{
-				"id":             id,
-				"device_name":    deviceName,
-				"platform":       platform,
-				"credential_id":  credID,
-				"created_at":     createdAt,
-				"last_used":      lastUsed,
-				"transports":     transports,
+				"id":              id,
+				"device_name":     deviceName,
+				"platform":        platform,
+				"credential_id":   credID,
+				"created_at":      createdAt,
+				"last_used":       lastUsed,
+				"transports":      transports,
 				"backup_eligible": backupEligible,
-				"sync_status":    "synced",
+				"sync_status":     "synced",
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -217,7 +229,7 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 	defer pkMu.RUnlock()
 	passkeys := []map[string]any{}
 	for _, c := range pkCredentials {
-		if !c.Revoked {
+		if !c.Revoked && c.UserID == caller {
 			passkeys = append(passkeys, map[string]any{
 				"id": c.ID, "device_name": "", "platform": "",
 				"credential_id": c.ID, "created_at": c.CreatedAt,
