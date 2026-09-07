@@ -96,6 +96,7 @@ func TestDataGov_ClassificationAllowlist(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/data-governance/classifications",
 		strings.NewReader(`{"resource_type":"doc","resource_id":"d1","classification":"Core"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#R198 #392) mutations are admin-gated now
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
 	w := httptest.NewRecorder()
 	h.handleDataGovernance(w, req)
@@ -105,6 +106,7 @@ func TestDataGov_ClassificationAllowlist(t *testing.T) {
 
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/identity/data-governance/classifications",
 		strings.NewReader(`{"resource_type":"doc","resource_id":"d1","cross_border":"sometimes"}`))
+	req2.Header.Set("X-Scopes", "platform:admin") // (#R198 #392)
 	req2 = req2.WithContext(ggidtenant.WithContext(req2.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
 	w2 := httptest.NewRecorder()
 	h.handleDataGovernance(w2, req2)

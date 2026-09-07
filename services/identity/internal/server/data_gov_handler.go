@@ -10,6 +10,20 @@ import (
 
 // handleDataGovernance routes data governance endpoints.
 func (h *HTTPHandler) handleDataGovernance(w http.ResponseWriter, r *http.Request) {
+	// (#R198, sa-168 found / sa-170 CONFIRMED P1) the third #390-family
+	// sibling: classifications/DSR are DURABLE pgx writes (data_gov_repo
+	// upserts) with no scope check anywhere in this handler, and no
+	// data-governance entry in the gateway admin-prefix table. The
+	// validation half of #203 R79 landed at :51 but the authz half never
+	// did. Live blast today: governance-inventory corruption + audit
+	// pollution via dlpTestPolicy's LookupClassification logging; the
+	// masking-defeat is latent (egress masking not yet wired). Mutations
+	// now require admin scope (mirrors the #113/#390 DLP twin posture);
+	// GETs stay any-auth.
+	if r.Method != http.MethodGet && !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := r.URL.Path
 	switch {
 	case strings.HasSuffix(path, "/data-governance/classifications"):

@@ -60,6 +60,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/identity/vc",               // #388 R193: VC mint/revoke is a platform signing primitive (in-service gate mirrors the sdjwt family)
 	"/api/v1/auth/dlp",                  // #390 R196: auth-side DLP policy CRUD is a masking-control mutation (in-service gate mirrors the #113 R48 identity twin)
 	"/api/v1/dlp",                       // #390 R196: bare-form twin of the same mount
+	"/api/v1/identity/data-governance",  // #392 R198: durable classification/DSR writes affect masking-policy inputs and audit trails (in-service gate mirrors the DLP twins)
 	"/api/v1/organizations",             // #214 R84: org alias
 	"/api/v1/org/",                      // #214 R84: org alias (subpaths)
 	"/api/v1/departments",               // #214 R84: structural CRUD (in-service gate mirrors)
