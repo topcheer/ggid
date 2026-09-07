@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/smtp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,8 +49,23 @@ type EmailMessage struct {
 
 // emailRepo manages email config + log in PG.
 type emailRepo struct {
-	pool   *pgxpool.Pool
+	pool *pgxpool.Pool
+	mu   sync.RWMutex // (#R200, sa-177/sa-178 P2) config is written by the
+	// admin PUT while async send goroutines (registration, email-test)
+	// read it field-by-field - an unsynchronized multi-field struct is a
+	// torn read (new APIKey + old Host = PlainAuth ships credentials to a
+	// decommissioned host) and -race-instant. Every sibling config handler
+	// in this package already carries this lock; emailRepo was the outlier.
 	config EmailConfig
+}
+
+// snapshot returns one consistent copy of the config, taken once per send
+// so the 3-attempt retry loop also stays coherent (a PUT mid-retry used to
+// silently retarget the remaining attempts at a different SMTP host).
+func (r *emailRepo) snapshot() EmailConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.config
 }
 
 func newEmailRepo(pool *pgxpool.Pool) *emailRepo {
@@ -86,13 +102,14 @@ func (r *emailRepo) LogEmail(ctx context.Context, to, subject, template, status,
 
 // SendEmail sends via SMTP (with retry). Returns error if all retries fail.
 func (r *emailRepo) SendEmail(ctx context.Context, msg *EmailMessage) error {
+	cfg := r.snapshot() // one consistent view for the whole send+retry
 	body := r.renderTemplate(msg)
 	fullMsg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
-		r.config.From, msg.To, msg.Subject, body)
+		cfg.From, msg.To, msg.Subject, body)
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		err := r.sendSMTP(msg.To, fullMsg)
+		err := r.sendSMTP(cfg, msg.To, fullMsg)
 		if err == nil {
 			r.LogEmail(ctx, msg.To, msg.Subject, msg.Template, "sent", "")
 			return nil
@@ -106,15 +123,15 @@ func (r *emailRepo) SendEmail(ctx context.Context, msg *EmailMessage) error {
 	return lastErr
 }
 
-func (r *emailRepo) sendSMTP(to, msg string) error {
-	addr := fmt.Sprintf("%s:%d", r.config.Host, r.config.Port)
+func (r *emailRepo) sendSMTP(cfg EmailConfig, to, msg string) error {
+	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	var auth smtp.Auth
-	if r.config.Username != "" {
-		auth = smtp.PlainAuth("", r.config.Username, r.config.APIKey, r.config.Host)
+	if cfg.Username != "" {
+		auth = smtp.PlainAuth("", cfg.Username, cfg.APIKey, cfg.Host)
 	}
-	timeout := r.config.smtpTimeout()
-	if r.config.UseTLS {
-		return sendEmailTLSDeadline(addr, auth, r.config.From, []string{to}, []byte(msg), timeout)
+	timeout := cfg.smtpTimeout()
+	if cfg.UseTLS {
+		return sendEmailTLSDeadline(addr, auth, cfg.From, []string{to}, []byte(msg), timeout)
 	}
 	// (#313 R129) smtp.SendMail has no deadline; dial with a bounded
 	// net.Dialer ourselves and hand the client the same deadline.
@@ -126,12 +143,12 @@ func (r *emailRepo) sendSMTP(to, msg string) error {
 	if serr := conn.SetDeadline(time.Now().Add(timeout)); serr != nil {
 		return serr
 	}
-	c, cerr := smtp.NewClient(conn, r.config.Host)
+	c, cerr := smtp.NewClient(conn, cfg.Host)
 	if cerr != nil {
 		return cerr
 	}
 	defer c.Close()
-	return sendWithClient(c, r.config.Host, auth, r.config.From, []string{to}, []byte(msg))
+	return sendWithClient(c, cfg.Host, auth, cfg.From, []string{to}, []byte(msg))
 }
 
 // sendEmailTLSDeadline is sendEmailTLS with a bounded dial + deadline (#313).
@@ -246,7 +263,7 @@ func (h *Handler) handleEmailConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		cfg := EmailConfig{Provider: "smtp", Host: "localhost", Port: 587, UseTLS: true, From: "noreply@ggid.local"}
 		if h.emailRepo != nil {
-			cfg = h.emailRepo.config
+			cfg = h.emailRepo.snapshot() // (#R200) torn-serialize guard
 		}
 		writeJSON(w, http.StatusOK, cfg)
 	case http.MethodPut, http.MethodPost:
@@ -262,7 +279,9 @@ func (h *Handler) handleEmailConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.emailRepo != nil {
+			h.emailRepo.mu.Lock()
 			h.emailRepo.config = cfg
+			h.emailRepo.mu.Unlock()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "provider": cfg.Provider})
 	default:
