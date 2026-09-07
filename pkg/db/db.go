@@ -18,6 +18,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/ggid/ggid/pkg/rls"
 	"os"
 	"time"
 
@@ -205,22 +206,11 @@ func newPostgresPool(url string) (Pool, error) {
 
 	// RLS safety: reset app.tenant_id when connections are returned to the
 	// pool to prevent cross-tenant data leakage between requests.
-	config.AfterRelease = func(c *pgx.Conn) bool {
-		// (#R194, closes the R30 ledger nit) the hook signature has no ctx
-		// slot, so the SET used a bare context.Background() with NO
-		// deadline: pgxpool runs AfterRelease in its own goroutine, and a
-		// dead peer (no RST/FIN) left that goroutine - and the puddle pool
-		// slot it holds - stuck forever: neither Release nor Destroy ever
-		// ran, and health checks only scan idle conns, so 20 black-holed
-		// conns exhaust MaxConns permanently. Bounded now; on timeout err
-		// != nil returns false, the pool Destroys the conn - a conn whose
-		// tenant_id could not be cleared is never reused (fail-closed
-		// preserved by construction).
-		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, err := c.Exec(rctx, "SET app.tenant_id = ''")
-		return err == nil
-	}
+	// (#R194 sa-155) delegated to rls.ApplyRLSHooks instead of the former
+	// inline copy - the direction pkg/db -> pkg/rls is legal (hooks.go
+	// exists precisely for it), and a single implementation cannot drift
+	// from its twin.
+	rls.ApplyRLSHooks(config)
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
