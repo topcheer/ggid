@@ -123,9 +123,51 @@ var publicExactPaths = func() map[string]bool {
 }()
 
 // Gateway is the API Gateway HTTP handler.
+// parseTrustedProxies (#394 R202) parses the configured CIDR/IP list once.
+// Invalid entries are skipped loudly (a typo must not silently widen trust).
+func parseTrustedProxies(cidrs []string) (out []*net.IPNet) {
+	for _, c := range cidrs {
+		if !strings.Contains(c, "/") {
+			c += "/32"
+		}
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
+		} else {
+			slog.Warn("gateway: invalid trusted_proxies entry ignored", "entry", c, "error", err)
+		}
+	}
+	return out
+}
+
+// rederiveClientIP (#394 R202) restores the trusted-proxy contract the R25
+// strip broke: unconditionally strip client-supplied X-Real-IP/XFF (anti-
+// spoof), then re-inject a value ONLY the gateway vouches for - the honest
+// peer IP, or the peer-provided X-Real-IP when that peer is a configured
+// trusted reverse proxy (nginx sets it faithfully; deploy/nginx/nginx.conf).
+// Downstream auth clientIP() keys the password-reset cooldown on this
+// value; without re-injection every tenant shared one gateway-pod key.
+func rederiveClientIP(req *http.Request, trusted []*net.IPNet) string {
+	peer := req.RemoteAddr
+	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		peer = host
+	}
+	ip := net.ParseIP(peer)
+	for _, n := range trusted {
+		if ip != nil && n.Contains(ip) {
+			// Peer is a trusted proxy: the X-Real-IP IT set (captured before
+			// the Director strips the header) is the real client.
+			if xri := req.Header.Get("X-Real-IP"); xri != "" && net.ParseIP(xri) != nil {
+				return xri
+			}
+		}
+	}
+	return peer
+}
+
 type Gateway struct {
 	cfg             *config.Config
 	jwks            *middleware.JWKSClient
+	trustedProxies  []*net.IPNet // (#394 R202) parsed once in New
 	proxies         map[string]*httputil.ReverseProxy
 	timeouts        map[string]time.Duration
 	healthChecker   *healthcheck.Checker
@@ -172,6 +214,7 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 	gw := &Gateway{
 		cfg:             cfg,
 		jwks:            jwks,
+		trustedProxies:  parseTrustedProxies(cfg.TrustedProxies), // (#394 R202)
 		proxies:         make(map[string]*httputil.ReverseProxy),
 		timeouts:        make(map[string]time.Duration),
 		rateLimiter:     middleware.NewTenantBucketLimiter(middleware.DefaultBucketRateLimitConfig()),
@@ -300,6 +343,9 @@ func (gw *Gateway) buildProxies() {
 			// JWT-derived value may reach backends (same spoofing class as the
 			// X-Scopes fix).
 			req.Header.Del("X-Tenant-ID")
+			// (#394 R202) capture the gateway-vouched client IP BEFORE the
+			// strip block deletes the headers it may legitimately come from.
+			clientIP := rederiveClientIP(req, gw.trustedProxies)
 			// SECURITY: strip rate-limiting dimension headers to prevent spoofing.
 			req.Header.Del("X-Tier")
 			req.Header.Del("X-API-Key")
@@ -313,6 +359,10 @@ func (gw *Gateway) buildProxies() {
 			// URLs per-response.
 			req.Header.Del("X-Forwarded-Host")
 			req.Header.Del("X-Forwarded-Proto")
+			// (#394 R202) strip-then-rederive: re-inject the vouched client
+			// IP so downstream auth clientIP() (password-reset cooldown,
+			// login/MFA/audit attribution) is per-client, not per-pod.
+			req.Header.Set("X-Real-IP", clientIP)
 			if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 				req.Header.Set("X-Tenant-ID", tenantID)
 				// SECURITY: always overwrite client-provided tenant_id query param
@@ -1592,12 +1642,16 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		// SECURITY: strip rate-limiting dimension headers (same as primary Director).
 		req.Header.Del("X-Tier")
 		req.Header.Del("X-API-Key")
+		// (#394 R202) capture BEFORE stripping (see primary Director).
+		clientIP := rederiveClientIP(req, gw.trustedProxies)
 		req.Header.Del("X-Real-IP")
 		// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
 		req.Header.Del("X-Forwarded-For")
 		// SECURITY (#224 R89): same identity hygiene as the primary Director.
 		req.Header.Del("X-Forwarded-Host")
 		req.Header.Del("X-Forwarded-Proto")
+		// (#394 R202) strip-then-rederive, twin of the primary Director.
+		req.Header.Set("X-Real-IP", clientIP)
 		if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 			req.Header.Set("X-Tenant-ID", tenantID)
 			// Match the primary Director: unconditionally overwrite the

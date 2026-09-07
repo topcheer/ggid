@@ -3,6 +3,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -23,14 +24,18 @@ type RouteConfig struct {
 
 // Config is the root configuration for the API Gateway.
 type Config struct {
-	Addr            string                 `yaml:"addr"`
-	DomainSuffix    string                 `yaml:"domain_suffix"`
-	JWKSURL         string                 `yaml:"jwks_url"`
-	JWTIssuer       string                 `yaml:"jwt_issuer"`
-	JWTAudience     string                 `yaml:"jwt_audience"`
-	PublicKeyPath   string                 `yaml:"public_key_path"`
-	DatabaseURL     string                 `yaml:"database_url"`
-	Routes          map[string]string      `yaml:"routes"`        // path_prefix -> backend URL (backward compat)
+	Addr          string            `yaml:"addr"`
+	DomainSuffix  string            `yaml:"domain_suffix"`
+	JWKSURL       string            `yaml:"jwks_url"`
+	JWTIssuer     string            `yaml:"jwt_issuer"`
+	JWTAudience   string            `yaml:"jwt_audience"`
+	PublicKeyPath string            `yaml:"public_key_path"`
+	DatabaseURL   string            `yaml:"database_url"`
+	Routes        map[string]string `yaml:"routes"` // path_prefix -> backend URL (backward compat)
+	// (#394 R202) reverse-proxy peers (nginx/envoy CIDRs) whose
+	// X-Real-IP we may trust after stripping client-supplied copies.
+	// Empty = trust nobody: the gateway re-injects only the honest peer IP.
+	TrustedProxies  []string               `yaml:"trusted_proxies"`
 	RouteConfigs    map[string]RouteConfig `yaml:"route_configs"` // per-route advanced config
 	ReadTimeout     time.Duration          `yaml:"read_timeout"`
 	WriteTimeout    time.Duration          `yaml:"write_timeout"`
@@ -52,14 +57,24 @@ func Default() *Config {
 		}
 	}
 
+	trustedProxies := []string{}
+	if v := os.Getenv("GGID_TRUSTED_PROXIES"); v != "" {
+		for _, c := range strings.Split(v, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				trustedProxies = append(trustedProxies, c)
+			}
+		}
+	}
+
 	return &Config{
-		Addr:          ":8080",
-		DomainSuffix:  "",
-		JWKSURL:       "", // empty = use local public key
-		JWTIssuer:     "", // empty = accept any issuer (set via env)
-		JWTAudience:   "", // empty = skip audience validation (gateway is the resource server for all clients)
-		PublicKeyPath: "configs/rsa_public.pem",
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		Addr:           ":8080",
+		TrustedProxies: trustedProxies,
+		DomainSuffix:   "",
+		JWKSURL:        "", // empty = use local public key
+		JWTIssuer:      "", // empty = accept any issuer (set via env)
+		JWTAudience:    "", // empty = skip audience validation (gateway is the resource server for all clients)
+		PublicKeyPath:  "configs/rsa_public.pem",
+		DatabaseURL:    os.Getenv("DATABASE_URL"),
 		Routes: map[string]string{
 			"/api/v1/auth":            envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/providers":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
