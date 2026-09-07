@@ -393,6 +393,18 @@ func (h *HTTPHandler) sbTargetByID(w http.ResponseWriter, r *http.Request, tc *g
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
+		// (#396 R204) mirror the create arm's contract: the PUT used to
+		// accept a partial body that zero-overwrote type and set
+		// ttl_seconds=0 (zero TTL is dangerous for JIT secret targets)
+		// and enabled=false. Enabled stays decoded (explicit disable is
+		// legitimate).
+		if t.Name == "" || t.Type == "" {
+			writeJSONError(w, http.StatusBadRequest, "name and type required")
+			return
+		}
+		if t.TTLSeconds == 0 {
+			t.TTLSeconds = 3600
+		}
 		t.ID = id
 		if tc != nil {
 			t.TenantID = tc.TenantID

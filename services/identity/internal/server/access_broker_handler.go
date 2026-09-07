@@ -124,6 +124,22 @@ func (h *HTTPHandler) ztnaAppByID(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
+		// (#396 R204) mirror the create arm's contract: the PUT used to
+		// decode the whole ProtectedApp with zero checks, so a partial
+		// body zero-overwrote upstream_url/auth_mode and flipped enabled
+		// false, silently killing the route (GetAppBySlug filters
+		// enabled=TRUE). Enabled stays decoded - explicit disable is a
+		// legitimate update operation.
+		if app.Name == "" || app.UpstreamURL == "" {
+			writeJSONError(w, http.StatusBadRequest, "name, upstream_url required")
+			return
+		}
+		if app.AuthMode == "" {
+			app.AuthMode = "jwt"
+		}
+		if app.RateLimitPerMin == 0 {
+			app.RateLimitPerMin = 100
+		}
 		app.ID = appID
 		app.TenantID = tc.TenantID
 		if err := h.abRepo.UpdateApp(r.Context(), &app); err != nil {
