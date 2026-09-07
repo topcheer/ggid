@@ -1,0 +1,43 @@
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// (#407 R210) the readJSONBody helper chain now enforces the package-wide
+// 1MB cap: an oversized body must fail decode (previously read unbounded
+// into memory before any parse).
+func TestReadJSONBodyLimit(t *testing.T) {
+	var v map[string]any
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/x",
+		strings.NewReader(`{"pad":"`+strings.Repeat("a", 2<<20)+`"}`))
+	err := readJSONBody(rr, req, &v)
+	if err == nil {
+		t.Fatalf("2MB body must fail the 1MB cap (#407)")
+	}
+}
+
+// (#409 R210) password-history config write arms are admin-gated: the gate
+// fires before the body decode for non-admins; admins reach the decode.
+func TestPasswordHistoryConfigAdminGate(t *testing.T) {
+	h := &Handler{}
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/password-history/config",
+		strings.NewReader(`{"history_count":1}`))
+	rr := httptest.NewRecorder()
+	h.handlePasswordHistoryConfig(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("config PUT without admin scope: got %d want 403 (#409)", rr.Code)
+	}
+
+	req.Header.Set("X-Scopes", "tenant:admin")
+	rr = httptest.NewRecorder()
+	h.handlePasswordHistoryConfig(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin config PUT should apply: got %d body=%s", rr.Code, rr.Body.String())
+	}
+}

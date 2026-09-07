@@ -31,13 +31,20 @@ func (h *Handler) handlePasswordHistoryConfig(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusOK, cfg)
 
 	case http.MethodPut, http.MethodPost:
+		// (#409 R210) tenant-wide password policy is admin territory -
+		// any authenticated user could previously weaken complexity/
+		// rotation/history for the whole tenant (#402 family shape).
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
-			HistoryCount      int  `json:"history_count"`
+			HistoryCount      int   `json:"history_count"`
 			RotationRequired  *bool `json:"rotation_required"`
-			MinRotationDays   int  `json:"min_rotation_days"`
+			MinRotationDays   int   `json:"min_rotation_days"`
 			EnforceComplexity *bool `json:"enforce_complexity"`
 		}
-		if err := readJSONBody(r, &req); err != nil {
+		if err := readJSONBody(w, r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -59,8 +66,8 @@ func (h *Handler) handlePasswordHistoryConfig(w http.ResponseWriter, r *http.Req
 		passwordHistoryCfgStore.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"config":    cfg,
-			"updated":   true,
+			"config":     cfg,
+			"updated":    true,
 			"updated_at": time.Now().UTC().Format(time.RFC3339),
 		})
 

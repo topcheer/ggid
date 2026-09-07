@@ -115,7 +115,7 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 			UserID string `json:"user_id"`
 			Action string `json:"action"` // "fail" or "reset"
 		}
-		if err := readJSONBody(r, &req); err != nil {
+		if err := readJSONBody(w, r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
@@ -190,6 +190,6 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // readJSONBody is a helper to decode JSON request bodies.
-func readJSONBody(r *http.Request, v any) error {
-	return jsonUnmarshalBody(r, v)
+func readJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return jsonUnmarshalBody(w, r, v)
 }
