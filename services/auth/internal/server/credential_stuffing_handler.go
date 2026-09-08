@@ -98,9 +98,20 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
 			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_cred_stuffing_json")
-			if len(rows) > 0 {
+			// (#425 R219) the in-memory sweep (#419) never touched PG rows,
+			// so expired blocks were reported as active forever. Filter
+			// expired entries at read time; permanent (zero/absent expiry)
+			// and unparseable rows stay visible.
+			active := make([]map[string]any, 0, len(rows))
+			for _, row := range rows {
+				if expiredBlockedIPRow(row) {
+					continue
+				}
+				active = append(active, row)
+			}
+			if len(active) > 0 {
 				writeJSON(w, http.StatusOK, map[string]any{
-					"blocked_ips": rows, "total_blocked": len(rows),
+					"blocked_ips": active, "total_blocked": len(active),
 					"auto_block_rules": autoBlockRules,
 				})
 				return
@@ -121,4 +132,24 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+// expiredBlockedIPRow reports whether a persisted blocked-IP row (as
+// returned by ListJSON) carries an expires_at in the past. Rows without a
+// parseable expiry (permanent or malformed) are treated as active.
+func expiredBlockedIPRow(row map[string]any) bool {
+	var exp time.Time
+	switch v := row["expires_at"].(type) {
+	case time.Time:
+		exp = v
+	case string:
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return false
+		}
+		exp = t
+	default:
+		return false
+	}
+	return !exp.IsZero() && exp.Before(time.Now().UTC())
 }

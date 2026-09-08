@@ -195,7 +195,15 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 		if isRS256 && s.jwksURL == "" {
 			// SECURITY: fail-closed — RS256 tokens require JWKS for verification.
 			// Do not accept unsigned tokens in any environment.
-			http.Error(w, `{"error":"jwks_not_configured"}`, http.StatusUnauthorized)
+			// (#425 R219) use the JSON-RPC envelope the other errors in
+			// this middleware emit instead of a bare http.Error that
+			// mislabels a JSON body as text/plain.
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"jsonrpc": "2.0",
+				"error": map[string]any{
+					"code": -32001, "message": "jwks_not_configured: RS256 tokens require JWKS",
+				},
+			})
 			return
 		} else {
 			// SECURITY: Only allow one algorithm family — HS256 for symmetric,

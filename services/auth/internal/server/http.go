@@ -1275,9 +1275,17 @@ func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodDelete:
 		sessionIDStr := r.URL.Path[len("/api/v1/auth/sessions/"):]
+		// (#425 R219) mirror the #423 reevaluate contract: unknown or
+		// multi-segment sub-paths under /sessions/ are routing errors
+		// (404), not validation errors; a valid UUID still 404s later if
+		// the session does not exist.
+		if sessionIDStr == "" || strings.Contains(sessionIDStr, "/") {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
 		sessionID, err := uuid.Parse(sessionIDStr)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid session_id")
+			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
 		// SECURITY: Verify session belongs to caller's tenant AND user before revoking.
@@ -2967,12 +2975,27 @@ func (h *Handler) rememberDevice(w http.ResponseWriter, r *http.Request) {
 // --- Auth Hooks (Auth0 Actions equivalent) ---
 
 func (h *Handler) manageHooks(w http.ResponseWriter, r *http.Request) {
+	// (#424 R219) webhook registration/removal is admin semantics: the
+	// route lives on the bare /api/v1/auth/* mux (not the gateway admin
+	// prefix), so unauthenticated direct-to-auth callers (#410 shape)
+	// could previously grow the hook store without bound and delete any
+	// hook. ExecuteHooks has no live callers yet, but once wired,
+	// pre-auth hooks gate the whole login flow - keep the store
+	// admin-controlled now.
+	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var hook service.AuthHook
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&hook); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if len(hook.ID) > 128 {
+			writeError(w, http.StatusBadRequest, "hook id too long")
 			return
 		}
 		if hook.ID == "" {
