@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -49,6 +50,18 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "ip required")
 			return
 		}
+		// (#419 R216) the key was previously any non-empty string (no
+		// net.ParseIP, no cap) on an ungated route - an unbounded
+		// attacker-keyed store (#417 family). Validate the IP and require
+		// an admin scope (IP blocklists are an admin-plane control).
+		if net.ParseIP(req.IP) == nil {
+			writeError(w, http.StatusBadRequest, "invalid ip")
+			return
+		}
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 
 		now := time.Now().UTC()
 		expiry := now.Add(1 * time.Hour)
@@ -61,6 +74,14 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 		blocked := &BlockedIP{IP: req.IP, Reason: req.Reason, BlockedAt: now, ExpiresAt: expiry, Auto: false}
 		credStuffingMu.Lock()
 		credStuffingIPs[req.IP] = blocked
+		// (#419 R216) prune expired non-permanent entries on insert -
+		// the map previously never deleted anything.
+		now2 := time.Now().UTC()
+		for k, v := range credStuffingIPs {
+			if !v.ExpiresAt.IsZero() && v.ExpiresAt.Before(now2) {
+				delete(credStuffingIPs, k)
+			}
+		}
 		credStuffingMu.Unlock()
 		// PG write-through
 		if h.memMapRepo != nil {

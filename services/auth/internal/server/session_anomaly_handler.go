@@ -75,6 +75,21 @@ func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#419 R216) session_id was previously any non-empty body string
+		// keying an unevicted map with attacker-scaled IPHistory values
+		// (#417 family). Cap the key and require an admin scope.
+		if len(req.SessionID) > 128 {
+			writeError(w, http.StatusBadRequest, "session_id too long")
+			return
+		}
+		if len(req.IPHistory) > 64 {
+			writeError(w, http.StatusBadRequest, "ip_history too long")
+			return
+		}
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		if req.SessionID == "" {
 			req.SessionID = uuid.New().String()
 		}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/google/uuid"
 	"net/http"
 	"sync"
 	"time"
@@ -36,6 +37,18 @@ func (h *Handler) handleSessionLimit(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.UserID == "" || req.MaxSessions == 0 {
 			writeError(w, http.StatusBadRequest, "user_id and max_sessions required")
+			return
+		}
+		// (#419 R216) key was previously any non-empty string (no format
+		// check, no cap, no eviction, no gate) - #417 family unbounded
+		// attacker-keyed store. Require a valid UUID and an admin scope
+		// (enforcing another user's session limit is admin semantics).
+		if _, err := uuid.Parse(req.UserID); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
 			return
 		}
 		if req.Strategy == "" {
