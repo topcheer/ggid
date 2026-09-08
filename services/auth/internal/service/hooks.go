@@ -56,6 +56,9 @@ type HookManager struct {
 	hooks map[string]*AuthHook // keyed by hook ID
 }
 
+// (#424 R219) hook-store soft cap.
+const maxRegisteredHooks = 128
+
 // NewHookManager creates a new HookManager.
 func NewHookManager() *HookManager {
 	return &HookManager{hooks: make(map[string]*AuthHook)}
@@ -65,6 +68,15 @@ func NewHookManager() *HookManager {
 func (m *HookManager) RegisterHook(hook *AuthHook) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// (#424 R219) soft cap: evict a deterministic entry when the store
+	// grows past maxRegisteredHooks so an admin-plane runaway loop cannot
+	// grow the map without bound.
+	if _, exists := m.hooks[hook.ID]; !exists && len(m.hooks) >= maxRegisteredHooks {
+		for k := range m.hooks {
+			delete(m.hooks, k)
+			break
+		}
+	}
 	m.hooks[hook.ID] = hook
 }
 
