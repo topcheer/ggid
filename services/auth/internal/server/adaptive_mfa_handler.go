@@ -3,15 +3,11 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"sync"
 	"time"
 )
 
-// adaptiveMFAStore tracks recent MFA decisions for caching.
-var (
-	adaptiveMFAMu     sync.RWMutex
-	adaptiveDecisions = make(map[string]*adaptiveMFAResult)
-)
+// (#417 R215) the write-only adaptiveDecisions cache was removed - it had
+// zero readers and no eviction (attacker-keyed unbounded growth).
 
 type adaptiveMFAResult struct {
 	Required    bool      `json:"required"`
@@ -40,6 +36,19 @@ func (h *Handler) handleAdaptiveMFA(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	// (#417 R215) owner-or-admin gate: user_id previously arrived from the
+	// body unchecked, letting any caller (or an unauthenticated direct-
+	// to-service caller) evaluate/record decisions for arbitrary users.
+	if !hasAdminScope(r) && r.Header.Get("X-User-ID") != req.UserID {
+		writeError(w, http.StatusForbidden, "owner or admin scope required")
+		return
+	}
+	// (#417 R215) cap the attacker-controlled map/PG key.
+	if len(req.UserID) > 64 {
+		writeError(w, http.StatusBadRequest, "user_id too long")
 		return
 	}
 
@@ -81,9 +90,10 @@ func (h *Handler) handleAdaptiveMFA(w http.ResponseWriter, r *http.Request) {
 
 	result.EvaluatedAt = time.Now().UTC()
 
-	adaptiveMFAMu.Lock()
-	adaptiveDecisions[req.UserID] = &result
-	adaptiveMFAMu.Unlock()
+	// (#417 R215) the in-memory adaptiveDecisions map had zero readers
+	// anywhere in the repo (verified by grep) and no eviction - an
+	// attacker-keyed unbounded growth vector. Dropped; the PG
+	// write-through below is the persistent record.
 
 	// PG write-through (#167 R67): this DB write used to run INSIDE the
 	// global critical section - every user's MFA evaluation serialized
