@@ -885,6 +885,16 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		client, err := oauthSvc.GetClient(ctx, clientID)
 		if err != nil {
+			// (#412 R213) RFC 6749 §5.2: when the client attempted the
+			// Authorization header, unknown client MUST be 401 +
+			// WWW-Authenticate - the post-dispatch classifier already does
+			// this; the early lookup arm must not diverge (same failure
+			// class, two statuses blinded 401-based probing alerts).
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") {
+				w.Header().Set("WWW-Authenticate", "Basic")
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "client not found"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client", "error_description": "client not found"})
 			return
 		}
@@ -948,7 +958,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Username:     r.FormValue("username"),
 				Password:     r.FormValue("password"),
 				ClientID:     clientID,
-				ClientSecret: r.FormValue("client_secret"),
+				ClientSecret: clientSecret, // (#412 R213) merged Basic+body
 				Scope:        scopes,
 				Audience:     r.FormValue("audience"),
 				MFACode:      r.FormValue("mfa_code"),
@@ -1002,7 +1012,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "auth_req_id is required for CIBA grant"})
 				return
 			}
-			resp, tokenErr = oauthSvc.PollCIBAToken(ctx, tenantID, authReqID, clientID, r.FormValue("client_secret"))
+			resp, tokenErr = oauthSvc.PollCIBAToken(ctx, tenantID, authReqID, clientID, clientSecret) // (#412 R213) merged Basic+body
 		default:
 			// RFC 8693 Token Exchange.
 			if grantType == "urn:ietf:params:oauth:grant-type:token-exchange" {
@@ -1056,7 +1066,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 			// RFC 6749 §5.2: client authentication failures return invalid_client (HTTP 401)
-			if strings.Contains(errMsg, "client authentication") || strings.Contains(errMsg, "client not found") {
+			if strings.Contains(errMsg, "client authentication") || strings.Contains(errMsg, "client not found") || strings.Contains(errMsg, "invalid client credentials") {
 				w.Header().Set("WWW-Authenticate", "Basic")
 				writeJSON(w, http.StatusUnauthorized, map[string]string{
 					"error":             "invalid_client",
