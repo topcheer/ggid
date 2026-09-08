@@ -2518,10 +2518,32 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "valid X-Tenant-ID header or tenant_id param required"})
 			return
 		}
+		clientID := r.FormValue("client_id")
+		clientSecret := r.FormValue("client_secret")
+		// (#412 R213 follow-up) merge Basic credentials like the token
+		// dispatch does: confidential clients using client_secret_basic
+		// (RFC 6749 §2.3.1 default) were rejected here despite valid
+		// credentials - the poll arm was fixed but the initiation
+		// endpoint missed the same merge.
+		if clientID == "" || clientSecret == "" {
+			if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Basic ") {
+				if decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(authHeader, "Basic ")); err == nil {
+					parts := strings.SplitN(string(decoded), ":", 2)
+					if len(parts) == 2 {
+						if clientID == "" {
+							clientID = parts[0]
+						}
+						if clientSecret == "" {
+							clientSecret = parts[1]
+						}
+					}
+				}
+			}
+		}
 		req := &service.BackchannelAuthRequest{
 			TenantID:       tenantID,
-			ClientID:       r.FormValue("client_id"),
-			ClientSecret:   r.FormValue("client_secret"),
+			ClientID:       clientID,
+			ClientSecret:   clientSecret,
 			Scope:          r.FormValue("scope"),
 			ACRValues:      r.FormValue("acr_values"),
 			LoginHint:      r.FormValue("login_hint"),
