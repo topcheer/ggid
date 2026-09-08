@@ -34,6 +34,15 @@ func (h *HTTPHandler) handleUserPreferences(ctx context.Context, userID uuid.UUI
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"user_id": userID, "preferences": prefs})
 	case http.MethodPut, http.MethodPost:
+		// (#414 R214) owner predicate: preferences are per-user state,
+		// so writes require the caller to be the subject (or an admin)
+		// - the bare mux trusts X-User-ID/X-Tenant-ID headers, and the
+		// path ID previously let any caller rewrite another user's
+		// preferences via direct-to-identity access.
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) && r.Header.Get("X-User-ID") != userID.String() {
+			writeJSONError(w, http.StatusForbidden, "owner or admin scope required")
+			return
+		}
 		var prefs UserPreferences
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
