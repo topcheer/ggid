@@ -73,6 +73,27 @@ func TestFederation_EntityEnums_400(t *testing.T) {
 	}
 }
 
+func TestFederation_TransformEnums_400(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"bad source_protocol", `{"name":"n","source_protocol":"cas","target_protocol":"oidc"}`},
+		{"oversized transform_type", `{"name":"n","source_protocol":"saml","target_protocol":"oidc","transform_type":"` + strings.Repeat("x", 200) + `"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/transform-rules", bytes.NewBufferString(tc.body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+		req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+		w := httptest.NewRecorder()
+		h.fedTransformRules(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d want 400 (#438)", tc.name, w.Code)
+		}
+	}
+}
+
 func TestHRConnector_NameCap_400(t *testing.T) {
 	h := &HTTPHandler{}
 	body, _ := json.Marshal(map[string]any{

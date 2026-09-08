@@ -172,6 +172,26 @@ func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "name exceeds 128 characters")
 			return
 		}
+		// (#438 R227 sa-74) the transform INSERT's enum-ish columns missed the
+		// family sweep: source/target_protocol mirror the entity whitelist;
+		// transform_type has no canonical domain anywhere (zero producers)
+		// so it gets a tight cap instead of an invented whitelist.
+		enumOKT := func(v string, allowed ...string) bool {
+			for _, a := range allowed {
+				if v == a {
+					return true
+				}
+			}
+			return false
+		}
+		if !enumOKT(t.SourceProtocol, "saml", "oidc") || !enumOKT(t.TargetProtocol, "saml", "oidc") {
+			writeJSONError(w, http.StatusBadRequest, "source/target_protocol must be one of: saml, oidc")
+			return
+		}
+		if len(t.TransformType) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "transform_type exceeds 64 characters")
+			return
+		}
 		if h.fedRepo != nil {
 			if err := h.fedRepo.CreateTransformRule(r.Context(), &t); err != nil {
 				// (#113 R48) error no longer swallowed into a fabricated 201.
