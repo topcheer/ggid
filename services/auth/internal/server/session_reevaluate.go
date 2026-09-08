@@ -33,6 +33,16 @@ func (h *Handler) handleSessionReevaluate(w http.ResponseWriter, r *http.Request
 	sessionID := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/sessions/")
 	sessionID = strings.TrimSuffix(sessionID, "/reevaluate")
 
+	// (#423 R218) enforce the documented {id}/reevaluate contract: the
+	// catch-all subtree registration previously treated ANY POST under
+	// /api/v1/auth/sessions/<x> as a re-evaluate key (unknown subpaths
+	// never 404'd; multi-segment keys collided with the sibling
+	// sub-resource namespace). Require the exact suffix and a single
+	// segment.
+	if !strings.HasSuffix(r.URL.Path, "/reevaluate") || strings.Contains(sessionID, "/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	// (#420 R217) the path segment is the map/PG key and was previously
 	// any string with no gate - an unauthenticated direct-to-auth caller
 	// could grow sessionRisks without bound (one permanent PG row per
