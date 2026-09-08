@@ -137,8 +137,22 @@ func TestExchangeToken_ProperlySignedNoSub3(t *testing.T) {
 	}
 }
 
+// seedDcClient registers the client the boost3 device tests use
+// (#413 R214): initiation now validates existence + enabled.
+func seedDcClient(t *testing.T, repo *mockClientRepo) {
+	t.Helper()
+	if err := repo.CreateClient(context.Background(), &domain.OAuthClient{
+		ClientID: "dc", TenantID: testTenantID, Type: domain.ClientTypePublic,
+		GrantTypes: []string{"urn:ietf:params:oauth:grant-type:device_code"},
+		Scopes:     []string{"openid", "read"}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("seed dc: %v", err)
+	}
+}
+
 func TestPollDeviceToken_Denied3(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDcClient(t, dcRepo) // (#413 R214) device initiation validates clients now
 	r, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{TenantID: testTenantID, ClientID: "dc", Scope: []string{"openid"}, Issuer: "https://test.ggid.dev"})
 	deviceCodeMu.Lock()
 	deviceCodeStore[r.DeviceCode].Status = "denied"
@@ -150,7 +164,8 @@ func TestPollDeviceToken_Denied3(t *testing.T) {
 }
 
 func TestPollDeviceToken_UnknownStatus3(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDcClient(t, dcRepo) // (#413 R214) device initiation validates clients now
 	r, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{TenantID: testTenantID, ClientID: "dc"})
 	deviceCodeMu.Lock()
 	deviceCodeStore[r.DeviceCode].Status = "weird"

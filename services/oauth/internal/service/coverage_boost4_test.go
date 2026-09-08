@@ -365,7 +365,8 @@ func TestGetDiscoveryConfig_AllFields(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPollDeviceToken_DeniedCode(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "gcid_device_test") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,

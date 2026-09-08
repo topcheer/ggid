@@ -85,7 +85,7 @@ func TestCovSprint13_BCL_NoEvents(t *testing.T) {
 
 func TestCovSprint13_DeviceIssueToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
-	token, _, err := svc.issueDeviceAccessToken(testTenantID, uuid.New())
+	token, _, err := svc.issueDeviceAccessToken(testTenantID, uuid.New(), "cov-client", []string{"read"})
 	if err != nil {
 		t.Fatalf("issueDeviceAccessToken: %v", err)
 	}

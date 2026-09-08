@@ -20,7 +20,8 @@ import (
 // TestDeviceAuth_FullFlow verifies the complete device authorization flow:
 // create → poll (pending) → approve → poll (token issued).
 func TestDeviceAuth_FullFlow(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-flow-client") // (#413) initiation validates clients
 
 	// 1. Device authorization request
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
@@ -98,7 +99,8 @@ func TestDeviceAuth_FullFlow(t *testing.T) {
 
 // TestDeviceAuth_PendingResponse verifies the pending state returns the right error.
 func TestDeviceAuth_PendingResponse(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-pending-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -123,7 +125,8 @@ func TestDeviceAuth_PendingResponse(t *testing.T) {
 
 // TestDeviceAuth_Denied verifies the access_denied error when user rejects.
 func TestDeviceAuth_Denied(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-denied-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -148,7 +151,8 @@ func TestDeviceAuth_Denied(t *testing.T) {
 
 // TestDeviceAuth_Expired verifies expired_token when the device code expires.
 func TestDeviceAuth_Expired(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-expired-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -199,7 +203,8 @@ func TestDeviceAuth_InvalidUserCode(t *testing.T) {
 
 // TestDeviceAuth_VerificationURI verifies the verification_uri includes issuer.
 func TestDeviceAuth_VerificationURI(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-uri-client") // (#413) initiation validates clients
 
 	// With issuer
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
@@ -233,7 +238,8 @@ func TestDeviceAuth_VerificationURI(t *testing.T) {
 // TestDeviceAuth_SlowDown verifies slow_down behavior.
 // Per RFC 8628 §3.5, if the client polls too quickly, the server returns slow_down.
 func TestDeviceAuth_SlowDown(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-slowdown-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,

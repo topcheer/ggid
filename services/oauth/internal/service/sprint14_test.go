@@ -119,7 +119,7 @@ func TestSprint14_CryptoRandInt_Boundary(t *testing.T) {
 
 func TestSprint14_issueDeviceAccessToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
-	tok, exp, err := svc.issueDeviceAccessToken(testTenantID, uuid.New())
+	tok, exp, err := svc.issueDeviceAccessToken(testTenantID, uuid.New(), "cov-client", []string{"read"})
 	if err != nil {
 		t.Fatalf("issueDeviceAccessToken: %v", err)
 	}

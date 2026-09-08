@@ -306,6 +306,18 @@ func seedJWTBearerClient(t *testing.T, repo *mockClientRepo) {
 	}); err != nil {
 		t.Fatalf("seed client: %v", err)
 	}
+	// (#413 R214) device-flow initiation now validates the client too;
+	// the device tests below use this second seeded client.
+	if err := repo.CreateClient(context.Background(), &domain.OAuthClient{
+		ClientID:   "device-client",
+		TenantID:   testTenantID,
+		Type:       domain.ClientTypePublic,
+		GrantTypes: []string{"urn:ietf:params:oauth:grant-type:device_code"},
+		Scopes:     []string{"read", "write", "openid", "profile", "email"},
+		Enabled:    true,
+	}); err != nil {
+		t.Fatalf("seed device client: %v", err)
+	}
 }
 
 func TestJWTBearerGrant_Success(t *testing.T) {

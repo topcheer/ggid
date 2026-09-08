@@ -73,9 +73,9 @@ func TestBoost_ExchangeCode_ExpiredCode(t *testing.T) {
 	c := &domain.OAuthClient{
 		ID: uuid.New(), TenantID: testTenantID, ClientID: "gcid_exp_code",
 		Name: "Exp", Type: domain.ClientTypePublic,
-		GrantTypes: []string{"authorization_code"},
+		GrantTypes:   []string{"authorization_code"},
 		RedirectURIs: []string{"https://app.com/cb"},
-		Scopes: []string{"openid"}, Enabled: true,
+		Scopes:       []string{"openid"}, Enabled: true,
 	}
 	_ = repo.CreateClient(context.Background(), c)
 
@@ -156,7 +156,8 @@ func TestBoost_DynReg_DuplicateRedirectURI(t *testing.T) {
 }
 
 func TestBoost_DeviceFlow_InvalidClientID(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "gcid_device_mismatch") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "gcid_device_mismatch",
 	})

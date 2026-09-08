@@ -41,6 +41,25 @@ func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest
 		return nil, fmt.Errorf("tenant_id is required")
 	}
 
+	// (#413 R214) the comment above claimed client validation but the code
+	// only checked for a non-empty string: an attacker could initiate a
+	// device flow with any registered PUBLIC client's client_id, get the
+	// victim to blindly approve (the console has no client identity to
+	// display), then poll with the same self-chosen client_id. Load the
+	// client, require it to exist and be enabled, and clamp the requested
+	// scopes to the client's registered set (approve/poll never
+	// re-checked the scope grant).
+	client, err := s.clientRepo.GetClientByID(context.Background(), req.TenantID, req.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid_client")
+	}
+	if !client.Enabled {
+		return nil, fmt.Errorf("client is disabled")
+	}
+	if len(req.Scope) > 0 {
+		req.Scope = intersectScopes(req.Scope, client.Scopes)
+	}
+
 	deviceCode := generateDeviceCode(40)
 	userCode := generateUserCode()
 
@@ -146,7 +165,7 @@ func (s *OAuthService) PollDeviceToken(ctx context.Context, deviceCode, clientID
 		info2.Status = "consumed"
 		deviceCodeMu.Unlock()
 
-		accessToken, expiresIn, err := s.issueDeviceAccessToken(tenantID, *approvedUserID)
+		accessToken, expiresIn, err := s.issueDeviceAccessToken(tenantID, *approvedUserID, clientIDStored, approvedScope)
 		if err != nil {
 			// Issuance failed after the claim: the code is spent. This
 			// matches the auth-code path's ConsumeCode semantics (atomic
@@ -254,7 +273,7 @@ func (s *OAuthService) DenyDeviceCode(userCode string) error {
 	return nil
 }
 
-func (s *OAuthService) issueDeviceAccessToken(tenantID, userID uuid.UUID) (string, int, error) {
+func (s *OAuthService) issueDeviceAccessToken(tenantID, userID uuid.UUID, clientID string, scope []string) (string, int, error) {
 	now := time.Now()
 	expiresAt := now.Add(1 * time.Hour)
 
@@ -266,6 +285,13 @@ func (s *OAuthService) issueDeviceAccessToken(tenantID, userID uuid.UUID) (strin
 		"iat":       now.Unix(),
 		"exp":       expiresAt.Unix(),
 		"jti":       uuid.New().String(),
+	}
+	// (#413 R214) every sibling grant embeds scope+client_id; the device
+	// token previously carried neither, so RPs and introspection could
+	// not attribute the token to a client or enforce scopes.
+	claims["client_id"] = clientID
+	if len(scope) > 0 {
+		claims["scope"] = strings.Join(scope, " ")
 	}
 
 	token := jwt.NewWithClaims(s.signingMethod(), claims)

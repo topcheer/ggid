@@ -198,7 +198,8 @@ func TestSec_UserInfo_WithEmailVerified(t *testing.T) {
 // ===========================================================================
 
 func TestSec_Device_Create(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc1") // (#413) initiation validates clients
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc1", Scope: []string{"openid"},
 		Issuer: "https://test.ggid.dev",
@@ -215,7 +216,8 @@ func TestSec_Device_Create(t *testing.T) {
 }
 
 func TestSec_Device_PollPending(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc2") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc2",
 	})
@@ -226,7 +228,8 @@ func TestSec_Device_PollPending(t *testing.T) {
 }
 
 func TestSec_Device_SlowDown(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc3") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc3",
 	})
@@ -240,7 +243,8 @@ func TestSec_Device_SlowDown(t *testing.T) {
 }
 
 func TestSec_Device_Approved(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc4") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc4",
 	})
@@ -256,7 +260,8 @@ func TestSec_Device_Approved(t *testing.T) {
 }
 
 func TestSec_Device_Denied(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc5") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc5",
 	})
@@ -270,7 +275,8 @@ func TestSec_Device_Denied(t *testing.T) {
 }
 
 func TestSec_Device_Expired(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "dc6") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "dc6",
 	})
@@ -469,7 +475,6 @@ func TestSec_Authorize_DisabledClient(t *testing.T) {
 	}
 }
 
-
 func TestSec_CC_DisabledClient(t *testing.T) {
 	svc, repo, _, _ := newTestOAuthService()
 	hash, _ := crypto.HashPassword("secret123")
@@ -492,7 +497,7 @@ func TestSec_DynReg_AllFields(t *testing.T) {
 	ctx := tenantCtx(testTenantID)
 	resp, err := svc.DynamicClientRegister(ctx, &DynamicRegistrationRequest{
 		ClientName: "Full Reg", RedirectURIs: []string{"https://app.com/cb"},
-		GrantTypes: []string{"authorization_code", "refresh_token"},
+		GrantTypes:    []string{"authorization_code", "refresh_token"},
 		ResponseTypes: []string{"code"}, Scope: "openid profile",
 		ClientURI: "https://app.com", LogoURI: "https://app.com/logo.png",
 		PolicyURI: "https://app.com/policy",
@@ -549,7 +554,7 @@ func TestSec_BackchannelLogout_WrongEvents(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 	header := `{"alg":"none","typ":"JWT"}`
 	body, _ := json.Marshal(map[string]any{
-		"sub": "user-x",
+		"sub":    "user-x",
 		"events": map[string]any{"other-event": map[string]any{}},
 	})
 	token := base64.RawURLEncoding.EncodeToString([]byte(header)) + "." +

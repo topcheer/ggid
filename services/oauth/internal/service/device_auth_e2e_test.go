@@ -10,7 +10,9 @@ import (
 // TestDeviceAuthorization_FullFlow exercises the complete RFC 8628 device flow:
 // create device_code -> user approves -> poll -> receive JWT -> verify JWT.
 func TestDeviceAuthorization_FullFlow(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	userID := uuid.New()
 
@@ -93,7 +95,9 @@ func TestDeviceAuthorization_FullFlow(t *testing.T) {
 
 // TestDeviceAuthorization_DeniedFlow tests that a denied device code returns access_denied.
 func TestDeviceAuthorization_DeniedFlow(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -118,7 +122,9 @@ func TestDeviceAuthorization_DeniedFlow(t *testing.T) {
 
 // TestDeviceAuthorization_InvalidCode tests polling with invalid device_code.
 func TestDeviceAuthorization_InvalidCode(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	_, err := svc.PollDeviceToken(t.Context(), "nonexistent-code", "test-client")
 	if err == nil || err.Error() != "invalid_device_code" {
@@ -128,7 +134,9 @@ func TestDeviceAuthorization_InvalidCode(t *testing.T) {
 
 // TestDeviceAuthorization_ExpiredCode tests that expired codes return expired_token.
 func TestDeviceAuthorization_ExpiredCode(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -153,7 +161,9 @@ func TestDeviceAuthorization_ExpiredCode(t *testing.T) {
 
 // TestDeviceAuthorization_SlowDown tests that polling too fast returns slow_down.
 func TestDeviceAuthorization_SlowDown(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -175,7 +185,9 @@ func TestDeviceAuthorization_SlowDown(t *testing.T) {
 
 // TestDeviceAuthorization_ApproveInvalidUserCode tests error on bad user_code.
 func TestDeviceAuthorization_ApproveInvalidUserCode(t *testing.T) {
-	svc := NewOAuthService(newMockClientRepo(), newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	dcRepo := newMockClientRepo()
+	svc := NewOAuthService(dcRepo, newMockCodeRepo(), &mockTokenRepo{}, newMockKeyProvider(), "https://test.ggid.dev")
+	seedDeviceClientID(t, dcRepo, "test-client") // (#413) initiation validates clients
 
 	err := svc.ApproveDeviceCode("BAD-CODE", uuid.New(), uuid.Nil)
 	if err == nil {

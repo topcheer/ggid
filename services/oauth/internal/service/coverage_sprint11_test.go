@@ -97,7 +97,8 @@ func TestCovSprint11_ClaimRulesEngine(t *testing.T) {
 }
 
 func TestCovSprint11_DeviceAuth_PollPending(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "test-device-client") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
 		ClientID: "test-device-client",
@@ -120,7 +121,8 @@ func TestCovSprint11_DeviceAuth_PollUnknown(t *testing.T) {
 }
 
 func TestCovSprint11_DeviceAuth_ApproveAndPoll(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-approve-test") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
 		ClientID: "device-approve-test",
@@ -150,7 +152,8 @@ func TestCovSprint11_DeviceAuth_ApproveUnknown(t *testing.T) {
 }
 
 func TestCovSprint11_DeviceAuth_PollExpired(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-expired-test") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
 		ClientID: "device-expired-test",
@@ -170,7 +173,8 @@ func TestCovSprint11_DeviceAuth_PollExpired(t *testing.T) {
 }
 
 func TestCovSprint11_DeviceAuth_Denied(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-denied-test") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
 		ClientID: "device-denied-test",
@@ -190,7 +194,8 @@ func TestCovSprint11_DeviceAuth_Denied(t *testing.T) {
 }
 
 func TestCovSprint11_DeviceAuth_SlowDown(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, dcRepo, _, _ := newTestOAuthService()
+	seedDeviceClientID(t, dcRepo, "device-slow-test") // (#413) initiation validates clients
 	resp, _ := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
 		ClientID: "device-slow-test",
