@@ -98,6 +98,19 @@ func (r *notificationRepo) CreateRule(ctx context.Context, rule *NotificationRul
 			tenantID = tid
 		}
 	}
+	// (#431 R223) TEXT columns, zero prior caps: severity >32 chars or an
+	// oversized channel list is a config bug or abuse, reject it.
+	if len(rule.Severity) > 32 {
+		return fmt.Errorf("severity exceeds 32 characters")
+	}
+	if len(channels) > 16 {
+		return fmt.Errorf("too many channels (max 16)")
+	}
+	for _, ch := range channels {
+		if len(ch) > 128 {
+			return fmt.Errorf("channel name exceeds 128 characters")
+		}
+	}
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO notification_rules (tenant_id,severity,channels,enabled) VALUES ($1,$2,$3,$4)`,
 		tenantID, rule.Severity, channels, rule.Enabled)
@@ -141,9 +154,15 @@ func (r *notificationRepo) LogNotification(ctx context.Context, entry *Notificat
 	if entry.ID == "" {
 		entry.ID = uuid.New().String()
 	}
+	trunc := func(s string, n int) string {
+		if len(s) > n {
+			return s[:n]
+		}
+		return s
+	}
 	r.pool.Exec(ctx,
 		`INSERT INTO notification_log (rule,severity,channel,subject,status,tenant_id) VALUES ($1,$2,$3,$4,$5,$6)`,
-		entry.Rule, entry.Severity, entry.Channel, entry.Subject, entry.Status, entry.TenantID)
+		trunc(entry.Rule, 128), trunc(entry.Severity, 32), trunc(entry.Channel, 128), trunc(entry.Subject, 512), entry.Status, entry.TenantID)
 }
 
 // (#275 R111) tenant-scoped: was a platform-wide read (no WHERE at all).

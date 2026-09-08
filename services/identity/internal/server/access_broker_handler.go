@@ -67,6 +67,10 @@ func (h *HTTPHandler) ztnaCreateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "name, slug, upstream_url required")
 		return
 	}
+	if err := validateProtectedAppCaps(&app); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if app.AuthMode == "" {
 		app.AuthMode = "jwt"
 	}
@@ -132,6 +136,10 @@ func (h *HTTPHandler) ztnaAppByID(w http.ResponseWriter, r *http.Request) {
 		// legitimate update operation.
 		if app.Name == "" || app.UpstreamURL == "" {
 			writeJSONError(w, http.StatusBadRequest, "name, upstream_url required")
+			return
+		}
+		if err := validateProtectedAppCaps(&app); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if app.AuthMode == "" {
@@ -290,4 +298,30 @@ func matchConditionValue(actual, expected any) bool {
 
 func anyEqual(a, b any) bool {
 	return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
+}
+
+// validateProtectedAppCaps enforces per-field length caps (#431 R223): all
+// protected_apps columns are TEXT, so without caps a tenant admin can park
+// ~1MB strings per row (list-endpoint read amplification + unbounded row
+// growth). The 1MB body reader alone is not a field contract.
+func validateProtectedAppCaps(app *ProtectedApp) error {
+	if len(app.Name) > 128 {
+		return fmt.Errorf("name exceeds 128 characters")
+	}
+	if len(app.Slug) > 128 {
+		return fmt.Errorf("slug exceeds 128 characters")
+	}
+	if len(app.UpstreamURL) > 2048 {
+		return fmt.Errorf("upstream_url exceeds 2048 characters")
+	}
+	if len(app.Icon) > 256<<10 {
+		return fmt.Errorf("icon exceeds 256KB")
+	}
+	if len(app.Description) > 2000 {
+		return fmt.Errorf("description exceeds 2000 characters")
+	}
+	if len(app.HealthCheckPath) > 512 {
+		return fmt.Errorf("health_check_path exceeds 512 characters")
+	}
+	return nil
 }

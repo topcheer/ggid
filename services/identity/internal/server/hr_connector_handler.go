@@ -188,6 +188,11 @@ func (h *HTTPHandler) handleHRConnectors(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusBadRequest, "type must be workday, bamboohr, or csv")
 			return
 		}
+		// (#431 R223) hr_connectors.name is TEXT - cap it like sibling configs.
+		if len(req.Name) > 128 {
+			writeJSONError(w, http.StatusBadRequest, "name exceeds 128 characters")
+			return
+		}
 		req.Enabled = true
 		if h.hrConnectorRepo != nil {
 			h.hrConnectorRepo.CreateConnector(r.Context(), &req)
