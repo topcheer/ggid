@@ -34,6 +34,45 @@ func TestZTNA_FieldCaps_400(t *testing.T) {
 	}
 }
 
+// (#438 R227) enum-ish columns reject unknown values.
+func TestZTNA_AuthModeWhitelist_400(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, am := range []string{"garbage-mode-" + strings.Repeat("x", 4000), "basic"} {
+		body, _ := json.Marshal(map[string]any{"name": "n", "slug": "s", "upstream_url": "https://u", "auth_mode": am})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ztna/apps", bytes.NewBuffer(body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		w := httptest.NewRecorder()
+		h.ztnaCreateApp(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("auth_mode %q: got %d want 400 (#438)", am[:12], w.Code)
+		}
+	}
+}
+
+func TestFederation_EntityEnums_400(t *testing.T) {
+	h := &HTTPHandler{}
+	for _, tc := range []struct {
+		field string
+		val   string
+	}{
+		{"entity_type", "mega-idp"},
+		{"protocol", "cas"},
+		{"trust_level", "ultra"},
+		{"trust_direction", "sideways"},
+	} {
+		body, _ := json.Marshal(map[string]any{"entity_id": "e", "entity_name": "n", tc.field: tc.val})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/entities", bytes.NewBuffer(body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+		req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+		w := httptest.NewRecorder()
+		h.fedEntities(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s=%s: got %d want 400 (#438)", tc.field, tc.val, w.Code)
+		}
+	}
+}
+
 func TestHRConnector_NameCap_400(t *testing.T) {
 	h := &HTTPHandler{}
 	body, _ := json.Marshal(map[string]any{

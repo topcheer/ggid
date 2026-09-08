@@ -323,5 +323,15 @@ func validateProtectedAppCaps(app *ProtectedApp) error {
 	if len(app.HealthCheckPath) > 512 {
 		return fmt.Errorf("health_check_path exceeds 512 characters")
 	}
+	// (#438 R227) auth_mode is an enum-ish TEXT column that slipped the
+	// #431 column-list sweep: uncapped it allowed ~1MB junk per row. The
+	// codebase's only producer is the "jwt" default - whitelist the obvious
+	// forward set and reject unknowns explicitly.
+	switch app.AuthMode {
+	case "jwt", "oidc", "api_key":
+		// ok
+	default:
+		return fmt.Errorf("auth_mode must be one of: jwt, oidc, api_key")
+	}
 	return nil
 }

@@ -81,6 +81,33 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 		if e.TrustDirection == "" {
 			e.TrustDirection = "inbound"
 		}
+		// (#438 R227) enum-ish TEXT columns that slipped the #432 cap list:
+		// uncapped they allowed ~1MB junk per column. Defaults are the
+		// codebase's only producers - whitelist and reject unknowns.
+		enumOK := func(v string, allowed ...string) bool {
+			for _, a := range allowed {
+				if v == a {
+					return true
+				}
+			}
+			return false
+		}
+		if !enumOK(e.EntityType, "sp", "idp") {
+			writeJSONError(w, http.StatusBadRequest, "entity_type must be one of: sp, idp")
+			return
+		}
+		if !enumOK(e.Protocol, "saml", "oidc") {
+			writeJSONError(w, http.StatusBadRequest, "protocol must be one of: saml, oidc")
+			return
+		}
+		if !enumOK(e.TrustLevel, "pending", "verified") {
+			writeJSONError(w, http.StatusBadRequest, "trust_level must be one of: pending, verified")
+			return
+		}
+		if !enumOK(e.TrustDirection, "inbound", "outbound") {
+			writeJSONError(w, http.StatusBadRequest, "trust_direction must be one of: inbound, outbound")
+			return
+		}
 		e.Enabled = true
 		if h.fedRepo != nil {
 			if err := h.fedRepo.CreateEntity(r.Context(), &e); err != nil {
