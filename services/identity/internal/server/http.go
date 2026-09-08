@@ -608,6 +608,32 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 		action = parts[1]
 	}
 
+	// (#416 R215) in-service gate mirrors (#414 convention): the gateway
+	// AdminOnlyPaths prefix "/api/v1/users" protects routed traffic, but
+	// the bare mux trusts X-User-ID/X-Scopes headers on direct-to-identity
+	// access (#410 family) - so the write arms enforce the same predicate
+	// here. Admin-semantic operations (lifecycle, merge, attestation,
+	// reassignment, template ops, delete/update) require an admin scope;
+	// self-service user-scoped resources (avatar, timeline) also accept
+	// the owner. Read arms (GET user/permissions/lifecycle-preview) stay
+	// readable per the viewer-by-design RBAC matrix.
+	isAdmin := sbHasAdminScope(r.Header.Get("X-Scopes"))
+	isOwner := r.Header.Get("X-User-ID") == userID.String()
+	adminOnlyWrite := (action == "" && (r.Method == http.MethodDelete ||
+		r.Method == http.MethodPatch || r.Method == http.MethodPut)) ||
+		action == "lock" || action == "unlock" || action == "deactivate" ||
+		action == "activate" || action == "restore" || action == "merge" ||
+		action == "attest" || action == "deprovision" || action == "reactivate" ||
+		action == "reassign" || action == "clone-template"
+	if adminOnlyWrite && !isAdmin {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	if (action == "avatar" || action == "timeline") && !isAdmin && !isOwner {
+		writeJSONError(w, http.StatusForbidden, "owner or admin scope required")
+		return
+	}
+
 	switch {
 	case action == "" && r.Method == http.MethodGet:
 		h.getUser(ctx, userID, w, r)
