@@ -155,11 +155,11 @@ Complete endpoint inventory organized by service. All authenticated endpoints re
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/roles` | Bearer | List roles |
-| POST | `/api/v1/roles` | Bearer | Create role |
+| POST | `/api/v1/roles` | Admin | Create role |
 | GET | `/api/v1/roles/{id}` | Bearer | Get role |
-| PUT | `/api/v1/roles/{id}` | Bearer | Update role |
-| DELETE | `/api/v1/roles/{id}` | Bearer | Delete role |
-| POST | `/api/v1/roles/assign` | Bearer | Assign role to user |
+| PUT | `/api/v1/roles/{id}` | Admin | Update role |
+| DELETE | `/api/v1/roles/{id}` | Admin | Delete role |
+| POST | `/api/v1/roles/assign` | Admin | Assign role to user |
 
 ### Permissions
 | Method | Path | Auth | Description |

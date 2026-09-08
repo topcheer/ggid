@@ -996,6 +996,8 @@ paths:
     post:
       tags: [Roles]
       summary: Create role
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1009,6 +1011,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Role'
+        '403':
+          description: Admin scope required (in-service gate)
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -1035,9 +1039,13 @@ paths:
     delete:
       tags: [Roles]
       summary: Delete role
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Deleted
+        '403':
+          description: Admin scope required (in-service gate)
 
   /api/v1/roles/{id}/permissions:
     parameters:
@@ -1923,6 +1931,14 @@ paths:
 # Components
 # =============================================================================
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Gateway-issued JWT (Authorization header). Admin-scope
+        gates (platform:admin) apply in-service on mutating role routes -
+        non-admin callers receive 403 regardless of a valid bearer token.
   schemas:
     TokenSet:
       type: object
