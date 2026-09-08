@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -301,8 +302,11 @@ func (s *HTTPServer) handleRiskScores(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := r.URL.Path[len("/api/v1/risk/scores/"):]
-	if userID == "" {
-		writeJSONError(w, http.StatusBadRequest, "user_id required")
+	// (#429 R222) unknown or multi-segment sub-paths are routing errors (404),
+	// not fake-score 200s: previously "x/y/z" fell through to a fabricated
+	// {score:0, level:low, decision:allow}.
+	if userID == "" || strings.Contains(userID, "/") {
+		writeJSONError(w, http.StatusNotFound, "not found")
 		return
 	}
 	tenantID := tenantIDFromHeader(r)

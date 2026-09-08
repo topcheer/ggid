@@ -243,6 +243,12 @@ func (s *HTTPServer) handleRoles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
+	// (#429 R222) defense-in-depth: mutating role operations need admin scope
+	// in-service, not just at the gateway (mirrors createPermission/createPolicy).
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// SECURITY: Require X-Tenant-ID header (fail-closed) and inject into context
 	// so service-layer validateRoleTenant can enforce isolation.
 	tidStr := r.Header.Get("X-Tenant-ID")
@@ -483,6 +489,12 @@ func ternary(cond bool, a, b string) string {
 
 // POST /api/v1/roles/{id}/parent — set parent role for hierarchy/inheritance.
 func (s *HTTPServer) handleSetRoleParent(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	// (#429 R222) this handler previously had NO identity gate at all -
+	// hierarchy re-parenting is admin semantics.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -677,6 +689,11 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, roleID uuid.UUID) {
+	// (#429 R222) defense-in-depth: bulk role assignment needs admin scope.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -764,6 +781,12 @@ func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 	tenantID, err := uuid.Parse(r.Header.Get("X-Tenant-ID"))
 	if err != nil {
 		writeJSONError(w, http.StatusForbidden, "valid X-Tenant-ID header required")
+		return
+	}
+
+	// (#429 R222) defense-in-depth: role creation needs admin scope in-service.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 
@@ -1391,6 +1414,12 @@ func (s *HTTPServer) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 // --- Role-Permission management ---
 
 func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Request, roleID uuid.UUID) {
+	// (#429 R222) defense-in-depth: granting/revoking role permissions needs
+	// admin scope in-service.
+	if r.Method != http.MethodGet && !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// SECURITY: Fail-closed — require valid X-Tenant-ID (consistent with handleRoleByID).
 	tidStr := r.Header.Get("X-Tenant-ID")
 	if tidStr == "" {
