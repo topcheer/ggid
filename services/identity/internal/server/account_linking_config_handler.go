@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 )
 
 type AccountLinkingConfig struct {
@@ -58,7 +57,7 @@ func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.
 		// binding - sbHasAdminScope admits tenant:admin, but policy's
 		// isAdminRequest deliberately requires platform:admin for globals
 		// ("global singletons affect ALL tenants"). Mirror that strength.
-		if !strings.Contains(","+r.Header.Get("X-Scopes")+",", "platform:admin") {
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
 			writeJSONError(w, http.StatusForbidden, "platform admin scope required")
 			return
 		}

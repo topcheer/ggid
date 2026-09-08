@@ -52,14 +52,13 @@ type BootstrapResponse struct {
 // GET /api/v1/tenants/resolve?slug=xxx
 // hasPlatformAdminScope checks if the X-Scopes header contains the exact
 // "platform:admin" scope. SECURITY (R285): strings.Contains was vulnerable to
-// substring bypass (e.g. "xplatform:admin"). Uses strings.Fields for exact match.
+// substring bypass (e.g. "xplatform:admin"). (#439 R228) strings.Fields split
+// on WHITESPACE while every sibling parser splits X-Scopes on commas, so a
+// comma-formatted multi-scope platform admin ("platform:admin,tenant:admin")
+// was silently 403'd - delegate to the package's canonical comma-split
+// exact-token helper.
 func hasPlatformAdminScope(r *http.Request) bool {
-	for _, sc := range strings.Fields(r.Header.Get("X-Scopes")) {
-		if sc == "platform:admin" {
-			return true
-		}
-	}
-	return false
+	return platformAdminScope(r.Header.Get("X-Scopes"))
 }
 
 func (h *HTTPHandler) handleTenantResolve(w http.ResponseWriter, r *http.Request) {

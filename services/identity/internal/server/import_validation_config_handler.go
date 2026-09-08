@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 )
 
 type ImportValidationConfig struct {
@@ -44,7 +43,7 @@ func (h *HTTPHandler) handleImportValidationConfig(w http.ResponseWriter, r *htt
 		// process-global with no tenant binding - platform:admin only
 		// (#434 rule: globals affect ALL tenants), not the weaker
 		// sbHasAdminScope that admits tenant:admin.
-		if !strings.Contains(","+r.Header.Get("X-Scopes")+",", "platform:admin") {
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
 			writeJSONError(w, http.StatusForbidden, "platform admin scope required")
 			return
 		}

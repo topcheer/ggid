@@ -47,7 +47,9 @@ func (h *HTTPHandler) handleUserAliases(w http.ResponseWriter, r *http.Request) 
 	// attributes that feed into login/password-reset flows. Allowing non-admin
 	// users to modify other users' aliases could enable account takeover.
 	scopes := r.Header.Get("X-Scopes")
-	isAdmin := strings.Contains(scopes, "platform:admin") || strings.Contains(scopes, "tenant:admin")
+	// (#439 R228) raw substring accepted "notplatform:admin" - exact-token via
+	// the family helper.
+	isAdmin := sbHasAdminScope(scopes)
 	if !isAdmin {
 		// Allow users to read their own aliases (self-service GET).
 		callerUserID := r.Header.Get("X-User-ID")
