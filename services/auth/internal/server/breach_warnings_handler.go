@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"net/http"
 	"sync"
 	"time"
@@ -29,6 +30,20 @@ func (h *Handler) handleBreachWarnings(w http.ResponseWriter, r *http.Request) {
 	userID := r.URL.Query().Get("user_id")
 	if userID == "" {
 		writeError(w, http.StatusBadRequest, "user_id required")
+		return
+	}
+	// (#420 R217) breach status (HIBP leak state) is sensitive per-user
+	// data: the query key was previously any non-empty string with no
+	// gate - an unauthenticated direct-to-auth caller (#410 shape) could
+	// probe any user's breach state. Validate the key and require an
+	// admin scope (no session-ownership resolution exists here, so the
+	// admin gate is the enforceable predicate).
+	if _, err := uuid.Parse(userID); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 

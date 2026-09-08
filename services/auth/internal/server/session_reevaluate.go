@@ -33,6 +33,21 @@ func (h *Handler) handleSessionReevaluate(w http.ResponseWriter, r *http.Request
 	sessionID := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/sessions/")
 	sessionID = strings.TrimSuffix(sessionID, "/reevaluate")
 
+	// (#420 R217) the path segment is the map/PG key and was previously
+	// any string with no gate - an unauthenticated direct-to-auth caller
+	// could grow sessionRisks without bound (one permanent PG row per
+	// unique key; no consumers exist - phantom control). Cap the key and
+	// require an admin scope (risk re-evaluation/revocation is security
+	// operations semantics, mirroring the #419 enforce-limit fix).
+	if len(sessionID) == 0 || len(sessionID) > 128 {
+		writeError(w, http.StatusBadRequest, "invalid session_id")
+		return
+	}
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	var req struct {
 		IPAddr    string `json:"ip_address"`
 		DeviceFP  string `json:"device_fingerprint"`
