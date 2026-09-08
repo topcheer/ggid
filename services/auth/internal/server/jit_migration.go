@@ -47,6 +47,10 @@ type jitMigrationEngine struct {
 }
 
 // NewJITMigrationEngine creates a new JIT migration engine (exported for cmd/main.go).
+// validSQLIdent validates SQL identifiers used in raw SQL formatting
+// (JIT migration config); hoisted so it is compiled once.
+var validSQLIdent = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
 func NewJITMigrationEngine(pool *pgxpool.Pool) *jitMigrationEngine {
 	return newJITMigrationEngine(pool)
 }
@@ -183,15 +187,15 @@ func (e *jitMigrationEngine) LookupLegacyUser(ctx context.Context, username stri
 	// SECURITY: validate SQL identifiers to prevent injection via config.
 	// tableName, usernameCol, and cols come from database config and are used
 	// in raw SQL string formatting — must be valid identifiers only.
-	validIdent := regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-	if !validIdent.MatchString(tableName) {
+	// (P3 R222) hoisted to package level - was recompiled per call.
+	if !validSQLIdent.MatchString(tableName) {
 		return nil, fmt.Errorf("invalid table name in migration config")
 	}
-	if !validIdent.MatchString(usernameCol) {
+	if !validSQLIdent.MatchString(usernameCol) {
 		return nil, fmt.Errorf("invalid username column in migration config")
 	}
 	for _, c := range cols {
-		if !validIdent.MatchString(c) {
+		if !validSQLIdent.MatchString(c) {
 			return nil, fmt.Errorf("invalid column name in migration config: %s", c)
 		}
 	}
