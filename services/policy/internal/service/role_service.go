@@ -103,8 +103,21 @@ func (s *RoleService) validateReservedKey(key string) error {
 	return nil
 }
 
+// validateCommaFree rejects comma-bearing keys/names (#441 sa-83): the
+// mint-side whitelist (#440) would silently drop such scopes otherwise, so
+// every creation path (REST AND gRPC) rejects them here with feedback.
+func (s *RoleService) validateCommaFree(key, name string) error {
+	if strings.Contains(key, ",") || strings.Contains(name, ",") {
+		return errors.New(errors.ErrInvalidArgument, "role key/name must not contain commas")
+	}
+	return nil
+}
+
 func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, name, description string, parentRoleID *uuid.UUID) (*domain.Role, error) {
 	if err := s.validateReservedKey(key); err != nil {
+		return nil, err
+	}
+	if err := s.validateCommaFree(key, name); err != nil {
 		return nil, err
 	}
 
