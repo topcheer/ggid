@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 type AccountLinkingConfig struct {
@@ -39,6 +40,12 @@ var globalAccountLinkingConfig = &AccountLinkingConfig{
 func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// (#434 R224) the global security config was readable by ANY
+		// relay-authenticated user - gate reads at admin too.
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(globalAccountLinkingConfig)
 	case http.MethodPut:
@@ -47,8 +54,12 @@ func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.
 		// a classic pre-account-takeover pair; gated now (sdjwt family
 		// pattern) so the day a linking engine consumes this global it is
 		// already admin-only.
-		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
-			writeJSONError(w, http.StatusForbidden, "admin scope required")
+		// (#434 R224) this writes a PROCESS-GLOBAL singleton with no tenant
+		// binding - sbHasAdminScope admits tenant:admin, but policy's
+		// isAdminRequest deliberately requires platform:admin for globals
+		// ("global singletons affect ALL tenants"). Mirror that strength.
+		if !strings.Contains(","+r.Header.Get("X-Scopes")+",", "platform:admin") {
+			writeJSONError(w, http.StatusForbidden, "platform admin scope required")
 			return
 		}
 		var cfg AccountLinkingConfig
