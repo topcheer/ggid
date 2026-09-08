@@ -60,7 +60,14 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 	}
 	if strings.HasSuffix(r.URL.Path, "/members") {
 		pathParts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-		orgUID, _ := uuid.Parse(pathParts[3])
+		orgUID, err := uuid.Parse(pathParts[3])
+		if err != nil {
+			// (#430 R222) a malformed org segment previously fell through as
+			// uuid.Nil and queried members of the zero org - routing-shape
+			// errors are 404s, not silent empty results.
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
 		s.handleOrgMembers(w, r, orgUID)
 		return
 	}
