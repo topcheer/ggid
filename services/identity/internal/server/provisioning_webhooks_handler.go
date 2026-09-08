@@ -3,9 +3,9 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"sync"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -14,33 +14,38 @@ type provisioningWebhook struct {
 	ID        string   `json:"id"`
 	TenantID  string   `json:"tenant_id"`
 	URL       string   `json:"url"`
-	Events    []string `json:"events"` // user.created, user.updated, user.deactivated, user.deleted
-	Secret    string   `json:"secret,omitempty"`
+	Events    []string `json:"events"`           // user.created, user.updated, user.deactivated, user.deleted
+	Secret    string   `json:"secret,omitempty"` // plaintext, returned exactly once on create
 	Active    bool     `json:"active"`
 	CreatedAt string   `json:"created_at"`
 }
 
-var provisioningWebhookStore = struct {
-	sync.RWMutex
-	webhooks map[string]*provisioningWebhook
-}{webhooks: make(map[string]*provisioningWebhook)}
-
 // POST   /api/v1/users/provisioning-webhooks — create a webhook
 // GET    /api/v1/users/provisioning-webhooks — list webhooks
 // DELETE /api/v1/users/provisioning-webhooks?id=X — delete a webhook
+//
+// (#53 batch-3 part-2) Wired to the webhook_endpoints table (migration 050 +
+// 065 tenant column). The R24/R25 501 honest-failure guard is gone: writes
+// now persist. Wire changes vs the pre-501 stub, declared deliberately:
+//   - secret is SERVER-GENERATED (client-supplied secret is ignored) and only
+//     its SHA-256 hash is stored — plaintext returns exactly once in the 201
+//     (mirrors audit-webhooks #195 R76);
+//   - tenant comes from the JWT context, not a client header.
 func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.Request) {
-	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
-	// in-memory store: every provisioning webhook management "succeeded" with 200/201 and silently
-	// vanished on restart (freeze even fabricated a sessions_revoked
-	// count). Until real persistence lands, fail honestly.
-	writeJSONError(w, http.StatusNotImplemented, "provisioning webhook management is not implemented: writes were not persisted (see issue #53)")
-	return
+	// SECURITY: tenant from gateway-verified JWT context, not client header.
+	tc, _ := ggidtenant.FromContext(r.Context())
+	if tc == nil {
+		writeJSONError(w, http.StatusUnauthorized, "authentication and tenant context required")
+		return
+	}
+	tenantID := tc.TenantID
+
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
 			URL    string   `json:"url"`
 			Events []string `json:"events"`
-			Secret string   `json:"secret"`
+			Secret string   `json:"secret"` // ignored: server-generated (see header comment)
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -50,6 +55,21 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 		if req.URL == "" {
 			writeJSONError(w, http.StatusBadRequest, "url is required")
 			return
+		}
+		// SSRF gate (same policy as audit webhooks).
+		if err := validateAuditWebhookURL(req.URL); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(req.Events) > 32 {
+			writeJSONError(w, http.StatusBadRequest, "too many events (max 32)")
+			return
+		}
+		for _, ev := range req.Events {
+			if len(ev) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "event names must be at most 64 characters")
+				return
+			}
 		}
 		if len(req.Events) == 0 {
 			req.Events = []string{"user.created", "user.updated", "user.deactivated"}
@@ -66,73 +86,84 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 			}
 		}
 
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+		// (#280 doctrine) request-level validation above; infra readiness
+		// second - a missing store is an honest 503, not a fake success.
+		if !h.provisioningWebhookStoreReady() {
+			writeJSONError(w, http.StatusServiceUnavailable, "provisioning webhook store unavailable")
 			return
 		}
-		wh := &provisioningWebhook{
-			ID:        uuid.New().String(),
-			TenantID:  tenantID,
-			URL:       req.URL,
-			Events:    req.Events,
-			Secret:    req.Secret,
+
+		rec := &provisioningWebhookRecord{
+			TenantID: tenantID,
+			URL:      req.URL,
+			Events:   req.Events,
+			Enabled:  true,
+		}
+		secret, err := h.provisioningWebhookRepo.Create(r.Context(), rec)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist webhook")
+			return
+		}
+
+		writeJSON(w, http.StatusCreated, &provisioningWebhook{
+			ID:        rec.ID,
+			TenantID:  tenantID.String(),
+			URL:       rec.URL,
+			Events:    rec.Events,
+			Secret:    secret,
 			Active:    true,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		}
-
-		provisioningWebhookStore.Lock()
-		provisioningWebhookStore.webhooks[wh.ID] = wh
-		provisioningWebhookStore.Unlock()
-
-		writeJSON(w, http.StatusCreated, wh)
+		})
 
 	case http.MethodGet:
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+		if !h.provisioningWebhookStoreReady() {
+			writeJSONError(w, http.StatusServiceUnavailable, "provisioning webhook store unavailable")
 			return
 		}
-		provisioningWebhookStore.RLock()
-		result := []*provisioningWebhook{}
-		for _, wh := range provisioningWebhookStore.webhooks {
-			if wh.TenantID == tenantID {
-				result = append(result, wh)
-			}
+		recs, err := h.provisioningWebhookRepo.List(r.Context(), tenantID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list webhooks")
+			return
 		}
-		provisioningWebhookStore.RUnlock()
-
+		result := make([]*provisioningWebhook, 0, len(recs))
+		for _, rec := range recs {
+			result = append(result, &provisioningWebhook{
+				ID:        rec.ID,
+				TenantID:  tenantID.String(),
+				URL:       rec.URL,
+				Events:    rec.Events,
+				Active:    rec.Enabled,
+				CreatedAt: rec.CreatedAt.UTC().Format(time.RFC3339),
+			})
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"webhooks": result,
 			"total":    len(result),
 		})
 
 	case http.MethodDelete:
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
-			return
-		}
 		id := r.URL.Query().Get("id")
 		if id == "" {
 			writeJSONError(w, http.StatusBadRequest, "id query parameter is required")
 			return
 		}
-
-		provisioningWebhookStore.Lock()
-		wh, exists := provisioningWebhookStore.webhooks[id]
-		if exists && wh.TenantID == tenantID {
-			delete(provisioningWebhookStore.webhooks, id)
-		} else {
-			exists = false // tenant mismatch = not found
+		if _, err := uuid.Parse(id); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "id must be a UUID")
+			return
 		}
-		provisioningWebhookStore.Unlock()
-
-		if !exists {
+		if !h.provisioningWebhookStoreReady() {
+			writeJSONError(w, http.StatusServiceUnavailable, "provisioning webhook store unavailable")
+			return
+		}
+		found, err := h.provisioningWebhookRepo.Delete(r.Context(), id, tenantID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
+			return
+		}
+		if !found {
 			writeJSONError(w, http.StatusNotFound, "webhook not found")
 			return
 		}
-
 		writeJSON(w, http.StatusOK, map[string]any{
 			"deleted": true,
 			"id":      id,
@@ -141,4 +172,10 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// provisioningWebhookStoreReady reports whether the persisted webhook store
+// is wired to a live pool.
+func (h *HTTPHandler) provisioningWebhookStoreReady() bool {
+	return h.provisioningWebhookRepo != nil && h.provisioningWebhookRepo.pool != nil
 }

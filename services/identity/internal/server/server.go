@@ -218,6 +218,13 @@ func New(cfg *conf.Config) (*Server, error) {
 	}
 	httpHandler.SetConsentRepo(consentRepo)
 
+	// Provisioning webhooks (#53 batch-3 part-2): webhook_endpoints table.
+	webhookRepo := newProvisioningWebhookRepo(pool)
+	if err := webhookRepo.EnsureSchema(ctx); err != nil {
+		log.Printf("Provisioning webhook schema ensure error (non-fatal): %v", err)
+	}
+	httpHandler.SetProvisioningWebhookRepo(webhookRepo)
+
 	// HR Connector Framework.
 	hrRepo := newHRConnectorRepo(pool)
 	if err := hrRepo.EnsureSchema(ctx); err != nil {
