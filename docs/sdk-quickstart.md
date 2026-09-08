@@ -266,9 +266,9 @@ if errors.Is(err, ggid.ErrInvalidCredentials) {
 try {
     const tokens = await ggid.auth.login(req);
 } catch (err) {
-    if (err.code === 'AUTH_INVALID_CREDENTIALS') {
+    if (err.code === 'unauthenticated') { // wrong password -> 401 (#442 wire truth)
         // Wrong password
-    } else if (err.code === 'RATE_LIMITED') {
+    } else if (err.code === 'resource_exhausted') { // 429 (#442 wire truth)
         await sleep(err.retryAfter * 1000);
     }
 }
