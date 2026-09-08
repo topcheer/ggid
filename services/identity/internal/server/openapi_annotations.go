@@ -342,7 +342,7 @@ type RevokeRoleFromUserDoc struct{}
 
 // CreateRoleViaGroup
 // @Summary      Create a role (via SCIM Group)
-// @Description  In GGID, SCIM Groups map to roles. Creating a group effectively creates a role with an initial membership set.
+// @Description  In GGID, SCIM Groups map to role ASSIGNMENTS (user_roles). Group creation does not mint a roles-table row; role creation stays a policy-service admin operation (#441 R230 doc correction).
 // @Tags         Roles
 // @Accept       json
 // @Produce      json

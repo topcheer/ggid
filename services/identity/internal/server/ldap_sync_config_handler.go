@@ -209,8 +209,15 @@ func (h *HTTPHandler) handleLDAPSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set sync state to in_progress
+	// (#441 R230) test-and-set: a second concurrent trigger used to
+	// overwrite the state and run an OVERLAPPING sync against the
+	// directory. Reject with 409 while one is in flight.
 	ldapSyncState.Lock()
+	if ldapSyncState.status == "in_progress" {
+		ldapSyncState.Unlock()
+		writeJSONError(w, http.StatusConflict, "sync already in progress")
+		return
+	}
 	ldapSyncState.status = "in_progress"
 	ldapSyncState.errs = []map[string]any{}
 	ldapSyncState.Unlock()

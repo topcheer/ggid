@@ -73,7 +73,9 @@ func NewRoleService(
 }
 
 // CreateRole creates a new role in a tenant.
-func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, name, description string, parentRoleID *uuid.UUID) (*domain.Role, error) {
+// validateReservedKey reports whether key collides with a system-reserved
+// role key. Canonical for BOTH the REST and gRPC create paths (#441 R230).
+func (s *RoleService) validateReservedKey(key string) error {
 	// Prevent tenant admins from creating roles with reserved system role keys.
 	// A tenant admin could otherwise create a role named "platform:admin",
 	// assign it to themselves, and the gateway's cross-tenant check trusts
@@ -86,9 +88,24 @@ func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, n
 		// (#78 R36) key "admin" is in 042 admin_rows' key IN set — a
 		// custom role with this key would match dynamic RBAC rows.
 		"admin": true,
+		// (#441 R230) the underscore variants previously lived ONLY in the
+		// http layer's reserved list, so the gRPC CreateRole path (which
+		// skips the http checks) could mint them. Canonical set lives here;
+		// the http copy is redundant defense.
+		"platform_admin": true,
+		"tenant_admin":   true,
+		"superadmin":     true,
+		"super_admin":    true,
 	}
 	if reservedSystemRoles[strings.ToLower(strings.TrimSpace(key))] {
-		return nil, errors.New(errors.ErrInvalidArgument, "role key is reserved for system roles")
+		return errors.New(errors.ErrInvalidArgument, "role key is reserved for system roles")
+	}
+	return nil
+}
+
+func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, name, description string, parentRoleID *uuid.UUID) (*domain.Role, error) {
+	if err := s.validateReservedKey(key); err != nil {
+		return nil, err
 	}
 
 	// Also block role NAMES that impersonate system roles (P1-10).
