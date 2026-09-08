@@ -39,6 +39,14 @@ func (h *TrustStoreHandler) GetStore() *truststore.MemoryStore {
 // GET  /api/v1/auth/trust-store/cas — list all trusted CAs
 // DELETE /api/v1/auth/trust-store/cas/{id} — remove a trusted CA
 func (h *TrustStoreHandler) HandleTrustStoreCAs(w http.ResponseWriter, r *http.Request) {
+	// (#421 R218) trust-anchor lifecycle is admin semantics: the route
+	// lives under the bare /api/v1/auth/* mux (not the gateway admin
+	// prefix), so unauthenticated direct-to-auth callers (#410 shape)
+	// could previously poison or strip trust anchors. GET stays readable.
+	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && !hasAdminScope(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		h.addCA(w, r)
@@ -124,6 +132,12 @@ func (h *TrustStoreHandler) HandleCertificates(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// (#421 R218) same admin gate as the CA face: certificate upload/
+	// removal/revocation on the bare auth mux is admin semantics.
+	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && !hasAdminScope(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		h.uploadCertificate(w, r)

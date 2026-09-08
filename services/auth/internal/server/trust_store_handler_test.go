@@ -22,6 +22,7 @@ func TestTrustStoreCA_CRUD(t *testing.T) {
 	// Upload CA
 	body := `{"name":"Test CA","pem_data":"` + strings.ReplaceAll(certPEM, "\n", "\\n") + `"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/trust-store/cas", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w := httptest.NewRecorder()
 	h.HandleTrustStoreCAs(w, req)
 
@@ -54,6 +55,7 @@ func TestTrustStoreCA_CRUD(t *testing.T) {
 
 	// Remove CA
 	req = httptest.NewRequest("DELETE", "/api/v1/auth/trust-store/cas/"+caID, nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w = httptest.NewRecorder()
 	h.HandleTrustStoreCAs(w, req)
 
@@ -78,6 +80,7 @@ func TestTrustStoreCA_InvalidPEM(t *testing.T) {
 
 	body := `{"name":"Bad CA","pem_data":"not a certificate"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/trust-store/cas", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w := httptest.NewRecorder()
 	h.HandleTrustStoreCAs(w, req)
 
@@ -97,6 +100,7 @@ func TestCertificateManagement_CRUD(t *testing.T) {
 	// Upload certificate
 	body := `{"name":"Managed Cert","type":"TLS","pem_data":"` + strings.ReplaceAll(certPEM, "\n", "\\n") + `"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/certificates", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w := httptest.NewRecorder()
 	h.HandleCertificates(w, req)
 
@@ -142,6 +146,7 @@ func TestCertificateManagement_CRUD(t *testing.T) {
 
 	// Remove certificate
 	req = httptest.NewRequest("DELETE", "/api/v1/auth/certificates/"+certID, nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w = httptest.NewRecorder()
 	h.HandleCertificates(w, req)
 
@@ -155,6 +160,7 @@ func TestCertificateManagement_CSRGeneration(t *testing.T) {
 
 	body := `{"cn":"test.example.com","organization":"Test Org","key_type":"rsa"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/certificates/csr", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w := httptest.NewRecorder()
 	h.HandleCertificates(w, req)
 
@@ -226,6 +232,7 @@ func TestVerifyCert(t *testing.T) {
 
 	body := `{"pem_data":"` + strings.ReplaceAll(certPEM, "\n", "\\n") + `"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/trust-store/verify", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) trust-store writes now require admin scope
 	w := httptest.NewRecorder()
 	h.HandleVerifyCert(w, req)
 

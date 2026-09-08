@@ -214,6 +214,13 @@ func (h *Handler) handleKeyRotate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#421 R218) defense-in-depth: the gateway admin prefix protects
+	// routed traffic, but rotating JWT-signing/SCEP-CA/webhook-HMAC keys
+	// deserves the in-service predicate too (#416/#418 convention).
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	keyType := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/keys/rotate/")
 	validTypes := map[string]bool{"jwt_signing": true, "scep_ca": true, "webhook_hmac": true}
 	if !validTypes[keyType] {

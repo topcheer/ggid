@@ -40,6 +40,7 @@ func TestKeyRotationRepo_RotateDBFailure_HonestError(t *testing.T) {
 func TestHandleKeyRotate_NilRepo_ServiceUnavailable(t *testing.T) {
 	h := &Handler{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/keys/rotate/jwt_signing", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) rotate now requires admin scope
 	w := httptest.NewRecorder()
 	h.handleKeyRotate(w, req)
 	if w.Code != http.StatusServiceUnavailable {
@@ -50,6 +51,7 @@ func TestHandleKeyRotate_NilRepo_ServiceUnavailable(t *testing.T) {
 func TestHandleKeyRotate_DBFailure_InternalError(t *testing.T) {
 	h := &Handler{keyRotationRepo: newKeyRotationRepo(lazyDeadPool(t))}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/keys/rotate/jwt_signing", nil)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#421 R218) rotate now requires admin scope
 	w := httptest.NewRecorder()
 	h.handleKeyRotate(w, req)
 	// (#54) Previously fabricated entry + 200 "rotated" on DB failure.
