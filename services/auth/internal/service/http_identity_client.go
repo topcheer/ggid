@@ -234,6 +234,17 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		if key == "" {
 			continue
 		}
+		// (#440 R229) scope charset whitelist: a role NAME like
+		// "auditor,platform:admin" would be joined into X-Scopes with
+		// commas and re-split at the backends into exact tokens - minting
+		// platform:admin verbatim. Any scope string outside
+		// [a-z0-9:_-] is dropped here regardless of how the role was
+		// named (self-service, SCIM, SAML, JIT).
+		if !validScopeToken(key) {
+			slog.Warn("scope generation: dropping role with invalid scope charset",
+				"scope", key, "tenant_id", tenantID.String(), "role_id", r.RoleID)
+			continue
+		}
 		// Drop reserved platform scopes from non-platform tenants.
 		if !isPlatformTenant && platformReservedScopes[strings.ToLower(key)] {
 			slog.Warn("scope generation: dropping platform-reserved scope from non-platform tenant role",
@@ -364,4 +375,22 @@ func (c *HTTPIdentityClient) ResolveTenantBySlug(ctx context.Context, slug strin
 		return uuid.Nil, fmt.Errorf("failed to decode tenant resolve response: %w", err)
 	}
 	return uuid.Parse(t.TenantID)
+} // validScopeToken reports whether s is a safe single scope token
+// (#440 R229): lowercase alphanumerics plus : _ - only. Commas and
+// whitespace would let a crafted role name split into multiple backend
+// scope tokens after the gateway's comma-join.
+func validScopeToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == ':' || r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }

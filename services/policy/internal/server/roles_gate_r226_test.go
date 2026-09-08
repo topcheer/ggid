@@ -3,6 +3,7 @@ package httpserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,6 +34,24 @@ func TestRolesCRUD_TenantAdminPassesGate(t *testing.T) {
 	}
 	if b := rr.Body.String(); !containsXTenant(b) {
 		t.Fatalf("tenant:admin reached tenant-header check (got body %q) - admin gate must pass for tenant:admin (#436)", b)
+	}
+}
+
+// (#440 R229) comma-bearing role names are rejected at creation - they
+// would mint multi-token X-Scopes strings.
+func TestCreateRole_CommaName_400(t *testing.T) {
+	mux := http.NewServeMux()
+	(&HTTPServer{}).RegisterRoutes(mux)
+	for _, name := range []string{"auditor,platform:admin", "x,y"} {
+		body := strings.NewReader(`{"name":"` + name + `","key":"k"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/roles", body)
+		req.Header.Set("X-Scopes", "platform:admin")
+		req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("comma name %q: got %d want 400 (#440)", name, rr.Code)
+		}
 	}
 }
 

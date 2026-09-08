@@ -836,6 +836,13 @@ func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 	// P1-10: Prevent privilege escalation via reserved role keys/names.
 	// Tenant admins must not create roles whose key matches platform-level
 	// admin scopes, as the gateway trusts these for admin access.
+	// (#440 R229) a comma in key/name would let the role NAME become a
+	// multi-token X-Scopes string after the gateway join - reject commas
+	// outright (the auth mint-side whitelist drops them as defense too).
+	if strings.Contains(req.Key, ",") || strings.Contains(req.Name, ",") {
+		writeJSONError(w, http.StatusBadRequest, "role key/name must not contain commas")
+		return
+	}
 	reservedKeys := map[string]bool{
 		"platform:admin": true, "tenant:admin": true,
 		"platform_admin": true, "tenant_admin": true,
