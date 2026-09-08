@@ -60,6 +60,7 @@ func TestFederation_FieldCaps_400(t *testing.T) {
 	}{
 		{"oversized entity_name", `{"entity_id":"e","entity_name":"` + big + `"}`},
 		{"oversized metadata_url", `{"entity_id":"e","entity_name":"n","metadata_url":"` + big + `"}`},
+		{"oversized jwks_url", `{"entity_id":"e","entity_name":"n","jwks_url":"` + big + `"}`},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/entities", bytes.NewBufferString(tc.body))
 		req.Header.Set("X-Scopes", "tenant:admin")

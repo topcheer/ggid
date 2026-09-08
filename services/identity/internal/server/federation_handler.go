@@ -68,6 +68,13 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "metadata_url/issuer exceed 2048 characters")
 			return
 		}
+		// (#432 sa-62) jwks_url also flows from the request body into the
+		// INSERT (the "server-populated at discovery" assumption only holds
+		// for the refresh path) - cap it like its URL siblings.
+		if len(e.JWKSURL) > 2048 {
+			writeJSONError(w, http.StatusBadRequest, "jwks_url exceeds 2048 characters")
+			return
+		}
 		if e.TrustLevel == "" {
 			e.TrustLevel = "pending"
 		}
