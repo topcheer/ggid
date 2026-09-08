@@ -4,6 +4,9 @@ package service
 // Extracted from oauth_service.go for maintainability.
 
 import (
+	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/errors"
+
 	"context"
 	"fmt"
 	"strings"
@@ -18,6 +21,31 @@ import (
 func (s *OAuthService) JWTBearerGrant(ctx context.Context, req *JWTBearerRequest) (*TokenResponse, error) {
 	if req.Assertion == "" {
 		return nil, fmt.Errorf("assertion is required")
+	}
+
+	// (#411 R212) client authentication + lifecycle, mirroring the password
+	// grant shape (grant_password.go): this was previously the ONLY grant
+	// arm with zero client auth - no secret check for confidential
+	// clients, no Enabled check (a disabled/suspended client kept issuing
+	// tokens), and no grant-type support check.
+	client, clientErr := s.clientRepo.GetClientByID(ctx, req.TenantID, req.ClientID)
+	if clientErr != nil {
+		return nil, errors.Unauthenticated("client not found")
+	}
+	if !client.SupportsGrantType("urn:ietf:params:oauth:grant-type:jwt-bearer") {
+		return nil, errors.InvalidArgument("client does not support jwt-bearer grant")
+	}
+	if client.IsConfidential() {
+		if req.ClientSecret == "" {
+			return nil, errors.Unauthenticated("client authentication required for confidential clients")
+		}
+		ok, _ := pkgcrypto.VerifyPassword(req.ClientSecret, client.ClientSecretHash)
+		if !ok {
+			return nil, errors.Unauthenticated("client authentication failed")
+		}
+	}
+	if !client.Enabled {
+		return nil, errors.InvalidArgument("client is disabled")
 	}
 
 	parser := jwt.NewParser(jwt.WithoutClaimsValidation())

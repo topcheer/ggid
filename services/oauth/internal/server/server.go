@@ -989,11 +989,12 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 			resp, tokenErr = oauthSvc.JWTBearerGrant(ctx, &service.JWTBearerRequest{
-				TenantID:  tenantID,
-				ClientID:  clientID,
-				Assertion: assertion,
-				Scope:     scopes,
-				Issuer:    cfg.Issuer,
+				TenantID:     tenantID,
+				ClientID:     clientID,
+				ClientSecret: clientSecret, // (#411 R212) sibling parity
+				Assertion:    assertion,
+				Scope:        scopes,
+				Issuer:       cfg.Issuer,
 			})
 		case "urn:ietf:params:oauth:grant-type:ciba": // CIBA (RFC 9126) token polling
 			authReqID := r.FormValue("auth_req_id")

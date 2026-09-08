@@ -47,7 +47,8 @@ func makeUnsignedToken(t *testing.T, claims jwt.MapClaims) string {
 // =====================================================
 
 func TestCreateDeviceAuthorization_Success(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -82,7 +83,8 @@ func TestCreateDeviceAuthorization_Success(t *testing.T) {
 }
 
 func TestCreateDeviceAuthorization_EmptyIssuer(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -99,7 +101,8 @@ func TestCreateDeviceAuthorization_EmptyIssuer(t *testing.T) {
 }
 
 func TestPollDeviceToken_Pending(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -121,7 +124,8 @@ func TestPollDeviceToken_Pending(t *testing.T) {
 }
 
 func TestPollDeviceToken_InvalidDeviceCode(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.PollDeviceToken(context.Background(), "nonexistent-device-code", "device-client")
 	if err == nil {
@@ -133,7 +137,8 @@ func TestPollDeviceToken_InvalidDeviceCode(t *testing.T) {
 }
 
 func TestPollDeviceToken_Approved(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -176,7 +181,8 @@ func TestPollDeviceToken_Approved(t *testing.T) {
 }
 
 func TestPollDeviceToken_Expired(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -209,7 +215,8 @@ func TestPollDeviceToken_Expired(t *testing.T) {
 }
 
 func TestApproveDeviceCode_InvalidUserCode(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	err := svc.ApproveDeviceCode("INVALID-CODE", uuid.New(), uuid.Nil)
 	if err == nil {
@@ -221,7 +228,8 @@ func TestApproveDeviceCode_InvalidUserCode(t *testing.T) {
 }
 
 func TestApproveDeviceCode_ExpiredUserCode(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -284,8 +292,25 @@ func TestCryptoRandInt(t *testing.T) {
 // JWT Bearer Assertion Grant (RFC 7523)
 // =====================================================
 
+// seedJWTBearerClient registers the public test-client the grant now
+// requires (#411 R212): client auth + Enabled + grant-type support.
+func seedJWTBearerClient(t *testing.T, repo *mockClientRepo) {
+	t.Helper()
+	if err := repo.CreateClient(context.Background(), &domain.OAuthClient{
+		ClientID:   "test-client",
+		TenantID:   testTenantID,
+		Type:       domain.ClientTypePublic,
+		GrantTypes: []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		Scopes:     []string{"read", "write", "openid", "profile", "email"},
+		Enabled:    true,
+	}); err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+}
+
 func TestJWTBearerGrant_Success(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	now := time.Now()
@@ -333,7 +358,8 @@ func TestJWTBearerGrant_Success(t *testing.T) {
 }
 
 func TestJWTBearerGrant_MissingAssertion(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.JWTBearerGrant(context.Background(), &JWTBearerRequest{
 		TenantID: testTenantID,
@@ -347,10 +373,12 @@ func TestJWTBearerGrant_MissingAssertion(t *testing.T) {
 }
 
 func TestJWTBearerGrant_InvalidAssertion(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.JWTBearerGrant(context.Background(), &JWTBearerRequest{
 		TenantID:  testTenantID,
+		ClientID:  "test-client",
 		Assertion: "not.a.valid.jwt",
 	})
 	if err == nil {
@@ -362,7 +390,8 @@ func TestJWTBearerGrant_InvalidAssertion(t *testing.T) {
 }
 
 func TestJWTBearerGrant_Expired(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	assertion := makeTestAssertion(t, svc, jwt.MapClaims{
@@ -373,6 +402,7 @@ func TestJWTBearerGrant_Expired(t *testing.T) {
 
 	_, err := svc.JWTBearerGrant(context.Background(), &JWTBearerRequest{
 		TenantID:  testTenantID,
+		ClientID:  "test-client",
 		Assertion: assertion,
 	})
 	if err == nil {
@@ -385,7 +415,8 @@ func TestJWTBearerGrant_Expired(t *testing.T) {
 }
 
 func TestJWTBearerGrant_MissingSub(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	now := time.Now()
 	assertion := makeTestAssertion(t, svc, jwt.MapClaims{
@@ -408,7 +439,8 @@ func TestJWTBearerGrant_MissingSub(t *testing.T) {
 }
 
 func TestJWTBearerGrant_MissingExp(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	assertion := makeTestAssertion(t, svc, jwt.MapClaims{
@@ -426,7 +458,8 @@ func TestJWTBearerGrant_MissingExp(t *testing.T) {
 }
 
 func TestJWTBearerGrant_InvalidSubUUID(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	now := time.Now()
 	assertion := makeTestAssertion(t, svc, jwt.MapClaims{
@@ -448,7 +481,8 @@ func TestJWTBearerGrant_InvalidSubUUID(t *testing.T) {
 // =====================================================
 
 func TestParseBackchannelLogoutToken_Success(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"sub": "user-123",
@@ -467,7 +501,8 @@ func TestParseBackchannelLogoutToken_Success(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_WithSID(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"sid": "session-456",
@@ -486,7 +521,8 @@ func TestParseBackchannelLogoutToken_WithSID(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_InvalidToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.ParseBackchannelLogoutToken("not-a-valid-jwt")
 	if err == nil {
@@ -500,7 +536,8 @@ func TestParseBackchannelLogoutToken_InvalidToken(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_MissingSubAndSID(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"events": map[string]any{
@@ -519,7 +556,8 @@ func TestParseBackchannelLogoutToken_MissingSubAndSID(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_MissingEvents(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"sub": "user-123",
@@ -536,7 +574,8 @@ func TestParseBackchannelLogoutToken_MissingEvents(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_WrongEvent(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"sub": "user-123",
@@ -555,7 +594,8 @@ func TestParseBackchannelLogoutToken_WrongEvent(t *testing.T) {
 }
 
 func TestParseBackchannelLogoutToken_HasNonce(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	tokenStr := signTestToken(svc, jwt.MapClaims{
 		"sub":   "user-123",
@@ -579,7 +619,8 @@ func TestParseBackchannelLogoutToken_HasNonce(t *testing.T) {
 // =====================================================
 
 func TestBackchannelLogout_StoresLogout(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	sub := "user-backchannel-logout-test"
 	svc.BackchannelLogout(sub, "")
@@ -596,7 +637,8 @@ func TestBackchannelLogout_StoresLogout(t *testing.T) {
 // still-unexpired token for a logged-out sub/sid reports active:false, and
 // sid-only logout terminates the matching session tokens.
 func TestBackchannelLogout_IntrospectionConsultsLogout(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	sub := "user-bcl-introspect-test"
 	sid := "session-bcl-introspect-test"
@@ -624,7 +666,8 @@ func TestBackchannelLogout_IntrospectionConsultsLogout(t *testing.T) {
 // =====================================================
 
 func TestRevokeAndIsTokenRevoked_ValidToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// Create a valid token via issueAccessToken.
 	userID := uuid.New()
@@ -650,7 +693,8 @@ func TestRevokeAndIsTokenRevoked_ValidToken(t *testing.T) {
 }
 
 func TestRevokeToken_InvalidTokenReturnsNil(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// RFC 7009: invalid token should return nil (200 OK).
 	err := svc.RevokeToken("totally-invalid-jwt-string")
@@ -660,7 +704,8 @@ func TestRevokeToken_InvalidTokenReturnsNil(t *testing.T) {
 }
 
 func TestRevokeToken_EmptyTokenReturnsNil(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	err := svc.RevokeToken("")
 	if err != nil {
@@ -685,7 +730,8 @@ func TestHashTokenSHA256_Deterministic(t *testing.T) {
 // =====================================================
 
 func TestIntrospectToken_ValidToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	token, _, err := svc.issueAccessToken(userID, testTenantID, "introspect-client", "openid")
@@ -706,7 +752,8 @@ func TestIntrospectToken_ValidToken(t *testing.T) {
 }
 
 func TestIntrospectToken_RevokedToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	token, _, err := svc.issueAccessToken(userID, testTenantID, "revoked-client", "openid")
@@ -833,7 +880,8 @@ func TestExchangeToken_Success(t *testing.T) {
 }
 
 func TestExchangeToken_MissingSubjectToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// No ClientID → fails at client auth before reaching subject_token check.
 	_, err := svc.ExchangeTokenRFC8693(context.Background(), &RFC8693ExchangeRequest{
@@ -850,7 +898,8 @@ func TestExchangeToken_MissingSubjectToken(t *testing.T) {
 }
 
 func TestExchangeToken_MissingSubjectTokenType(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// No ClientID → fails at client auth before reaching subject_token_type check.
 	_, err := svc.ExchangeTokenRFC8693(context.Background(), &RFC8693ExchangeRequest{
@@ -866,7 +915,8 @@ func TestExchangeToken_MissingSubjectTokenType(t *testing.T) {
 }
 
 func TestExchangeToken_InvalidSubjectToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// ExchangeToken delegates to ExchangeTokenRFC8693 which requires client_id.
 	_, err := svc.ExchangeToken(context.Background(), &TokenExchangeRequestRFC8693{
@@ -883,7 +933,8 @@ func TestExchangeToken_InvalidSubjectToken(t *testing.T) {
 }
 
 func TestExchangeToken_MissingSub(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// Build a token with no sub claim using the service's own key.
 	now := time.Now()
@@ -921,7 +972,8 @@ func TestExchangeToken_MissingSub(t *testing.T) {
 // =====================================================
 
 func TestRefreshToken_ClientNotFound(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.RefreshToken(context.Background(), &RefreshTokenRequest{
 		TenantID:     testTenantID,
@@ -934,7 +986,8 @@ func TestRefreshToken_ClientNotFound(t *testing.T) {
 }
 
 func TestRefreshToken_WrongSecret(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// Create a client.
 	result, _ := svc.CreateClient(context.Background(), &CreateClientInput{
@@ -956,7 +1009,8 @@ func TestRefreshToken_WrongSecret(t *testing.T) {
 }
 
 func TestRefreshToken_UnsupportedGrant(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// Create a client that does NOT support refresh_token.
 	result, _ := svc.CreateClient(context.Background(), &CreateClientInput{
@@ -1024,7 +1078,8 @@ func TestRefreshToken_Success(t *testing.T) {
 }
 
 func TestRefreshToken_InvalidUserIDInToken(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	result, _ := svc.CreateClient(context.Background(), &CreateClientInput{
 		TenantID:   testTenantID,
@@ -1061,7 +1116,8 @@ func TestRefreshToken_InvalidUserIDInToken(t *testing.T) {
 // =====================================================
 
 func TestClientCredentials_ClientNotFound(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.ClientCredentials(context.Background(), &ClientCredentialsRequest{
 		TenantID: testTenantID,
@@ -1187,7 +1243,8 @@ func TestExchangeAuthorizationCode_PKCEFailure(t *testing.T) {
 // =====================================================
 
 func TestGetClient_MissingTenant(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	// No tenant context.
 	_, err := svc.GetClient(context.Background(), "test-client")
@@ -1197,7 +1254,8 @@ func TestGetClient_MissingTenant(t *testing.T) {
 }
 
 func TestListClients_MissingTenant(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, _, err := svc.ListClients(context.Background(), 10, 0)
 	if err == nil {
@@ -1206,7 +1264,8 @@ func TestListClients_MissingTenant(t *testing.T) {
 }
 
 func TestDeleteClient_MissingTenant(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	err := svc.DeleteClient(context.Background(), "test-client")
 	if err == nil {
@@ -1220,7 +1279,8 @@ func TestDeleteClient_MissingTenant(t *testing.T) {
 // =====================================================
 
 func TestCreateClient_PublicClientDefaultAuth(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	result, err := svc.CreateClient(context.Background(), &CreateClientInput{
 		TenantID: testTenantID,
@@ -1332,7 +1392,8 @@ func TestCreateAuthorizationCode_ResponseTypeNotAllowed(t *testing.T) {
 // =====================================================
 
 func TestExchangeAuthorizationCode_ClientNotFound(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	_, err := svc.ExchangeAuthorizationCode(context.Background(), &TokenExchangeRequest{
 		TenantID: testTenantID,
@@ -1409,7 +1470,8 @@ func TestExchangeAuthorizationCode_CodeAlreadyConsumed(t *testing.T) {
 // =====================================================
 
 func TestRotateClientSecret_PublicClient(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	result, _ := svc.CreateClient(context.Background(), &CreateClientInput{
 		TenantID: testTenantID,
@@ -1431,7 +1493,8 @@ func TestRotateClientSecret_PublicClient(t *testing.T) {
 // =====================================================
 
 func TestIssueAccessToken_Success(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
 	token, expiresIn, err := svc.issueAccessToken(userID, testTenantID, "direct-test-client", "openid")
@@ -1565,7 +1628,8 @@ func TestAuthorizationCode_IsExpired(t *testing.T) {
 // approved->consumed transition under the lock - the loser gets
 // authorization_pending, exactly one token is issued.
 func TestPollDeviceToken_SingleUse_ConcurrentClaim(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID,
@@ -1599,7 +1663,8 @@ func TestPollDeviceToken_SingleUse_ConcurrentClaim(t *testing.T) {
 // device request must be refused - the old path flipped consumed back to
 // approved, theoretically reopening issuance.
 func TestApproveDeviceCode_AlreadyConsumed(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	resp, err := svc.CreateDeviceAuthorization(&DeviceAuthorizationRequest{
 		TenantID: testTenantID, ClientID: "device-client", Issuer: "https://test.ggid.dev",
@@ -1628,7 +1693,8 @@ func TestApproveDeviceCode_AlreadyConsumed(t *testing.T) {
 // must be rejected as ErrInvalidArgument (-> 400 invalid_client_metadata
 // per RFC 7591) BEFORE reaching the INSERT, not as a pgx 22001 -> 500.
 func TestDynamicClientRegister_ClientNameTooLong(t *testing.T) {
-	svc, _, _, _ := newTestOAuthService()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	seedJWTBearerClient(t, clientRepo)
 
 	ctx := tenant.WithContext(context.Background(), &tenant.Context{
 		TenantID:       testTenantID,

@@ -2160,11 +2160,15 @@ func cryptoRandInt(max int) int {
 
 // JWTBearerRequest holds parameters for the jwt-bearer grant type.
 type JWTBearerRequest struct {
-	TenantID  uuid.UUID
-	ClientID  string // the OAuth client making the request
-	Assertion string // the third-party-signed JWT
-	Scope     []string
-	Issuer    string
+	TenantID uuid.UUID
+	ClientID string // the OAuth client making the request
+	// (#411 R212) every sibling grant arm authenticates the client; the
+	// jwt-bearer dispatch previously omitted the Basic-parsed secret
+	// entirely, making this the only grant arm with zero client auth.
+	ClientSecret string
+	Assertion    string // the third-party-signed JWT
+	Scope        []string
+	Issuer       string
 }
 
 // JWTBearerGrant implements RFC 7523: validates a third-party JWT assertion
