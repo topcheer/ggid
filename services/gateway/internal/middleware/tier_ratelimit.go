@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -97,6 +98,8 @@ func (trl *TierRateLimiter) Middleware(next http.Handler) http.Handler {
 		key := tenantID
 		allowed := trl.allow(key, limit)
 		if !allowed {
+			// (#427 R220) 429 rejections were unlogged - invisible abuse.
+			slog.Warn("rate limit rejection", "tenant_id", tenantID, "tier", string(tier), "limit", limit, "path", r.URL.Path)
 			w.Header().Set("Retry-After", "60")
 			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%d", limit))
 			w.Header().Set("X-RateLimit-Tier", string(tier))

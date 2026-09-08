@@ -203,8 +203,10 @@ func main() {
 	})(mux))
 
 	httpServer := &http.Server{
-		Addr:           cfg.HTTPAddr,
-		MaxHeaderBytes: 1 << 20, // 1MB max headers
+		Addr:              cfg.HTTPAddr,
+		MaxHeaderBytes:    1 << 20,          // 1MB max headers
+		ReadHeaderTimeout: 10 * time.Second, // (#427 R220) slowloris: header read deadline
+		IdleTimeout:       120 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			defer func() {

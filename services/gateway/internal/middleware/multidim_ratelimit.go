@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -331,6 +332,8 @@ func MultiDimRateLimitMiddleware(limiter *MultiDimRateLimiter, tierResolver func
 			w.Header().Set("X-RateLimit-Reset", result.ResetAt.Format(time.RFC3339))
 
 			if !result.Allowed {
+				// (#427 R220) 429 rejections were unlogged - invisible abuse.
+				slog.Warn("rate limit rejection", "dimension", result.Dimension, "limit", result.Limit, "path", r.URL.Path)
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(time.Until(result.ResetAt).Seconds())+1))
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)

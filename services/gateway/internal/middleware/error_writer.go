@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -49,6 +50,37 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 // Use when the request is not available (e.g., in health check handlers).
 func WriteErrorNoRequest(w http.ResponseWriter, status int, code, message string) {
 	requestID := uuid.New().String()
+
+	// (#427 R220) middleware rejections were invisible: no log line, and the
+	// freshly generated request ID matched nothing. Log every rejection.
+	slog.Warn("middleware rejection",
+		"status", status, "code", code, "message", message, "request_id", requestID)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", requestID)
+	w.WriteHeader(status)
+
+	_ = json.NewEncoder(w).Encode(ErrorResponse{
+		Error: ErrorBody{
+			Code:      code,
+			Message:   message,
+			RequestID: requestID,
+		},
+	})
+}
+
+// WriteErrorWithRequest is WriteErrorNoRequest for call sites that DO have
+// the request: it reuses the RequestID middleware's X-Request-ID instead of
+// minting an ID that exists nowhere else, so clients and logs correlate.
+func WriteErrorWithRequest(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	requestID := r.Header.Get("X-Request-ID")
+	if requestID == "" {
+		requestID = uuid.New().String()
+	}
+
+	slog.Warn("middleware rejection",
+		"status", status, "code", code, "message", message,
+		"request_id", requestID, "path", r.URL.Path, "method", r.Method)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-ID", requestID)
