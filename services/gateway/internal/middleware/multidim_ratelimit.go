@@ -337,7 +337,7 @@ func MultiDimRateLimitMiddleware(limiter *MultiDimRateLimiter, tierResolver func
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(time.Until(result.ResetAt).Seconds())+1))
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
-				w.Write([]byte(fmt.Sprintf(`{"error":{"code":"rate_limit_exceeded","message":"rate limit exceeded for dimension %s"}}`,
+				w.Write([]byte(fmt.Sprintf(`{"error":{"code":"resource_exhausted","message":"rate limit exceeded for dimension %s"}}`,
 					result.Dimension)))
 				return
 			}

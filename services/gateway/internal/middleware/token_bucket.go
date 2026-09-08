@@ -248,7 +248,7 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("X-RateLimit-Tier", tier)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":"rate_limited","message":"too many requests","retry_after":` + strconv.Itoa(retryAfter) + `}`))
+			w.Write([]byte(`{"error":{"code":"resource_exhausted","message":"too many requests"},"retry_after":` + strconv.Itoa(retryAfter) + `}`))
 			return
 		}
 

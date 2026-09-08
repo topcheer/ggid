@@ -1087,14 +1087,18 @@ func TenantIDFromRequest(r *http.Request) (string, bool) {
 
 // --- Helpers ---
 
+// (#443 R232) canonical nested envelope per #442 wire contract. The old
+// RFC7807 {type,title,detail} dialect carried no code field and differed in
+// shape from every service-side 401.
 func writeUnauthorized(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("WWW-Authenticate", `Bearer realm="ggid"`)
 	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]string{
-		"type":   "https://ggid.dev/errors/unauthenticated",
-		"title":  "Unauthenticated",
-		"detail": msg,
+	json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    "unauthenticated",
+			"message": msg,
+		},
 	})
 }
 

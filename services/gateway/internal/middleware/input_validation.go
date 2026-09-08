@@ -126,7 +126,7 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 					// uniform-envelope response is 413 via WriteError (the
 					// old http.Error wrote a JSON string as text/plain and
 					// made the error field polymorphic across the chain).
-					WriteError(w, r, http.StatusRequestEntityTooLarge, "INVALID_ARGUMENT", "request body too large")
+					WriteError(w, r, http.StatusRequestEntityTooLarge, "invalid_argument", "request body too large")
 					return
 				}
 				r.Body.Close()

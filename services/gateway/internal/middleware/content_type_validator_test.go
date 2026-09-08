@@ -22,8 +22,8 @@ func TestContentTypeValidator_PostWithoutContentType(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "missing_content_type") {
-		t.Errorf("expected missing_content_type code, got: %s", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "invalid_argument") {
+		t.Errorf("expected invalid_argument code (#443), got: %s", rr.Body.String())
 	}
 }
 
@@ -42,8 +42,8 @@ func TestContentTypeValidator_PostWithWrongContentType(t *testing.T) {
 	if rr.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415, got %d", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "unsupported_media_type") {
-		t.Errorf("expected unsupported_media_type code, got: %s", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "invalid_argument") {
+		t.Errorf("expected invalid_argument code (#443), got: %s", rr.Body.String())
 	}
 }
 

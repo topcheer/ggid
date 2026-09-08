@@ -67,7 +67,7 @@ func HostValidation(cfg HostValidationConfig) func(http.Handler) http.Handler {
 				}
 			}
 
-			WriteError(w, r, http.StatusForbidden, "host_not_allowed", "Host not allowed")
+			WriteError(w, r, http.StatusForbidden, "permission_denied", "Host not allowed")
 		})
 	}
 }

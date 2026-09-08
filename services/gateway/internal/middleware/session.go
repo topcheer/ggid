@@ -242,10 +242,16 @@ var publicPathPrefixes = []string{
 	"/forgot-password",
 }
 
+// (#443 R232) canonical nested envelope (was flat {"error":"string"}).
 func writeSessionError(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    "unauthenticated",
+			"message": msg,
+		},
+	})
 }
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {

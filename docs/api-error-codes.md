@@ -38,6 +38,7 @@ All errors share one nested JSON structure:
 | `resource_exhausted` | 429 | Rate limit exceeded |
 | `failed_precondition` | 412 | Request conflicts with current resource state |
 | `internal` | 500 | Unexpected server error (check logs) |
+| `unavailable` | 502, 503 | Upstream/proxy unavailable |
 
 Services map statuses via `httpStatusToCode` (e.g. policy
 `http.go`): 400→`invalid_argument`, 401→`unauthenticated`,

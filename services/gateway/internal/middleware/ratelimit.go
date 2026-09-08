@@ -108,8 +108,12 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
-			json.NewEncoder(w).Encode(map[string]string{
-				"error": "rate limit exceeded",
+			// (#443 R232) canonical nested envelope per #442.
+			json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{
+					"code":    "resource_exhausted",
+					"message": "rate limit exceeded",
+				},
 			})
 			return
 		}

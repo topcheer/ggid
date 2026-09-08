@@ -42,12 +42,18 @@ func TestWriteSessionError_C17(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want %d", rr.Code, http.StatusUnauthorized)
 	}
-	var body map[string]string
+	// (#443 R232) canonical nested envelope: {"error":{"code","message"}}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if body["error"] != "session expired" {
-		t.Errorf("error = %q", body["error"])
+	if body.Error.Code != "unauthenticated" || body.Error.Message != "session expired" {
+		t.Errorf("error = %+v", body.Error)
 	}
 }
 

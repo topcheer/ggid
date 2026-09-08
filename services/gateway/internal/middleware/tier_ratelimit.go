@@ -105,7 +105,8 @@ func (trl *TierRateLimiter) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("X-RateLimit-Tier", string(tier))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error": "rate limit exceeded"}`))
+			// (#443 R232) canonical nested envelope per #442.
+			w.Write([]byte(`{"error":{"code":"resource_exhausted","message":"rate limit exceeded"}}`))
 			return
 		}
 

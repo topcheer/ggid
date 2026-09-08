@@ -35,7 +35,7 @@ func IsWebSocketRequest(r *http.Request) bool {
 func WebSocketProxy(target string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !IsWebSocketRequest(r) {
-			WriteError(w, r, http.StatusBadRequest, "bad_request", "not a websocket request")
+			WriteError(w, r, http.StatusBadRequest, "invalid_argument", "not a websocket request")
 			return
 		}
 
