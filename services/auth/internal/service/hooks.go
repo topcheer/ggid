@@ -153,10 +153,15 @@ func (m *HookManager) callWebhook(ctx context.Context, hook *AuthHook, payload *
 	// For pre-hooks, parse the response to check Allow.
 	if hook.Event == HookPreLogin || hook.Event == HookPreRegister {
 		var hookResp HookResponse
-		if err := json.NewDecoder(resp.Body).Decode(&hookResp); err == nil {
-			if !hookResp.Allow {
-				return fmt.Errorf("operation denied: %s", hookResp.Message)
-			}
+		if err := json.NewDecoder(resp.Body).Decode(&hookResp); err != nil {
+			// (#426 R220) fail closed: an unparseable 2xx from a deny-capable
+			// pre-hook (misconfigured proxy, truncated body) must DENY, not
+			// silently approve the login/registration. Every other error
+			// shape above already denies; this branch was the one hole.
+			return fmt.Errorf("read pre-hook response: %w", err)
+		}
+		if !hookResp.Allow {
+			return fmt.Errorf("operation denied: %s", hookResp.Message)
 		}
 	}
 

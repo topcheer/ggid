@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/ggid/ggid/pkg/pii"
 	"github.com/google/uuid"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -60,11 +62,17 @@ func (h *Handler) handleSessionLimit(w http.ResponseWriter, r *http.Request) {
 		sessLimitMu.Unlock()
 		// PG write-through
 		if h.memMapRepo != nil {
-			h.memMapRepo.StoreJSON(r.Context(), "auth_session_limits_json", req.UserID, map[string]any{
+			// (#426 R220) a failed persistence write previously still
+			// answered 200 "enforced" and the limit silently vanished on
+			// restart (#368-family). Keep the in-memory success but log
+			// loudly - the R178 convention.
+			if perr := h.memMapRepo.StoreJSON(r.Context(), "auth_session_limits_json", req.UserID, map[string]any{
 				"user_id": req.UserID, "max_sessions": req.MaxSessions,
 				"strategy": req.Strategy, "enforced": true,
 				"updated_at": time.Now().UTC(),
-			})
+			}); perr != nil {
+				slog.Error("session-limit: DB persist failed (limit lost on restart)", "error", perr, "user_id", pii.MaskUUID(req.UserID))
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "enforced", "user_id": req.UserID, "max_sessions": req.MaxSessions,
@@ -75,7 +83,13 @@ func (h *Handler) handleSessionLimit(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
-			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_session_limits_json")
+			rows, lerr := h.memMapRepo.ListJSON(r.Context(), "auth_session_limits_json")
+			if lerr != nil {
+				// (#426 R220) a failed read previously surfaced as "no limits"
+				// (fail-open reporting). Log and continue with the in-memory
+				// fallback rather than reporting a clean empty state.
+				slog.Error("session-limit: DB read failed, falling back to memory", "error", lerr)
+			}
 			if len(rows) > 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"limits": rows, "count": len(rows)})
 				return
