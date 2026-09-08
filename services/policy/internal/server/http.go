@@ -243,9 +243,10 @@ func (s *HTTPServer) handleRoles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
-	// (#429 R222) defense-in-depth: mutating role operations need admin scope
-	// in-service, not just at the gateway (mirrors createPermission/createPolicy).
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isAdminRequest(r) {
+	// (#429 R222 / #436 R226) defense-in-depth: mutating role operations
+	// need admin scope in-service. Role CRUD is TENANT-isolated and seeded at
+	// LevelTenant, so tenant:admin keeps its seeded flow - any admin scope.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -489,9 +490,8 @@ func ternary(cond bool, a, b string) string {
 
 // POST /api/v1/roles/{id}/parent — set parent role for hierarchy/inheritance.
 func (s *HTTPServer) handleSetRoleParent(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
-	// (#429 R222) this handler previously had NO identity gate at all -
-	// hierarchy re-parenting is admin semantics.
-	if !isAdminRequest(r) {
+	// (#429 R222 / #436 R226) any admin scope - tenant-isolated operation.
+	if !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -689,8 +689,8 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, roleID uuid.UUID) {
-	// (#429 R222) defense-in-depth: bulk role assignment needs admin scope.
-	if !isAdminRequest(r) {
+	// (#429 R222 / #436 R226) any admin scope - tenant-isolated operation.
+	if !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -784,8 +784,8 @@ func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (#429 R222) defense-in-depth: role creation needs admin scope in-service.
-	if !isAdminRequest(r) {
+	// (#429 R222 / #436 R226) any admin scope - tenant-isolated operation.
+	if !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -1414,9 +1414,8 @@ func (s *HTTPServer) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 // --- Role-Permission management ---
 
 func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Request, roleID uuid.UUID) {
-	// (#429 R222) defense-in-depth: granting/revoking role permissions needs
-	// admin scope in-service.
-	if r.Method != http.MethodGet && !isAdminRequest(r) {
+	// (#429 R222 / #436 R226) any admin scope - tenant-isolated operation.
+	if r.Method != http.MethodGet && !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -2618,6 +2617,25 @@ func isAdminRequest(r *http.Request) bool {
 		// defaultPolicyAction) affect ALL tenants — a tenant admin changing
 		// the default action from deny→allow would weaken security for every tenant.
 		if s == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAdminScopeAny admits platform:admin OR tenant:admin (#436 R226):
+// role CRUD is tenant-isolated (fail-closed X-Tenant-ID) and the RBAC model
+// seeds roles:create/update/delete/assign at LevelTenant for tenant:admin -
+// the platform-only isAdminRequest is reserved for global singletons
+// (permission/policy catalog).
+func hasAdminScopeAny(r *http.Request) bool {
+	scopes := r.Header.Get("X-Scopes")
+	if scopes == "" {
+		return false
+	}
+	for _, s := range strings.Split(scopes, ",") {
+		s = strings.TrimSpace(s)
+		if s == "platform:admin" || s == "tenant:admin" {
 			return true
 		}
 	}
