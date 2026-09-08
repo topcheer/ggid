@@ -586,8 +586,12 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authorization: only admins can assign roles.
-	if !isAdminRequest(r) {
+	// Authorization: any admin scope (#436 R226 sa-71 follow-up): this legacy
+	// gate predated #429 and was left on platform-only strength while its own
+	// bulk-assign sibling moved to hasAdminScopeAny - roles:assign is seeded
+	// at LevelTenant and the operation is tenant-isolated, so tenant:admin
+	// keeps the seeded single-assign flow too.
+	if !hasAdminScopeAny(r) {
 		writeJSONError(w, http.StatusForbidden, "admin role required to assign roles")
 		return
 	}

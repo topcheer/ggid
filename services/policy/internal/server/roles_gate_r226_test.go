@@ -15,6 +15,15 @@ func TestRolesCRUD_TenantAdminPassesGate(t *testing.T) {
 	mux := http.NewServeMux()
 	(&HTTPServer{}).RegisterRoutes(mux)
 
+	// also probe the legacy single-assign gate (sa-71 residual)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/roles/assign", nil)
+	req2.Header.Set("X-Scopes", "tenant:admin")
+	rr2 := httptest.NewRecorder()
+	mux.ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusForbidden || !containsXTenant(rr2.Body.String()) {
+		t.Fatalf("tenant:admin assign: got %d %q - gate must pass to tenant check (#436)", rr2.Code, rr2.Body.String())
+	}
+
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/roles/"+uuid.New().String()+"/parent", nil)
 	req.Header.Set("X-Scopes", "tenant:admin") // admin gate OK, no tenant header
 	rr := httptest.NewRecorder()
