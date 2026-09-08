@@ -118,6 +118,18 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			return
 		}
 
+		// (#418 R216) admin gate on grant (delegation_handler.go in-file
+		// precedent): the gateway AdminOnlyPaths prefix covers routed
+		// traffic, but the bare mux trusts X-Scopes on direct-to-identity
+		// access (#410 family) - previously any same-tenant authenticated
+		// caller could assign roles to others (privilege escalation at
+		// next JWT mint; two non-admins could even swap admin via mutual
+		// grants, since the self-assignment block only covers A==B).
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+
 		// SECURITY: Prevent self-role-assignment - users cannot elevate their own privileges.
 		if grantedBy == userID && userID != uuid.Nil {
 			writeJSONError(w, http.StatusForbidden, "cannot assign roles to yourself")
@@ -196,6 +208,14 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 		roleUUID, err := uuid.Parse(roleID)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid role_id")
+			return
+		}
+
+		// (#418 R216) admin gate on revoke - same bare-mux rationale as
+		// the grant arm; previously any caller could strip roles from
+		// another user (permission-stripping DoS).
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
 			return
 		}
 

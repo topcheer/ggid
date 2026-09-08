@@ -64,6 +64,7 @@ func TestUserRoles_GrantValidActorReachesDBGate(t *testing.T) {
 	h := &HTTPHandler{}
 	target := uuid.New()
 	req, w := newUserRoleTestRequest(t, http.MethodPost, "/api/v1/users/"+target.String()+"/roles", uuid.New().String(), target, `{"role_id":"`+uuid.New().String()+`"}`)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#418 R216) grant now requires admin scope
 	h.handleUserRoles(context.Background(), target, w, req)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 (pool gate) for valid actor, got %d body=%s", w.Code, w.Body.String())
