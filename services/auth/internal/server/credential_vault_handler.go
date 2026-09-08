@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/google/uuid"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/ggid/ggid/pkg/pii"
 )
+
+// (#422 R218) per-user vault entry cap.
+const maxVaultEntriesPerUser = 64
 
 type StoredCredential struct {
 	Key       string    `json:"key"`
@@ -96,6 +100,23 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "user_id, key, value required")
 			return
 		}
+		// (#422 R218) the (user_id,key) pair keys an unevicted map + a PG
+		// upsert row: without validation an authenticated owner (or a
+		// forged-header direct caller, #410) could grow the store without
+		// bound. Validate the user id and cap the key/value, and cap the
+		// per-user entry count with oldest-key eviction.
+		if _, uerr := uuid.Parse(req.UserID); uerr != nil {
+			writeError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		if len(req.Key) > 128 {
+			writeError(w, http.StatusBadRequest, "key too long")
+			return
+		}
+		if len(req.Value) > 4096 {
+			writeError(w, http.StatusBadRequest, "value too long")
+			return
+		}
 		// SECURITY: Only allow operating on own account (admin override via scope already enforced by gateway).
 		// Non-admin callers cannot inject arbitrary user_id.
 		reqUserID := req.UserID
@@ -125,6 +146,20 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 		credVaultMu.Lock()
 		if credVault[req.UserID] == nil {
 			credVault[req.UserID] = make(map[string]*StoredCredential)
+		}
+		// (#422 R218) per-user soft cap: evict the oldest entry when a
+		// user exceeds the limit instead of growing forever.
+		if len(credVault[req.UserID]) >= maxVaultEntriesPerUser {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, c := range credVault[req.UserID] {
+				if oldestKey == "" || c.CreatedAt.Before(oldestAt) {
+					oldestKey, oldestAt = k, c.CreatedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(credVault[req.UserID], oldestKey)
+			}
 		}
 		credVault[req.UserID][req.Key] = cred
 		credVaultMu.Unlock()
