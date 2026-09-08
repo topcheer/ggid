@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/google/uuid"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,5 +46,29 @@ func TestHRConnector_NameCap_400(t *testing.T) {
 	h.handleHRConnectors(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("oversized hr name: got %d want 400 (#431)", w.Code)
+	}
+}
+
+func TestFederation_FieldCaps_400(t *testing.T) {
+	h := &HTTPHandler{}
+	big := strings.Repeat("x", 5000)
+	// entity arm via handleFederationEntities needs admin scope + tenant ctx;
+	// call the decode+cap path directly through the handler mux shape instead.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"oversized entity_name", `{"entity_id":"e","entity_name":"` + big + `"}`},
+		{"oversized metadata_url", `{"entity_id":"e","entity_name":"n","metadata_url":"` + big + `"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/federation/entities", bytes.NewBufferString(tc.body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+		req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+		w := httptest.NewRecorder()
+		h.fedEntities(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d want 400 (#432)", tc.name, w.Code)
+		}
 	}
 }

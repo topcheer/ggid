@@ -57,6 +57,17 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "entity_id and entity_name required")
 			return
 		}
+		// (#432 R223) #431-family: federation_entities columns are TEXT -
+		// cap the attacker-controlled strings (1MB body reader is not a field
+		// contract).
+		if len(e.EntityName) > 128 || len(e.EntityID) > 512 {
+			writeJSONError(w, http.StatusBadRequest, "entity_name exceeds 128 or entity_id exceeds 512 characters")
+			return
+		}
+		if len(e.MetadataURL) > 2048 || len(e.Issuer) > 2048 {
+			writeJSONError(w, http.StatusBadRequest, "metadata_url/issuer exceed 2048 characters")
+			return
+		}
 		if e.TrustLevel == "" {
 			e.TrustLevel = "pending"
 		}
@@ -122,6 +133,11 @@ func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) 
 		}
 		t.TenantID = tc.TenantID
 		t.Enabled = true
+		// (#432 R223) assertion_transform_rules.name is TEXT - cap it.
+		if len(t.Name) > 128 {
+			writeJSONError(w, http.StatusBadRequest, "name exceeds 128 characters")
+			return
+		}
 		if h.fedRepo != nil {
 			if err := h.fedRepo.CreateTransformRule(r.Context(), &t); err != nil {
 				// (#113 R48) error no longer swallowed into a fabricated 201.
