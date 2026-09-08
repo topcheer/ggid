@@ -366,7 +366,14 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.dlpPolicyRepo != nil {
-			h.dlpPolicyRepo.Delete(r.Context(), id, tc.TenantID)
+			if err := h.dlpPolicyRepo.Delete(r.Context(), id, tc.TenantID); err != nil {
+				// (#433 R224) #426-family: a 204 on a failed DELETE leaves
+				// the admin believing a leak-prevention policy is gone while
+				// it stays enforced (the PUT arm already branched correctly).
+				slog.Error("dlp policy delete failed", "error", err, "policy_id", id.String())
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete policy")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

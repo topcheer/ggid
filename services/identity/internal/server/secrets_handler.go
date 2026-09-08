@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -185,7 +186,13 @@ func (h *HTTPHandler) handleSecretsRotate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.secretRepo != nil {
-		h.secretRepo.Rotate(r.Context(), name)
+		if err := h.secretRepo.Rotate(r.Context(), name); err != nil {
+			// (#433 R224) the fabricated rotated_at timestamp was a false
+			// compliance signal - rotation is a security-relevant success.
+			slog.Error("secret rotation failed", "error", err, "name", name)
+			writeJSONError(w, http.StatusInternalServerError, "rotation failed")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rotated", "name": name, "rotated_at": time.Now().UTC()})
 }

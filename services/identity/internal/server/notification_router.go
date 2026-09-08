@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -252,7 +253,13 @@ func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Req
 		}
 		rule.TenantID = tc.TenantID.String()
 		if h.notificationRepo != nil {
-			h.notificationRepo.CreateRule(r.Context(), &rule)
+			if err := h.notificationRepo.CreateRule(r.Context(), &rule); err != nil {
+				// (#433 R224) #426-family: a fabricated 201 on an alerting
+				// rule means monitoring silently does not exist.
+				slog.Error("notification rule create failed", "error", err)
+				writeJSONError(w, http.StatusInternalServerError, "failed to create rule")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, rule)
 	case http.MethodGet:

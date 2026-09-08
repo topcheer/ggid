@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -195,7 +196,13 @@ func (h *HTTPHandler) handleHRConnectors(w http.ResponseWriter, r *http.Request)
 		}
 		req.Enabled = true
 		if h.hrConnectorRepo != nil {
-			h.hrConnectorRepo.CreateConnector(r.Context(), &req)
+			if err := h.hrConnectorRepo.CreateConnector(r.Context(), &req); err != nil {
+				// (#433 R224) #426-family: the error was discarded and a 201
+				// fabricated - the client believed the connector persisted.
+				slog.Error("hr connector create failed", "error", err)
+				writeJSONError(w, http.StatusInternalServerError, "failed to create connector")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, req)
 	case http.MethodGet:
