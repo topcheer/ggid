@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -81,6 +82,13 @@ func (h *HTTPHandler) handleLDAPSyncConfig(w http.ResponseWriter, r *http.Reques
 		json.NewEncoder(w).Encode(result)
 
 	case http.MethodPut:
+		// (#437 R226) process-global config with no tenant binding - the
+		// outer sbHasAdminScope admits tenant:admin, but a poisoned
+		// ServerURL/BindDN affects ALL tenants' directory auth (#434 rule).
+		if !strings.Contains(","+r.Header.Get("X-Scopes")+",", "platform:admin") {
+			writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+			return
+		}
 		var cfg LDAPSyncConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {

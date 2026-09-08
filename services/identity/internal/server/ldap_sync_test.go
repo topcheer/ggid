@@ -28,7 +28,7 @@ func TestLDAPSyncConfig_GetUnconfigured(t *testing.T) {
 	resetLDAPState()
 	h := &HTTPHandler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/ldap/sync-config", nil)
-	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
+	req.Header.Set("X-Scopes", "platform:admin") // (#291 R119 / #437 R226) PUT is platform-admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -53,7 +53,7 @@ func TestLDAPSyncConfig_PutValid(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"server_url":"ldap://test:389","bind_dn":"cn=admin","bind_password":"secret","base_dn":"dc=example,dc=com","user_filter":"(objectClass=person)","group_filter":"(objectClass=group)","start_tls":true,"auto_provision":true}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
-	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
+	req.Header.Set("X-Scopes", "platform:admin") // (#291 R119 / #437 R226) PUT is platform-admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -72,7 +72,7 @@ func TestLDAPSyncConfig_PutMissingServerURL(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"bind_dn":"cn=admin","base_dn":"dc=example,dc=com"}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
-	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
+	req.Header.Set("X-Scopes", "platform:admin") // (#291 R119 / #437 R226) PUT is platform-admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
@@ -86,7 +86,7 @@ func TestLDAPSyncConfig_PutMissingBaseDN(t *testing.T) {
 	h := &HTTPHandler{}
 	body := `{"server_url":"ldap://test:389","bind_dn":"cn=admin"}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/ldap/sync-config", strings.NewReader(body))
-	req.Header.Set("X-Scopes", "tenant:admin") // (#291 R119) handlers are admin-gated now
+	req.Header.Set("X-Scopes", "platform:admin") // (#291 R119 / #437 R226) PUT is platform-admin-gated now
 	rr := httptest.NewRecorder()
 	h.handleLDAPSyncConfig(rr, req)
 
