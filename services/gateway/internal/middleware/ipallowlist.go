@@ -86,7 +86,10 @@ func ParseCIDRs(cidrs ...string) []*net.IPNet {
 }
 
 func allowListDeny(w http.ResponseWriter, msg string) {
+	// (#443 R232 sa-89 follow-up) canonical nested envelope.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{"code": "permission_denied", "message": msg},
+	})
 }

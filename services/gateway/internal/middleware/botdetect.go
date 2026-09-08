@@ -146,7 +146,7 @@ func (b *BehavioralBotDetect) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", strconv.Itoa(int(b.window.Seconds())))
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"rate limit exceeded — possible bot"}}`))
+			w.Write([]byte(`{"error":{"code":"resource_exhausted","message":"rate limit exceeded — possible bot"}}`))
 			return
 		}
 

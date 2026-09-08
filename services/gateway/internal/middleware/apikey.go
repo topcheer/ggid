@@ -143,9 +143,12 @@ type apiKeyError struct{ msg string }
 func (e *apiKeyError) Error() string { return e.msg }
 
 func writeAPIKeyError(w http.ResponseWriter, msg string) {
+	// (#443 R232 sa-89 follow-up) canonical nested envelope.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{"code": "unauthenticated", "message": msg},
+	})
 }
 
 var _ = strings.Contains // keep import
