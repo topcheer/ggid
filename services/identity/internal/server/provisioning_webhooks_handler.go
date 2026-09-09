@@ -39,9 +39,17 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 		return
 	}
 	tenantID := tc.TenantID
+	// (#448 R236 sa-99) webhook config is admin surface: a registered
+	// callback receives user-event payloads (PII channel) and DELETE removes
+	// ops integrations - mutations require admin scope (GET stays readable).
+	isAdmin := sbHasAdminScope(r.Header.Get("X-Scopes"))
 
 	switch r.Method {
 	case http.MethodPost:
+		if !isAdmin {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			URL    string   `json:"url"`
 			Events []string `json:"events"`
@@ -148,6 +156,10 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 		})
 
 	case http.MethodDelete:
+		if !isAdmin {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		id := r.URL.Query().Get("id")
 		if id == "" {
 			writeJSONError(w, http.StatusBadRequest, "id query parameter is required")

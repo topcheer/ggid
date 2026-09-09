@@ -53,6 +53,7 @@ func TestProvisioningWebhooks_ValidationArms(t *testing.T) {
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/provisioning-webhooks", http.NoBody)
+		req.Header.Set("X-Scopes", "tenant:admin") // (#448 R236) mutation gate
 		req.Header.Set("Content-Type", "application/json")
 		req.Body = io.NopCloser(strings.NewReader(tc.body))
 		req = req.WithContext(ctx)

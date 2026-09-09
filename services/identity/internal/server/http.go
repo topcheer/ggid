@@ -782,6 +782,14 @@ func (h *HTTPHandler) handleMe(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 func (h *HTTPHandler) createUser(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	// (#448 R236 sa-99) the /api/v1/users collection route is a literal that
+	// never reaches handleUserByID's adminOnlyWrite gate - a self-contained
+	// admin check guards the real user-creating write (the caller supplies a
+	// PERSISTENT password, unlike create-from-template's one-time one).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	var req struct {
 		Username    string `json:"username"`
 		Email       string `json:"email"`
