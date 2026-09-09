@@ -479,7 +479,11 @@ var routePermissionResource = map[string]string{
 // HasPermissionForRoute checks whether the JWT permissions array contains a
 // key (e.g. "users:read") that grants access to the route's resource for the
 // given HTTP method. GET/HEAD/OPTIONS require "resource:read"; all other
-// methods require "resource:write". A "resource:admin" key grants all actions.
+// methods require a mutating action on the resource. (#444 R233) the seed
+// canon (pkg/rbac SystemPermissions) mints create/update/delete verbs, not a
+// literal "write", so any mutating verb now satisfies the write requirement
+// (a users:update:tenant key authorizes PUT /api/v1/users/{id}). A
+// "resource:admin" key grants all actions.
 func HasPermissionForRoute(path, method string, perms []string) bool {
 	if len(perms) == 0 {
 		return false
@@ -502,18 +506,27 @@ func HasPermissionForRoute(path, method string, perms []string) bool {
 	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
 		action = "read"
 	}
-	required := resource + ":" + action
+	// (#444 R233) write is satisfied by ANY mutating verb the seed canon can
+	// mint; read stays literal.
+	variants := []string{resource + ":" + action}
+	if action == "write" {
+		variants = append(variants,
+			resource+":create", resource+":update",
+			resource+":delete", resource+":patch")
+	}
 	adminKey := resource + ":admin"
 	for _, p := range perms {
 		pl := strings.ToLower(p)
 		// Match exact (users:read) or prefix (users:read:tenant, users:read:instance).
 		// Permissions use 3-segment format "resource:action:scope" but route checks
 		// only know resource:action, so prefix match covers all scope variants.
-		if pl == required || pl == adminKey {
+		if pl == adminKey {
 			return true
 		}
-		if strings.HasPrefix(pl, required+":") {
-			return true
+		for _, required := range variants {
+			if pl == required || strings.HasPrefix(pl, required+":") {
+				return true
+			}
 		}
 	}
 	return false

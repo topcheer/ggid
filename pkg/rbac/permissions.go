@@ -163,14 +163,18 @@ var SystemPermissions = []SystemPermission{
 	// ═══════════════════════════════════════════
 	{"security:read:tenant", "View Security Dashboard", "View security posture, risk scores, CAE monitor", "security", "read", "tenant", LevelTenant},
 	{"security:update:tenant", "Configure Security", "Edit security policies, MFA enforcement", "security", "update", "tenant", LevelTenant},
-	{"security:posture:read:tenant", "View Security Posture", "View zero-trust posture scores", "security", "posture", "read", LevelTenant},
+	// (#444 R233) was security:posture:read:tenant - a 4-segment key that the
+	// 3-segment SplitN parser could never match (scope became "read:tenant").
+	{"security:posture:tenant", "View Security Posture", "View zero-trust posture scores", "security", "posture", "tenant", LevelTenant},
 
 	// ═══════════════════════════════════════════
 	// SETTINGS
 	// ═══════════════════════════════════════════
 	{"settings:read:tenant", "View Settings", "View system settings", "settings", "read", "tenant", LevelTenant},
 	{"settings:update:tenant", "Update Settings", "Edit system settings (branding, password policy)", "settings", "update", "tenant", LevelTenant},
-	{"settings:feature_flags:write:tenant", "Manage Feature Flags", "Enable/disable feature flags", "settings", "feature_flags", "tenant", LevelTenant},
+	// (#444 R233) was settings:feature_flags:write:tenant - same 4-segment
+	// parser mismatch; the action IS feature_flags (a sub-resource verb).
+	{"settings:feature_flags:tenant", "Manage Feature Flags", "Enable/disable feature flags", "settings", "feature_flags", "tenant", LevelTenant},
 
 	// ═══════════════════════════════════════════
 	// IDENTITY (Dashboard, SCIM, LDAP)
@@ -190,7 +194,10 @@ var SystemPermissions = []SystemPermission{
 	// ═══════════════════════════════════════════
 	// SYSTEM ADMIN
 	// ═══════════════════════════════════════════
-	{"system:admin", "System Admin", "Full system access (bypass all checks)", "system", "admin", "all", LevelInstance},
+	// (#444 R233) the old description promised "bypass all checks", but the
+	// ONLY bypass literal is the platform:admin ROLE key - this permission is
+	// an aggregate marker, not a god-key.
+	{"system:admin", "System Admin", "Full system access (aggregate of system:* permissions; NOT a check bypass)", "system", "admin", "all", LevelInstance},
 	{"system:read:all", "View System Status", "View system health and configuration", "system", "read", "all", LevelInstance},
 	{"system:impersonate:tenant", "Impersonate Users", "Impersonate other users for support", "system", "impersonate", "tenant", LevelInstance},
 	{"system:key_rotation:tenant", "Manage Key Rotation", "Manage signing key rotation", "system", "key_rotation", "tenant", LevelInstance},

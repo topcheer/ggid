@@ -97,7 +97,7 @@ var RoutePermissions = []RoutePermission{
 	// ── Security ──
 	{"GET", "/api/v1/security/posture", "security", "read", "tenant"},
 	{"GET", "/api/v1/security/dashboard", "security", "read", "tenant"},
-	{"GET", "/api/v1/zt/posture", "security", "posture", "read"},
+	{"GET", "/api/v1/zt/posture", "security", "posture", "tenant"}, // (#444 R233) scope was the invalid literal "read"
 
 	// ── Settings ──
 	{"GET", "/api/v1/settings/", "settings", "read", "tenant"},
