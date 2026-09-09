@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 type DeprovisioningWorkflowStep string
@@ -25,23 +26,28 @@ type DeprovisioningConfig struct {
 	DryRun                  bool                         `json:"dry_run"`
 }
 
-var globalDeprovisioningConfig = &DeprovisioningConfig{
-	WorkflowSteps: []DeprovisioningWorkflowStep{
-		DeprovisioningStepNotify,
-		DeprovisioningStepDisableSessions,
-		DeprovisioningStepRevokeTokens,
-		DeprovisioningStepArchiveData,
-		DeprovisioningStepNotifyManagers,
-	},
-	GracePeriodDays:         7,
-	CascadeToLinkedAccounts: false,
-	DataRetentionPolicy:     "retain_90_days",
-	NotificationTemplates: map[string]string{
-		"user":    "deprovisioning_user_notification",
-		"manager": "deprovisioning_manager_notification",
-	},
-	DryRun: false,
-}
+// deprovisioningConfigMu guards the global pointer swap (#445 R234 sa-95
+// residual - third mirror site of the same race family).
+var (
+	deprovisioningConfigMu     sync.RWMutex
+	globalDeprovisioningConfig = &DeprovisioningConfig{
+		WorkflowSteps: []DeprovisioningWorkflowStep{
+			DeprovisioningStepNotify,
+			DeprovisioningStepDisableSessions,
+			DeprovisioningStepRevokeTokens,
+			DeprovisioningStepArchiveData,
+			DeprovisioningStepNotifyManagers,
+		},
+		GracePeriodDays:         7,
+		CascadeToLinkedAccounts: false,
+		DataRetentionPolicy:     "retain_90_days",
+		NotificationTemplates: map[string]string{
+			"user":    "deprovisioning_user_notification",
+			"manager": "deprovisioning_manager_notification",
+		},
+		DryRun: false,
+	}
+)
 
 // platformAdminScope reports whether the gateway-injected X-Scopes header
 // carries platform:admin (cross-tenant operations, e.g. global config).
@@ -67,7 +73,10 @@ func (h *HTTPHandler) handleDeprovisioningConfig(w http.ResponseWriter, r *http.
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalDeprovisioningConfig)
+		deprovisioningConfigMu.RLock()
+		cfg := globalDeprovisioningConfig
+		deprovisioningConfigMu.RUnlock()
+		json.NewEncoder(w).Encode(cfg)
 	case http.MethodPut:
 		var cfg DeprovisioningConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -79,7 +88,9 @@ func (h *HTTPHandler) handleDeprovisioningConfig(w http.ResponseWriter, r *http.
 			writeJSONError(w, http.StatusBadRequest, "grace_period_days must be non-negative")
 			return
 		}
+		deprovisioningConfigMu.Lock()
 		globalDeprovisioningConfig = &cfg
+		deprovisioningConfigMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)

@@ -79,6 +79,8 @@ curl "https://api.ggid.example.com/api/v1/audit/events?event_type=user.login&sta
 | `user.updated` | Profile updated (fields_changed[]) |
 | `user.deleted` | User deleted |
 | `user.suspended` | Account suspended |
+| `user.freeze` | Emergency account freeze (status -> locked) |
+| `user.unfreeze` | Emergency account unfreeze (status -> active) |
 
 ### Roles & Policies
 | Type | Trigger |

@@ -89,3 +89,30 @@ func TestAccountLinkingConfig_ConcurrentGetPutNoRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDeprovisioningConfig_ConcurrentGetPutNoRace(t *testing.T) {
+	h := &HTTPHandler{}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/deprovisioning-config", nil)
+			req.Header.Set("X-Scopes", "platform:admin")
+			w := httptest.NewRecorder()
+			h.handleDeprovisioningConfig(w, req)
+			if w.Code != http.StatusOK {
+				t.Errorf("get: %d", w.Code)
+			}
+		}()
+		go func(n int) {
+			defer wg.Done()
+			body := `{"workflow_steps":["notify"],"grace_period_days":` + itoa(n) + `,"dry_run":true}`
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/identity/deprovisioning-config", io.NopCloser(strings.NewReader(body)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.handleDeprovisioningConfig(w, req)
+		}(i)
+	}
+	wg.Wait()
+}
