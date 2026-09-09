@@ -1,6 +1,7 @@
 package server
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,10 @@ type TrustedDevice struct {
 	Fingerprint string    `json:"fingerprint"`
 	TrustedAt   time.Time `json:"trusted_at"`
 	SkipMFA     bool      `json:"skip_mfa"`
+	// TenantID (#454 R242): admin arms need a tenant predicate; the real
+	// service store is Redis keyed by tenant - this legacy surface embeds
+	// tenant per entry. Legacy "" entries are platform-admin-only (#453).
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 var (
@@ -31,6 +36,17 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 	// DELETE removed ANY user's device with zero checks.
 	callerID := r.Header.Get("X-User-ID")
 	isAdmin := hasAdminScope(r)
+	// (#454 R242) hasAdminScope passes tenant:admin, but the admin arms are
+	// not global: platform admins see all (incl legacy "" entries); tenant
+	// admins are bounded to their own tenant (#453 pattern).
+	isPlatformAdmin := hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin")
+	tenantAdminBounded := isAdmin && !isPlatformAdmin
+	callerTenant := ""
+	if tenantAdminBounded {
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+			callerTenant = tc.TenantID.String()
+		}
+	}
 	if r.Method == http.MethodGet {
 		userID := r.URL.Query().Get("user_id")
 		if !isAdmin {
@@ -47,9 +63,16 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 				var devices []map[string]any
 				for _, row := range rows {
 					uid, _ := row["user_id"].(string)
-					if userID == "" || uid == userID {
-						devices = append(devices, row)
+					if userID != "" && uid != userID {
+						continue
 					}
+					if tenantAdminBounded {
+						rowTenant, _ := row["tenant_id"].(string)
+						if rowTenant == "" || rowTenant != callerTenant {
+							continue
+						}
+					}
+					devices = append(devices, row)
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"trusted_devices": devices, "count": len(devices)})
 				return
@@ -58,9 +81,13 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 		trustedDeviceMu.RLock()
 		var devices []*TrustedDevice
 		for _, d := range trustedDevices {
-			if userID == "" || d.UserID == userID {
-				devices = append(devices, d)
+			if userID != "" && d.UserID != userID {
+				continue
 			}
+			if tenantAdminBounded && (d.TenantID == "" || d.TenantID != callerTenant) {
+				continue
+			}
+			devices = append(devices, d)
 		}
 		trustedDeviceMu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"trusted_devices": devices, "count": len(devices)})
@@ -94,6 +121,24 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 			}
 			if owner != "" && owner != callerID {
 				writeError(w, http.StatusForbidden, "device belongs to another user")
+				return
+			}
+		} else if tenantAdminBounded {
+			// (#454 R242) tenant admins may only delete devices attributed
+			// to their own tenant; platform admins bypass.
+			entryTenant := ""
+			trustedDeviceMu.RLock()
+			if d, ok := trustedDevices[deviceID]; ok {
+				entryTenant = d.TenantID
+			}
+			trustedDeviceMu.RUnlock()
+			if entryTenant == "" && h.memMapRepo != nil {
+				if row, err := h.memMapRepo.GetJSON(r.Context(), "auth_trusted_devices_json", deviceID); err == nil && row != nil {
+					entryTenant, _ = row["tenant_id"].(string)
+				}
+			}
+			if entryTenant == "" || entryTenant != callerTenant {
+				writeError(w, http.StatusForbidden, "device belongs to another tenant")
 				return
 			}
 		}

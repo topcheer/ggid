@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"net/http"
 	"strings"
 	"sync"
@@ -187,11 +188,32 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 		if h.memMapRepo != nil {
 			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_device_fingerprints_json")
 			if len(rows) > 0 {
+				// (#454 R242) an admin querying another user is bounded to
+				// their own tenant (#453 pattern): the target's rows must
+				// carry a matching tenant_id; legacy/unattributed rows are
+				// platform-admin-only. Self-reads are unaffected.
+				callerID, _ := h.deviceFPCaller(r)
+				otherUser := userID != callerID
+				bounded := otherUser && hasAuthScope(r.Header.Get("X-Scopes"), "tenant:admin") &&
+					!hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin")
+				callerTenant := ""
+				if bounded {
+					if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+						callerTenant = tc.TenantID.String()
+					}
+				}
 				var devices []map[string]any
 				for _, row := range rows {
-					if uid, _ := row["user_id"].(string); uid == userID {
-						devices = append(devices, row)
+					if uid, _ := row["user_id"].(string); uid != userID {
+						continue
 					}
+					if bounded {
+						rowTenant, _ := row["tenant_id"].(string)
+						if rowTenant == "" || rowTenant != callerTenant {
+							continue
+						}
+					}
+					devices = append(devices, row)
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"user_id": userID, "devices": devices, "device_count": len(devices)})
 				return
