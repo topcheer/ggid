@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 )
 
 type AccountLinkingConfig struct {
@@ -21,20 +22,24 @@ type ProviderLink struct {
 	VerifyBeforeLink bool   `json:"verify_before_link"`
 }
 
-var globalAccountLinkingConfig = &AccountLinkingConfig{
-	AllowedProviders:        []string{"google", "github", "microsoft", "saml", "oidc"},
-	AutoLinkOnEmailMatch:    false,
-	RequireVerificationLink: true,
-	MaxLinkedAccounts:       5,
-	UnlinkCooldownHours:     24,
-	PerProviderConfig: map[string]ProviderLink{
-		"google":    {DisplayName: "Google", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
-		"github":    {DisplayName: "GitHub", Enabled: true, LinkOnMatch: false, VerifyBeforeLink: true},
-		"microsoft": {DisplayName: "Microsoft", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
-		"saml":      {DisplayName: "SAML IdP", Enabled: false, LinkOnMatch: false, VerifyBeforeLink: true},
-		"oidc":      {DisplayName: "OIDC Provider", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
-	},
-}
+// accountLinkingConfigMu guards the global pointer swap (#445 R234 sa-94).
+var (
+	accountLinkingConfigMu     sync.RWMutex
+	globalAccountLinkingConfig = &AccountLinkingConfig{
+		AllowedProviders:        []string{"google", "github", "microsoft", "saml", "oidc"},
+		AutoLinkOnEmailMatch:    false,
+		RequireVerificationLink: true,
+		MaxLinkedAccounts:       5,
+		UnlinkCooldownHours:     24,
+		PerProviderConfig: map[string]ProviderLink{
+			"google":    {DisplayName: "Google", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
+			"github":    {DisplayName: "GitHub", Enabled: true, LinkOnMatch: false, VerifyBeforeLink: true},
+			"microsoft": {DisplayName: "Microsoft", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
+			"saml":      {DisplayName: "SAML IdP", Enabled: false, LinkOnMatch: false, VerifyBeforeLink: true},
+			"oidc":      {DisplayName: "OIDC Provider", Enabled: true, LinkOnMatch: true, VerifyBeforeLink: true},
+		},
+	}
+)
 
 func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -46,7 +51,10 @@ func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalAccountLinkingConfig)
+		accountLinkingConfigMu.RLock()
+		cfg := globalAccountLinkingConfig
+		accountLinkingConfigMu.RUnlock()
+		json.NewEncoder(w).Encode(cfg)
 	case http.MethodPut:
 		// (#R193 ledger V3, sa-148/sa-150 P2-latent) process-global config
 		// write with no gate: AutoLinkOnEmailMatch+VerifyBeforeLink=false is
@@ -71,7 +79,9 @@ func (h *HTTPHandler) handleAccountLinkingConfig(w http.ResponseWriter, r *http.
 			writeJSONError(w, http.StatusBadRequest, "max_linked_accounts must be at least 1")
 			return
 		}
+		accountLinkingConfigMu.Lock()
 		globalAccountLinkingConfig = &cfg
+		accountLinkingConfigMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)

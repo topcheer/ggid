@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 )
 
 type ImportValidationConfig struct {
@@ -16,16 +17,22 @@ type ImportValidationConfig struct {
 	PreImportHook        string            `json:"pre_import_hook"`
 }
 
-var globalImportValidationConfig = &ImportValidationConfig{
-	AllowedFormats:       []string{"csv", "json", "scim"},
-	MaxBatchSize:         10000,
-	DryRunDefault:        true,
-	FieldMappingTemplate: map[string]string{"username": "userName", "email": "emails[0].value", "first_name": "name.givenName", "last_name": "name.familyName"},
-	RequiredFields:       []string{"username", "email"},
-	ConflictResolution:   "skip",
-	ValidationRules:      []string{"email_format", "phone_format", "unique_check"},
-	PreImportHook:        "",
-}
+// importValidationConfigMu guards the global pointer swap (#445 R234 sa-94:
+// unsynchronized pointer write vs unlocked GET read was a data race; mirror
+// of the ldapConfigStore RWMutex pattern).
+var (
+	importValidationConfigMu     sync.RWMutex
+	globalImportValidationConfig = &ImportValidationConfig{
+		AllowedFormats:       []string{"csv", "json", "scim"},
+		MaxBatchSize:         10000,
+		DryRunDefault:        true,
+		FieldMappingTemplate: map[string]string{"username": "userName", "email": "emails[0].value", "first_name": "name.givenName", "last_name": "name.familyName"},
+		RequiredFields:       []string{"username", "email"},
+		ConflictResolution:   "skip",
+		ValidationRules:      []string{"email_format", "phone_format", "unique_check"},
+		PreImportHook:        "",
+	}
+)
 
 func (h *HTTPHandler) handleImportValidationConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -37,7 +44,10 @@ func (h *HTTPHandler) handleImportValidationConfig(w http.ResponseWriter, r *htt
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalImportValidationConfig)
+		importValidationConfigMu.RLock()
+		cfg := globalImportValidationConfig
+		importValidationConfigMu.RUnlock()
+		json.NewEncoder(w).Encode(cfg)
 	case http.MethodPut:
 		// (#R193 ledger V3 sa-148/sa-150 P2-latent -> closed #437 R226)
 		// process-global with no tenant binding - platform:admin only
@@ -57,7 +67,9 @@ func (h *HTTPHandler) handleImportValidationConfig(w http.ResponseWriter, r *htt
 			writeJSONError(w, http.StatusBadRequest, "max_batch_size must be at least 1")
 			return
 		}
+		importValidationConfigMu.Lock()
 		globalImportValidationConfig = &cfg
+		importValidationConfigMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)
