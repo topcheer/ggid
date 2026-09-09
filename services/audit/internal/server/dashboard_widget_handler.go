@@ -74,10 +74,12 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 	case http.MethodGet:
 		var result []*DashboardWidget
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSON(r.Context(), "dashboard_widgets")
+			// (#459 R251) predicate read: rows are filtered by dashboard_id
+			// in SQL now (was: full-table scan + Go-side match).
+			rows, _ := s.memMapRepo2.ListJSONByColumn(r.Context(), "dashboard_widgets", "dashboard_id", dashboardID, 1000)
 			for _, row := range rows {
 				if amGetString(row, "dashboard_id") != dashboardID {
-					continue
+					continue // belt-and-suspenders: SQL already filtered
 				}
 				result = append(result, &DashboardWidget{
 					ID: amGetString(row, "id"), DashboardID: amGetString(row, "dashboard_id"),

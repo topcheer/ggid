@@ -194,6 +194,38 @@ func (r *auditMemoryMapRepo2) DeleteJSON(ctx context.Context, table, id string) 
 	return err
 }
 
+// ListJSONByColumn (#459 R251) pushes a data-column predicate + LIMIT into
+// SQL: the previous pattern pulled every row then matched the column in Go.
+func (r *auditMemoryMapRepo2) ListJSONByColumn(ctx context.Context, table, col, val string, limit int) ([]map[string]any, error) {
+	if r.pool == nil {
+		return []map[string]any{}, nil
+	}
+	if !isValidIdentifier(table) || !isValidIdentifier(col) || limit <= 0 {
+		return nil, fmt.Errorf("invalid arguments")
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s WHERE data->>%s = $1 ORDER BY created_at DESC LIMIT $2`, table, col), val, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &data, &createdAt); err != nil {
+			continue
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = createdAt
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
 func (r *auditMemoryMapRepo2) GetJSON(ctx context.Context, table, id string) (map[string]any, error) {
 	if r.pool == nil {
 		return nil, fmt.Errorf("not found")
@@ -249,9 +281,7 @@ func (r *auditMemoryMapRepo2) StoreDSR(ctx context.Context, d map[string]any) er
 	return r.StoreJSON(ctx, "dsr_requests", id, d)
 }
 
-func (r *auditMemoryMapRepo2) ListDSRs(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "dsr_requests")
-}
+// (#459 R251) ListDSRs removed: zero callers (dead unbounded helper).
 
 // --- Typed helpers: Integrity Record ---
 
@@ -306,9 +336,8 @@ func (r *auditMemoryMapRepo2) StoreSchedule(ctx context.Context, d map[string]an
 	return r.StoreJSON(ctx, "collect_schedules", id, d)
 }
 
-func (r *auditMemoryMapRepo2) ListSchedules(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "collect_schedules")
-}
+// (#459 R251) ListSchedules removed: zero callers (the identity-side
+// Scheduler.ListSchedules is a different type).
 
 // --- Typed helpers: Event Dedup ---
 

@@ -61,7 +61,9 @@ func (h *Handler) listDLPPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.memMapRepo != nil {
-		policies, err := h.memMapRepo.ListJSON(r.Context(), "auth_dlp_policies")
+		// (#459 R251) bounded read (platform-owned tenantless rows; no
+		// tenant predicate available - LIMIT only, matches #458 batch-4).
+		policies, err := h.memMapRepo.ListJSONLimit(r.Context(), "auth_dlp_policies", 1000)
 		if err == nil && policies != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"policies": policies, "total": len(policies)})
 			return

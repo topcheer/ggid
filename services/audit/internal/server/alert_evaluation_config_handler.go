@@ -49,11 +49,13 @@ func (s *HTTPServer) loadAlertEvaluationConfig(r *http.Request) *AlertEvaluation
 	if s.memMapRepo2 == nil {
 		return snapshotAlertEvalConfig()
 	}
-	rows, err := s.memMapRepo2.ListJSON(r.Context(), "audit_alert_eval_config")
-	if err != nil || len(rows) == 0 {
+	// (#459 R251) singleton row keyed "global": O(1) primary-key read
+	// (was: full-table ListJSON then rows[0]).
+	row, err := s.memMapRepo2.GetJSON(r.Context(), "audit_alert_eval_config", alertEvalConfigDBID)
+	if err != nil || row == nil {
 		return snapshotAlertEvalConfig()
 	}
-	raw, err := json.Marshal(rows[0])
+	raw, err := json.Marshal(row)
 	if err != nil {
 		return snapshotAlertEvalConfig()
 	}

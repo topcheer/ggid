@@ -382,9 +382,9 @@ func (r *authMemoryMapRepo) StoreDeviceBinding(ctx context.Context, d map[string
 	return r.StoreJSON(ctx, "auth_device_bindings", id, d)
 }
 
-func (r *authMemoryMapRepo) ListDeviceBindings(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "auth_device_bindings")
-}
+// (#459 R251) ListDeviceBindings removed: zero callers; plain-ListJSON
+// body was an unbounded full scan waiting to regress. Store/Delete stay
+// (keyed, bounded).
 
 func (r *authMemoryMapRepo) DeleteDeviceBinding(ctx context.Context, id string) error {
 	return r.DeleteJSON(ctx, "auth_device_bindings", id)
@@ -401,9 +401,8 @@ func (r *authMemoryMapRepo) StoreDeviceTrust(ctx context.Context, d map[string]a
 	return r.StoreJSON(ctx, "auth_device_trusts", id, d)
 }
 
-func (r *authMemoryMapRepo) ListDeviceTrusts(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "auth_device_trusts")
-}
+// (#459 R251) ListDeviceTrusts removed: lost its last caller to the R248
+// GetJSON primary-key swap; same dead-unbounded-helper trap.
 
 // --- Geofence Rules ---
 
@@ -416,9 +415,7 @@ func (r *authMemoryMapRepo) StoreGeofenceRule(ctx context.Context, d map[string]
 	return r.StoreJSON(ctx, "auth_geofence_rules", id, d)
 }
 
-func (r *authMemoryMapRepo) ListGeofenceRules(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "auth_geofence_rules")
-}
+// (#459 R251) ListGeofenceRules removed: zero callers (same trap).
 
 func (r *authMemoryMapRepo) DeleteGeofenceRule(ctx context.Context, id string) error {
 	return r.DeleteJSON(ctx, "auth_geofence_rules", id)
