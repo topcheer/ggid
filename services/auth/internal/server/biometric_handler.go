@@ -168,7 +168,10 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if found == nil && h.memMapRepo != nil {
-		rows, err := h.memMapRepo.ListJSON(r.Context(), "auth_biometric_json")
+		// (#459 R249) user-keyed bounded read (was: full-table scan with
+		// Go-side user match). This fallback is live whenever the primary
+		// auth_biometrics row misses (mem-path enrollments, pool==nil).
+		rows, err := h.memMapRepo.ListJSONByUser(r.Context(), "auth_biometric_json", req.UserID, 10)
 		if err != nil {
 			writeInternalError(w, "biometric list", err)
 			return

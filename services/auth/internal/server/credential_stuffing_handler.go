@@ -89,6 +89,10 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 				"ip": req.IP, "reason": req.Reason,
 				"blocked_at": now, "expires_at": expiry, "auto": false,
 			})
+			// (#459 R249) the in-memory sweep (#419) never touched PG rows
+			// and read-side filtering (#425) masked it: expired blocks piled
+			// up forever. Best-effort sweep on insert (permanent rows stay).
+			_ = h.memMapRepo.SweepExpiredJSON(r.Context(), "auth_cred_stuffing_json")
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "blocked", "ip": req.IP, "blocked_at": now})
 		return
@@ -106,7 +110,9 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 		}
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
-			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_cred_stuffing_json")
+			// (#459 R249) bounded read: the table is event-fed (one row per
+			// block) and grows unboundedly; the full scan is capped now.
+			rows, _ := h.memMapRepo.ListJSONLimit(r.Context(), "auth_cred_stuffing_json", 1000)
 			// (#425 R219) the in-memory sweep (#419) never touched PG rows,
 			// so expired blocks were reported as active forever. Filter
 			// expired entries at read time; permanent (zero/absent expiry)

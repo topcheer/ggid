@@ -186,7 +186,10 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
-			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_device_fingerprints_json")
+			// (#459 R249) user-keyed bounded read (was: full-table scan with
+			// Go-side user match); the tenant-bounded filter below still
+			// applies per-row (#454 R242 semantics unchanged).
+			rows, _ := h.memMapRepo.ListJSONByUser(r.Context(), "auth_device_fingerprints_json", userID, 1000)
 			if len(rows) > 0 {
 				// (#454 R242) an admin querying another user is bounded to
 				// their own tenant (#453 pattern): the target's rows must

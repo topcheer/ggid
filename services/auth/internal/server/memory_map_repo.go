@@ -38,7 +38,11 @@ func (r *authMemoryMapRepo) EnsureSchema(ctx context.Context) error {
 			trust_score INT DEFAULT 0, managed BOOLEAN DEFAULT FALSE,
 			encrypted BOOLEAN DEFAULT FALSE, compliant_os BOOLEAN DEFAULT FALSE,
 			jailbreak BOOLEAN DEFAULT FALSE, metadata JSONB DEFAULT '{}',
-			updated_at TIMESTAMPTZ DEFAULT now()
+			updated_at TIMESTAMPTZ DEFAULT now(),
+			-- (#459 R249) the JSON-blob API columns (migration 066 repairs
+			-- existing deployments; StoreJSON/GetJSON speak (id,data,created_at)
+			-- and previously failed at SQL level without these).
+			data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now()
 		);
 		CREATE INDEX IF NOT EXISTS idx_devtrust_device ON auth_device_trusts(device_id);
 		CREATE TABLE IF NOT EXISTS auth_geofence_rules (
@@ -509,6 +513,89 @@ func (r *authMemoryMapRepo) ListLoginFlows(ctx context.Context, limit int) ([]ma
 }
 
 // GetJSON retrieves a single row by ID from a generic JSON table.
+// ListJSONLimit (#459 R249) bounds list-semantics reads: plain ListJSON
+// has no WHERE and no LIMIT, so event-style tables (one row per detection)
+// transfer the entire unbounded history on every request.
+func (r *authMemoryMapRepo) ListJSONLimit(ctx context.Context, table string, limit int) ([]map[string]any, error) {
+	if r.pool == nil {
+		return []map[string]any{}, nil
+	}
+	if !isValidIdentifier(table) || limit <= 0 {
+		return nil, fmt.Errorf("invalid arguments")
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s ORDER BY created_at DESC LIMIT $1`, table), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &data, &createdAt); err != nil {
+			continue
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = createdAt
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+// ListJSONByUser (#459 R249) pushes the user_id predicate + LIMIT into SQL:
+// the previous pattern pulled every row then matched user_id in Go.
+func (r *authMemoryMapRepo) ListJSONByUser(ctx context.Context, table, userID string, limit int) ([]map[string]any, error) {
+	if r.pool == nil {
+		return []map[string]any{}, nil
+	}
+	if !isValidIdentifier(table) || limit <= 0 {
+		return nil, fmt.Errorf("invalid arguments")
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s
+		 WHERE data->>'user_id' = $1 ORDER BY created_at DESC LIMIT $2`, table), userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &data, &createdAt); err != nil {
+			continue
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = createdAt
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+// SweepExpiredJSON (#459 R249) deletes rows whose data.expires_at is in the
+// past. Permanent rows (absent/empty/unparseable expires_at) are preserved.
+// Read-side expiry filtering (#425 R219) masked the fact that nothing ever
+// deleted PG rows - the table grew unboundedly.
+func (r *authMemoryMapRepo) SweepExpiredJSON(ctx context.Context, table string) error {
+	if r.pool == nil {
+		return nil
+	}
+	if !isValidIdentifier(table) {
+		return fmt.Errorf("invalid table name")
+	}
+	_, err := r.pool.Exec(ctx, fmt.Sprintf(
+		`DELETE FROM %s WHERE data->>'expires_at' <> ''
+		 AND (data->>'expires_at')::timestamptz < now()`, table))
+	return err
+}
+
 func (r *authMemoryMapRepo) GetJSON(ctx context.Context, table, id string) (map[string]any, error) {
 	if r.pool == nil {
 		return nil, nil
