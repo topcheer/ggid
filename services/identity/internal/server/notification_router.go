@@ -263,10 +263,20 @@ func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Req
 		}
 		writeJSON(w, http.StatusCreated, rule)
 	case http.MethodGet:
-		tenantID := ""
-		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
-			tenantID = tc.TenantID.String()
+		// (#451 R239 sa-108) mirror the log branch below: ctx is REQUIRED
+		// (not best-effort) and admin-gated - a missing ctx used to fall
+		// back to "" which ListRules treats as tenant_id IS NULL = the
+		// global cross-tenant rule set with its channel targets.
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil {
+			writeJSONError(w, http.StatusUnauthorized, "tenant context required")
+			return
 		}
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+		tenantID := tc.TenantID.String()
 		var rules []*NotificationRule
 		if h.notificationRepo != nil {
 			rules, _ = h.notificationRepo.ListRules(r.Context(), tenantID)

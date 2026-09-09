@@ -8,11 +8,11 @@ import (
 
 // riskAggregateUser holds per-user aggregated risk data.
 type riskAggregateUser struct {
-	UserID    string  `json:"user_id"`
-	Username  string  `json:"username"`
-	OrgUnit   string  `json:"org_unit"`
-	RiskScore int     `json:"risk_score"`
-	Factors   int     `json:"factors"`
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	OrgUnit   string `json:"org_unit"`
+	RiskScore int    `json:"risk_score"`
+	Factors   int    `json:"factors"`
 }
 
 var riskAggregateStore = struct {
@@ -33,6 +33,14 @@ var riskAggregateStore = struct {
 func (h *Handler) handleRiskAggregate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// (#451 R239 sa-108) per-user username+OU+risk dump: the in-service gate
+	// must exist BEFORE the #53 wiring lands real storage, or the remediation
+	// day-one exposes every tenant's users ungated.
+	if !hasAuthScope(r.Header.Get("X-Scopes"), "tenant:admin") &&
+		!hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin") {
+		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 
@@ -78,8 +86,8 @@ func (h *Handler) handleRiskAggregate(w http.ResponseWriter, r *http.Request) {
 			baseAvg = 0
 		}
 		trend7d = append(trend7d, map[string]any{
-			"date":         day.Format("2006-01-02"),
-			"avg_score":    baseAvg,
+			"date":            day.Format("2006-01-02"),
+			"avg_score":       baseAvg,
 			"high_risk_count": highRisk - (i / 3),
 		})
 	}
@@ -115,10 +123,10 @@ func (h *Handler) handleRiskAggregate(w http.ResponseWriter, r *http.Request) {
 				avg = stats["total_score"] / stats["count"]
 			}
 			orgSummary = append(orgSummary, map[string]any{
-				"org_unit":    org,
-				"user_count":  stats["count"],
-				"avg_score":   avg,
-				"high_risk":   stats["high_risk"],
+				"org_unit":   org,
+				"user_count": stats["count"],
+				"avg_score":  avg,
+				"high_risk":  stats["high_risk"],
 			})
 		}
 		result["by_org"] = orgSummary

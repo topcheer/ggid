@@ -18,6 +18,16 @@ func (h *Handler) handleLoginVelocity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "user_id required")
 		return
 	}
+	// (#451 R239 sa-108) user-scoped security signal: the store is keyed by
+	// the target's identifier with no tenant predicate, so the read is
+	// owner-or-admin (any tenant member could otherwise enumerate another
+	// user's login IPs - the same shape the avatar/timeline arms gate).
+	if r.Header.Get("X-User-ID") != userID &&
+		!hasAuthScope(r.Header.Get("X-Scopes"), "tenant:admin") &&
+		!hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin") {
+		writeError(w, http.StatusForbidden, "owner or admin scope required")
+		return
+	}
 	windowDur := 3600
 	if d, err := time.ParseDuration(window); err == nil && d > 0 && d <= 168*time.Hour { // (#168 R67) negative/oversized windows used to be accepted err-only: a negative window put the cutoff in the FUTURE, excluding every real attempt and silently zeroing the anomaly signal
 		windowDur = int(d.Seconds())

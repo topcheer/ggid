@@ -18,6 +18,7 @@ func TestLoginVelocity_NoFabricatedSignal(t *testing.T) {
 	// old constant "elevated/anomalous" fabrication.
 	h := &Handler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/login-velocity?user_id=anybody&window=1h", nil)
+	req.Header.Set("X-User-ID", "anybody") // (#451 R239) owner passes the gate
 	w := httptest.NewRecorder()
 	h.handleLoginVelocity(w, req)
 	if w.Code != http.StatusOK {
@@ -51,6 +52,7 @@ func TestLoginVelocity_NoFabricatedSignal(t *testing.T) {
 func TestLoginVelocity_NegativeWindowRejected(t *testing.T) {
 	h := &Handler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/login-velocity?user_id=anybody&window=-1h", nil)
+	req.Header.Set("X-User-ID", "anybody") // (#451 R239) owner passes the gate
 	w := httptest.NewRecorder()
 	h.handleLoginVelocity(w, req)
 	if w.Code != http.StatusOK {
