@@ -336,15 +336,18 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		"tenant:admin": defRPK["tenant:admin"],
 		"user":         defRPK["user:self"],
 	}
-	// (#449 R236 sa-100) was a per-key Exec loop (10-30 round trips); the
-	// viewer seed below already showed the set-based shape - mirror it:
-	// one round trip per role via UNNEST over the key arrays.
+	// (#449 R236 sa-100) was a per-key Exec loop (10-30 round trips);
+	// set-based instead: one round trip per role via UNNEST. Clause order
+	// matters: UNNEST must PRECEDE the JOIN whose ON references u.pk (an
+	// ON clause only sees aliases to its left - sa-101 caught the initial
+	// forward reference as invalid SQL).
 	for roleKey, permKeys := range seedRoles {
 		if _, serr := h.svc.Pool().Exec(ctx,
 			`INSERT INTO role_permissions (role_id, permission_id)
-			 SELECT r.id, p.id FROM roles r
-			 JOIN permissions p ON p.key = ANY(u.pk)
+			 SELECT r.id, p.id
+			 FROM roles r
 			 CROSS JOIN UNNEST($2::text[]) AS u(pk)
+			 JOIN permissions p ON p.key = u.pk
 			 WHERE r.tenant_id = $1 AND r.key = $3
 			 ON CONFLICT DO NOTHING`,
 			tenantID, permKeys, roleKey); serr != nil {
