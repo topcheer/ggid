@@ -476,6 +476,17 @@ var routePermissionResource = map[string]string{
 	"/api/v1/orders":             "orders",
 }
 
+// routeSpecialVerbs maps known special-suffix routes to the purpose-minted
+// verb the seed canon uses for them (#446 R234). Keyed by path suffix.
+var routeSpecialVerbs = map[string]string{
+	"/freeze":         "freeze",
+	"/unfreeze":       "freeze", // same permission family governs both arms
+	"/reset-password": "reset_password",
+	"/assign-role":    "assign_role",
+	"/import":         "import",
+	"/export":         "export",
+}
+
 // HasPermissionForRoute checks whether the JWT permissions array contains a
 // key (e.g. "users:read") that grants access to the route's resource for the
 // given HTTP method. GET/HEAD/OPTIONS require "resource:read"; all other
@@ -513,6 +524,19 @@ func HasPermissionForRoute(path, method string, perms []string) bool {
 		variants = append(variants,
 			resource+":create", resource+":update",
 			resource+":delete", resource+":patch")
+	}
+	// (#446 R234) purpose-minted special verbs: the seed canon mints
+	// users:freeze / users:reset_password / users:assign_role / users:import
+	// / users:export etc. These must authorize THEIR OWN routes without
+	// leaking into the generic write family (adding export to the family
+	// would grant DELETE - escalation). The matcher knows the path, so a
+	// special-suffix route additionally accepts its own verb: the
+	// purpose-built permission and the generic update grant both pass,
+	// everything else does not.
+	for suffix, verb := range routeSpecialVerbs {
+		if strings.HasSuffix(path, suffix) {
+			variants = append(variants, resource+":"+verb)
+		}
 	}
 	adminKey := resource + ":admin"
 	for _, p := range perms {
