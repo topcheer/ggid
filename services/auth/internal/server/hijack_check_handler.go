@@ -55,7 +55,7 @@ func (h *Handler) handleHijackCheck(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if err := rows.Err(); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to iterate sessions for hijack detection")
+			writeInternalError(w, "hijack session scan", err)
 			return
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -191,10 +192,7 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		return []string{"user"}, nil
 	}
 	var result struct {
-		Roles []struct {
-			RoleID   string `json:"role_id"`
-			RoleName string `json:"role_name"`
-		} `json:"roles"`
+		Roles []RolePair `json:"roles"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		slog.Error("identity degraded: roles decode failed", "user_id", userID, "err", err)
@@ -203,11 +201,28 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 	if len(result.Roles) == 0 {
 		return []string{"user"}, nil // legit empty, not degradation
 	}
-	scopes := make([]string, 0, len(result.Roles)+1)
+	return rolePairsToScopes(tenantID, userID, result.Roles), nil
+}
+
+// RolePair is the wire shape of one assigned role as returned by the
+// identity /roles and /login-context arms.
+type RolePair struct {
+	RoleID   string `json:"role_id"`
+	RoleName string `json:"role_name"`
+}
+
+// rolePairsToScopes (#452 R244) is the SINGLE scope-generation path from
+// identity role pairs: charset whitelist (#440 R229) + platform-reserved
+// filter (#410 family) + all-filtered fallback. Extracted from GetUserRoles
+// so the combined login-context read cannot drift from it - a second copy
+// of this filter would be a privilege-escalation regression waiting to
+// happen.
+func rolePairsToScopes(tenantID, userID uuid.UUID, pairs []RolePair) []string {
+	scopes := make([]string, 0, len(pairs)+1)
 
 	// Platform-reserved scope strings that must NEVER be derived from
 	// tenant-controlled role names. A tenant admin can create a role named
-	// "platform:admin" — if that string leaks into the JWT scope claim, it
+	// "platform:admin" - if that string leaks into the JWT scope claim, it
 	// grants platform-level access. Only the platform tenant (ID checked
 	// by the caller via X-Tenant-ID) may legitimately hold these roles.
 	platformReservedScopes := map[string]bool{
@@ -217,16 +232,15 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		"tenant administrator":   true,
 	}
 
-	// The platform tenant ID — the only tenant whose roles may legitimately
+	// The platform tenant ID - the only tenant whose roles may legitimately
 	// produce platform:admin / tenant:admin scopes.
-	// In production this comes from config; the env override allows testing.
 	platformTenantID := os.Getenv("GGID_PLATFORM_TENANT_ID")
 	if platformTenantID == "" {
 		platformTenantID = os.Getenv("GGID_TENANT_ID")
 	}
 	isPlatformTenant := platformTenantID != "" && tenantID.String() == platformTenantID
 
-	for _, r := range result.Roles {
+	for _, r := range pairs {
 		key := r.RoleName
 		if key == "" {
 			key = r.RoleID
@@ -234,12 +248,6 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 		if key == "" {
 			continue
 		}
-		// (#440 R229) scope charset whitelist: a role NAME like
-		// "auditor,platform:admin" would be joined into X-Scopes with
-		// commas and re-split at the backends into exact tokens - minting
-		// platform:admin verbatim. Any scope string outside
-		// [a-z0-9:_-] is dropped here regardless of how the role was
-		// named (self-service, SCIM, SAML, JIT).
 		if !validScopeToken(key) {
 			slog.Warn("scope generation: dropping role with invalid scope charset",
 				"scope", key, "tenant_id", tenantID.String(), "role_id", r.RoleID)
@@ -255,9 +263,9 @@ func (c *HTTPIdentityClient) GetUserRoles(ctx context.Context, tenantID, userID 
 	}
 	if len(scopes) == 0 {
 		slog.Warn("identity degraded: all roles filtered as platform-reserved, falling back", "user_id", userID)
-		return []string{"user"}, nil
+		return []string{"user"}
 	}
-	return scopes, nil
+	return scopes
 }
 
 // GetUserPermissions fetches the fine-grained permissions for all roles
@@ -393,4 +401,43 @@ func validScopeToken(s string) bool {
 		}
 	}
 	return true
+}
+
+// LoginContext is the combined user+roles+permissions response of the
+// identity login-context arm (#452 R244): one RTT for the login hot path.
+type LoginContext struct {
+	ID            string     `json:"id"`
+	Username      string     `json:"username"`
+	Email         string     `json:"email"`
+	Status        string     `json:"status"`
+	DisplayName   string     `json:"display_name"`
+	EmailVerified bool       `json:"email_verified"`
+	Roles         []RolePair `json:"roles"`
+	Permissions   []struct {
+		Key string `json:"key"`
+	} `json:"permissions"`
+}
+
+// GetUserLoginContext calls GET /api/v1/users/{id}/login-context and returns
+// the login path's user+roles+permissions in one call (#452 R244). Errors
+// are surfaced (NOT degraded here) - the caller (getUserScopesAndPermissions)
+// owns the single atomic degradation decision, collapsing the three #353
+// fallback points into one.
+func (c *HTTPIdentityClient) GetUserLoginContext(ctx context.Context, tenantID, userID uuid.UUID) (*LoginContext, error) {
+	url := fmt.Sprintf("%s/api/v1/users/%s/login-context", c.baseURL, userID)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req.Header.Set("X-Tenant-ID", tenantID.String())
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("identity service unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("identity service returned %d", resp.StatusCode)
+	}
+	var lc LoginContext
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&lc); err != nil {
+		return nil, fmt.Errorf("failed to decode login context: %w", err)
+	}
+	return &lc, nil
 }

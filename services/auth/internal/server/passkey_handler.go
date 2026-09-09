@@ -133,7 +133,7 @@ func (h *Handler) handlePasskeyRevoke(w http.ResponseWriter, r *http.Request) {
 			UPDATE auth_passkey_credentials SET revoked = true
 			WHERE id = $1 AND tenant_id = $2 AND user_id = $3`, id, tc.TenantID, userID)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to revoke passkey")
+			writeInternalError(w, "passkey revoke", err)
 			return
 		}
 		if tag.RowsAffected() == 0 {
@@ -191,7 +191,7 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 
 		rows, err := h.pool.Query(r.Context(), query, args...)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to query passkeys")
+			writeInternalError(w, "passkey list", err)
 			return
 		}
 		defer rows.Close()

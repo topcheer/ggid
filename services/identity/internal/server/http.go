@@ -683,6 +683,10 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 		// Return user's fine-grained permissions (union of all role permissions).
 		// Used by auth service to populate JWT scopes at login time.
 		h.handleUserPermissions(ctx, userID, w, r)
+	case action == "login-context" && r.Method == http.MethodGet:
+		// (#452 R244) combined user+roles+permissions read: collapses the
+		// auth login path's three cross-service RTTs into one.
+		h.handleUserLoginContext(ctx, userID, w, r)
 	case action == "clone-template" && r.Method == http.MethodPost:
 		h.handleCloneTemplate(ctx, userID, w, r)
 	case action == "certification-status" && r.Method == http.MethodGet:
@@ -1792,6 +1796,69 @@ func (h *HTTPHandler) handleMePermissions(ctx context.Context, w http.ResponseWr
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"permissions": perms, "total": len(perms)})
+}
+
+// userPermRow is one fine-grained permission for the login-context /
+// permissions read arms (key is what auth consumes into JWT claims).
+type userPermRow struct {
+	Key          string `json:"key"`
+	ResourceType string `json:"resource_type"`
+	Action       string `json:"action"`
+	Description  string `json:"description"`
+}
+
+// queryUserPermissions is the shared permissions-union SQL behind
+// handleUserPermissions and handleUserLoginContext (#452 R244): one code
+// path, no shape drift between the two arms.
+func (h *HTTPHandler) queryUserPermissions(ctx context.Context, userID uuid.UUID, tenantID string) []userPermRow {
+	pool := h.svc.Pool()
+	if pool == nil {
+		return []userPermRow{}
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT DISTINCT p.key, p.resource_type, p.action, COALESCE(p.description, '')
+		FROM role_permissions rp
+		JOIN permissions p ON p.id = rp.permission_id
+		JOIN user_roles ur ON ur.role_id = rp.role_id
+		JOIN roles r ON r.id = ur.role_id
+		WHERE ur.user_id = $1 AND r.tenant_id = $2
+		ORDER BY p.resource_type, p.action
+	`, userID, tenantID)
+	if err != nil {
+		return []userPermRow{}
+	}
+	defer rows.Close()
+	perms := []userPermRow{}
+	for rows.Next() {
+		var p userPermRow
+		if err := rows.Scan(&p.Key, &p.ResourceType, &p.Action, &p.Description); err != nil {
+			continue
+		}
+		perms = append(perms, p)
+	}
+	return perms
+}
+
+// handleUserLoginContext (#452 R244): GET /api/v1/users/{id}/login-context
+// returns the login path's user+roles+permissions in one response - the
+// auth service's 3 serial RTTs become 1. Same pieces as getUser +
+// handleUserPermissions, zero new SQL shapes.
+func (h *HTTPHandler) handleUserLoginContext(ctx context.Context, userID uuid.UUID, w http.ResponseWriter, r *http.Request) {
+	user, err := h.svc.GetUser(ctx, userID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	m := userToJSON(user)
+	userRolesMap := h.batchGetUserRoles(ctx, []*domain.User{user})
+	if roles, ok := userRolesMap[user.ID]; ok {
+		m["roles"] = roles
+	} else {
+		m["roles"] = []map[string]any{}
+	}
+	perms := h.queryUserPermissions(ctx, userID, r.Header.Get("X-Tenant-ID"))
+	m["permissions"] = perms
+	writeJSON(w, http.StatusOK, m)
 }
 
 // handleUserPermissions returns the fine-grained permissions for a specific user ID.

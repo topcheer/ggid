@@ -165,7 +165,7 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 	if found == nil && h.memMapRepo != nil {
 		rows, err := h.memMapRepo.ListJSON(r.Context(), "auth_biometric_json")
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to list biometric templates")
+			writeInternalError(w, "biometric list", err)
 			return
 		}
 		for _, row := range rows {

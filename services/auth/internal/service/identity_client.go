@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ type IdentityClient interface {
 	// GetUserRoles returns the role keys assigned to a user (e.g. ["admin", "user"]).
 	// Used to populate JWT scopes at login time. Returns ["user"] as fallback.
 	GetUserRoles(ctx context.Context, tenantID, userID uuid.UUID) ([]string, error)
+	// GetUserLoginContext (#452 R244) returns user+roles+permissions in one
+	// call for the login hot path (3 RTTs -> 1).
+	GetUserLoginContext(ctx context.Context, tenantID, userID uuid.UUID) (*LoginContext, error)
 	// GetUserPermissions returns the fine-grained permissions (e.g. "inventory:read",
 	// "orders:write") for all roles assigned to a user. Used to populate JWT scopes
 	// so that SDK demos can check permissions directly from the access token.
@@ -205,6 +209,12 @@ func (n *NoopIdentityClient) GetUserPermissions(_ context.Context, _ uuid.UUID, 
 
 func (n *NoopIdentityClient) GetUserRoles(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]string, error) {
 	return []string{"user"}, nil
+}
+
+func (n *NoopIdentityClient) GetUserLoginContext(_ context.Context, _ uuid.UUID, _ uuid.UUID) (*LoginContext, error) {
+	// Noop has no identity backend; callers degrade exactly as they do for
+	// the 3-method path (single atomic fallback at the call site).
+	return nil, errors.New("noop identity client: login-context unavailable")
 }
 
 func (n *NoopIdentityClient) ResolveTenantBySlug(_ context.Context, _ string) (uuid.UUID, error) {

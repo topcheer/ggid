@@ -288,20 +288,26 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 //
 // All permissions are explicit — no inheritance or admin bypass.
 func (s *AuthService) getUserScopesAndPermissions(ctx context.Context, tenantID, userID uuid.UUID) (roles []string, permissions []string) {
+	// (#452 R244) one combined login-context RTT replaces the 2 serial
+	// roles+permissions calls; the SAME degradation semantics as before
+	// (any failure or empty-roles -> baseline ["user"], nil) now decided
+	// at ONE point instead of three (#353 collapse). Scope generation goes
+	// through rolePairsToScopes - the shared charset+platform filter - so
+	// the combined path cannot drift from GetUserRoles' privilege rules.
 	if s.identityClient != nil {
-		roles, err := s.identityClient.GetUserRoles(ctx, tenantID, userID)
-		if err == nil && len(roles) > 0 {
-			rawPerms, _ := s.identityClient.GetUserPermissions(ctx, tenantID, userID)
-			// Deduplicate permissions
-			seen := make(map[string]bool, len(rawPerms))
-			permissions = make([]string, 0, len(rawPerms))
-			for _, p := range rawPerms {
-				if !seen[p] {
-					seen[p] = true
-					permissions = append(permissions, p)
+		if lc, err := s.identityClient.GetUserLoginContext(ctx, tenantID, userID); err == nil && lc != nil && len(lc.Roles) > 0 {
+			roles = rolePairsToScopes(tenantID, userID, lc.Roles)
+			seen := make(map[string]bool, len(lc.Permissions))
+			permissions = make([]string, 0, len(lc.Permissions))
+			for _, p := range lc.Permissions {
+				if p.Key != "" && !seen[p.Key] {
+					seen[p.Key] = true
+					permissions = append(permissions, p.Key)
 				}
 			}
 			return roles, permissions
+		} else if err != nil {
+			slog.Error("identity login-context degraded: baseline scopes fallback", "user_id", userID, "err", err)
 		}
 	}
 	return []string{"user"}, nil

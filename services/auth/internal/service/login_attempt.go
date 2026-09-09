@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -66,7 +67,13 @@ func (s *AuthService) RecordLoginAttempt(ctx context.Context, tenantID, userID, 
 		pipe.ZRemRangeByRank(ctx, userKey, 0, int64(-loginAttemptMaxRecords-1))
 		pipe.Expire(ctx, userKey, loginAttemptTTL)
 	}
-	_, _ = pipe.Exec(ctx)
+	if _, err := pipe.Exec(ctx); err != nil {
+		// (#452-adjacent R244 sa-124) fire-and-forget writers elsewhere in
+		// this package still surface pipeline errors (auth_service.go:946,
+		// ratelimit_service.go:30); a fully silent Exec here hid Redis
+		// outages that silently emptied the login-attempt audit trail.
+		slog.Error("login_attempt: record pipeline failed", "error", err)
+	}
 }
 
 // GetLoginAttempts retrieves login attempts for a user (most recent first).
