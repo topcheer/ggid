@@ -11,23 +11,31 @@ import (
 
 // LoginAttempt records a single login attempt.
 type LoginAttempt struct {
-	ID           string    `json:"id"`
-	Username     string    `json:"username"`
-	IPAddress    string    `json:"ip_address"`
-	UserAgent    string    `json:"user_agent"`
-	Timestamp    time.Time `json:"timestamp"`
-	Success      bool      `json:"success"`
-	FailureReason string   `json:"failure_reason,omitempty"`
+	ID            string    `json:"id"`
+	Username      string    `json:"username"`
+	IPAddress     string    `json:"ip_address"`
+	UserAgent     string    `json:"user_agent"`
+	Timestamp     time.Time `json:"timestamp"`
+	Success       bool      `json:"success"`
+	FailureReason string    `json:"failure_reason,omitempty"`
+	// TenantID (#453 R240): entries are keyed by username only (globally
+	// unique keys in Redis), so the tenant predicate lives INSIDE the entry
+	// and is enforced by readers - legacy entries unmarshal to "" and are
+	// visible to platform admins only until the 30-day TTL ages them out.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 const (
-	loginAttemptMaxRecords = 100             // keep last 100 per user
+	loginAttemptMaxRecords = 100                 // keep last 100 per user
 	loginAttemptTTL        = 30 * 24 * time.Hour // 30 days
 )
 
 // RecordLoginAttempt logs a login attempt to Redis (sorted set by timestamp).
-// It stores the most recent N attempts per user.
-func (s *AuthService) RecordLoginAttempt(ctx context.Context, username, ip, userAgent string, success bool, failureReason string) {
+// It stores the most recent N attempts per user. tenantID is written INSIDE
+// the entry (#453); userID, when non-empty (the success path knows it),
+// mirrors the entry under the user-id key so velocity reads by UUID are not
+// a permanently empty key space.
+func (s *AuthService) RecordLoginAttempt(ctx context.Context, tenantID, userID, username, ip, userAgent string, success bool, failureReason string) {
 	key := fmt.Sprintf("ggid:login_attempts:%s", username)
 
 	attempt := LoginAttempt{
@@ -38,6 +46,7 @@ func (s *AuthService) RecordLoginAttempt(ctx context.Context, username, ip, user
 		Timestamp:     time.Now(),
 		Success:       success,
 		FailureReason: failureReason,
+		TenantID:      tenantID,
 	}
 
 	data, err := json.Marshal(attempt)
@@ -51,6 +60,12 @@ func (s *AuthService) RecordLoginAttempt(ctx context.Context, username, ip, user
 	// Keep only the most recent N records.
 	pipe.ZRemRangeByRank(ctx, key, 0, int64(-loginAttemptMaxRecords-1))
 	pipe.Expire(ctx, key, loginAttemptTTL)
+	if userID != "" {
+		userKey := fmt.Sprintf("ggid:login_attempts:%s", userID)
+		pipe.ZAdd(ctx, userKey, redis.Z{Score: score, Member: string(data)})
+		pipe.ZRemRangeByRank(ctx, userKey, 0, int64(-loginAttemptMaxRecords-1))
+		pipe.Expire(ctx, userKey, loginAttemptTTL)
+	}
 	_, _ = pipe.Exec(ctx)
 }
 

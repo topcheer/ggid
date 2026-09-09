@@ -731,7 +731,7 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			// (#272 R110) the locked path previously recorded nothing - a
 			// lockout-period credential-stuffing campaign was invisible to
 			// the attempt trail consumed by risk tooling.
-			h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "account_locked")
+			h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "account_locked")
 			if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 				event := audit.NewEvent("user.login", "locked", tc.TenantID, uuid.Nil)
 				event.ActorName = req.Username
@@ -770,7 +770,12 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
 			_ = h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username)
 		}
-		h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, err.Error())
+		attTenant, _ := ggidtenant.FromContext(r.Context()) // best-effort: unknown user => ""
+		attTenantID := ""
+		if attTenant != nil {
+			attTenantID = attTenant.TenantID.String()
+		}
+		h.authSvc.RecordLoginAttempt(r.Context(), attTenantID, "", req.Username, ip, userAgent, false, err.Error())
 		// Provide remaining attempts for better UX
 		remaining := h.authSvc.MaxLoginAttempts()
 		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
@@ -800,7 +805,12 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 	// allowing attackers to proceed without MFA.
 	if mfaRequired {
 		if req.MFACode == "" {
-			h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "mfa_required")
+			mfaTenant, _ := ggidtenant.FromContext(r.Context())
+			mfaTenantID := ""
+			if mfaTenant != nil {
+				mfaTenantID = mfaTenant.TenantID.String()
+			}
+			h.authSvc.RecordLoginAttempt(r.Context(), mfaTenantID, "", req.Username, ip, userAgent, false, "mfa_required")
 			writeError(w, http.StatusForbidden, "MFA required")
 			return
 		}
@@ -811,7 +821,12 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 				_ = h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username)
 				// (#272 R110) also write the attempt trail (was counter-only
 				// - MFA brute-force never appeared in login attempts).
-				h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, false, "mfa_failed")
+				mfaTenant2, _ := ggidtenant.FromContext(r.Context())
+				mfaTenant2ID := ""
+				if mfaTenant2 != nil {
+					mfaTenant2ID = mfaTenant2.TenantID.String()
+				}
+				h.authSvc.RecordLoginAttempt(r.Context(), mfaTenant2ID, "", req.Username, ip, userAgent, false, "mfa_failed")
 				writeError(w, http.StatusUnauthorized, "invalid MFA code")
 				return
 			}
@@ -821,7 +836,16 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 
 	// (#272 R110) full success (credentials + MFA resolved) - recorded
 	// exactly once, after all rejection paths have returned.
-	h.authSvc.RecordLoginAttempt(r.Context(), req.Username, ip, userAgent, true, "")
+	successTenant, _ := ggidtenant.FromContext(r.Context())
+	successTenantID := ""
+	if successTenant != nil {
+		successTenantID = successTenant.TenantID.String()
+	}
+	var successUserID string
+	if userID != uuid.Nil {
+		successUserID = userID.String()
+	}
+	h.authSvc.RecordLoginAttempt(r.Context(), successTenantID, successUserID, req.Username, ip, userAgent, true, "")
 
 	// Audit.
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
@@ -2864,6 +2888,22 @@ func (h *Handler) loginAttempts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query login attempts")
 		return
+	}
+	// (#453 R240) tenant predicate: the store keys by username globally, so
+	// the filter happens here - platform admins see everything (including
+	// legacy "" entries), tenant admins only their own tenant's attempts.
+	if !hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin") {
+		callerTenant := ""
+		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+			callerTenant = tc.TenantID.String()
+		}
+		filtered := attempts[:0]
+		for _, a := range attempts {
+			if a.TenantID != "" && a.TenantID == callerTenant {
+				filtered = append(filtered, a)
+			}
+		}
+		attempts = filtered
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

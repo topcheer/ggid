@@ -1,6 +1,7 @@
 package server
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"net/http"
 	"sort"
 	"time"
@@ -55,6 +56,22 @@ func (h *Handler) handleLoginVelocity(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.authSvc != nil {
 		if attempts, err := h.authSvc.GetLoginAttempts(r.Context(), userID, 100); err == nil {
+			// (#453 R240) same tenant predicate as the admin endpoint:
+			// owner and tenant-admin reads are bounded to their tenant;
+			// platform admins see all (incl legacy "" entries).
+			if !hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin") {
+				callerTenant := ""
+				if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+					callerTenant = tc.TenantID.String()
+				}
+				filtered := attempts[:0]
+				for _, a := range attempts {
+					if a.TenantID != "" && a.TenantID == callerTenant {
+						filtered = append(filtered, a)
+					}
+				}
+				attempts = filtered
+			}
 			now := time.Now().UTC()
 			cutoff := now.Add(-time.Duration(windowDur) * time.Second)
 			ipSet := map[string]bool{}
