@@ -97,8 +97,9 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 	if r.Method == http.MethodGet {
 		// (#458 R246 sa-130) the blocklist GET had NO gate - unauthenticated
 		// direct-to-auth callers could enumerate blocked IPs + rules. The
-		// data is platform-level (IP-keyed), so the OR-admin gate is honest
-		// here; POST (global mutation) goes platform-only alongside it.
+		// data is platform-level (IP-keyed), so the OR-admin gate matches
+		// the POST arm's existing #419 predicate (both stay OR-admin;
+		// platform-only tightening is the shared P3 for this family).
 		if !hasAdminScope(r) {
 			writeError(w, http.StatusForbidden, "admin scope required")
 			return

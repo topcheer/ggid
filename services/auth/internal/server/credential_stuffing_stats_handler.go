@@ -34,6 +34,13 @@ func (h *Handler) handleCredentialStuffingStats(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#458 R246 sa-132) same admin gate as the blocklist GET: stats will
+	// carry ITDR detection data once wired; gate parity now avoids a
+	// zero-gate sibling reappearing later.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// Return empty real stats — no hardcoded mock data.
 	// Real data comes from ITDR detections (brute_force/credential_stuffing rules).
 	result := CredentialStuffingStats{

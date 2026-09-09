@@ -80,3 +80,13 @@ func TestAdaptiveMFA_OwnerIdentityFromClaims(t *testing.T) {
 		t.Fatalf("spoofed evaluate: got %d want 401", w.Code)
 	}
 }
+
+func TestCredentialStuffingStats_Gated(t *testing.T) {
+	h := &Handler{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/credential-stuffing-stats", nil)
+	w := httptest.NewRecorder()
+	h.handleCredentialStuffingStats(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("stats GET unscoped: got %d want 403", w.Code)
+	}
+}
