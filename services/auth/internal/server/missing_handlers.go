@@ -473,7 +473,12 @@ func (h *Handler) handleNotifications(w http.ResponseWriter, r *http.Request) {
 			"unread_count":  0,
 		})
 	case http.MethodPost:
-		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "notification sent"})
+		// (#53 batch-4 R242 sa-118) fabricated write killed: this POST used
+		// to echo "notification sent" with zero persistence and zero
+		// provider dispatch. There is no user-inbox store anywhere in the
+		// auth service (census: only outbound NotificationProvider exists),
+		// so the honest response is 501 until one is wired.
+		writeError(w, http.StatusNotImplemented, "notification store not implemented")
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -539,12 +544,13 @@ func (h *Handler) handleDeviceBindings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		// Best-effort unbind: mark as untrusted by removing from known devices is not
-		// implemented in service, so record a false trusted status.
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"status":      "device unbound",
-			"fingerprint": body.Fingerprint,
-		})
+		// (#53 batch-4 R242 sa-118) fabricated unbind killed: the service
+		// layer has no ForgetKnownDevice (only Get/Is/Remember); the
+		// DeviceBindingService.UnbindDevice that exists is a different
+		// in-memory store keyed by deviceID that this handler never reads -
+		// wiring it would be cross-store theater. Honest 501 until the
+		// service grows a real removal method.
+		writeError(w, http.StatusNotImplemented, "device unbind is not implemented")
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
