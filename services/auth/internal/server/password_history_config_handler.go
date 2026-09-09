@@ -25,6 +25,14 @@ var passwordHistoryCfgStore = struct {
 func (h *Handler) handlePasswordHistoryConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// (#458 R248 sa-138) the GET arm was gateless - it discloses the
+		// platform's password-policy posture (complexity/rotation/history)
+		// to any caller: reconnaissance aid for targeted credential
+		// attacks. Same admin gate as the DLP list arm.
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		passwordHistoryCfgStore.RLock()
 		cfg := passwordHistoryCfgStore.cfg
 		passwordHistoryCfgStore.RUnlock()

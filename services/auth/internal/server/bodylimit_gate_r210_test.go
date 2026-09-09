@@ -49,3 +49,15 @@ func TestPasswordHistoryConfigAdminGate(t *testing.T) {
 		t.Fatalf("platform config PUT should apply: got %d body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+// (#458 R248 sa-138) the GET arm must be admin-gated too (policy posture
+// disclosure), mirroring the DLP list arm.
+func TestPasswordHistoryConfigGETGated(t *testing.T) {
+	h := &Handler{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/password-history/config", nil)
+	rr := httptest.NewRecorder()
+	h.handlePasswordHistoryConfig(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("config GET without admin scope: got %d want 403 (#458)", rr.Code)
+	}
+}
