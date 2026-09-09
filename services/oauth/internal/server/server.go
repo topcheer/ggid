@@ -3633,7 +3633,10 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	case http.StatusConflict:
 		code = "already_exists"
 	case http.StatusTooManyRequests:
-		code = "rate_limited"
+		// (#460 R252) vocabulary alignment: auth (httpStatusToCode ->
+		// ErrResourceExhausted) and all six gateway rate-limit middleware
+		// already emit resource_exhausted; oauth was the outlier.
+		code = "resource_exhausted"
 	}
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{"code": code, "message": msg},

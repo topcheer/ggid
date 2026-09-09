@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 )
@@ -12,16 +11,11 @@ func MaxBodySize(maxBytes int64) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Early Content-Length check to prevent slow-body resource exhaustion.
 			if r.ContentLength > maxBytes {
-				// (#17) JSON 413 envelope matching every other gateway error shape
-				// (was a bare WriteHeader with empty body).
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"error": map[string]string{
-						"code":    "request_too_large",
-						"message": "request body exceeds the configured limit",
-					},
-				})
+				// (#460 R252) migrate to the WriteError family: same nested
+				// shape the #17 comment promised PLUS request_id envelope
+				// field + X-Request-ID header, matching every other
+				// gateway middleware error.
+				WriteError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the configured limit")
 				return
 			}
 			if r.Body != nil {

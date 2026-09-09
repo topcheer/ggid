@@ -409,9 +409,9 @@ func (gw *Gateway) buildProxies() {
 			var mbe *http.MaxBytesError
 			if errors.As(err, &mbe) {
 				slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
+				// (#460 R252) flat envelope -> WriteError family (nested +
+				// request_id + X-Request-ID), matching input_validation.go.
+				middleware.WriteError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the configured limit")
 				return
 			}
 			slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
@@ -1726,9 +1726,9 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			slog.Warn("proxy rejected oversized body", "host", parsed.Host, "path", r.URL.Path)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "request body exceeds the configured limit"})
+			// (#460 R252) flat envelope -> WriteError family (nested +
+			// request_id + X-Request-ID), matching input_validation.go.
+			middleware.WriteError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the configured limit")
 			return
 		}
 		slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
