@@ -39,11 +39,23 @@ func (h *Handler) handleAdaptiveMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (#417 R215) owner-or-admin gate: user_id previously arrived from the
-	// body unchecked, letting any caller (or an unauthenticated direct-
-	// to-service caller) evaluate/record decisions for arbitrary users.
-	if !hasAdminScope(r) && r.Header.Get("X-User-ID") != req.UserID {
-		writeError(w, http.StatusForbidden, "owner or admin scope required")
+	// (#417 R215 + #458 R246) owner-or-admin gate: user_id previously
+	// arrived from the body unchecked. Cross-user evaluation over a store
+	// with ZERO tenant attribution is platform-only (tenant:admin is not
+	// global - #454 family); the owner identity must come from verified
+	// claims, not the spoofable X-User-ID header (#455 class).
+	claims, cerr := h.parseTokenFromHeader(r)
+	if cerr != nil {
+		writeError(w, http.StatusUnauthorized, "authentication failed")
+		return
+	}
+	claimsUID, uerr := userIDFromClaims(claims)
+	if uerr != nil {
+		writeError(w, http.StatusUnauthorized, "authentication failed")
+		return
+	}
+	if claimsUID.String() != req.UserID && !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "owner or platform admin scope required")
 		return
 	}
 	// (#417 R215) cap the attacker-controlled map/PG key.

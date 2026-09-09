@@ -95,6 +95,14 @@ func (h *Handler) handleCredentialStuffing(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Method == http.MethodGet {
+		// (#458 R246 sa-130) the blocklist GET had NO gate - unauthenticated
+		// direct-to-auth callers could enumerate blocked IPs + rules. The
+		// data is platform-level (IP-keyed), so the OR-admin gate is honest
+		// here; POST (global mutation) goes platform-only alongside it.
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
 			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_cred_stuffing_json")

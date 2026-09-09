@@ -32,12 +32,19 @@ var sessionAnomalyStore = struct {
 func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// (#458 R246 sa-130) the GET arm served ip_history for any known
+		// session_id with NO gate at all - unauthenticated direct-to-auth
+		// callers could read a session's movement history. Admin gate now
+		// matches the POST arm's posture (ip_history is sensitive).
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		sessionID := r.URL.Query().Get("session_id")
 		if sessionID == "" {
 			writeError(w, http.StatusBadRequest, "session_id is required")
 			return
 		}
-
 		sessionAnomalyStore.RLock()
 		data, exists := sessionAnomalyStore.data[sessionID]
 		sessionAnomalyStore.RUnlock()

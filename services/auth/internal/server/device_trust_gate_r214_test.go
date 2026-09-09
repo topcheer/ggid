@@ -33,11 +33,18 @@ func TestDeviceTrustAdminGate(t *testing.T) {
 		t.Fatalf("trust-score without admin scope: got %d want 403 (#415)", rr.Code)
 	}
 
-	// Admin passes the gate (nil repo is guarded downstream).
+	// (#458 R246) the zero-ownership store is platform-only now:
+	// tenant:admin -> 403, platform:admin passes (nil repo guarded downstream).
 	req.Header.Set("X-Scopes", "tenant:admin")
 	rr = httptest.NewRecorder()
 	h.handleDeviceTrustScore(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("tenant:admin must be 403 on zero-ownership store, got %d (#458)", rr.Code)
+	}
+	req.Header.Set("X-Scopes", "platform:admin")
+	rr = httptest.NewRecorder()
+	h.handleDeviceTrustScore(rr, req)
 	if rr.Code == http.StatusForbidden {
-		t.Fatalf("admin trust-score must pass the gate (#415)")
+		t.Fatalf("platform:admin trust-score must pass the gate (#458)")
 	}
 }

@@ -53,8 +53,11 @@ func (h *Handler) handleSessionReevaluate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid session_id")
 		return
 	}
-	if !hasAdminScope(r) {
-		writeError(w, http.StatusForbidden, "admin scope required")
+	// (#458 R246) risk records carry NO user/tenant attribution, so a
+	// tenant:admin re-evaluating another tenant's session can poison its
+	// risk cache (ip_changed scoring); platform-only (#454 family).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform admin scope required")
 		return
 	}
 

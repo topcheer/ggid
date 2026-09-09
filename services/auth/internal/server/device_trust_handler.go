@@ -19,13 +19,13 @@ type DeviceTrust struct {
 }
 
 func (h *Handler) handleDeviceTrustScore(w http.ResponseWriter, r *http.Request) {
-	// (#415 R214) trust reporting/lookup is an MDM/management-plane
-	// surface (sibling /api/v1/mdm/devices is admin-prefixed at the
-	// gateway): the store has no user linkage at all, so any tenant
-	// user could previously read or overwrite any device's posture
-	// record via direct-to-auth access.
-	if !hasAdminScope(r) {
-		writeError(w, http.StatusForbidden, "admin scope required")
+	// (#415 R214 + #458 R246) trust reporting/lookup is an MDM/management-
+	// plane surface: the store has no user/tenant linkage AT ALL, so any
+	// tenant admin could previously read or OVERWRITE (whitewash
+	// trust_score) any device's posture record cross-tenant; platform-
+	// only (#454 family, sharpest of the batch).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform admin scope required")
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -52,9 +52,10 @@ func (h *Handler) handleDeviceTrustScore(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleDeviceReport(w http.ResponseWriter, r *http.Request) {
-	// (#415 R214) same admin gate as the trust-score arm above.
-	if !hasAdminScope(r) {
-		writeError(w, http.StatusForbidden, "admin scope required")
+	// (#415 R214 + #458 R246) same platform-only gate as the trust-score
+	// arm above (zero-ownership store).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform admin scope required")
 		return
 	}
 	if r.Method != http.MethodPost {

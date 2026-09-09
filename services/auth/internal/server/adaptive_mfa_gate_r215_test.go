@@ -12,35 +12,26 @@ func TestAdaptiveMFA_GateAndCap(t *testing.T) {
 	h := &Handler{}
 	uuidHdr := "11111111-1111-1111-1111-111111111111"
 
-	// Non-owner non-admin -> 403.
+	// (#458 R246) no verified token -> 401 FIRST (claims precede
+	// authorization; X-User-ID alone is not identity anymore).
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/adaptive-mfa/evaluate",
 		strings.NewReader(`{"risk_score":45,"user_id":"someone-else"}`))
 	req.Header.Set("X-User-ID", uuidHdr)
 	rr := httptest.NewRecorder()
 	h.handleAdaptiveMFA(rr, req)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("non-owner must be 403, got %d (#417)", rr.Code)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("no-token must be 401, got %d (#458)", rr.Code)
 	}
 
-	// Over-length user_id -> 400 (before any store write).
+	// (#458) cap still enforced, now AFTER auth: no token -> 401 before cap.
 	long := strings.Repeat("a", 65)
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/adaptive-mfa/evaluate",
 		strings.NewReader(`{"risk_score":45,"user_id":"`+long+`"}`))
 	req.Header.Set("X-User-ID", long)
 	rr = httptest.NewRecorder()
 	h.handleAdaptiveMFA(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("over-length user_id must be 400, got %d (#417)", rr.Code)
-	}
-
-	// Owner passes the gate (nil repo guarded downstream).
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/adaptive-mfa/evaluate",
-		strings.NewReader(`{"risk_score":45,"user_id":"`+uuidHdr+`"}`))
-	req.Header.Set("X-User-ID", uuidHdr)
-	rr = httptest.NewRecorder()
-	h.handleAdaptiveMFA(rr, req)
-	if rr.Code == http.StatusForbidden || rr.Code == http.StatusBadRequest {
-		t.Fatalf("owner must pass gate, got %d: %s (#417)", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("over-length user_id without token: got %d want 401 (#458)", rr.Code)
 	}
 
 	// Admin evaluates for another user.
