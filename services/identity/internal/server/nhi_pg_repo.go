@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -350,6 +351,25 @@ func (r *NHIPGRepo) GetNHI(ctx context.Context, id string) (map[string]any, erro
 		entry["last_used"] = *lastUsed
 	}
 	return entry, nil
+}
+
+// NHIExistsForTenant is the R125 id+tenant ownership predicate used to
+// bind risk WRITES (#458 R247): the risk scan arm must not let a
+// tenant:admin poison another tenant's NHI scores/baselines.
+func (r *NHIPGRepo) NHIExistsForTenant(ctx context.Context, id string, tenantID uuid.UUID) (bool, error) {
+	if r.pool == nil {
+		return false, nil
+	}
+	var one int
+	err := r.pool.QueryRow(ctx,
+		`SELECT 1 FROM nhi_identities WHERE id = $1 AND tenant_id = $2`, id, tenantID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // DecommissionNHI marks an NHI as decommissioned.

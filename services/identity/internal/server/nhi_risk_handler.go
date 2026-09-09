@@ -210,6 +210,36 @@ func (h *HTTPHandler) nhiRiskScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#458 R247 sa-135) WRITE binding: risk scores/baselines keyed by this
+	// body nhi_id persist unbound - without an ownership check a tenant:admin
+	// poisons another tenant's NHI risk (inflate or whitewash to 0), and the
+	// tenant-bound reads JOIN the victim's identity so the poison reads back
+	// to the victim's admin. Platform admin is the unbound semantic.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		tc, tcErr := ggidtenant.FromContext(r.Context())
+		if tcErr != nil {
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "TENANT_REQUIRED", "tenant context required")
+			return
+		}
+		if h.nhiPGRepo != nil {
+			owned, oerr := h.nhiPGRepo.NHIExistsForTenant(r.Context(), req.NHIID, tc.TenantID)
+			if oerr == nil && !owned {
+				errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "nhi belongs to another tenant")
+				return
+			}
+			if oerr != nil {
+				// store outage: fail closed for cross-tenant-sensitive writes
+				errors.WriteSimpleAPIError(w, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "cannot verify nhi ownership")
+				return
+			}
+		} else {
+			// no identity store to verify against: zero-attribution engine
+			// writes stay platform-only (fail closed)
+			errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "risk writes require platform scope without the identity store")
+			return
+		}
+	}
+
 	if h.nhiRiskEngine == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"nhi_id":  nhiID,

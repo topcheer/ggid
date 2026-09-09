@@ -191,8 +191,21 @@ func TestNHIRisk_ScanEndpoint(t *testing.T) {
 	nhiID := uuid.New()
 
 	body := `{"nhi_id":"` + nhiID.String() + `","endpoint":"/api/v1/users","calls_per_hour":10,"ip":"10.0.0.1","hour":14}`
+	// (#458 R247) WRITE binding: with no identity store to verify ownership,
+	// a tenant:admin gets 403 (zero-attribution engine writes are
+	// platform-only); platform:admin scans unbound.
+	reqT := httptest.NewRequest("POST", "/api/v1/identity/nhi/risk/scan", bytes.NewBufferString(body))
+	reqT.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
+	reqT = reqT.WithContext(ggidtenant.WithContext(reqT.Context(),
+		&ggidtenant.Context{TenantID: uuid.MustParse("11111111-1111-1111-1111-111111111111")}))
+	wT := httptest.NewRecorder()
+	h.handleNHIRisk(wT, reqT)
+	if wT.Code != http.StatusForbidden {
+		t.Fatalf("tenant:admin scan without identity store: expected 403, got %d: %s", wT.Code, wT.Body.String())
+	}
+
 	req := httptest.NewRequest("POST", "/api/v1/identity/nhi/risk/scan", bytes.NewBufferString(body))
-	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
+	req.Header.Set("X-Scopes", "platform:admin")
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
