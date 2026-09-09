@@ -66,6 +66,19 @@ func (h *HTTPHandler) handleCreateFromTemplate(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadRequest, "template_id and email required")
 		return
 	}
+	// (#447 R235 sa-98 residual) the fake-201 stub was harmless ungated;
+	// a REAL user-creating write needs the same self-contained gates the
+	// freeze arm got: tenant ctx 401 then admin scope 403 (the route is a
+	// literal prefix and never reaches handleUserByID's adminOnlyWrite).
+	tc, _ := ggidtenant.FromContext(r.Context())
+	if tc == nil {
+		writeJSONError(w, http.StatusUnauthorized, "authentication and tenant context required")
+		return
+	}
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// (#53 batch-4 R234) real wiring: load the template its sibling
 	// handleCloneTemplate persisted, create the user via the service funnel
 	// (length caps + ASCII-email gate apply), return the one-time temp
@@ -97,10 +110,8 @@ func (h *HTTPHandler) handleCreateFromTemplate(w http.ResponseWriter, r *http.Re
 		writeServiceError(w, err)
 		return
 	}
-	if tc, e := ggidtenant.FromContext(r.Context()); e == nil {
-		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
-		h.publishAuditEvent("user.create_from_template", "success", "user", user.ID, tc.TenantID, actorID)
-	}
+	actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+	h.publishAuditEvent("user.create_from_template", "success", "user", user.ID, tc.TenantID, actorID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"status": "created", "user_id": user.ID, "temp_password": tempPwd,
 	})

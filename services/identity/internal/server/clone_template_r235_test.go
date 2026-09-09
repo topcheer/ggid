@@ -54,6 +54,7 @@ func TestCreateFromTemplate_UnwiredStoreIs404(t *testing.T) {
 	h := newTplHandler(nil)
 	body := strings.NewReader(`{"template_id":"tpl-1","username":"alice","email":"alice@example.com"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/templates/create-from", body).WithContext(tplCtx())
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handleCreateFromTemplate(w, req)
 	if w.Code != http.StatusServiceUnavailable {
@@ -61,15 +62,36 @@ func TestCreateFromTemplate_UnwiredStoreIs404(t *testing.T) {
 	}
 }
 
+// (#447 R235 sa-98) the real-write arm gates: 401 no-tenant, 403 non-admin.
+func TestCreateFromTemplate_Gates(t *testing.T) {
+	h := newTplHandler(nil)
+	body := strings.NewReader(`{"template_id":"tpl-1","username":"alice","email":"alice@example.com"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/create-from-template", body) // no ctx
+	w := httptest.NewRecorder()
+	h.handleCreateFromTemplate(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("no tenant: got %d want 401", w.Code)
+	}
+	body2 := strings.NewReader(`{"template_id":"tpl-1","username":"alice","email":"alice@example.com"}`)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/users/create-from-template", body2).WithContext(tplCtx()) // no admin header
+	w2 := httptest.NewRecorder()
+	h.handleCreateFromTemplate(w2, req2)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("non-admin: got %d want 403", w2.Code)
+	}
+}
+
 func TestCreateFromTemplate_Validation(t *testing.T) {
 	h := newTplHandler(nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/templates/create-from", strings.NewReader(`{}`)).WithContext(tplCtx())
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handleCreateFromTemplate(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("got %d want 400", w.Code)
 	}
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/identity/templates/create-from", strings.NewReader(`not-json`)).WithContext(tplCtx())
+	req2.Header.Set("X-Scopes", "tenant:admin")
 	w2 := httptest.NewRecorder()
 	h.handleCreateFromTemplate(w2, req2)
 	if w2.Code != http.StatusBadRequest {
