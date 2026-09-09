@@ -48,18 +48,21 @@ func sigCacheEnforceCap() {
 	type ent struct {
 		id string
 		ts time.Time
+		v  *IntegritySignature // stored value: CompareAndDelete matches VALUES
 	}
 	var all []ent
 	sigCache.Range(func(k, v any) bool {
 		if sig, ok := v.(*IntegritySignature); ok {
 			ts, _ := time.Parse(time.RFC3339, sig.SignedAt)
-			all = append(all, ent{id: k.(string), ts: ts})
+			all = append(all, ent{id: k.(string), ts: ts, v: sig})
 		}
 		return true
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].ts.Before(all[j].ts) })
 	for i := 0; i < len(all)-800 && i < len(all); i++ {
-		if sigCache.CompareAndDelete(all[i].id, all[i].id) {
+		// sa-150: the old-value comparator must be the STORED *IntegritySignature,
+		// not the key string (key-as-old is a silent no-op).
+		if sigCache.CompareAndDelete(all[i].id, all[i].v) {
 			sigCacheCount.Add(-1)
 		}
 	}

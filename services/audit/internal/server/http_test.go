@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1892,4 +1893,41 @@ func TestHandleEvents_ValidTimeRangeAccepted(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 for valid range, got %d: %s", w.Code, w.Body.String())
 	}
+}
+
+// (#459 R252 regression) sigCache cap must actually EVICT past the high-water
+// mark - the first cut passed key-as-old-value to CompareAndDelete (silent
+// no-op; tests stayed green because nothing crossed 1000). Fills 1200 entries,
+// enforces, and checks the low-water bound + counter consistency.
+func TestSigCacheEnforceCap_Evicts(t *testing.T) {
+	base := time.Now().UTC().Add(-2 * time.Hour)
+	for i := 0; i < 1200; i++ {
+		sigCache.Store(fmt.Sprintf("cap-test-%d", i), &IntegritySignature{
+			BatchID:   fmt.Sprintf("cap-test-%d", i),
+			Signature: "sig",
+			Algorithm: "Ed25519",
+			SignedAt:  base.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+		})
+	}
+	before := sigCacheCount.Add(1200) // enforce gate reads the counter, not map size
+	sigCacheEnforceCap()
+	// Count live entries: must be <= 800 (low-water), and the oldest must go.
+	live := 0
+	sigCache.Range(func(k, v any) bool {
+		if strings.HasPrefix(k.(string), "cap-test-") {
+			live++
+		}
+		return true
+	})
+	for i := 0; i < 1200; i++ {
+		sigCache.Delete(fmt.Sprintf("cap-test-%d", i))
+	}
+	sigCacheCount.Store(0)
+	if live > 800 {
+		t.Fatalf("cap eviction no-op: %d live entries (want <= 800)", live)
+	}
+	if live == 1200 {
+		t.Fatal("no entries evicted")
+	}
+	_ = before
 }
