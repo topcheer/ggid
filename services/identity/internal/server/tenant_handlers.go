@@ -141,20 +141,6 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	ctx := r.Context()
-
-	// Security check: refuse if system already initialized.
-	var userCount int
-	if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&userCount); err != nil {
-		slog.Error("bootstrap: failed to count users", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to check system state"})
-		return
-	}
-	if userCount > 0 {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "system already initialized"})
-		return
-	}
-
 	// Parse request body.
 	var req BootstrapRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -170,9 +156,46 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// (#461 R255 sa-158) format gates mirroring the tenantCreate arm
+	// (:579) - bootstrap previously validated required-ness only, so a
+	// slug with invalid charset or oversized name/email reached the
+	// INSERT (500 on VARCHAR overflow, invalid slug locked in as the
+	// ON CONFLICT uniqueness key).
+	if len(req.TenantName) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant name too long (max 100)"})
+		return
+	}
+	bootstrapSlugRe := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
+	if !bootstrapSlugRe.MatchString(req.TenantSlug) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "slug must match ^[a-z0-9][a-z0-9-]{0,48}$"})
+		return
+	}
+	if len(req.AdminUsername) > 64 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "admin username too long (max 64)"})
+		return
+	}
+	if !strings.Contains(req.AdminEmail, "@") || len(req.AdminEmail) > 320 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "admin email must be a valid address (max 320)"})
+		return
+	}
+
 	// Validate password strength (basic policy).
 	if len(req.AdminPassword) < 8 || len(req.AdminPassword) > 64 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+		return
+	}
+
+	ctx := r.Context()
+
+	// Security check: refuse if system already initialized.
+	var userCount int
+	if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&userCount); err != nil {
+		slog.Error("bootstrap: failed to count users", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to check system state"})
+		return
+	}
+	if userCount > 0 {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "system already initialized"})
 		return
 	}
 

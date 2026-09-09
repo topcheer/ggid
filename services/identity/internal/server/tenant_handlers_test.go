@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -52,4 +54,41 @@ func TestSystemInitialized_NoPool(t *testing.T) {
 	// Should not reach here if svc is nil; if it does, check response shape
 	var resp map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+}
+
+// (#461 R255) bootstrap format gates - the arms mirror tenantCreate (:579)
+// and fire BEFORE the pool round-trip, so a bare &HTTPHandler{} pins them
+// without a database.
+func TestSystemBootstrap_FormatGates(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{
+			"tenant_name": "Acme", "tenant_slug": "acme",
+			"admin_username": "root", "admin_email": "root@acme.test",
+			"admin_password": "longenough1",
+		}
+	}
+	post := func(mutate func(map[string]any)) *httptest.ResponseRecorder {
+		body := base()
+		mutate(body)
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/api/v1/system/bootstrap", bytes.NewReader(raw))
+		w := httptest.NewRecorder()
+		(&HTTPHandler{}).handleSystemBootstrap(w, req)
+		return w
+	}
+	if w := post(func(m map[string]any) { m["tenant_slug"] = "My Slug!!" }); w.Code != http.StatusBadRequest {
+		t.Errorf("invalid slug charset: got %d, want 400 (%s)", w.Code, w.Body.String())
+	}
+	if w := post(func(m map[string]any) { m["tenant_name"] = strings.Repeat("n", 101) }); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized name: got %d, want 400", w.Code)
+	}
+	if w := post(func(m map[string]any) { m["admin_username"] = strings.Repeat("u", 65) }); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized username: got %d, want 400", w.Code)
+	}
+	if w := post(func(m map[string]any) { m["admin_email"] = "not-an-email" }); w.Code != http.StatusBadRequest {
+		t.Errorf("bad email: got %d, want 400", w.Code)
+	}
+	if w := post(func(m map[string]any) { m["admin_email"] = strings.Repeat("e", 321) + "@x.test" }); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized email: got %d, want 400", w.Code)
+	}
 }
