@@ -27,9 +27,15 @@ func TestRouter_ProxyErrorBackend(t *testing.T) {
 		t.Errorf("want 502, got %d", rr.Code)
 	}
 	body, _ := io.ReadAll(rr.Body)
-	var resp map[string]string
+	// (#460 R253) flat -> nested envelope migration: error is an object now.
+	var resp struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
 	json.Unmarshal(body, &resp)
-	if resp["error"] == "" {
+	if resp.Error.Message == "" {
 		t.Error("Should have error message")
 	}
 }

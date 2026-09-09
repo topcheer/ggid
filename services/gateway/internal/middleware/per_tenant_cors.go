@@ -109,8 +109,11 @@ func PerTenantCORS(store *TenantCORSStore, allowCredentials bool) func(http.Hand
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
-				// Origin not allowed — return 403
-				w.WriteHeader(http.StatusForbidden)
+				// Origin not allowed — return 403.
+				// (#460 R253) empty-body 403 -> WriteError family: body +
+				// code + request_id for debug/observability parity (browser
+				// preflight layers ignore the body; no behavioral risk).
+				WriteError(w, r, http.StatusForbidden, "permission_denied", "origin not allowed")
 				return
 			}
 

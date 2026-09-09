@@ -3,6 +3,7 @@ package router
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -32,8 +33,15 @@ func TestGateway_ManagementGETs_RequirePlatformAdmin(t *testing.T) {
 		req2 := adminRequest(http.MethodGet, path)
 		w2 := httptest.NewRecorder()
 		gw.ServeHTTP(w2, req2)
-		if w2.Code != http.StatusOK {
-			t.Errorf("%s admin GET must reach the handler (200), got %d", path, w2.Code)
+		// (#460 R253) /rate-limits is the one management GET that legitimately
+		// 503s in the test server: multiDimLimiter is nil and the handler now
+		// reports that honestly (was: 200 + error body, the pre-migration bug).
+		wantOK := http.StatusOK
+		if strings.Contains(path, "/rate-limits") {
+			wantOK = http.StatusServiceUnavailable
+		}
+		if w2.Code != wantOK {
+			t.Errorf("%s admin GET got %d, want %d", path, w2.Code, wantOK)
 		}
 	}
 }

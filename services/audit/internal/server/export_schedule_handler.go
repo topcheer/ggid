@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 )
 
@@ -31,7 +30,8 @@ type ExportSchedule struct {
 	CreatedAt     string            `json:"created_at"`
 }
 
-var exportScheduleStore sync.Map
+// (#53 R253) exportScheduleStore removed: write-only (zero readers) -
+// per-POST leak with a modulo-colliding key. The response is built inline.
 
 func (s *HTTPServer) handleExportSchedule(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -72,8 +72,6 @@ func (s *HTTPServer) handleExportSchedule(w http.ResponseWriter, r *http.Request
 		Status:        "active",
 		CreatedAt:     now.Format(time.RFC3339),
 	}
-	exportScheduleStore.Store(sched.ScheduleID, sched)
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(sched)

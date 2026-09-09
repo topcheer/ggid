@@ -46,7 +46,7 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 	// SECURITY: verify tenant context + client belongs to caller's tenant (P0)
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "forbidden", "message": "tenant context required"}})
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	if oauthSvc == nil {
@@ -59,7 +59,7 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 	// making secret rotation a full denial (fail-closed, but broken).
 	callerTenantID, perr := uuid.Parse(callerTenant)
 	if perr != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "forbidden", "message": "invalid tenant context"}})
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
 		return
 	}
 	client, err := oauthSvc.GetClientForAuth(tenant.WithContext(r.Context(), &tenant.Context{

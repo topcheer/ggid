@@ -158,9 +158,15 @@ func TestGateway_NotFound(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", w.Code)
 	}
-	var body map[string]string
+	// (#460 R253) flat -> nested envelope migration.
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
 	json.NewDecoder(w.Body).Decode(&body)
-	if body["error"] == "" {
+	if body.Error.Message == "" {
 		t.Error("expected error message")
 	}
 }

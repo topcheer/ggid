@@ -120,9 +120,7 @@ func (r *ProtectedAppRouter) RegisterApp(app *ProtectedApp) {
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
 		slog.Error("ZTNA proxy error", "app", app.Slug, "error", err)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		json.NewEncoder(w).Encode(map[string]string{"error": "upstream unavailable"})
+		middleware.WriteError(w, req, http.StatusBadGateway, "unavailable", "upstream unavailable")
 	}
 
 	r.proxies[app.Slug] = proxy
@@ -182,9 +180,7 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	r.mu.RUnlock()
 
 	if !appOK || proxy == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{"error": "application not found"})
+		middleware.WriteError(w, req, http.StatusNotFound, "not_found", "application not found")
 		return true
 	}
 
@@ -202,15 +198,11 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 		}
 	}
 	if !hasTenantClaim {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "tenant claim required for protected app access"})
+		middleware.WriteError(w, req, http.StatusForbidden, "permission_denied", "tenant claim required for protected app access")
 		return true
 	}
 	if app.TenantID != "" && app.TenantID != callerTenantID {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "cross-tenant application access denied"})
+		middleware.WriteError(w, req, http.StatusForbidden, "permission_denied", "cross-tenant application access denied")
 		return true
 	}
 

@@ -2,9 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"sync"
 )
 
 type TimelineEvent struct {
@@ -48,7 +46,9 @@ type TimelineRequest struct {
 	EndTime   string `json:"end_time"`
 }
 
-var timelineStore sync.Map
+// (//53 R253) timelineStore removed: write-only (zero Load/Range readers
+// service-wide) - a per-POST leak keyed by client-controlled user:session.
+// The response payload is built inline; the store was decorative.
 
 func (s *HTTPServer) handleTimelineReconstruct(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -82,9 +82,6 @@ func (s *HTTPServer) handleTimelineReconstruct(w http.ResponseWriter, r *http.Re
 		EventCount:      5,
 		ReconstructedAt: "2025-01-15T10:05:00Z",
 	}
-
-	key := fmt.Sprintf("%s:%s", req.UserID, req.SessionID)
-	timelineStore.Store(key, result)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)

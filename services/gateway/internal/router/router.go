@@ -415,9 +415,7 @@ func (gw *Gateway) buildProxies() {
 				return
 			}
 			slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "backend service unavailable"})
+			middleware.WriteError(w, r, http.StatusBadGateway, "unavailable", "backend service unavailable")
 		}
 		proxy.ModifyResponse = func(resp *http.Response) error {
 			if resp.ContentLength > 0 && resp.Header.Get("Content-Length") == "" {
@@ -608,9 +606,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// context claims only (fail-closed: invalid/missing token → 403).
 		if gw.jwks == nil {
 			// No verification key configured — fail closed rather than panic.
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "admin scope required"})
+			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "admin scope required")
 			return
 		}
 		// (#399 R206) snapshot issuer/audience under the reload lock:
@@ -623,9 +619,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+				middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 				return
 			}
 			if r.URL.Path == "/api/v1/admin/routes" && r.Method == http.MethodGet {
@@ -640,9 +634,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				gw.handleAdminToggleRoute(w, r)
 				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+			middleware.WriteError(w, r, http.StatusNotFound, "not_found", "not found")
 		})).ServeHTTP(w, r)
 		return
 	}
@@ -664,9 +656,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(r.URL.Path == "/api/v1/gateway/rate-limits" && r.Method == http.MethodGet) ||
 		(r.URL.Path == "/api/v1/gateway/stats" && r.Method == http.MethodGet) {
 		if gw.jwks == nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 			return
 		}
 		// (#399 R206) snapshot issuer/audience under the reload lock:
@@ -679,9 +669,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+				middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 				return
 			}
 			if r.URL.Path == "/api/v1/gateway/routes" {
@@ -711,9 +699,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// caller could force a live route-table reload. Same JWTAuth +
 		// platform:admin posture as sibling admin endpoints.
 		if gw.jwks == nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 			return
 		}
 		// (#399 R206) snapshot issuer/audience under the reload lock:
@@ -726,9 +712,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jwtMW := middleware.JWTAuth(gw.jwks, false, issuer, audience)
 		jwtMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gw.hasPlatformAdminScope(r) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+				middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 				return
 			}
 			gw.handleReloadRoutes(w, r)
@@ -800,8 +784,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !isAdmin {
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "admin scope required"})
+			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "admin scope required")
 			return
 		}
 		gw.handleUpdateRateLimit(w, r)
@@ -828,8 +811,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if gw.graphql != nil {
 			gw.graphql.GraphQLHandler().ServeHTTP(w, r)
 		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "GraphQL not configured"})
+			middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "GraphQL not configured")
 		}
 		return
 	}
@@ -859,9 +841,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Find matching backend by longest prefix
 	backend, prefix := gw.matchBackend(r.URL.Path)
 	if backend == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "no route for this path"})
+		middleware.WriteError(w, r, http.StatusNotFound, "not_found", "no route for this path")
 		return
 	}
 
@@ -1558,9 +1538,7 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/routes/")
 	prefix := strings.TrimSuffix(path, "/toggle")
 	if prefix == "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "route prefix required"})
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "route prefix required")
 		return
 	}
 
@@ -1569,9 +1547,7 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 
 	backendURL, exists := gw.cfg.Routes[prefix]
 	if !exists {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "route not found"})
+		middleware.WriteError(w, r, http.StatusNotFound, "not_found", "route not found")
 		return
 	}
 
@@ -1588,9 +1564,7 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 		// Enable: recreate proxy
 		parsed, err := url.Parse(backendURL)
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid backend URL"})
+			middleware.WriteError(w, r, http.StatusInternalServerError, "internal", "invalid backend URL")
 			return
 		}
 		// (#69 R33) Enable must use the same hardened construction as
@@ -1732,9 +1706,7 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 			return
 		}
 		slog.Error("proxy error", "host", parsed.Host, "path", r.URL.Path, "error", err)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "backend service unavailable"})
+		middleware.WriteError(w, r, http.StatusBadGateway, "unavailable", "backend service unavailable")
 	}
 	// Preserve Content-Length from backend response so HTTP/2 clients
 	// know exactly how many bytes to expect (prevents INTERNAL_ERROR on stream close).
@@ -1842,10 +1814,9 @@ func (gw *Gateway) handleHealthOverview(w http.ResponseWriter, _ *http.Request) 
 // --- 5-Dimensional Rate Limit Endpoints ---
 
 // handleGetRateLimits returns all configured rate limit tiers.
-func (gw *Gateway) handleGetRateLimits(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+func (gw *Gateway) handleGetRateLimits(w http.ResponseWriter, r *http.Request) {
 	if gw.multiDimLimiter == nil {
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "multi-dimensional rate limiter not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
 		return
 	}
 	_ = json.NewEncoder(w).Encode(gw.multiDimLimiter.AllTiers())
@@ -1855,7 +1826,7 @@ func (gw *Gateway) handleGetRateLimits(w http.ResponseWriter, _ *http.Request) {
 func (gw *Gateway) handleRateLimitStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if gw.multiDimLimiter == nil {
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "multi-dimensional rate limiter not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
 		return
 	}
 	tier, tenantID, userID, apiKey, ip, endpoint := middleware.DefaultTierResolver(r)
@@ -1874,20 +1845,17 @@ func (gw *Gateway) handleUpdateRateLimit(w http.ResponseWriter, r *http.Request)
 	// accepted tenant:admin, allowing tenant admins to modify global
 	// rate limits (same pattern as R429 route toggle fix).
 	if !gw.hasPlatformAdminScope(r) {
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "platform:admin scope required"})
+		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
 		return
 	}
 	if gw.multiDimLimiter == nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "multi-dimensional rate limiter not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
 		return
 	}
 	// Extract tier from path: /api/v1/gateway/rate-limits/:tier
 	tierStr := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/rate-limits/")
 	if tierStr == "" {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "tier required in path"})
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "tier required in path")
 		return
 	}
 
@@ -1896,8 +1864,7 @@ func (gw *Gateway) handleUpdateRateLimit(w http.ResponseWriter, r *http.Request)
 		SustainedPerHour map[string]int `json:"sustained_per_hour"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid JSON"})
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid JSON")
 		return
 	}
 
@@ -1933,14 +1900,12 @@ func (gw *Gateway) handlePostureEvaluate(w http.ResponseWriter, r *http.Request)
 	if gw.postureEngine == nil {
 		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
 		// with an error body - the live '200-masks-error' family.
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "posture engine not configured")
 		return
 	}
 	var input posture.PostureInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid JSON"})
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid JSON")
 		return
 	}
 	// SECURITY (R182): Use JWT-verified tenant context first, not client header.
@@ -1949,8 +1914,7 @@ func (gw *Gateway) handlePostureEvaluate(w http.ResponseWriter, r *http.Request)
 		tenantID = ctxTid
 	}
 	if tenantID == "" {
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "authenticated tenant context required"})
+		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "authenticated tenant context required")
 		return
 	}
 	result := gw.postureEngine.Evaluate(tenantID, input)
@@ -1991,8 +1955,7 @@ func (gw *Gateway) handlePostureGet(w http.ResponseWriter, r *http.Request) {
 	if gw.postureEngine == nil {
 		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
 		// with an error body - the live '200-masks-error' family.
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "posture engine not configured")
 		return
 	}
 	deviceID := strings.TrimPrefix(r.URL.Path, "/api/v1/devices/posture/")
@@ -2001,21 +1964,18 @@ func (gw *Gateway) handlePostureGet(w http.ResponseWriter, r *http.Request) {
 	// do not go through the proxy Director's header stripping).
 	tenantID, ok := middleware.TenantIDFromRequest(r)
 	if !ok || tenantID == "" {
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "tenant context required"})
+		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "tenant context required")
 		return
 	}
 	result, gsErr := gw.postureEngine.GetLatestScore(r.Context(), tenantID, deviceID)
 	if gsErr != nil {
 		// (#371 R177) store failure is a 503, not a 404: masking an
 		// outage as 'no data' kept 5xx metrics flat (monitoring blind).
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture store unavailable"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "posture store unavailable")
 		return
 	}
 	if result == nil {
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "no posture data for device"})
+		middleware.WriteError(w, r, http.StatusNotFound, "not_found", "no posture data for device")
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result)
@@ -2026,15 +1986,13 @@ func (gw *Gateway) handlePostureGetPolicy(w http.ResponseWriter, r *http.Request
 	if gw.postureEngine == nil {
 		// (#371 R177) bare Encode without WriteHeader returned HTTP 200
 		// with an error body - the live '200-masks-error' family.
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "posture engine not configured")
 		return
 	}
 	// SECURITY (R19 P1): Use JWT-verified tenant from context.
 	tenantID, ok := middleware.TenantIDFromRequest(r)
 	if !ok || tenantID == "" {
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "tenant context required"})
+		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "tenant context required")
 		return
 	}
 	_ = json.NewEncoder(w).Encode(gw.postureEngine.GetPolicy(tenantID))
@@ -2043,21 +2001,18 @@ func (gw *Gateway) handlePostureGetPolicy(w http.ResponseWriter, r *http.Request
 func (gw *Gateway) handlePostureUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if gw.postureEngine == nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "posture engine not configured"})
+		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "posture engine not configured")
 		return
 	}
 	// SECURITY: Extract tenant from JWT-validated context, not URL path (prevents BOLA).
 	tenantID, ok := middleware.TenantIDFromRequest(r)
 	if !ok || tenantID == "" {
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "authenticated tenant context required"})
+		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "authenticated tenant context required")
 		return
 	}
 	var policy posture.PosturePolicy
 	if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid JSON"})
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid JSON")
 		return
 	}
 	gw.postureEngine.SetPolicy(tenantID, policy)
