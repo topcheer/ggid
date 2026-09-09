@@ -335,10 +335,9 @@ func MultiDimRateLimitMiddleware(limiter *MultiDimRateLimiter, tierResolver func
 				// (#427 R220) 429 rejections were unlogged - invisible abuse.
 				slog.Warn("rate limit rejection", "dimension", result.Dimension, "limit", result.Limit, "path", r.URL.Path)
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(time.Until(result.ResetAt).Seconds())+1))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				w.Write([]byte(fmt.Sprintf(`{"error":{"code":"resource_exhausted","message":"rate limit exceeded for dimension %s"}}`,
-					result.Dimension)))
+				// (#460 R256 sa-161) raw Sprintf-into-JSON -> WriteError
+				// (structurally safe encode + request_id).
+				WriteError(w, r, http.StatusTooManyRequests, "resource_exhausted", fmt.Sprintf("rate limit exceeded for dimension %s", result.Dimension))
 				return
 			}
 			next.ServeHTTP(w, r)

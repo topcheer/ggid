@@ -184,7 +184,9 @@ func (p *GRPCProxy) GRPCHTTPHandler(next http.Handler) http.Handler {
 		// Tunnel the gRPC connection via HTTP hijack
 		hj, ok := w.(http.Hijacker)
 		if !ok {
-			w.WriteHeader(http.StatusInternalServerError)
+			// (#460 R256 sa-161) bare 500 -> WriteError (pre-hijack: the
+			// writer is still a normal ResponseWriter here).
+			WriteError(w, r, http.StatusInternalServerError, "internal", "connection upgrade unsupported")
 			return
 		}
 

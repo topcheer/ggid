@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,6 +33,10 @@ type timeoutResponseWriter struct {
 	mu        sync.Mutex
 	timedOut  bool
 	headerSet bool
+	// requestID captured at wrap time so writeTimeout can correlate the
+	// 504 with the request (#460 R256 sa-161) without touching r under
+	// the timeout lock.
+	requestID string
 }
 
 func (w *timeoutResponseWriter) WriteHeader(code int) {
@@ -57,10 +62,17 @@ func (w *timeoutResponseWriter) writeTimeout(timeout time.Duration) {
 		return // handler already committed a status (or we already fired)
 	}
 	w.timedOut = true
+	// (#460 R256 sa-161) nested envelope; request_id correlates the
+	// timeout with the request. Single Write under the sa-172 lock kept.
+	body, _ := json.Marshal(ErrorResponse{Error: ErrorBody{
+		Code:      "gateway_timeout",
+		Message:   "request exceeded timeout",
+		RequestID: w.requestID,
+	}})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-Timeout", timeout.String())
 	w.ResponseWriter.WriteHeader(http.StatusGatewayTimeout)
-	w.ResponseWriter.Write([]byte(`{"error":"gateway_timeout","message":"request exceeded timeout","timeout":"` + timeout.String() + `"}`))
+	w.ResponseWriter.Write(body)
 }
 
 func (w *timeoutResponseWriter) Write(b []byte) (int, error) {
@@ -136,7 +148,8 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 
-			tw := &timeoutResponseWriter{ResponseWriter: w}
+			requestID, _ := r.Context().Value(RequestIDContextKey{}).(string)
+			tw := &timeoutResponseWriter{ResponseWriter: w, requestID: requestID}
 
 			done := make(chan struct{})
 			// (#155 R62) Panics from the handler goroutine used to be

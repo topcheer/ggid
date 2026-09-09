@@ -30,9 +30,8 @@ func BotDetect(next http.Handler) http.Handler {
 		// Block suspicious bots
 		for _, pattern := range suspiciousPatterns {
 			if strings.Contains(ua, pattern) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				w.Write([]byte(`{"error":{"code":"bot_detected","message":"access denied"}}`))
+				// (#460 R256 sa-161) -> WriteError family (adds request_id).
+				WriteError(w, r, http.StatusForbidden, "bot_detected", "access denied")
 				return
 			}
 		}

@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -33,7 +32,7 @@ func APIKeyAuth(validator APIKeyValidator) func(http.Handler) http.Handler {
 
 			tenantID, userID, scopes, err := validator.Validate(r.Context(), apiKey)
 			if err != nil {
-				writeAPIKeyError(w, "invalid API key")
+				writeAPIKeyError(w, r, "invalid API key")
 				return
 			}
 
@@ -42,7 +41,7 @@ func APIKeyAuth(validator APIKeyValidator) func(http.Handler) http.Handler {
 			// data by sending a different X-Tenant-ID header.
 			headerTenant := r.Header.Get("X-Tenant-ID")
 			if headerTenant != "" && headerTenant != tenantID {
-				writeAPIKeyError(w, "API key tenant mismatch")
+				writeAPIKeyError(w, r, "API key tenant mismatch")
 				return
 			}
 			// If no X-Tenant-ID header, set it from the API key's tenant
@@ -142,13 +141,9 @@ type apiKeyError struct{ msg string }
 
 func (e *apiKeyError) Error() string { return e.msg }
 
-func writeAPIKeyError(w http.ResponseWriter, msg string) {
-	// (#443 R232 sa-89 follow-up) canonical nested envelope.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{"code": "unauthenticated", "message": msg},
-	})
+func writeAPIKeyError(w http.ResponseWriter, r *http.Request, msg string) {
+	// (#460 R256 sa-161) -> WriteError family (adds request_id).
+	WriteError(w, r, http.StatusUnauthorized, "unauthenticated", msg)
 }
 
 var _ = strings.Contains // keep import
