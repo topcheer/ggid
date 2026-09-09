@@ -47,6 +47,25 @@ func freezeCtx() context.Context {
 	return ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: uuid.MustParse("11111111-1111-1111-1111-111111111111")})
 }
 
+// (#447 R235 sa-97) the arm enforces admin scope itself.
+func TestFreeze_RequiresAdminScope(t *testing.T) {
+	h, uid := newFreezeHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/freeze", nil).WithContext(freezeCtx())
+	w := httptest.NewRecorder()
+	h.handleFreezeUnfreeze(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin: got %d want 403", w.Code)
+	}
+	// admin passes the gate (409 = reaches status logic on the active user)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/unfreeze", nil).WithContext(freezeCtx())
+	req2.Header.Set("X-Scopes", "tenant:admin")
+	w2 := httptest.NewRecorder()
+	h.handleFreezeUnfreeze(w2, req2)
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("admin unfreeze active: got %d want 409 (gate passed)", w2.Code)
+	}
+}
+
 func TestFreeze_RequiresTenantContext(t *testing.T) {
 	h, uid := newFreezeHandler()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/freeze", nil)
@@ -61,6 +80,7 @@ func TestFreeze_PersistsLockedAnd409OnDouble(t *testing.T) {
 	h, uid := newFreezeHandler()
 	// freeze #1: 200, persisted 'locked'
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/freeze", nil).WithContext(freezeCtx())
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handleFreezeUnfreeze(w, req)
 	if w.Code != http.StatusOK {
@@ -71,6 +91,7 @@ func TestFreeze_PersistsLockedAnd409OnDouble(t *testing.T) {
 	}
 	// double freeze: 409
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/freeze", nil).WithContext(freezeCtx())
+	req2.Header.Set("X-Scopes", "tenant:admin")
 	w2 := httptest.NewRecorder()
 	h.handleFreezeUnfreeze(w2, req2)
 	if w2.Code != http.StatusConflict {
@@ -82,6 +103,7 @@ func TestUnfreeze_GatesOnLockedAndRestores(t *testing.T) {
 	h, uid := newFreezeHandler()
 	// unfreeze an active user: 409
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/unfreeze", nil).WithContext(freezeCtx())
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handleFreezeUnfreeze(w, req)
 	if w.Code != http.StatusConflict {
@@ -89,8 +111,10 @@ func TestUnfreeze_GatesOnLockedAndRestores(t *testing.T) {
 	}
 	// freeze then unfreeze: 200 + requires_reauth
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/freeze", nil).WithContext(freezeCtx())
+	req2.Header.Set("X-Scopes", "tenant:admin")
 	h.handleFreezeUnfreeze(httptest.NewRecorder(), req2)
 	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+uid.String()+"/unfreeze", nil).WithContext(freezeCtx())
+	req3.Header.Set("X-Scopes", "tenant:admin")
 	w3 := httptest.NewRecorder()
 	h.handleFreezeUnfreeze(w3, req3)
 	if w3.Code != http.StatusOK {
@@ -104,6 +128,7 @@ func TestUnfreeze_GatesOnLockedAndRestores(t *testing.T) {
 func TestFreeze_MalformedUUID(t *testing.T) {
 	h, _ := newFreezeHandler()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/not-a-uuid/freeze", nil).WithContext(freezeCtx())
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handleFreezeUnfreeze(w, req)
 	if w.Code != http.StatusBadRequest {

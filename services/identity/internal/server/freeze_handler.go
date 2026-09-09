@@ -29,6 +29,14 @@ func (h *HTTPHandler) handleFreezeUnfreeze(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusUnauthorized, "authentication and tenant context required")
 		return
 	}
+	// (#447 R235 sa-97) admin-semantic lifecycle op: the handleUserByID
+	// delegation runs BEFORE its adminOnlyWrite gate, so the arm enforces
+	// the same predicate here (mirrors the lock/unlock arms the old dead
+	// route never reached).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 
 	// path: /api/v1/users/{id}/freeze|unfreeze
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")

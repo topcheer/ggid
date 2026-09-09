@@ -58,7 +58,9 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 		}
 		// SSRF gate (same policy as audit webhooks).
 		if err := validateAuditWebhookURL(req.URL); err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			// (#447 R235 sa-96) curated message - do not forward raw internal
+			// error text onto the wire.
+			writeJSONError(w, http.StatusBadRequest, "invalid webhook URL")
 			return
 		}
 		if len(req.Events) > 32 {
