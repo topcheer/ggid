@@ -99,23 +99,23 @@ func (s *HTTPServer) handlePQCVerify(w http.ResponseWriter, r *http.Request) {
 	// Try cache first (covers test fallback when pool is nil)
 	v, ok := sigCache.Load(batchID)
 	if !ok && s.memMapRepo2 != nil {
-		rows, _ := s.memMapRepo2.ListJSON(r.Context(), "audit_sig_records")
-		for _, row := range rows {
-			if amGetString(row, "id") == batchID || amGetString(row, "batch_id") == batchID {
-				eventCount := 0
-				if n, ok := row["event_count"].(float64); ok {
-					eventCount = int(n)
-				}
-				v = &IntegritySignature{
-					BatchID:    amGetString(row, "batch_id"),
-					Signature:  amGetString(row, "signature"),
-					Algorithm:  amGetString(row, "algorithm"),
-					SignedAt:   amGetString(row, "signed_at"),
-					EventCount: eventCount,
-				}
-				ok = true
-				break
+		// (#459 R250) primary-key direct read: the sign endpoint writes rows
+		// keyed BY batchID (StoreJSON ... batchID), so the previous
+		// full-table ListJSON + Go-side id/batch_id match was a linear scan
+		// per verification for an O(1) lookup.
+		if row, gerr := s.memMapRepo2.GetJSON(r.Context(), "audit_sig_records", batchID); gerr == nil && row != nil {
+			eventCount := 0
+			if n, ok2 := row["event_count"].(float64); ok2 {
+				eventCount = int(n)
 			}
+			v = &IntegritySignature{
+				BatchID:    amGetString(row, "batch_id"),
+				Signature:  amGetString(row, "signature"),
+				Algorithm:  amGetString(row, "algorithm"),
+				SignedAt:   amGetString(row, "signed_at"),
+				EventCount: eventCount,
+			}
+			ok = true
 		}
 	}
 	if !ok {

@@ -225,9 +225,11 @@ func (r *auditMemoryMapRepo2) StoreWebhookDelivery(ctx context.Context, d map[st
 	return r.StoreJSON(ctx, "webhook_deliveries", id, d)
 }
 
-func (r *auditMemoryMapRepo2) ListWebhookDeliveries(ctx context.Context) ([]map[string]any, error) {
-	return r.ListJSON(ctx, "webhook_deliveries")
-}
+// (#459 R250) ListWebhookDeliveries removed: zero callers since the
+// webhook-deliveries handler moved to ListJSONTenant (bounded); the plain
+// ListJSON here was an unbounded full scan waiting to regress if ever
+// called. Store/DeleteWebhookDelivery stay keyed and bounded for the
+// #53 webhook wiring.
 
 func (r *auditMemoryMapRepo2) DeleteWebhookDelivery(ctx context.Context, id string) error {
 	return r.DeleteJSON(ctx, "webhook_deliveries", id)

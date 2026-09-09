@@ -58,7 +58,20 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
-			rows, _ := h.memMapRepo.ListJSON(r.Context(), "auth_trusted_devices_json")
+			// (#459 R250) bounded read by caller class (was: full-table
+			// scan feeding the Go-side filters below). The Go-side
+			// user filter and the #454 R242 empty-tenant skip MUST stay:
+			// ListJSONTenant's SQL deliberately keeps legacy ""-tenant rows
+			// visible, and this arm hides them from tenant admins.
+			var rows []map[string]any
+			switch {
+			case tenantAdminBounded && callerTenant != "":
+				rows, _ = h.memMapRepo.ListJSONTenant(r.Context(), "auth_trusted_devices_json", callerTenant, 1000)
+			case isAdmin:
+				rows, _ = h.memMapRepo.ListJSONLimit(r.Context(), "auth_trusted_devices_json", 1000)
+			default:
+				rows, _ = h.memMapRepo.ListJSONByUser(r.Context(), "auth_trusted_devices_json", userID, 1000)
+			}
 			if len(rows) > 0 {
 				var devices []map[string]any
 				for _, row := range rows {
