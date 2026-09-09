@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"sync"
 )
 
 // getMFAConfigForTenant returns the MFA config for a given tenant.
 // Currently uses global config (all tenants share). Future: per-tenant override.
 func getMFAConfigForTenant(tenantID string) *MFAConfig {
-	return globalMFAConfig
+	// (#450 R237 sa-103) RLock snapshot + copy: the PUT arm swaps the
+	// package-level pointer; returning the raw pointer raced the encode.
+	mfaConfigMu.RLock()
+	cp := *globalMFAConfig
+	mfaConfigMu.RUnlock()
+	return &cp
 }
 
 type MFAConfig struct {
@@ -45,30 +51,35 @@ type BackupCodeConfig struct {
 	RegenerationCooldown int  `json:"regeneration_cooldown_hours"`
 }
 
-var globalMFAConfig = &MFAConfig{
-	EnforcedRoles:  []string{"admin", "security_admin", "compliance_officer"},
-	EnforcedForAll: false,
-	AllowedFactors: []string{"totp", "webauthn", "push", "sms"},
-	TOTPSettings: TOTPSettings{
-		Issuer: "GGID",
-		Digits: 6,
-		Period: 30,
-	},
-	WebAuthnSettings: WebAuthnSettings{
-		RPID:    os.Getenv("WEBAUTHN_RP_ID"),
-		Origin:  "https://auth.ggid.example",
-		Timeout: 60000,
-	},
-	PushSettings: PushSettings{
-		Provider: "fcm",
-		APIKey:   "",
-	},
-	BackupCodes: BackupCodeConfig{
-		Enabled:              true,
-		Count:                10,
-		RegenerationCooldown: 24,
-	},
-}
+// mfaConfigMu guards the global pointer swap (#450 R237 sa-103 - the one
+// #445-family straggler; sibling pattern is hash_chain_config_handler.go).
+var (
+	mfaConfigMu     sync.RWMutex
+	globalMFAConfig = &MFAConfig{
+		EnforcedRoles:  []string{"admin", "security_admin", "compliance_officer"},
+		EnforcedForAll: false,
+		AllowedFactors: []string{"totp", "webauthn", "push", "sms"},
+		TOTPSettings: TOTPSettings{
+			Issuer: "GGID",
+			Digits: 6,
+			Period: 30,
+		},
+		WebAuthnSettings: WebAuthnSettings{
+			RPID:    os.Getenv("WEBAUTHN_RP_ID"),
+			Origin:  "https://auth.ggid.example",
+			Timeout: 60000,
+		},
+		PushSettings: PushSettings{
+			Provider: "fcm",
+			APIKey:   "",
+		},
+		BackupCodes: BackupCodeConfig{
+			Enabled:              true,
+			Count:                10,
+			RegenerationCooldown: 24,
+		},
+	}
+)
 
 func (h *Handler) handleMFAConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -95,7 +106,9 @@ func (h *Handler) handleMFAConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		mfaConfigMu.Lock()
 		globalMFAConfig = &cfg
+		mfaConfigMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)
