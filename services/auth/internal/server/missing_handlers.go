@@ -342,8 +342,19 @@ func (h *Handler) handleLoginSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	policy := h.authSvc.GetPasswordPolicy()
+	// (#53 batch-4 R241 sa-114) honest-partial: this read used to fabricate
+	// mfa_required=false, session_timeout=3600, ip_allowlist=[] and
+	// geo_restrictions=[]. mfa_required now reads the real per-tenant MFA
+	// config; session_timeout/ip_allowlist/geo_restrictions are null until
+	// their enforcement sources are wired to this handler (tracked under
+	// #53) - null, not invented values, so an admin can tell enforced from
+	// un-enforced at a glance.
+	mfaRequired := false
+	if cfg := getMFAConfigForTenant(""); cfg != nil {
+		mfaRequired = cfg.EnforcedForAll
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"mfa_required":             false,
+		"mfa_required":             mfaRequired,
 		"password_min_length":      policy.MinLength,
 		"password_complexity":      policy.RequireUpper || policy.RequireLower || policy.RequireDigit || policy.RequireSpecial,
 		"password_require_upper":   policy.RequireUpper,
@@ -352,11 +363,11 @@ func (h *Handler) handleLoginSecurity(w http.ResponseWriter, r *http.Request) {
 		"password_require_special": policy.RequireSpecial,
 		"password_max_age_days":    policy.MaxAgeDays,
 		"password_history_count":   policy.HistoryCount,
-		"session_timeout":          3600,
+		"session_timeout":          nil, // sysconfig auth.session_idle_timeout exists but is not wired here yet (#53)
 		"max_failed_attempts":      policy.MaxAttempts,
 		"lockout_duration":         int(policy.LockDuration.Seconds()),
-		"ip_allowlist":             []string{},
-		"geo_restrictions":         []interface{}{},
+		"ip_allowlist":             nil, // LoginSecurityService enforces a config; this handler cannot see it yet (#53)
+		"geo_restrictions":         nil, // no consumer exists anywhere (#53)
 	})
 }
 
@@ -548,20 +559,24 @@ func (h *Handler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 
 	policy := h.authSvc.GetPasswordPolicy()
 	loginWindow := 300
-	registerWindow := 3600
-	ipWindow := 60
 	if policy.LockDuration > 0 {
 		loginWindow = int(policy.LockDuration.Seconds())
 	}
+	// (#53 batch-4 R241 sa-114) honest-partial: only the login lockout pair
+	// is enforced (policy-driven, consumed by the lock path). The
+	// register/ip/tenant limit rows were invented constants with zero
+	// consumers - the underlying limiter takes its limit per call site with
+	// a fixed 60s window, so persisted values would be storage theater.
+	// They are null until the limiter reads config (#53).
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"login_rate_limit":        policy.MaxAttempts,
 		"login_window_seconds":    loginWindow,
-		"register_rate_limit":     3,
-		"register_window_seconds": registerWindow,
-		"ip_rate_limit":           100,
-		"ip_window_seconds":       ipWindow,
-		"tenant_rate_limit":       1000,
-		"tenant_window_seconds":   3600,
+		"register_rate_limit":     nil,
+		"register_window_seconds": nil,
+		"ip_rate_limit":           nil,
+		"ip_window_seconds":       nil,
+		"tenant_rate_limit":       nil,
+		"tenant_window_seconds":   nil,
 	})
 }
 

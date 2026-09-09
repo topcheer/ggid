@@ -34,14 +34,13 @@ func (h *Handler) handleBruteForceConfig(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(result)
 	case http.MethodPut:
-		var req BruteForceConfig
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid request")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})
+		// (#53 batch-4 R241 sa-114) this PUT was a fabricated write: it
+		// echoed the decoded request back as {"status":"updated"} with zero
+		// persistence - an admin believed brute-force thresholds were
+		// reconfigured when nothing changed. There is no backing store for
+		// brute-force config yet, so the honest response is 501 until one
+		// is wired (tracked under #53).
+		writeError(w, http.StatusNotImplemented, "brute-force configuration persistence is not implemented")
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
