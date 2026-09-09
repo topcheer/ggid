@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
 // Test 1: Risk evaluation with no baseline → score 20 (new NHI).
@@ -253,14 +256,35 @@ func TestNHIRisk_GetRiskEndpoint(t *testing.T) {
 		NHIID: nhiID.String(), Endpoint: "/test", CallsPerHour: 5, IP: "1.2.3.4", Hour: 14,
 	})
 
+	// (#458 R247) the read is tenant-bound now: tenant ctx required, and a
+	// tenant:admin over a zero-attribution in-mem engine gets the honest
+	// no-data view (platform admin would see the engine score).
 	req := httptest.NewRequest("GET", "/api/v1/identity/nhi/"+nhiID.String()+"/risk", nil)
 	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
+	req = req.WithContext(ggidtenant.WithContext(req.Context(),
+		&ggidtenant.Context{TenantID: uuid.MustParse("11111111-1111-1111-1111-111111111111")}))
 	w := httptest.NewRecorder()
-
 	h.handleNHIRisk(w, req)
-
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("tenant:admin no-data view must be 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "no risk") {
+		t.Fatalf("expected honest no-data view for tenant:admin over unattributed engine, got %s", w.Body.String())
+	}
+
+	// platform:admin still reads the engine score (unbound fallback).
+	reqP := httptest.NewRequest("GET", "/api/v1/identity/nhi/"+nhiID.String()+"/risk", nil)
+	reqP.Header.Set("X-Scopes", "platform:admin")
+	reqP = reqP.WithContext(ggidtenant.WithContext(reqP.Context(),
+		&ggidtenant.Context{TenantID: uuid.MustParse("11111111-1111-1111-1111-111111111111")}))
+	wP := httptest.NewRecorder()
+	h.handleNHIRisk(wP, reqP)
+	if wP.Code != http.StatusOK {
+		t.Fatalf("platform read: got %d: %s", wP.Code, wP.Body.String())
+	}
+	var ps NHIRiskScore
+	if err := json.Unmarshal(wP.Body.Bytes(), &ps); err != nil || ps.NHIID != nhiID {
+		t.Fatalf("platform read must return the engine score, got %s err=%v", wP.Body.String(), err)
 	}
 }
 

@@ -216,9 +216,12 @@ func (e *NHIRiskEngine) persistScore(result *NHIRiskScore) {
 }
 
 // GetRiskScore returns the latest risk score from PG.
+// (#458 R247) the engine fallback is only reachable from the handler's
+// platform-only arm, so its repo reads are deliberately UNBOUND
+// (uuid.Nil) - the platform semantic.
 func (e *NHIRiskEngine) GetRiskScore(nhiID uuid.UUID) *NHIRiskScore {
 	if e.pgRepo != nil {
-		if score, err := e.pgRepo.GetRiskScore(context.Background(), nhiID); err == nil && score != nil {
+		if score, err := e.pgRepo.GetRiskScore(context.Background(), uuid.Nil, nhiID); err == nil && score != nil {
 			return score
 		}
 	}
@@ -229,7 +232,7 @@ func (e *NHIRiskEngine) GetRiskScore(nhiID uuid.UUID) *NHIRiskScore {
 // ListHighRisk returns all NHIs with score >= threshold from PG or in-memory.
 func (e *NHIRiskEngine) ListHighRisk(threshold int) []*NHIRiskScore {
 	if e.pgRepo != nil {
-		if high, err := e.pgRepo.ListHighRisk(context.Background(), threshold); err == nil && high != nil {
+		if high, err := e.pgRepo.ListHighRisk(context.Background(), uuid.Nil, threshold); err == nil && high != nil {
 			return high
 		}
 	}

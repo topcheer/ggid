@@ -82,18 +82,28 @@ func (r *NHIRiskPGRepo) SaveRiskScore(ctx context.Context, score *NHIRiskScore) 
 }
 
 // GetRiskScore returns the latest risk score for an NHI.
-func (r *NHIRiskPGRepo) GetRiskScore(ctx context.Context, nhiID uuid.UUID) (*NHIRiskScore, error) {
+// (#458 R247) tenant-bound: risk rows carry no tenant column, so the read
+// JOINs nhi_identities (the R125 id+tenant predicate table). A uuid.Nil
+// tenantID means "explicit unbound" and is honored only on the in-memory
+// path (tests that seed memScores directly); the PG path always binds.
+func (r *NHIRiskPGRepo) GetRiskScore(ctx context.Context, tenantID, nhiID uuid.UUID) (*NHIRiskScore, error) {
 	if r.pool == nil {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		if r.memScores == nil {
 			return nil, nil
 		}
+		if tenantID != uuid.Nil {
+			// in-memory rows carry no tenant attribution - fail closed
+			return nil, nil
+		}
 		return r.memScores[nhiID], nil
 	}
 	row := r.pool.QueryRow(ctx,
-		`SELECT nhi_id, score, level, signals, evaluated_at
-		 FROM nhi_risk_scores WHERE nhi_id = $1 ORDER BY evaluated_at DESC LIMIT 1`, nhiID)
+		`SELECT rs.nhi_id, rs.score, rs.level, rs.signals, rs.evaluated_at
+		 FROM nhi_risk_scores rs
+		 JOIN nhi_identities i ON i.id = rs.nhi_id AND i.tenant_id = $1
+		 WHERE rs.nhi_id = $2 ORDER BY rs.evaluated_at DESC LIMIT 1`, tenantID, nhiID)
 
 	s := &NHIRiskScore{}
 	var signalsJSON []byte
@@ -106,12 +116,14 @@ func (r *NHIRiskPGRepo) GetRiskScore(ctx context.Context, nhiID uuid.UUID) (*NHI
 }
 
 // ListHighRisk returns all NHIs with score >= threshold.
-func (r *NHIRiskPGRepo) ListHighRisk(ctx context.Context, threshold int) ([]*NHIRiskScore, error) {
+// (#458 R247) tenant-bound via the same nhi_identities JOIN as
+// GetRiskScore; uuid.Nil = explicit unbound (mem tests only).
+func (r *NHIRiskPGRepo) ListHighRisk(ctx context.Context, tenantID uuid.UUID, threshold int) ([]*NHIRiskScore, error) {
 	if r.pool == nil {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		var result []*NHIRiskScore
-		if r.memScores != nil {
+		if r.memScores != nil && tenantID == uuid.Nil {
 			for _, s := range r.memScores {
 				if s.Score >= threshold {
 					result = append(result, s)
@@ -128,9 +140,11 @@ func (r *NHIRiskPGRepo) ListHighRisk(ctx context.Context, threshold int) ([]*NHI
 	// scan via EvaluateRisk) and the query previously returned one row per NHI
 	// over the ENTIRE history, growing linearly with zero retention.
 	rows, err := r.pool.Query(ctx,
-		`SELECT DISTINCT ON (nhi_id) nhi_id, score, level, signals, evaluated_at
-		 FROM nhi_risk_scores WHERE score >= $1 AND evaluated_at > now() - interval '90 days'
-		 ORDER BY nhi_id, evaluated_at DESC LIMIT 500`, threshold)
+		`SELECT DISTINCT ON (rs.nhi_id) rs.nhi_id, rs.score, rs.level, rs.signals, rs.evaluated_at
+		 FROM nhi_risk_scores rs
+		 JOIN nhi_identities i ON i.id = rs.nhi_id AND i.tenant_id = $1
+		 WHERE rs.score >= $2 AND rs.evaluated_at > now() - interval '90 days'
+		 ORDER BY rs.nhi_id, rs.evaluated_at DESC LIMIT 500`, tenantID, threshold)
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/errors"
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -73,8 +74,16 @@ func (h *HTTPHandler) nhiGetRisk(w http.ResponseWriter, r *http.Request, path st
 	// Try PG first (persistent), fall back to in-memory.
 	// (#307 R125) the PG read error is logged now: the previous silent
 	// degradation made a store outage indistinguishable from "no data".
+	// (#458 R247) the risk ledger is id-keyed with no tenant column - the
+	// read is tenant-bound via the nhi_identities JOIN (fail-closed: no
+	// tenant context = no data).
+	tc, tcErr := ggidtenant.FromContext(r.Context())
+	if tcErr != nil {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "TENANT_REQUIRED", "tenant context required")
+		return
+	}
 	if h.nhiRiskPGRepo != nil {
-		score, err := h.nhiRiskPGRepo.GetRiskScore(r.Context(), nhiID)
+		score, err := h.nhiRiskPGRepo.GetRiskScore(r.Context(), tc.TenantID, nhiID)
 		if err == nil && score != nil {
 			writeJSON(w, http.StatusOK, score)
 			return
@@ -85,7 +94,10 @@ func (h *HTTPHandler) nhiGetRisk(w http.ResponseWriter, r *http.Request, path st
 		}
 	}
 
-	if h.nhiRiskEngine != nil {
+	// (#458 R247) the in-memory engine is id-keyed with zero tenant
+	// attribution - its fallback is platform-only; a tenant admin without
+	// the persistent store gets the honest no-data view.
+	if h.nhiRiskEngine != nil && sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 		score := h.nhiRiskEngine.GetRiskScore(nhiID)
 		if score == nil {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -113,12 +125,24 @@ func (h *HTTPHandler) nhiGetRisk(w http.ResponseWriter, r *http.Request, path st
 func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 	threshold := 50 // high and above
 
+	// (#458 R247) tenant-bound like the per-NHI read; no tenant context =
+	// honest empty view (fail-closed).
+	tc, tcErr := ggidtenant.FromContext(r.Context())
+	if tcErr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"alerts":    []*NHIRiskScore{},
+			"count":     0,
+			"threshold": threshold,
+			"source":    "denied-no-tenant",
+		})
+		return
+	}
 	// Try PG first (persistent), fall back to in-memory.
 	// (#307 R125) PG read errors are logged so a store outage is visible;
 	// the in-memory fallback response carries source:memory explicitly
 	// (the PG-success path already says source:postgres).
 	if h.nhiRiskPGRepo != nil {
-		alerts, err := h.nhiRiskPGRepo.ListHighRisk(r.Context(), threshold)
+		alerts, err := h.nhiRiskPGRepo.ListHighRisk(r.Context(), tc.TenantID, threshold)
 		if err == nil && alerts != nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"alerts":    alerts,
@@ -143,6 +167,17 @@ func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#458 R247) engine fallback is zero-attribution - platform-only;
+	// tenant admins get the honest empty view above.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"alerts":    []*NHIRiskScore{},
+			"count":     0,
+			"threshold": threshold,
+			"source":    "memory",
+		})
+		return
+	}
 	alerts := h.nhiRiskEngine.ListHighRisk(threshold)
 	if alerts == nil {
 		alerts = []*NHIRiskScore{}

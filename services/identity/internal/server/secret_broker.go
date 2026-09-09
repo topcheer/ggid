@@ -292,6 +292,19 @@ func sbHasAdminScope(scopes string) bool {
 	return false
 }
 
+// sbHasPlatformAdminScope reports whether the scope list carries the
+// PLATFORM admin scope only (#458 batch-3). Mirrors auth's
+// hasPlatformAdminScope: stores with zero tenant attribution must not
+// treat tenant:admin as global.
+func sbHasPlatformAdminScope(scopes string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		if strings.TrimSpace(sc) == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
+
 // sbScopeListed reports whether a single (gateway-injected) scope appears
 // verbatim in the comma-separated list (#274 R111).
 func sbScopeListed(scopes, target string) bool {

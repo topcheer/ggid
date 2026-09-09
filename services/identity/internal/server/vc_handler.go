@@ -76,8 +76,10 @@ func (h *HTTPHandler) handleVCVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleVCList(w http.ResponseWriter, r *http.Request) {
-	// (#388 R193) admin-only: lists platform-issued credentials.
-	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+	// (#388 R193 + #458 R247) platform-only: the VC store is an in-mem
+	// issuer-keyed map with ZERO tenant attribution - a tenant:admin must
+	// not enumerate another tenant's issuer credentials (#454 family).
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -92,10 +94,11 @@ func (h *HTTPHandler) handleVCList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleVCRevoke(w http.ResponseWriter, r *http.Request) {
-	// (#388 R193) SECURITY: revocation is admin-only - previously ANY
-	// authenticated user could revoke ANY issuer's credential by ID with no
-	// ownership check (integrity primitive).
-	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+	// (#388 R193 + #458 R247) SECURITY: revocation is an integrity
+	// primitive over a zero-attribution store; vcIDs are predictable
+	// (urn:vc:ggid:N), so a tenant:admin must not revoke another tenant's
+	// credentials - platform-only (#454 family).
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}

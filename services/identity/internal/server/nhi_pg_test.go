@@ -35,7 +35,8 @@ func TestNHIRiskPGRepo_ListHighRiskBounded(t *testing.T) {
 			t.Fatalf("SaveRiskScore: %v", err)
 		}
 	}
-	got, err := repo.ListHighRisk(ctx, 50)
+	// (#458 R247) mem-path tests pass uuid.Nil explicitly (unbound seed).
+	got, err := repo.ListHighRisk(ctx, uuid.Nil, 50)
 	if err != nil {
 		t.Fatalf("ListHighRisk: %v", err)
 	}
