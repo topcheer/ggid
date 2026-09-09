@@ -360,13 +360,97 @@ func (h *Handler) handleLoginSecurity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleIntrospectionConfig returns OAuth introspection configuration.
+// introspectionConfigDefaults is the pre-configuration wire shape (#53
+// batch-4 R238 - matches the values the fabricated read used to hardcode).
+var introspectionConfigDefaults = map[string]interface{}{
+	"enabled": true, "cache_ttl": 60, "require_client_auth": true,
+}
+
+// handleIntrospectionConfig manages OAuth introspection configuration.
+// (#53 batch-4 R238) was a fabricated read (hardcoded 200 with no storage).
+// Now backed by sys_config key oauth_introspection_config: GET falls back
+// to defaults when unconfigured; PUT persists after admin gating and
+// validation. HONESTY NOTE: no introspection execution path consumes this
+// config yet - enforcement is a tracked follow-up under #53; this surface
+// is configuration storage only.
 func (h *Handler) handleIntrospectionConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"enabled":             true,
-		"cache_ttl":           60,
-		"require_client_auth": true,
-	})
+	const cfgKey = "oauth_introspection_config"
+	switch r.Method {
+	case http.MethodGet:
+		if h.pool == nil {
+			writeJSON(w, http.StatusOK, introspectionConfigDefaults)
+			return
+		}
+		var raw []byte
+		err := h.pool.QueryRow(r.Context(),
+			`SELECT value FROM sys_config WHERE key = $1`, cfgKey).Scan(&raw)
+		if err != nil || raw == nil {
+			writeJSON(w, http.StatusOK, introspectionConfigDefaults)
+			return
+		}
+		var cfg map[string]interface{}
+		if json.Unmarshal(raw, &cfg) != nil || len(cfg) == 0 {
+			writeJSON(w, http.StatusOK, introspectionConfigDefaults)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg)
+	case http.MethodPut:
+		// Config write is a platform-admin surface (mfa-config precedent).
+		if !hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin") {
+			writeError(w, http.StatusForbidden, "platform:admin scope required")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var cfg struct {
+			Enabled           *bool `json:"enabled"`
+			CacheTTL          *int  `json:"cache_ttl"`
+			RequireClientAuth *bool `json:"require_client_auth"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if cfg.CacheTTL != nil && (*cfg.CacheTTL < 0 || *cfg.CacheTTL > 86400) {
+			writeError(w, http.StatusBadRequest, "cache_ttl must be within [0, 86400]")
+			return
+		}
+		if h.pool == nil {
+			writeError(w, http.StatusServiceUnavailable, "configuration store unavailable")
+			return
+		}
+		// Merge onto current (defaults when absent) so partial PUTs don't
+		// silently reset unspecified fields.
+		cur := map[string]interface{}{}
+		var raw []byte
+		if h.pool.QueryRow(r.Context(), `SELECT value FROM sys_config WHERE key = $1`, cfgKey).Scan(&raw) == nil && raw != nil {
+			_ = json.Unmarshal(raw, &cur)
+		}
+		if cfg.Enabled != nil {
+			cur["enabled"] = *cfg.Enabled
+		}
+		if cfg.CacheTTL != nil {
+			cur["cache_ttl"] = *cfg.CacheTTL
+		}
+		if cfg.RequireClientAuth != nil {
+			cur["require_client_auth"] = *cfg.RequireClientAuth
+		}
+		payload, err := json.Marshal(cur)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode config")
+			return
+		}
+		if _, err := h.pool.Exec(r.Context(), `
+			INSERT INTO sys_config (key, value, updated_at)
+			VALUES ($1, $2, NOW())
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+			cfgKey, payload); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist config")
+			return
+		}
+		writeJSON(w, http.StatusOK, cur)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 // handleNotifications handles notification endpoints.
