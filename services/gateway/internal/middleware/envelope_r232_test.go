@@ -11,7 +11,8 @@ import (
 // nested envelope, not private dialects.
 func TestWriteUnauthorized_CanonicalEnvelope(t *testing.T) {
 	rr := httptest.NewRecorder()
-	writeUnauthorized(rr, "invalid or expired token")
+	// (#460 R255) helper now takes r (delegates to WriteError for request_id).
+	writeUnauthorized(rr, httptest.NewRequest("GET", "/", nil), "invalid or expired token")
 	if rr.Code != 401 {
 		t.Fatalf("status = %d", rr.Code)
 	}

@@ -249,7 +249,7 @@ func CSRFProtect(next http.Handler) http.Handler {
 		// Safe methods don't need CSRF check, but we refresh the cookie
 		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 			if !SetCSRFCookie(w) {
-				writeForbidden(w, "failed to generate CSRF token")
+				writeForbidden(w, r, "failed to generate CSRF token")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -259,19 +259,19 @@ func CSRFProtect(next http.Handler) http.Handler {
 		// For unsafe methods, validate the double-submit token
 		cookieToken, err := r.Cookie("csrf_token")
 		if err != nil || cookieToken.Value == "" {
-			writeForbidden(w, "missing CSRF token")
+			writeForbidden(w, r, "missing CSRF token")
 			return
 		}
 
 		headerToken := r.Header.Get("X-CSRF-Token")
 		if headerToken == "" {
-			writeForbidden(w, "missing CSRF header")
+			writeForbidden(w, r, "missing CSRF header")
 			return
 		}
 
 		// Constant-time comparison to prevent timing attacks
 		if subtle.ConstantTimeCompare([]byte(cookieToken.Value), []byte(headerToken)) != 1 {
-			writeForbidden(w, "CSRF token mismatch")
+			writeForbidden(w, r, "CSRF token mismatch")
 			return
 		}
 
@@ -320,13 +320,11 @@ func generateCSRFToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
 }
 
-func writeForbidden(w http.ResponseWriter, msg string) {
-	// (#443 R232 sa-89 follow-up) canonical nested envelope.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusForbidden)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{"code": "permission_denied", "message": msg},
-	})
+func writeForbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	// (#460 R255) delegate to the WriteError family: same nested shape plus
+	// request_id envelope field + X-Request-ID header (4 CSRF callers gain
+	// both for free).
+	WriteError(w, r, http.StatusForbidden, "permission_denied", msg)
 }
 
 // --- Security Headers ---
@@ -746,7 +744,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
 				if required {
-					writeUnauthorized(w, "missing Authorization header")
+					writeUnauthorized(w, r, "missing Authorization header")
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -756,7 +754,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			parts := strings.SplitN(authHeader, " ", 2)
 			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 				if required {
-					writeUnauthorized(w, "invalid Authorization header format")
+					writeUnauthorized(w, r, "invalid Authorization header format")
 					return
 				}
 				// SECURITY (R226 P0): token present but invalid — clear the
@@ -825,7 +823,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 					slog.Warn("jwt signature-class validation failure", "error", err)
 				}
 				if required {
-					writeUnauthorized(w, "invalid or expired token")
+					writeUnauthorized(w, r, "invalid or expired token")
 					return
 				}
 				// SECURITY (R226 P0): signature/validation failure — strip the
@@ -845,7 +843,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			claims, ok := token.Claims.(jwt.MapClaims)
 			if !ok {
 				if required {
-					writeUnauthorized(w, "invalid token claims")
+					writeUnauthorized(w, r, "invalid token claims")
 					return
 				}
 				// SECURITY (R226 P0): unparseable claims — same fail-closed
@@ -889,7 +887,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				if !isPlatformAdmin {
 					// P1-3 fix: Always reject tenant mismatch, even when required=false.
 					// Silently allowing mismatched headers enables cross-tenant BOLA.
-					writeUnauthorized(w, "tenant mismatch: token tenant does not match request tenant")
+					writeUnauthorized(w, r, "tenant mismatch: token tenant does not match request tenant")
 					return
 				}
 			}
@@ -970,7 +968,7 @@ func CAECheck(isRevoked func(ctx context.Context, jti string) bool) func(http.Ha
 				return
 			}
 			if isRevoked(r.Context(), jti) {
-				writeUnauthorized(w, "session revoked (CAE)")
+				writeUnauthorized(w, r, "session revoked (CAE)")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -1000,11 +998,11 @@ func CAECheckWatermarkPipelined(check func(ctx context.Context, tenantID, userID
 					// membership still applies.
 					_, _, jtiRevoked, cerr := check(r.Context(), claims.TenantID, claims.Subject, jti)
 					if cerr != nil {
-						writeUnauthorized(w, "revocation check unavailable")
+						writeUnauthorized(w, r, "revocation check unavailable")
 						return
 					}
 					if jtiRevoked {
-						writeUnauthorized(w, "session revoked (CAE)")
+						writeUnauthorized(w, r, "session revoked (CAE)")
 						return
 					}
 				}
@@ -1013,15 +1011,15 @@ func CAECheckWatermarkPipelined(check func(ctx context.Context, tenantID, userID
 			}
 			wm, wmOK, jtiRevoked, cerr := check(r.Context(), claims.TenantID, claims.Subject, jti)
 			if cerr != nil {
-				writeUnauthorized(w, "revocation check unavailable")
+				writeUnauthorized(w, r, "revocation check unavailable")
 				return
 			}
 			if wmOK && time.Unix(claims.IssuedAt, 0).UTC().Compare(wm) <= 0 {
-				writeUnauthorized(w, "session revoked (CAE)")
+				writeUnauthorized(w, r, "session revoked (CAE)")
 				return
 			}
 			if jti != "" && jtiRevoked {
-				writeUnauthorized(w, "session revoked (CAE)")
+				writeUnauthorized(w, r, "session revoked (CAE)")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -1039,12 +1037,12 @@ func CAECheckWatermark(isRevoked func(ctx context.Context, jti string) bool,
 				if werr != nil {
 					// (#238 R95) fail-closed: Redis outage must not disable
 					// the revocation watermark layer for all tokens.
-					writeUnauthorized(w, "revocation check unavailable")
+					writeUnauthorized(w, r, "revocation check unavailable")
 					return
 				}
 				if ok {
 					if time.Unix(claims.IssuedAt, 0).UTC().Compare(wm) <= 0 {
-						writeUnauthorized(w, "session revoked (CAE)")
+						writeUnauthorized(w, r, "session revoked (CAE)")
 						return
 					}
 				}
@@ -1055,7 +1053,7 @@ func CAECheckWatermark(isRevoked func(ctx context.Context, jti string) bool,
 				return
 			}
 			if isRevoked(r.Context(), jti) {
-				writeUnauthorized(w, "session revoked (CAE)")
+				writeUnauthorized(w, r, "session revoked (CAE)")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -1087,16 +1085,11 @@ func TenantIDFromRequest(r *http.Request) (string, bool) {
 // (#443 R232) canonical nested envelope per #442 wire contract. The old
 // RFC7807 {type,title,detail} dialect carried no code field and differed in
 // shape from every service-side 401.
-func writeUnauthorized(w http.ResponseWriter, msg string) {
-	w.Header().Set("Content-Type", "application/json")
+func writeUnauthorized(w http.ResponseWriter, r *http.Request, msg string) {
+	// (#460 R255) WWW-Authenticate stays (RFC 6750), envelope delegates to
+	// the WriteError family (adds request_id + X-Request-ID; 15 callers).
 	w.Header().Set("WWW-Authenticate", `Bearer realm="ggid"`)
-	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{
-			"code":    "unauthenticated",
-			"message": msg,
-		},
-	})
+	WriteError(w, r, http.StatusUnauthorized, "unauthenticated", msg)
 }
 
 func loadPublicKey(path string) (*rsa.PublicKey, string, error) {
