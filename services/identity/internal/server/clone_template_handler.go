@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	crand "crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/ggid/ggid/services/identity/internal/domain"
 	"github.com/google/uuid"
 )
 
@@ -62,9 +66,42 @@ func (h *HTTPHandler) handleCreateFromTemplate(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadRequest, "template_id and email required")
 		return
 	}
-	// (#53 batch, sa-120 P2-7 landed R54) this endpoint previously
-	// fabricated 201 {status:created, temp_password} with ZERO
-	// user-creation calls - the #121 JIT-MFA honesty class. Until a real
-	// CreateUser path exists behind templates, fail honestly with 501.
-	writeJSONError(w, http.StatusNotImplemented, "create-from-template is not implemented")
+	// (#53 batch-4 R234) real wiring: load the template its sibling
+	// handleCloneTemplate persisted, create the user via the service funnel
+	// (length caps + ASCII-email gate apply), return the one-time temp
+	// password. The pre-501 stub fabricated a 201 with zero creation calls.
+	if h.identityPolicyMap == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "template store unavailable")
+		return
+	}
+	// pre-existing Get returns an empty map when the store is unwired and
+	// (nil, err) on not-found - both are a 404 here.
+	tpl, err := h.identityPolicyMap.Get(r.Context(), "identity_templates", req.TemplateID)
+	if err != nil || len(tpl) == 0 {
+		writeJSONError(w, http.StatusNotFound, "template not found")
+		return
+	}
+	tempPwdBytes := make([]byte, 9)
+	if _, err := crand.Read(tempPwdBytes); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to generate password")
+		return
+	}
+	tempPwd := base64.RawURLEncoding.EncodeToString(tempPwdBytes)
+	if req.Username == "" {
+		req.Username = "tpl-" + req.TemplateID + "-" + base64.RawURLEncoding.EncodeToString(tempPwdBytes[:4])
+	}
+	user, err := h.svc.CreateUser(r.Context(), &domain.CreateUserInput{
+		Username: req.Username, Email: req.Email, Password: tempPwd,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if tc, e := ggidtenant.FromContext(r.Context()); e == nil {
+		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+		h.publishAuditEvent("user.create_from_template", "success", "user", user.ID, tc.TenantID, actorID)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"status": "created", "user_id": user.ID, "temp_password": tempPwd,
+	})
 }
