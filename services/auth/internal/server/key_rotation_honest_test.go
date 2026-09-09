@@ -66,6 +66,7 @@ func TestHandleKeyRotate_DBFailure_InternalError(t *testing.T) {
 func TestHandleKeyList_NilRepo_ServiceUnavailable(t *testing.T) {
 	h := &Handler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/keys", nil)
+	req.Header.Set("X-Scopes", "platform:admin") // (#456) gate precedes repo check
 	w := httptest.NewRecorder()
 	h.handleKeyList(w, req)
 	if w.Code != http.StatusServiceUnavailable {
@@ -76,6 +77,7 @@ func TestHandleKeyList_NilRepo_ServiceUnavailable(t *testing.T) {
 func TestHandleKeyHistory_NilRepo_ServiceUnavailable(t *testing.T) {
 	h := &Handler{}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/keys/history", nil)
+	req.Header.Set("X-Scopes", "platform:admin") // (#456) gate precedes repo check
 	w := httptest.NewRecorder()
 	h.handleKeyHistory(w, req)
 	if w.Code != http.StatusServiceUnavailable {

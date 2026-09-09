@@ -106,38 +106,40 @@ func TestTrustedDevices_DeleteRequiresOwnership(t *testing.T) {
 func TestDeviceBinding_Ownership(t *testing.T) {
 	ts, _ := trustedDevicesServer(t)
 
-	// Bind without identity -> 400.
+	// (#458) bind now requires VERIFIED claims: no token (and a spoofable
+	// header is not identity anymore) -> 401.
 	resp, err := ts.Client().Post(ts.URL+"/api/v1/auth/sessions/bind-device", "application/json",
-		strings.NewReader(`{"token_jti":"jti-1","device_fingerprint":"fp-1"}`))
+		strings.NewReader(`{"token_jti":"jti-1","fingerprint":"fp-1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("bind without X-User-ID: expected 400, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("bind without claims: expected 401, got %d", resp.StatusCode)
+	}
+	spoof, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/sessions/bind-device",
+		strings.NewReader(`{"token_jti":"jti-1","fingerprint":"fp-1"}`))
+	spoof.Header.Set("X-User-ID", "u1") // header alone must NOT authenticate
+	resp2, err2 := ts.Client().Do(spoof)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Errorf("spoofed-header bind: expected 401, got %d", resp2.StatusCode)
 	}
 
-	// Bind as u1.
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/sessions/bind-device",
-		strings.NewReader(`{"token_jti":"jti-1","fingerprint":"fp-1"}`))
-	req.Header.Set("X-User-ID", "u1")
-	resp, err = ts.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bd := make([]byte, 512)
-	nb, _ := resp.Body.Read(bd)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bind as owner: expected 200, got %d body=%s", resp.StatusCode, string(bd[:nb]))
-	}
+	// Seed the binding directly (claims minting needs signing infra; the
+	// ownership legs below exercise the check/unbind gates over headers).
+	BindDevice("jti-1", "u1", "fp-1", "", "")
 	if b, ok := loadBinding("jti-1"); !ok || b.UserID != "u1" {
 		t.Fatalf("binding not owned by u1: %+v", b)
 	}
 
 	// u2 checks u1's JTI -> 403 (was: leak of fingerprint/IP/UA).
+	var req *http.Request
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/sessions/check-device",
-		strings.NewReader(`{"token_jti":"jti-1","device_fingerprint":"fp-1"}`))
+		strings.NewReader(`{"token_jti":"jti-1","fingerprint":"fp-1"}`))
 	req.Header.Set("X-User-ID", "u2")
 	resp, err = ts.Client().Do(req)
 	if err != nil {
