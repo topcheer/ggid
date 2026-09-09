@@ -96,11 +96,20 @@ func (h *Handler) handleDeviceBind(w http.ResponseWriter, r *http.Request) {
 	// (#182 R72) bind in the caller's name: bindings were stored userless
 	// ("user_id": "") while trusted:true - any authenticated user could
 	// pollute the admin-visible table with garbage JTIs.
-	callerID := r.Header.Get("X-User-ID")
-	if callerID == "" {
-		writeError(w, http.StatusBadRequest, "caller identity required")
+	// (#458 R245) trust-injection kill (#455 class): the binding owner was
+	// taken from the raw X-User-ID header - any caller could attribute a
+	// binding to a victim. Verified claims are the only identity source.
+	claims, cerr := h.parseTokenFromHeader(r)
+	if cerr != nil {
+		writeError(w, http.StatusUnauthorized, "authentication failed")
 		return
 	}
+	claimsUID, uerr := userIDFromClaims(claims)
+	if uerr != nil {
+		writeError(w, http.StatusUnauthorized, "authentication failed")
+		return
+	}
+	callerID := claimsUID.String()
 	binding := BindDevice(req.TokenJTI, callerID, req.Fingerprint, req.UserAgent, req.IPAddress)
 	if h.memMapRepo != nil {
 		h.memMapRepo.StoreDeviceBinding(r.Context(), map[string]any{
@@ -134,7 +143,10 @@ func (h *Handler) handleDeviceCheck(w http.ResponseWriter, r *http.Request) {
 	// (fingerprint/IP/UA) for ANY JTI to any caller.
 	if binding != nil && binding.UserID != "" {
 		callerID := r.Header.Get("X-User-ID")
-		if callerID == "" || (callerID != binding.UserID && !hasAdminScope(r)) {
+		// (#458 R245) cross-user binding read leaks fingerprint/IP/UA and
+		// is bounded by NO tenant attribution in the cache - platform-only
+		// for other users (#454 family).
+		if callerID == "" || (callerID != binding.UserID && !hasPlatformAdminScope(r)) {
 			writeError(w, http.StatusForbidden, "binding belongs to another user")
 			return
 		}
@@ -169,7 +181,9 @@ func (h *Handler) handleDeviceUnbind(w http.ResponseWriter, r *http.Request) {
 	// (#182 R72) ownership: unbind used to delete ANY JTI's binding.
 	if b, ok := loadBinding(req.TokenJTI); ok && b.UserID != "" {
 		callerID := r.Header.Get("X-User-ID")
-		if callerID == "" || (callerID != b.UserID && !hasAdminScope(r)) {
+		// (#458 R245) cross-user unbind (delete any JTI) - platform-only
+		// for other users (#454 family; cache has no tenant attribution).
+		if callerID == "" || (callerID != b.UserID && !hasPlatformAdminScope(r)) {
 			writeError(w, http.StatusForbidden, "binding belongs to another user")
 			return
 		}

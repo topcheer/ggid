@@ -56,7 +56,10 @@ func (h *Handler) handleBiometricEnroll(w http.ResponseWriter, r *http.Request) 
 	// SECURITY (#242 R96): bind enrollment to the authenticated caller -
 	// body user_id was verbatim, allowing enroll-as-victim.
 	caller, ok := h.deviceFPCaller(r)
-	if !ok || (caller != req.UserID && !hasAdminScope(r)) {
+	// (#458 R245) cross-user enrollment = minting an auth factor for a
+	// victim; tenant:admin is NOT global over the biometric store (zero
+	// tenant attribution - #454 family), platform-only for others.
+	if !ok || (caller != req.UserID && !hasPlatformAdminScope(r)) {
 		writeError(w, http.StatusForbidden, "cannot enroll biometrics for another user")
 		return
 	}
@@ -142,7 +145,9 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 	// with enroll-as-victim would confirm an attacker template as the
 	// victim's factor.
 	vcaller, vok := h.deviceFPCaller(r)
-	if !vok || (vcaller != req.UserID && !hasAdminScope(r)) {
+	// (#458 R245) cross-user verify is a biometric oracle; platform-only
+	// for other users (tenant:admin not global - #454 family).
+	if !vok || (vcaller != req.UserID && !hasPlatformAdminScope(r)) {
 		writeError(w, http.StatusForbidden, "cannot verify biometrics for another user")
 		return
 	}
