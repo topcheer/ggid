@@ -2988,16 +2988,27 @@ func (h *Handler) rememberDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if body.Fingerprint == "" {
-		writeError(w, http.StatusBadRequest, "fingerprint is required")
+	if !validDeviceFingerprint(body.Fingerprint) {
+		writeError(w, http.StatusBadRequest, "invalid fingerprint format")
 		return
 	}
-	if body.UserID == "" {
-		body.UserID = r.Header.Get("X-User-ID")
+	if len(body.DeviceName) > 128 {
+		writeError(w, http.StatusBadRequest, "device_name too long")
+		return
 	}
-	userUUID, err := uuid.Parse(body.UserID)
+	// (#455 R243) trust injection killed: user_id used to come from the
+	// request body / X-User-ID header with no claims check, letting any
+	// caller pre-mark MFA-bypass trust for an arbitrary victim. The user
+	// segment of ggid:trusted_device:<tenant>:<user>:<fp> is now ALWAYS the
+	// authenticated principal from the verified token.
+	claims, err := h.parseTokenFromHeader(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user_id")
+		writeError(w, http.StatusUnauthorized, "authentication failed")
+		return
+	}
+	userUUID, err := userIDFromClaims(claims)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "authentication failed")
 		return
 	}
 

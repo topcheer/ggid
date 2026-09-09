@@ -526,8 +526,16 @@ func (h *Handler) handleDeviceBindings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if body.Fingerprint == "" {
-			writeError(w, http.StatusBadRequest, "fingerprint is required")
+		// (#455 R243) fingerprint format enforced at both bind POSTs: the
+		// canonical producer emits 32 lowercase hex chars (sha256 prefix,
+		// device_tracking.go:85); anything else - colons, megabyte blobs -
+		// must not reach the Redis key. DeviceName capped.
+		if !validDeviceFingerprint(body.Fingerprint) {
+			writeError(w, http.StatusBadRequest, "invalid fingerprint format")
+			return
+		}
+		if len(body.DeviceName) > 128 {
+			writeError(w, http.StatusBadRequest, "device_name too long")
 			return
 		}
 		if err := h.authSvc.RememberTrustedDevice(r.Context(), userID, body.Fingerprint, body.DeviceName); err != nil {
@@ -589,3 +597,18 @@ func (h *Handler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 // Ensure imports are used.
 var _ = json.Marshal
 var _ = fmt.Sprintf
+
+// validDeviceFingerprint (#455 R243): canonical device fingerprints are
+// lowercase hex (producer emits sha256[:16] = 32 chars); accept 32..128 hex
+// so future hash widths pass, reject everything else.
+func validDeviceFingerprint(fp string) bool {
+	if len(fp) < 32 || len(fp) > 128 {
+		return false
+	}
+	for _, c := range fp {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
