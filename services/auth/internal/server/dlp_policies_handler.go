@@ -29,14 +29,14 @@ func (h *Handler) handleDLPPoliciesCRUD(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		h.listDLPPolicies(w, r)
 	case http.MethodPost, http.MethodPut, http.MethodDelete:
-		// (#390 R196, sa-160/sa-162; R45 sa-83 recorded this ungated but
-		// the fix never landed) DLP rules control PII masking/redaction -
-		// the identity-service twin has required admin scope since #113
-		// R48; these mutations write DURABLE rows (auth_dlp_policies table
-		// in the map-repo's Postgres) with no tenant dimension, so any
-		// authenticated user could rewrite the masking policy family-wide.
-		// Mirrors the twin's posture: mutations admin-only, GET stays any.
-		if !hasAdminScope(r) {
+		// (#390 R196 + #458 R248) DLP rules control PII masking/redaction;
+		// these mutations write DURABLE rows (auth_dlp_policies) with NO
+		// tenant dimension - a tenant:admin rewriting them mutates the
+		// masking policy family-wide (cross-tenant config tampering,
+		// #454/#458 family): platform-only. GET is admin-gated now too
+		// (see listDLPPolicies) - policy content enumerates the PII
+		// masking surface.
+		if !hasPlatformAdminScope(r) {
 			writeError(w, http.StatusForbidden, "admin scope required")
 			return
 		}
@@ -53,6 +53,13 @@ func (h *Handler) handleDLPPoliciesCRUD(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) listDLPPolicies(w http.ResponseWriter, r *http.Request) {
+	// (#458 R248) the GET arm had NO gate at all - any authenticated user
+	// could enumerate the whole (tenantless) policy family incl. PII field
+	// names and mask rules. Admin gate now; store stays platform-owned.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if h.memMapRepo != nil {
 		policies, err := h.memMapRepo.ListJSON(r.Context(), "auth_dlp_policies")
 		if err == nil && policies != nil {

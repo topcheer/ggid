@@ -31,10 +31,12 @@ func (h *Handler) handlePasswordHistoryConfig(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusOK, cfg)
 
 	case http.MethodPut, http.MethodPost:
-		// (#409 R210) tenant-wide password policy is admin territory -
-		// any authenticated user could previously weaken complexity/
-		// rotation/history for the whole tenant (#402 family shape).
-		if !hasAdminScope(r) {
+		// (#409 R210 + #458 R248) the store is a SINGLE global config -
+		// one tenant:admin's PUT weakened complexity/rotation/history for
+		// EVERY tenant, not just their own (the R210 comment said
+		// "tenant-wide" but the store has no tenant dimension).
+		// Platform-only until the config gains tenant attribution.
+		if !hasPlatformAdminScope(r) {
 			writeError(w, http.StatusForbidden, "admin scope required")
 			return
 		}

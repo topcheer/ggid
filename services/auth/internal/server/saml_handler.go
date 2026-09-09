@@ -270,8 +270,12 @@ func (h *Handler) getSAMLConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) putSAMLConfig(w http.ResponseWriter, r *http.Request) {
-	// SECURITY: modifying SAML configuration requires admin scope
-	if !hasAdminScope(r) {
+	// SECURITY (#458 R248): saml_config is a platform-global trust
+	// anchor (sys_config single blob, "platform-global (no tenant
+	// filter)" per the GET arm's note) - a tenant:admin rewriting it
+	// changes SSO trust for EVERY tenant. Platform-only; GET stays
+	// OR-admin (read of platform config, family A-GLOBAL precedent).
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}

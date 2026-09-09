@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -36,12 +35,13 @@ func (h *Handler) handleDeviceTrustScore(w http.ResponseWriter, r *http.Request)
 	deviceID = strings.TrimSuffix(deviceID, "/trust-score")
 	// Try PG first.
 	if h.memMapRepo != nil {
-		trusts, _ := h.memMapRepo.ListDeviceTrusts(r.Context())
-		for _, row := range trusts {
-			if did, ok := row["device_id"]; ok && fmt.Sprintf("%v", did) == deviceID {
-				writeJSON(w, http.StatusOK, row)
-				return
-			}
+		// (#458 R248 perf) the read pulled EVERY row (ListJSON full scan,
+		// no WHERE/LIMIT) then matched device_id in Go - the table is
+		// keyed BY device id (StoreDeviceTrust), so a direct GetJSON is
+		// O(1) and the unbounded-scan amplification disappears.
+		if row, _ := h.memMapRepo.GetJSON(r.Context(), "auth_device_trusts", deviceID); row != nil {
+			writeJSON(w, http.StatusOK, row)
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -34,10 +34,18 @@ func TestPasswordHistoryConfigAdminGate(t *testing.T) {
 		t.Fatalf("config PUT without admin scope: got %d want 403 (#409)", rr.Code)
 	}
 
+	// (#458 R248) the store is a single global config - tenant:admin
+	// changing it for EVERY tenant is now platform-only.
 	req.Header.Set("X-Scopes", "tenant:admin")
 	rr = httptest.NewRecorder()
 	h.handlePasswordHistoryConfig(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("tenant:admin config PUT must be 403 (global store), got %d (#458)", rr.Code)
+	}
+	req.Header.Set("X-Scopes", "platform:admin")
+	rr = httptest.NewRecorder()
+	h.handlePasswordHistoryConfig(rr, req)
 	if rr.Code != http.StatusOK {
-		t.Fatalf("admin config PUT should apply: got %d body=%s", rr.Code, rr.Body.String())
+		t.Fatalf("platform config PUT should apply: got %d body=%s", rr.Code, rr.Body.String())
 	}
 }

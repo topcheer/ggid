@@ -26,10 +26,11 @@ func TestEnrollmentCampaignsAdminGate(t *testing.T) {
 		t.Fatalf("campaign POST without admin scope: got %d want 403 (#397)", rr.Code)
 	}
 
-	// Admin scope passes the gate (in-memory store append path).
+	// (#458 R248) the shared global store is platform-only now:
+	// tenant:admin 403, platform:admin passes (in-memory append path).
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/enrollment/campaigns",
 		strings.NewReader(`{"name":"c","method":"email"}`))
-	req.Header.Set("X-Scopes", "tenant:admin")
+	req.Header.Set("X-Scopes", "platform:admin")
 	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
 	rr = httptest.NewRecorder()
 	h.handleEnrollmentCampaigns(rr, req)

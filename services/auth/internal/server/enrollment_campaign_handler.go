@@ -30,11 +30,12 @@ var (
 )
 
 func (h *Handler) handleEnrollmentCampaigns(w http.ResponseWriter, r *http.Request) {
-	// (#397 R205) campaign CRUD is an admin configuration surface: any
-	// tenant member with a valid JWT used to reach this (gateway static
-	// fallback default-allows unknown prefixes) and write the shared
-	// store rendered in other tenants' admin console. Mirror #309 CAE.
-	if !hasAdminScope(r) {
+	// (#397 R205 + #458 R248) campaign CRUD is an admin configuration
+	// surface - and the store is a SHARED global (this comment already
+	// admitted "the shared store rendered in other tenants' admin
+	// console"): a tenant:admin writing campaigns mutates every tenant's
+	// view. Zero-tenant-attribution store -> platform-only (#454 family).
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
