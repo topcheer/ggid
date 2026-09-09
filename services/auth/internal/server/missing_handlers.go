@@ -206,15 +206,20 @@ func (h *Handler) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 
 // handleConsent handles user consent management.
 func (h *Handler) handleConsent(w http.ResponseWriter, r *http.Request) {
+	// (#457 R245) the real consent store lives in the OAuth service
+	// (consent_records, #53 batch-3); this auth-side single-noun route was
+	// an echo stub with zero persistence and zero auth - POST/DELETE lied
+	// about compliance-critical mutations. Honest 501; GET stays the
+	// honest empty view (auth holds no consent records).
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+		writeError(w, http.StatusNotImplemented, "consent management is not implemented on the auth service")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"consents": []interface{}{},
 		})
-	case http.MethodPost:
-		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "consent granted"})
-	case http.MethodDelete:
-		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "consent revoked"})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -222,15 +227,21 @@ func (h *Handler) handleConsent(w http.ResponseWriter, r *http.Request) {
 
 // handleDelegation handles delegation management.
 func (h *Handler) handleDelegation(w http.ResponseWriter, r *http.Request) {
+	// (#457 R245) the real delegation store lives in the identity service
+	// (delegation_handler + delegation_repo, plural /delegations route on
+	// this mux is the real handler) - this single-noun sibling echoed
+	// "delegation created/revoked" with zero persistence, painting an
+	// unauthorized delegation-management illusion. Honest 501; GET stays
+	// the honest empty view.
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+		writeError(w, http.StatusNotImplemented, "delegation management is not implemented on the auth service")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"delegations": []interface{}{},
 		})
-	case http.MethodPost:
-		writeJSON(w, http.StatusCreated, map[string]interface{}{"status": "delegation created"})
-	case http.MethodDelete:
-		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "delegation revoked"})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
