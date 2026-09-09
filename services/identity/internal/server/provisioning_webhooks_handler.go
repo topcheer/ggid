@@ -78,6 +78,10 @@ func (h *HTTPHandler) handleProvisioningWebhooks(w http.ResponseWriter, r *http.
 		validEvents := map[string]bool{
 			"user.created": true, "user.updated": true, "user.deactivated": true,
 			"user.deleted": true, "user.reactivated": true, "user.role_changed": true,
+			// (#53 R234 sa-93 P2) console settings/webhooks page and
+			// docs/webhook-guide.md offer user.suspended - rejecting it with
+			// 400 broke the documented contract.
+			"user.suspended": true,
 		}
 		for _, e := range req.Events {
 			if !validEvents[e] {

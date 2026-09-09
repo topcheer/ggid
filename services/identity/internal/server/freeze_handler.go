@@ -3,114 +3,95 @@ package server
 import (
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
-// userFreezeRecord tracks freeze/unfreeze operations.
-type userFreezeRecord struct {
-	UserID          string `json:"user_id"`
-	Status          string `json:"status"` // frozen, active
-	Reason          string `json:"reason"`
-	FrozenAt        string `json:"frozen_at,omitempty"`
-	UnfrozenAt      string `json:"unfrozen_at,omitempty"`
-	FrozenBy        string `json:"frozen_by,omitempty"`
-	SessionsRevoked int    `json:"sessions_revoked"`
-}
-
-var userFreezeStore = struct {
-	sync.RWMutex
-	data map[string]*userFreezeRecord
-}{data: make(map[string]*userFreezeRecord)}
-
-// POST /api/v1/users/{id}/freeze — emergency freeze: revoke sessions, block login
-// POST /api/v1/users/{id}/unfreeze — restore user access
+// (#53 batch-4 R234) freeze/unfreeze persisted via the real users table:
+// freeze = status 'locked' (temporary, reversible - same concept the status
+// endpoint maps "suspended" onto), unfreeze = 'active'. The R24/R25 501 guard
+// and the in-memory store (which fabricated sessions_revoked=5) are gone.
+// Declared wire semantics vs the pre-501 stub:
+//   - status is persisted (was: vanished on restart);
+//   - no fabricated sessions_revoked count (omitted: no real source yet -
+//     wiring the NATS ggid.session.revoke publisher is a follow-up);
+//   - login_blocked mirrors the stored locked status;
+//   - tenant from the gateway-verified JWT context.
 func (h *HTTPHandler) handleFreezeUnfreeze(w http.ResponseWriter, r *http.Request) {
-	// (#53 R24/R25 batch 2) Previously this mutating endpoint wrote to an
-	// in-memory store: every freeze/unfreeze - an emergency security control "succeeded" with 200/201 and silently
-	// vanished on restart (freeze even fabricated a sessions_revoked
-	// count). Until real persistence lands, fail honestly.
-	writeJSONError(w, http.StatusNotImplemented, "freeze/unfreeze is not implemented: writes were not persisted (see issue #53)")
-	return
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-
-	// Extract user ID and action from path
-	path := r.URL.Path
-	userID := ""
-	action := ""
-	if idx := strings.Index(path, "/users/"); idx >= 0 {
-		rest := path[idx+len("/users/"):]
-		if fIdx := strings.Index(rest, "/freeze"); fIdx >= 0 {
-			userID = rest[:fIdx]
-			action = "freeze"
-		} else if ufIdx := strings.Index(rest, "/unfreeze"); ufIdx >= 0 {
-			userID = rest[:ufIdx]
-			action = "unfreeze"
-		}
+	tc, _ := ggidtenant.FromContext(r.Context())
+	if tc == nil {
+		writeJSONError(w, http.StatusUnauthorized, "authentication and tenant context required")
+		return
 	}
 
-	if userID == "" || action == "" {
+	// path: /api/v1/users/{id}/freeze|unfreeze
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
+	if len(parts) != 2 || (parts[1] != "freeze" && parts[1] != "unfreeze") {
 		writeJSONError(w, http.StatusBadRequest, "user ID and action (freeze/unfreeze) are required")
 		return
 	}
-	if _, err := uuid.Parse(userID); err != nil {
+	action := parts[1]
+	userID, err := uuid.Parse(parts[0])
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid user_id")
 		return
 	}
 
-	userFreezeStore.Lock()
-	defer userFreezeStore.Unlock()
-
-	record, exists := userFreezeStore.data[userID]
-	if !exists {
-		record = &userFreezeRecord{UserID: userID, Status: "active"}
-		userFreezeStore.data[userID] = record
+	// Current status drives the 409 semantics and honest unfreeze gating.
+	current, err := h.svc.GetUser(r.Context(), userID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 
-	switch action {
-	case "freeze":
-		if record.Status == "frozen" {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error": "user already frozen",
-			})
+	if action == "freeze" {
+		if string(current.Status) == "locked" {
+			writeJSONError(w, http.StatusConflict, "user already frozen")
 			return
 		}
-		record.Status = "frozen"
-		record.FrozenAt = time.Now().UTC().Format(time.RFC3339)
-		record.SessionsRevoked = 5 // simulated count
-		record.Reason = "emergency_freeze"
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"user_id":          userID,
-			"status":           "frozen",
-			"frozen_at":        record.FrozenAt,
-			"sessions_revoked": record.SessionsRevoked,
-			"login_blocked":    true,
-			"reason":           record.Reason,
-		})
-
-	case "unfreeze":
-		if record.Status != "frozen" {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error": "user is not frozen",
-			})
+		if _, err := h.svc.SetUserStatus(r.Context(), userID, "locked"); err != nil {
+			writeServiceError(w, err)
 			return
 		}
-		record.Status = "active"
-		record.UnfrozenAt = time.Now().UTC().Format(time.RFC3339)
-		record.Reason = ""
-
+		h.publishAuditEvent("user.freeze", "success", "user", userID, tc.TenantID, auditActor(r))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user_id":         userID,
-			"status":          "active",
-			"unfrozen_at":     record.UnfrozenAt,
-			"login_blocked":   false,
-			"requires_reauth": true,
+			"user_id":       userID,
+			"status":        "frozen", // wire compat: DB stores 'locked'
+			"frozen_at":     now,
+			"login_blocked": true,
+			"reason":        "emergency_freeze",
 		})
+		return
 	}
+
+	// unfreeze
+	if string(current.Status) != "locked" {
+		writeJSONError(w, http.StatusConflict, "user is not frozen")
+		return
+	}
+	if _, err := h.svc.SetUserStatus(r.Context(), userID, "active"); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	h.publishAuditEvent("user.unfreeze", "success", "user", userID, tc.TenantID, auditActor(r))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id":         userID,
+		"status":          "active",
+		"unfrozen_at":     now,
+		"login_blocked":   false,
+		"requires_reauth": true,
+	})
+}
+
+// auditActor extracts the acting user from the gateway-verified header.
+func auditActor(r *http.Request) uuid.UUID {
+	id, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+	return id
 }

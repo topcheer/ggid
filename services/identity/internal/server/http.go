@@ -499,8 +499,6 @@ func (h *HTTPHandler) registerRoutes() {
 
 	// Org transfer
 	h.mux.HandleFunc("/api/v1/users/transfer-org", h.handleTransferOrg)
-	h.mux.HandleFunc("/api/v1/users/freeze", h.handleFreezeUnfreeze)
-	h.mux.HandleFunc("/api/v1/users/unfreeze", h.handleFreezeUnfreeze)
 	h.mux.HandleFunc("/api/v1/users/risk-profile", h.handleRiskProfile)
 	h.mux.HandleFunc("/api/v1/users/consent-registry", h.handleConsentRegistry)
 	h.mux.HandleFunc("/api/v1/users/aliases", h.handleUserAliases)
@@ -584,6 +582,13 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
 	if len(parts) == 0 || parts[0] == "" {
 		writeJSONError(w, http.StatusBadRequest, "user ID is required")
+		return
+	}
+	// (#53 batch-4 R234) /users/{id}/freeze|unfreeze delegate to the freeze
+	// handler (the old literal /users/freeze registration could never carry
+	// the {id} segment the parser expected).
+	if len(parts) == 2 && (parts[1] == "freeze" || parts[1] == "unfreeze") {
+		h.handleFreezeUnfreeze(w, r)
 		return
 	}
 
