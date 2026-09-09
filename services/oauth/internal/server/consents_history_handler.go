@@ -14,6 +14,17 @@ import (
 // history is backed by the real consent_records store.
 var consentHistoryPool *pgxpool.Pool
 
+// consentHistorySQL is the pinned history query (#53 R27 regression): the
+// shape test in consent_store_wiring_test.go asserts the tenant filter
+// (incl. the legacy uuid.Nil merge), the user_id::text cast, and LIMIT 200
+// survive refactors - the pool type is concrete, so SQL-shape pinning is
+// the honest equivalent of a mirrorPool routing assertion.
+const consentHistorySQL = `
+	SELECT id, client_id, scopes, status, granted_at, withdrawn_at
+	FROM consent_records
+	WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
+	ORDER BY granted_at DESC LIMIT 200`
+
 // consentHistoryEntry represents a consent grant or revocation event.
 type consentHistoryEntry struct {
 	ID        string   `json:"id"`
@@ -71,11 +82,7 @@ func handleConsentsHistory(w http.ResponseWriter, r *http.Request) {
 	// same clause identity's consent registry uses, so both consent surfaces
 	// show the caller the same set of records.
 	if consentHistoryPool != nil {
-		rows, qerr := consentHistoryPool.Query(r.Context(), `
-			SELECT id, client_id, scopes, status, granted_at, withdrawn_at
-			FROM consent_records
-			WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
-			ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
+		rows, qerr := consentHistoryPool.Query(r.Context(), consentHistorySQL, tid, uid.String())
 		if qerr != nil {
 			slog.Warn("consents history query failed", "error", qerr)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to load consent history"}})

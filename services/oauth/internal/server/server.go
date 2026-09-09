@@ -400,6 +400,15 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 // buildHandler creates the HTTP mux with all OAuth/OIDC endpoints.
+// consentListSQL is the pinned consent/list query (#53 R27 regression):
+// tenant filter (incl. legacy uuid.Nil merge), user_id::text cast, and
+// LIMIT 200 are asserted by consent_store_wiring_test.go.
+const consentListSQL = `
+	SELECT client_id, scopes, granted_at, expires_at, status
+	FROM consent_records
+	WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
+	ORDER BY granted_at DESC LIMIT 200`
+
 func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *service.RotatingKeyProvider, auditPub *audit.Publisher, trustValidator *TrustChainValidator, pool *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
@@ -2368,11 +2377,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusOK, map[string]any{"consents": []any{}})
 			return
 		}
-		rows, qerr := pool.Query(r.Context(), `
-			SELECT client_id, scopes, granted_at, expires_at, status
-			FROM consent_records
-			WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
-			ORDER BY granted_at DESC LIMIT 200`, tid, uid.String())
+		rows, qerr := pool.Query(r.Context(), consentListSQL, tid, uid.String())
 		if qerr != nil {
 			slog.Warn("consent list query failed", "error", qerr)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to list consents"}})

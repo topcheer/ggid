@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,4 +226,31 @@ func TestConsentList_MethodNotAllowed(t *testing.T) {
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", w.Code)
 	}
+}
+
+// (#53 R27) SQL-shape pinning: consentHistoryPool/consent-list's pool are
+// concrete *pgxpool.Pool (no fake injection), so the routing-critical
+// clauses are pinned on the named query consts - the honest equivalent of
+// a mirrorPool SQL assertion. Guards refactors from dropping the tenant
+// filter (BOLA), the ::text cast (TEXT/uuid no implicit cast), or the bound.
+func TestConsentSQL_ShapePinned(t *testing.T) {
+	mustContain := func(sql, name string, subs ...string) {
+		t.Helper()
+		for _, sub := range subs {
+			if !strings.Contains(sql, sub) {
+				t.Errorf("%s: query must keep %q (got: %s)", name, sub, sql)
+			}
+		}
+	}
+	shape := []string{
+		"FROM consent_records",
+		// tenant scope + legacy pre-fix uuid.Nil rows merged (#53 R27).
+		"(tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000')",
+		// user_id is TEXT in consent_records; uuid param needs the cast.
+		"user_id=$2::text",
+		"ORDER BY granted_at DESC",
+		"LIMIT 200",
+	}
+	mustContain(consentHistorySQL, "consentHistorySQL", shape...)
+	mustContain(consentListSQL, "consentListSQL", shape...)
 }
