@@ -11,12 +11,14 @@ import { useTranslations } from "@/lib/i18n";
 interface RateLimitConfig {
   login_rate_limit: number;
   login_window_seconds: number;
-  register_rate_limit: number;
-  register_window_seconds: number;
-  ip_rate_limit: number;
-  ip_window_seconds: number;
-  tenant_rate_limit: number;
-  tenant_window_seconds: number;
+  // (#53 batch-4) these rows are honest-null until the limiter reads
+  // config - render "not enforced" instead of invented numbers.
+  register_rate_limit: number | null;
+  register_window_seconds: number | null;
+  ip_rate_limit: number | null;
+  ip_window_seconds: number | null;
+  tenant_rate_limit: number | null;
+  tenant_window_seconds: number | null;
 }
 
 interface ClientRateLimit {
@@ -75,7 +77,7 @@ export default function RateLimitPanelPage() {
     { label: "Registration", icon: Activity, value: authLimits.register_rate_limit, window: authLimits.register_window_seconds, color: "amber" },
     { label: "Per IP", icon: Server, value: authLimits.ip_rate_limit, window: authLimits.ip_window_seconds, color: "blue" },
     { label: "Per Tenant", icon: Gauge, value: authLimits.tenant_rate_limit, window: authLimits.tenant_window_seconds, color: "purple" },
-  ] : [];
+  ] : []; // value/window may be null (#53): rendered as "not enforced" below
 
   return (
     <div className="space-y-6">
@@ -126,21 +128,27 @@ export default function RateLimitPanelPage() {
                   <Icon className={`h-4 w-4 ${c.text}`} />
                   <span className="text-xs font-semibold uppercase text-gray-400">{lim.label}</span>
                 </div>
-                <div className="flex items-baseline gap-1">
-                  <span className={`text-3xl font-bold ${c.text}`}>{lim.value}</span>
-                  <span className="text-sm text-gray-400">requests</span>
-                </div>
-                <div className="mt-2 flex items-center gap-1 text-xs text-gray-400">
-                  <Clock className="h-3 w-3" />
-                  per {lim.window < 60 ? `${lim.window}s` : `${lim.window / 60}min`}
-                </div>
-                {/* Visual gauge */}
-                <div className="mt-3 h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-                  <div
-                    className={`h-full rounded-full ${c.bar}`}
-                    style={{ width: `${Math.min((lim.value / Math.max(...limits.map(l => l.value))) * 100, 100)}%` }}
-                  />
-                </div>
+                {lim.value == null ? (
+                  <div className="mt-1 text-xs text-gray-400 italic">not enforced (#53)</div>
+                ) : (
+                  <>
+                    <div className="flex items-baseline gap-1">
+                      <span className={`text-3xl font-bold ${c.text}`}>{lim.value}</span>
+                      <span className="text-sm text-gray-400">requests</span>
+                    </div>
+                    <div className="mt-2 flex items-center gap-1 text-xs text-gray-400">
+                      <Clock className="h-3 w-3" />
+                      per {lim.window != null && lim.window < 60 ? `${lim.window}s` : `${(lim.window ?? 0) / 60}min`}
+                    </div>
+                    {/* Visual gauge */}
+                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                      <div
+                        className={`h-full rounded-full ${c.bar}`}
+                        style={{ width: `${Math.min((lim.value / Math.max(...limits.map(l => l.value ?? 0))) * 100, 100)}%` }}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}
@@ -221,15 +229,15 @@ export default function RateLimitPanelPage() {
             </div>
             <div>
               <span className="text-gray-400">Max registrations:</span>
-              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.register_rate_limit} per {authLimits.register_window_seconds / 60}min</span>
+              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.register_rate_limit == null ? "not enforced" : `${authLimits.register_rate_limit} per ${authLimits.register_window_seconds! / 60}min`}</span>
             </div>
             <div>
               <span className="text-gray-400">IP throttle:</span>
-              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.ip_rate_limit} per {authLimits.ip_window_seconds}s</span>
+              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.ip_rate_limit == null ? "not enforced" : `${authLimits.ip_rate_limit} per ${authLimits.ip_window_seconds}s`}</span>
             </div>
             <div>
               <span className="text-gray-400">Tenant cap:</span>
-              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.tenant_rate_limit} per {authLimits.tenant_window_seconds / 60}min</span>
+              <span className="ml-2 font-medium text-gray-900 dark:text-white">{authLimits.tenant_rate_limit == null ? "not enforced" : `${authLimits.tenant_rate_limit} per ${authLimits.tenant_window_seconds! / 60}min`}</span>
             </div>
           </div>
         </div>
