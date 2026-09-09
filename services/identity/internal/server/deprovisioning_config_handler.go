@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"sync"
 )
 
@@ -52,12 +51,9 @@ var (
 // platformAdminScope reports whether the gateway-injected X-Scopes header
 // carries platform:admin (cross-tenant operations, e.g. global config).
 func platformAdminScope(scopes string) bool {
-	for _, sc := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(sc) == "platform:admin" {
-			return true
-		}
-	}
-	return false
+	// (#458 R254 sa-155) delegate to the canonical helper (bodies were
+	// byte-identical; single source of truth now, callers untouched).
+	return sbHasPlatformAdminScope(scopes)
 }
 
 func (h *HTTPHandler) handleDeprovisioningConfig(w http.ResponseWriter, r *http.Request) {

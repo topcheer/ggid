@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 )
 
 // handleSCIMConfig returns or saves SCIM configuration.
@@ -24,16 +23,7 @@ func (h *HTTPHandler) handleSCIMConfig(w http.ResponseWriter, r *http.Request) {
 		// SECURITY (R48 B5): Admin scope required to modify SCIM config
 		// (bearer token, endpoint) — prevents tenant users from
 		// configuring SCIM with attacker-controlled credentials.
-		scopes := r.Header.Get("X-Scopes")
-		isAdmin := false
-		for _, s := range strings.Split(scopes, ",") {
-			s = strings.TrimSpace(s)
-			if s == "tenant:admin" || s == "platform:admin" {
-				isAdmin = true
-				break
-			}
-		}
-		if !isAdmin {
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "admin scope required"})
 			return

@@ -725,11 +725,9 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 						}
 					}
 					if !hasWildcard {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusForbidden)
-						json.NewEncoder(w).Encode(map[string]any{
-							"error": "API key lacks required scope for this resource",
-						})
+						// (#460 R254) flat -> WriteError family (nested +
+						// request_id + X-Request-ID).
+						WriteError(w, r, http.StatusForbidden, "permission_denied", "API key lacks required scope for this resource")
 						return
 					}
 					// (#20) SECURITY: on platform-only paths the wildcard fallback is
@@ -738,11 +736,7 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 					// through the gateway, leaving enforcement solely to the backend.
 					// Same single-source list as RequireAdminScope (rbac.go).
 					if isPlatformOnlyPath(r.URL.Path) && !hasPlatform {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusForbidden)
-						json.NewEncoder(w).Encode(map[string]any{
-							"error": "platform:admin scope required for this endpoint",
-						})
+						WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required for this endpoint")
 						return
 					}
 				}

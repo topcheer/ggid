@@ -75,16 +75,11 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	// tenantID comes from the URL path, so without this check any authenticated
 	// user could grant consent for an arbitrary tenant.
 	callerTenant := r.Header.Get("X-Tenant-ID")
-	isPlatformAdmin := false
-	isTenantAdmin := false
-	for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
-		switch strings.TrimSpace(sc) {
-		case "platform:admin":
-			isPlatformAdmin = true
-		case "tenant:admin":
-			isTenantAdmin = true
-		}
-	}
+	// (#458 R254 sa-155) hand-rolled split loop -> canonical helpers
+	// (exact-token semantics identical; zero behavior change).
+	scopes := r.Header.Get("X-Scopes")
+	isPlatformAdmin := sbHasPlatformAdminScope(scopes)
+	isTenantAdmin := sbScopeListed(scopes, "tenant:admin")
 	// (#87 R39) Granting impersonation consent is an admin action: the old
 	// check let ANY same-tenant member grant permanent full-scope consent.
 	// Now the caller must be a tenant admin (matching tenant) or platform admin.
@@ -193,16 +188,11 @@ func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tena
 	// both taken from the URL - any authenticated user who learned a consent
 	// UUID could revoke another tenant's consent. Same admin rule as grant.
 	callerTenant := r.Header.Get("X-Tenant-ID")
-	isPlatformAdmin := false
-	isTenantAdmin := false
-	for _, sc := range strings.Split(r.Header.Get("X-Scopes"), ",") {
-		switch strings.TrimSpace(sc) {
-		case "platform:admin":
-			isPlatformAdmin = true
-		case "tenant:admin":
-			isTenantAdmin = true
-		}
-	}
+	// (#458 R254 sa-155) hand-rolled split loop -> canonical helpers
+	// (exact-token semantics identical; zero behavior change).
+	scopes := r.Header.Get("X-Scopes")
+	isPlatformAdmin := sbHasPlatformAdminScope(scopes)
+	isTenantAdmin := sbScopeListed(scopes, "tenant:admin")
 	if !isPlatformAdmin && (callerTenant != tenantID || !isTenantAdmin) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to revoke consent"})
 		return

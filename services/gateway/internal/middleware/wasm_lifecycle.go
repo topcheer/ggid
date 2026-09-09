@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -291,10 +290,10 @@ func (m *LifecycleManager) PreAuthHook(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := contextFromRequest(r)
 		if result := m.InvokeHook(r.Context(), HookPreAuth, ctx); result != nil && result.ShouldBlock {
-			w.WriteHeader(result.StatusCode)
-			if result.Body != "" {
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": result.BlockReason})
-			}
+			// (#460 R254) flat emission -> WriteError family (nested +
+			// request_id + X-Request-ID). Also fixes the Body/BlockReason
+			// mismatch: the guard tested Body but encoded BlockReason.
+			WriteError(w, r, result.StatusCode, "plugin_blocked", result.BlockReason)
 			return
 		}
 		next.ServeHTTP(w, r)
