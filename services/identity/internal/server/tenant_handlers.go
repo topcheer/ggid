@@ -336,18 +336,21 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		"tenant:admin": defRPK["tenant:admin"],
 		"user":         defRPK["user:self"],
 	}
+	// (#449 R236 sa-100) was a per-key Exec loop (10-30 round trips); the
+	// viewer seed below already showed the set-based shape - mirror it:
+	// one round trip per role via UNNEST over the key arrays.
 	for roleKey, permKeys := range seedRoles {
-		for _, pk := range permKeys {
-			if _, serr := h.svc.Pool().Exec(ctx,
-				`INSERT INTO role_permissions (role_id, permission_id)
-				 SELECT r.id, p.id FROM roles r, permissions p
-				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
-				 ON CONFLICT DO NOTHING`,
-				tenantID, roleKey, pk); serr != nil {
-				compensate("role-permission seed", serr)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to seed role permissions"})
-				return
-			}
+		if _, serr := h.svc.Pool().Exec(ctx,
+			`INSERT INTO role_permissions (role_id, permission_id)
+			 SELECT r.id, p.id FROM roles r
+			 JOIN permissions p ON p.key = ANY(u.pk)
+			 CROSS JOIN UNNEST($2::text[]) AS u(pk)
+			 WHERE r.tenant_id = $1 AND r.key = $3
+			 ON CONFLICT DO NOTHING`,
+			tenantID, permKeys, roleKey); serr != nil {
+			compensate("role-permission seed", serr)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to seed role permissions"})
+			return
 		}
 	}
 	// Viewer = read-only administrator by design: seed every action='read'
