@@ -200,8 +200,8 @@ func TestLoginAttempts_RecordAndGet(t *testing.T) {
 	env := newTaTestEnv(t)
 	ctx := context.Background()
 
-	env.svc.RecordLoginAttempt(ctx, "alice", "1.1.1.1", "UA/1.0", true, "")
-	env.svc.RecordLoginAttempt(ctx, "alice", "1.1.1.2", "UA/2.0", false, "bad password")
+	env.svc.RecordLoginAttempt(ctx, "t1", "", "alice", "1.1.1.1", "UA/1.0", true, "")
+	env.svc.RecordLoginAttempt(ctx, "t1", "", "alice", "1.1.1.2", "UA/2.0", false, "bad password")
 
 	attempts, err := env.svc.GetLoginAttempts(ctx, "alice", 10)
 	if err != nil {
