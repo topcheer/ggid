@@ -196,6 +196,39 @@ func (r *auditMemoryMapRepo2) DeleteJSON(ctx context.Context, table, id string) 
 
 // ListJSONByColumn (#459 R251) pushes a data-column predicate + LIMIT into
 // SQL: the previous pattern pulled every row then matched the column in Go.
+// ListJSONLimit (#459 R252) bounds cross-tenant list reads: plain ListJSON
+// has no WHERE and no LIMIT, so rule-set tables transfer the full history on
+// every evaluation pass.
+func (r *auditMemoryMapRepo2) ListJSONLimit(ctx context.Context, table string, limit int) ([]map[string]any, error) {
+	if r.pool == nil {
+		return []map[string]any{}, nil
+	}
+	if !isValidIdentifier(table) || limit <= 0 {
+		return nil, fmt.Errorf("invalid arguments")
+	}
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, data, created_at FROM %s ORDER BY created_at DESC LIMIT $1`, table), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []map[string]any
+	for rows.Next() {
+		var id string
+		var data []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &data, &createdAt); err != nil {
+			continue
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(data, &m)
+		m["id"] = id
+		m["created_at"] = createdAt
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
 func (r *auditMemoryMapRepo2) ListJSONByColumn(ctx context.Context, table, col, val string, limit int) ([]map[string]any, error) {
 	if r.pool == nil {
 		return []map[string]any{}, nil

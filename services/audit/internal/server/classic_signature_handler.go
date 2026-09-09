@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +34,36 @@ var (
 	classicPub  ed25519.PublicKey
 	classicPriv ed25519.PrivateKey
 )
+
+// (#459 R252) sigCache only ever grew (one entry per sign call, no eviction;
+// the sole storage in nil-pool deployments). Cap mirrors the deviceFP
+// EnforceDeviceFPCap precedent: atomic counter, evict oldest-by-SignedAt
+// down to the low-water mark when the high-water mark is crossed.
+var sigCacheCount atomic.Int64
+
+func sigCacheEnforceCap() {
+	if sigCacheCount.Load() <= 1000 {
+		return
+	}
+	type ent struct {
+		id string
+		ts time.Time
+	}
+	var all []ent
+	sigCache.Range(func(k, v any) bool {
+		if sig, ok := v.(*IntegritySignature); ok {
+			ts, _ := time.Parse(time.RFC3339, sig.SignedAt)
+			all = append(all, ent{id: k.(string), ts: ts})
+		}
+		return true
+	})
+	sort.Slice(all, func(i, j int) bool { return all[i].ts.Before(all[j].ts) })
+	for i := 0; i < len(all)-800 && i < len(all); i++ {
+		if sigCache.CompareAndDelete(all[i].id, all[i].id) {
+			sigCacheCount.Add(-1)
+		}
+	}
+}
 
 func init() {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -72,6 +104,8 @@ func (s *HTTPServer) handlePQCSign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sigCache.Store(batchID, record)
+	sigCacheCount.Add(1)
+	sigCacheEnforceCap()
 	if s.memMapRepo2 != nil {
 		s.memMapRepo2.StoreJSON(r.Context(), "audit_sig_records", batchID, map[string]any{
 			"batch_id":    record.BatchID,

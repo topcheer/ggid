@@ -1519,7 +1519,11 @@ var (
 // getAnomalyRules returns the current rule set — DB-backed when available.
 func (s *HTTPServer) getAnomalyRules(ctx context.Context) []map[string]any {
 	if s.memMapRepo2 != nil {
-		if rows, err := s.memMapRepo2.ListJSON(ctx, "audit_anomaly_rules"); err == nil {
+		// (#459 R252) bounded rule-set read (was: unbounded full scan every
+		// evaluation pass + GET + DELETE ownership loop). The GET arm's
+		// exact-match tenant filter stays Go-side (ListJSONTenant would
+		// wrongly surface legacy ''-tenant rows to tenant admins).
+		if rows, err := s.memMapRepo2.ListJSONLimit(ctx, "audit_anomaly_rules", 1000); err == nil {
 			if rows == nil {
 				return []map[string]any{}
 			}
@@ -1623,14 +1627,26 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "id is required")
 			return
 		}
-		// (#103 R44) Ownership check: only the owning tenant (or
-		// platform:admin) may delete a rule.
+		// (#103 R44 + #459 R252) Ownership check: only the owning tenant (or
+		// platform:admin) may delete a rule - O(1) primary-key read when the
+		// store is reachable, with the in-mem rule-set as the nil-pool
+		// fallback (the old scan path, kept for test/dev parity).
 		owned := false
-		for _, rule := range s.getAnomalyRules(r.Context()) {
-			if rule["id"] == idStr {
+		checked := false
+		if s.memMapRepo2 != nil {
+			if rule, gerr := s.memMapRepo2.GetJSON(r.Context(), "audit_anomaly_rules", idStr); gerr == nil && rule != nil {
 				rt, _ := rule["tenant_id"].(string)
 				owned = rt != "" && (rt == callerTenant || isPlatform)
-				break
+				checked = true
+			}
+		}
+		if !checked {
+			for _, rule := range s.getAnomalyRules(r.Context()) {
+				if rule["id"] == idStr {
+					rt, _ := rule["tenant_id"].(string)
+					owned = rt != "" && (rt == callerTenant || isPlatform)
+					break
+				}
 			}
 		}
 		if !owned {
