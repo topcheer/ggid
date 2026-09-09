@@ -48,6 +48,16 @@ func TestProvisioningWebhooks_ValidationArms(t *testing.T) {
 		{"ssrf localhost", `{"url":"http://localhost:9090/hook","events":["user.created"]}`, 400},
 		{"ssrf private ip", `{"url":"http://10.0.0.5/hook","events":["user.created"]}`, 400},
 		{"bad scheme", `{"url":"ftp://example.com/hook"}`, 400},
+		// (#53 R256) inet_aton / case bypasses pinned.
+		{"ssrf LOCALHOST case", `{"url":"http://LOCALHOST:9090/hook","events":["user.created"]}`, 400},
+		{"ssrf MixedCase localhost", `{"url":"http://LocalHost:9090/hook","events":["user.created"]}`, 400},
+		{"ssrf decimal ip 127.0.0.1", `{"url":"http://2130706433/hook","events":["user.created"]}`, 400},
+		{"ssrf hex ip", `{"url":"http://0x7f000001/hook","events":["user.created"]}`, 400},
+		{"ssrf partial quad 127.1", `{"url":"http://127.1/hook","events":["user.created"]}`, 400},
+		// Positive control: public dotted-quad passes the SSRF gate (fails
+		// later at the nil-pool store as honest 503, proving it got past
+		// validation rather than being blanket-rejected).
+		{"public dotted quad passes gate", `{"url":"http://93.184.216.34/hook","events":["user.created"]}`, 503},
 		{"bad event", `{"url":"https://example.com/hook","events":["user.nope"]}`, 400},
 		{"event too long", `{"url":"https://example.com/hook","events":["` + string(make([]byte, 65)) + `"]}`, 400},
 	}

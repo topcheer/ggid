@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"strings"
 )
 
 type alertWebhookConfig struct {
@@ -171,10 +172,24 @@ func validateWebhookURL(rawURL string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("only http/https URLs allowed")
 	}
-	host := u.Hostname()
+	// (#53 R256) case-preserving Hostname + inet_aton literal forms must
+	// not slip past the literals here (DNS backstop is skipped under
+	// GGID_WEBHOOK_SKIP_DNS=true).
+	host := strings.ToLower(u.Hostname())
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
 		return fmt.Errorf("localhost URLs not allowed")
 	}
+	if _, err := netip.ParseAddr(host); err != nil && inetAtonLiteral(host) {
+		// (#53 R256 sa-157) netip-rejected but inet_aton-accepted literal
+		// (decimal/hex/partial quad); canonical quads parse above.
+		return fmt.Errorf("internal network URLs not allowed")
+	}
+	// inetAtonLiteral reports whether host is a non-canonical IPv4 literal
+	// form - decimal ("2130706433"), hex ("0x7f000001"), or partial quads
+	// ("127.1") - that netip.ParseAddr REJECTS but the system resolver's
+	// inet_aton ACCEPTS as 127.0.0.1-class addresses. Such hosts must not
+	// reach the allow branch. (#53 R256, sa-157 P2 rider)
+
 	// Reject private network ranges (Unmap: 4-in-6 literals like
 	// [::ffff:127.0.0.1] must not bypass the checks, sa-2)
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -204,4 +219,24 @@ func validateWebhookURL(rawURL string) error {
 		}
 	}
 	return nil
+}
+
+func inetAtonLiteral(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.HasPrefix(host, "0x") {
+		for _, c := range host[2:] {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '.') {
+				return false
+			}
+		}
+		return len(host) > 2
+	}
+	for _, c := range host {
+		if (c < '0' || c > '9') && c != '.' {
+			return false
+		}
+	}
+	return true
 }

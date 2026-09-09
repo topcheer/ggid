@@ -31,7 +31,9 @@ func validateAuditWebhookURL(rawURL string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("only http/https URLs allowed")
 	}
-	host := u.Hostname()
+	// (#53 R256) Hostname() is case-preserving: LOCALHOST/LocalHost slipped
+	// past the literal compare and DNS resolves them to 127.0.0.1.
+	host := strings.ToLower(u.Hostname())
 	if host == "localhost" {
 		return fmt.Errorf("localhost URLs not allowed")
 	}
@@ -40,11 +42,43 @@ func validateAuditWebhookURL(rawURL string) error {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
 			return fmt.Errorf("internal network URLs not allowed")
 		}
+	} else if inetAtonLiteral(host) {
+		// (#53 R256 sa-157) netip REJECTED this host but it is all
+		// digits/dots or 0x-hex - the system resolver's inet_aton will
+		// still map it to an IPv4 address (e.g. 2130706433 == 127.0.0.1).
+		// Canonical dotted quads parse fine above and never land here.
+		return fmt.Errorf("internal network URLs not allowed")
 	}
+	// inetAtonLiteral reports whether host is a non-canonical IPv4 literal
+	// form - decimal ("2130706433"), hex ("0x7f000001"), or partial quads
+	// ("127.1") - that netip.ParseAddr REJECTS but the system resolver's
+	// inet_aton ACCEPTS as 127.0.0.1-class addresses. Such hosts must not
+	// reach the allow branch. (#53 R256, sa-157 P2 rider)
+
 	if len(rawURL) > 2048 {
 		return fmt.Errorf("URL exceeds 2048 characters")
 	}
 	return nil
+}
+
+func inetAtonLiteral(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.HasPrefix(host, "0x") {
+		for _, c := range host[2:] {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '.') {
+				return false
+			}
+		}
+		return len(host) > 2
+	}
+	for _, c := range host {
+		if (c < '0' || c > '9') && c != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // KB-259: SuspendTenant / ActivateTenant
