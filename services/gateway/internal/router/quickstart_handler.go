@@ -47,7 +47,7 @@ var (
 // Idempotent: if already initialized, returns current status.
 func (gw *Gateway) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeGatewayJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -89,7 +89,7 @@ func (gw *Gateway) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		req.AdminPassword = "Admin@" + uuid.New().String()[:8]
 	}
 	if len(req.AdminPassword) < 8 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_password must be at least 8 characters")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_password must be at least 8 characters")
 		return
 	}
 	if req.TenantName == "" {
@@ -102,7 +102,7 @@ func (gw *Gateway) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 	// the real bootstrap while creating nothing. Honest failure until a
 	// real implementation exists (#53 fabricated-stub family); the flag
 	// is never set here. Use POST /api/v1/system/bootstrap instead.
-	writeGatewayJSONError(w, http.StatusNotImplemented,
+	writeGatewayJSONError(w, r, http.StatusNotImplemented,
 		"quickstart is not implemented; use POST /api/v1/system/bootstrap")
 }
 
@@ -125,7 +125,7 @@ var systemStartTime = time.Now()
 // GET /api/v1/system/status
 func (gw *Gateway) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeGatewayJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 

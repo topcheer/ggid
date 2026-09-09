@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -84,7 +83,7 @@ func (sm *SessionManager) SessionTimeoutMiddleware(defaultCfg SessionTimeoutConf
 					if err == nil && time.Since(createdAt) > cfg.AbsoluteTimeout {
 						// Session exceeded absolute timeout — revoke.
 						sm.MarkSessionRevoked(ctx, sessionID)
-						writeSessionTimeoutError(w, "session expired (absolute timeout)")
+						writeSessionTimeoutError(w, r, "session expired (absolute timeout)")
 						return
 					}
 				}
@@ -98,7 +97,7 @@ func (sm *SessionManager) SessionTimeoutMiddleware(defaultCfg SessionTimeoutConf
 					if err == nil && time.Since(lastActive) > cfg.IdleTimeout {
 						// Session idle timeout exceeded — revoke.
 						sm.MarkSessionRevoked(ctx, sessionID)
-						writeSessionTimeoutError(w, "session expired (idle timeout)")
+						writeSessionTimeoutError(w, r, "session expired (idle timeout)")
 						return
 					}
 				}
@@ -132,13 +131,10 @@ func (sm *SessionManager) RecordSessionCreation(ctx context.Context, sessionID s
 }
 
 // writeSessionTimeoutError writes a 401 with a session timeout message.
-func writeSessionTimeoutError(w http.ResponseWriter, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-	json.NewEncoder(w).Encode(map[string]string{
-		"error":   "session_timeout",
-		"message": msg,
-	})
+func writeSessionTimeoutError(w http.ResponseWriter, r *http.Request, msg string) {
+	// (#460 R256 sa-161) flat shape -> WriteError family (nested +
+	// request_id + X-Request-ID); code stays the session_timeout literal.
+	WriteError(w, r, http.StatusUnauthorized, "session_timeout", msg)
 }
 
 // CheckSessionTimeoutRedis is the standalone check function that mirrors

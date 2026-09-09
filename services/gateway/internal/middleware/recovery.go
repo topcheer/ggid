@@ -201,12 +201,9 @@ func PanicRecovery(sl *StructuredLogger) func(http.Handler) http.Handler {
 						// above is the operator's signal.
 						return
 					}
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusInternalServerError)
-					json.NewEncoder(w).Encode(map[string]string{
-						"error":      "internal server error",
-						"request_id": requestID,
-					})
+					// (#460 R256 sa-161) flat shape -> WriteError family; the
+					// request_id is the same one extracted above (context key).
+					WriteError(w, r, http.StatusInternalServerError, "internal", "internal server error")
 				}
 			}()
 			next.ServeHTTP(rw, r)

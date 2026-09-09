@@ -1161,7 +1161,7 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 
 	// Check platform-only paths (#16: shared list in middleware)
 	if middleware.IsPlatformOnlyPath(path) && !hasPlatform {
-		writeGatewayJSONError(w, http.StatusForbidden, "platform admin access required")
+		writeGatewayJSONError(w, r, http.StatusForbidden, "platform admin access required")
 		return false
 	}
 
@@ -1196,7 +1196,7 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 		if !middleware.IsAdminEndpoint(path) && middleware.HasPermissionForRoute(path, r.Method, claims.Permissions) {
 			return true
 		}
-		writeGatewayJSONError(w, http.StatusForbidden, "admin access required")
+		writeGatewayJSONError(w, r, http.StatusForbidden, "admin access required")
 		return false
 	}
 

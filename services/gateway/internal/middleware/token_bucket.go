@@ -246,9 +246,9 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.maxTokens))
 			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%.0f", bucket.Tokens()))
 			w.Header().Set("X-RateLimit-Tier", tier)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":{"code":"resource_exhausted","message":"too many requests"},"retry_after":` + strconv.Itoa(retryAfter) + `}`))
+			// (#460 R256 sa-161) -> WriteError family: same nested shape plus
+			// request_id; retry_after remains available via the header above.
+			WriteError(w, r, http.StatusTooManyRequests, "resource_exhausted", "too many requests")
 			return
 		}
 
@@ -283,7 +283,10 @@ func (tbl *TenantBucketLimiter) TenantMiddleware(next http.Handler) http.Handler
 		bucket := tbl.getBucket(key, tier, r)
 		if !bucket.Allow() {
 			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusTooManyRequests)
+			// (#460 R256 sa-161) empty-body 429 -> WriteError (body + code +
+			// request_id; the stage-2 tenant limiter previously wrote
+			// nothing at all).
+			WriteError(w, r, http.StatusTooManyRequests, "resource_exhausted", "rate limit exceeded")
 			return
 		}
 		next.ServeHTTP(w, r)

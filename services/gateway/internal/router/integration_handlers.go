@@ -196,7 +196,7 @@ func buildConsoleRedirectURIs(explicit, requestHost string) []string {
 
 func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeGatewayJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -217,13 +217,13 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	token := os.Getenv("GGID_BOOTSTRAP_TOKEN")
 	if token != "" {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Bootstrap-Token")), []byte(token)) != 1 {
-			writeGatewayJSONError(w, http.StatusForbidden, "bootstrap token required")
+			writeGatewayJSONError(w, r, http.StatusForbidden, "bootstrap token required")
 			return
 		}
 	} else {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-			writeGatewayJSONError(w, http.StatusForbidden, "bootstrap is only available from loopback; set GGID_BOOTSTRAP_TOKEN to enable remote bootstrap")
+			writeGatewayJSONError(w, r, http.StatusForbidden, "bootstrap is only available from loopback; set GGID_BOOTSTRAP_TOKEN to enable remote bootstrap")
 			return
 		}
 	}
@@ -231,18 +231,18 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	quickstartMu.Lock()
 	defer quickstartMu.Unlock()
 	if quickstartInitialized {
-		writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
+		writeGatewayJSONError(w, r, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
 		return
 	}
 
 	// Validate request body fields BEFORE DB check (so missing fields return 400, not 503)
 	var req BootstrapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeGatewayJSONError(w, http.StatusBadRequest, "invalid request body")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.AdminUsername == "" || req.AdminEmail == "" || req.AdminPassword == "" {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username, admin_email, and admin_password are required")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_username, admin_email, and admin_password are required")
 		return
 	}
 	// (#321 R135) mirror the downstream contracts (identity tenantCreate
@@ -250,28 +250,28 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// naming the field instead of a misleading 500 from a swallowed
 	// downstream rejection.
 	if req.TenantName != "" && len(req.TenantName) > 100 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "tenant_name too long (max 100)")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "tenant_name too long (max 100)")
 		return
 	}
 	if len(req.AdminUsername) < 3 || len(req.AdminUsername) > 64 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must be 3-64 characters")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_username must be 3-64 characters")
 		return
 	}
 	u := req.AdminUsername
 	if c := u[0]; c == '.' || c == '-' || c == '_' {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must not start with a special character")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_username must not start with a special character")
 		return
 	}
 	if c := u[len(u)-1]; c == '.' || c == '-' || c == '_' {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_username must not end with a special character")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_username must not end with a special character")
 		return
 	}
 	if len(req.AdminEmail) > 255 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_email too long (max 255)")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_email too long (max 255)")
 		return
 	}
 	if len(req.AdminPassword) < 8 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_password must be at least 8 characters")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_password must be at least 8 characters")
 		return
 	}
 
@@ -281,7 +281,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		dbURL = gw.cfg.DatabaseURL
 	}
 	if dbURL == "" {
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
+		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database not configured")
 		return
 	}
 	// (#230 R92) DB check is FAIL-CLOSED: the previous `if err == nil`
@@ -291,7 +291,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// flapping. An unreachable or unreadable DB now refuses bootstrap.
 	conn, err := pgx.Connect(r.Context(), dbURL)
 	if err != nil {
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreachable; bootstrap refused")
+		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database unreachable; bootstrap refused")
 		return
 	}
 	var tenantCount, grantedAdmins int
@@ -300,7 +300,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		        (SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
 		          WHERE r.key IN ('platform:admin','tenant:admin'))`).Scan(&tenantCount, &grantedAdmins); err != nil {
 		conn.Close(r.Context())
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database unreadable; bootstrap refused")
+		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database unreadable; bootstrap refused")
 		return
 	}
 	conn.Close(r.Context())
@@ -312,7 +312,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// already-exists handling below.
 	if tenantCount > 0 && grantedAdmins > 0 {
 		quickstartInitialized = true
-		writeGatewayJSONError(w, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
+		writeGatewayJSONError(w, r, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
 		return
 	}
 	if tenantCount > 0 && grantedAdmins == 0 {
@@ -321,7 +321,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 
 	// Proceed with bootstrap (req already parsed and validated above)
 	if len(req.AdminPassword) < 8 {
-		writeGatewayJSONError(w, http.StatusBadRequest, "admin_password must be at least 8 characters")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "admin_password must be at least 8 characters")
 		return
 	}
 
@@ -361,7 +361,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		// fall through to the resolve-by-slug path below, not abort.
 		if tenantResp.StatusCode >= 400 && tenantResp.StatusCode != http.StatusConflict {
 			slog.Error("bootstrap: create tenant rejected", "status", tenantResp.StatusCode, "body", string(tenantRespBody))
-			writeGatewayJSONError(w, http.StatusBadRequest, "failed to create tenant: "+string(tenantRespBody))
+			writeGatewayJSONError(w, r, http.StatusBadRequest, "failed to create tenant: "+string(tenantRespBody))
 			return
 		}
 		slog.Info("bootstrap: tenant created", "status", tenantResp.StatusCode)
@@ -400,7 +400,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	}
 
 	if tenantID == uuid.Nil {
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to create or resolve tenant")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to create or resolve tenant")
 		return
 	}
 
@@ -417,7 +417,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	regResp, err := client.Post(authURL+"/api/v1/auth/register", "application/json", bytes.NewReader(regBody))
 	if err != nil {
 		slog.Error("bootstrap: register call failed", "error", err)
-		writeGatewayJSONError(w, http.StatusBadGateway, "auth service unavailable")
+		writeGatewayJSONError(w, r, http.StatusBadGateway, "auth service unavailable")
 		return
 	}
 	regRespBody, _ := io.ReadAll(regResp.Body)
@@ -430,10 +430,10 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		// (#321 R135) a 4xx from register (username/email/password rules,
 		// tenant policy) is a client error - relay as 400, not a 500.
 		if regResp.StatusCode >= 400 && regResp.StatusCode < 500 {
-			writeGatewayJSONError(w, http.StatusBadRequest, "failed to register admin: "+string(regRespBody))
+			writeGatewayJSONError(w, r, http.StatusBadRequest, "failed to register admin: "+string(regRespBody))
 			return
 		}
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to register admin: "+string(regRespBody))
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to register admin: "+string(regRespBody))
 		return
 	}
 
@@ -452,7 +452,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 			// the grant block silently skip while the tx still committed - a
 			// zero-grant 201 with admin_user_id backfilled after commit.
 			slog.Error("bootstrap: resume user lookup could not connect", "error", lerr)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
 			return
 		}
 		qerr := lconn.QueryRow(r.Context(),
@@ -461,12 +461,12 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		lconn.Close(r.Context())
 		if qerr != nil {
 			slog.Error("bootstrap: resume user lookup failed", "error", qerr)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
 			return
 		}
 		if _, perr := uuid.Parse(idStr); perr != nil {
 			slog.Error("bootstrap: resume user lookup returned a non-UUID id", "user_id", idStr)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to resolve existing admin for bootstrap resume")
 			return
 		}
 		adminUserID = idStr
@@ -510,13 +510,13 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// grant is the same lockout.
 	if dbURL == "" {
 		slog.Error("bootstrap: gateway has no database URL - cannot grant the bootstrap admin roles")
-		writeGatewayJSONError(w, http.StatusInternalServerError, "gateway database not configured; bootstrap cannot provision admin roles")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "gateway database not configured; bootstrap cannot provision admin roles")
 		return
 	}
 	conn, cerr := pgx.Connect(r.Context(), dbURL)
 	if cerr != nil {
 		slog.Error("bootstrap: failed to connect for role provisioning", "error", cerr)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
 	defer conn.Close(context.WithoutCancel(r.Context()))
@@ -532,7 +532,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	tx, tberr := conn.Begin(r.Context())
 	if tberr != nil {
 		slog.Error("bootstrap: failed to begin provisioning transaction", "error", tberr)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
 	defer tx.Rollback(context.WithoutCancel(r.Context())) // no-op after Commit
@@ -548,7 +548,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		tenantID); err != nil {
 		slog.Error("bootstrap: failed to create default roles", "error", err)
 		compensateUser("default roles insert", err)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to create default roles")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to create default roles")
 		return
 	}
 
@@ -559,7 +559,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		if uerr != nil {
 			slog.Error("bootstrap: register response carried no usable user_id", "user_id", adminUserID)
 			compensateUser("admin user_id parse", uerr)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to grant admin roles")
 			return
 		}
 		for _, roleKey := range []string{"platform:admin", "tenant:admin"} {
@@ -571,7 +571,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 				adminUserUUID, tenantID, roleKey); gerr != nil {
 				slog.Error("bootstrap: failed to grant admin role", "role", roleKey, "error", gerr)
 				compensateUser("admin role grant", gerr)
-				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+				writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to grant admin roles")
 				return
 			}
 		}
@@ -583,7 +583,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 			 WHERE ur.user_id = $1 AND r.tenant_id = $2`, adminUserUUID, tenantID).Scan(&grantedCount); verr != nil || grantedCount < 2 {
 			slog.Error("bootstrap: admin role grant verification failed", "count", grantedCount, "error", verr)
 			compensateUser("grant verification", verr)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "failed to grant admin roles")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to grant admin roles")
 			return
 		}
 	}
@@ -604,7 +604,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 				tenantID, roleKey, pk); eerr != nil {
 				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", eerr)
 				compensateUser("role-permission seed", eerr)
-				writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
+				writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to seed role permissions")
 				return
 			}
 		}
@@ -615,7 +615,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		 WHERE r.tenant_id = $1 AND r.key = 'tenant:admin'`, tenantID).Scan(&adminPermCount); verr != nil || adminPermCount == 0 {
 		slog.Error("bootstrap: role-permission seed verification failed", "count", adminPermCount, "error", verr)
 		compensateUser("seed verification", verr)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed role permissions")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to seed role permissions")
 		return
 	}
 	// Step 3 (#324 R138): seed the OAuth client the Console ACTUALLY uses.
@@ -651,7 +651,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		tenantID, consoleRedirectURIs); oerr != nil {
 		slog.Error("bootstrap: console client seed failed", "error", oerr)
 		compensateUser("console client seed", oerr)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to seed console OAuth client")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to seed console OAuth client")
 		return
 	}
 	slog.Info("bootstrap: console OAuth client gcid-console seeded (public, PKCE)")
@@ -659,7 +659,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	if comerr := tx.Commit(r.Context()); comerr != nil {
 		slog.Error("bootstrap: failed to commit provisioning transaction", "error", comerr)
 		compensateUser("provisioning commit", comerr)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to provision admin roles")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to provision admin roles")
 		return
 	}
 	slog.Info("bootstrap: roles created, admin granted, role-permissions seeded", "admin_permissions", adminPermCount)
@@ -680,7 +680,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	}
 	verifyResp, err := client.Do(verifyReq)
 	if err != nil {
-		writeGatewayJSONError(w, http.StatusBadGateway, "credential verification failed")
+		writeGatewayJSONError(w, r, http.StatusBadGateway, "credential verification failed")
 		return
 	}
 	verifyRespBody, _ := io.ReadAll(verifyResp.Body)
@@ -714,7 +714,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		})
 		dbURL := gw.cfg.DatabaseURL
 		if dbURL == "" {
-			writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
+			writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database not configured")
 			return
 		}
 		if conn, err := pgx.Connect(r.Context(), dbURL); err == nil {
@@ -769,13 +769,13 @@ func isValidTenantRef(s string) bool {
 func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	tenantIDStr := strings.TrimPrefix(r.URL.Path, "/api/v1/tenants/")
 	if tenantIDStr == "" {
-		writeGatewayJSONError(w, http.StatusBadRequest, "tenant_id required")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "tenant_id required")
 		return
 	}
 	// SECURITY (#6): validate format before DB work - must be UUID or slug.
 	// Prevents oversized/path-traversal strings reaching Postgres bind params.
 	if !isValidTenantRef(tenantIDStr) {
-		writeGatewayJSONError(w, http.StatusBadRequest, "invalid tenant_id format")
+		writeGatewayJSONError(w, r, http.StatusBadRequest, "invalid tenant_id format")
 		return
 	}
 
@@ -783,18 +783,18 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	// cross-tenant data - both require platform:admin. Checked before any
 	// DB work so unauthorized callers never reach the query.
 	if (r.Method == http.MethodDelete || r.Method == http.MethodGet) && !gw.hasPlatformAdminScope(r) {
-		writeGatewayJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		writeGatewayJSONError(w, r, http.StatusForbidden, "platform:admin scope required")
 		return
 	}
 
 	dbURL := gw.cfg.DatabaseURL
 	if dbURL == "" {
-		writeGatewayJSONError(w, http.StatusServiceUnavailable, "database not configured")
+		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database not configured")
 		return
 	}
 	conn, err := pgx.Connect(r.Context(), dbURL)
 	if err != nil {
-		writeGatewayJSONError(w, http.StatusInternalServerError, "DB connection failed")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "DB connection failed")
 		return
 	}
 	defer conn.Close(r.Context())
@@ -802,14 +802,14 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	// (#8) If SET fails the query result is untrustworthy (no RLS context) - fail loud.
 	if _, err := conn.Exec(r.Context(), `SET app.tenant_id = $1`, middleware.ExtractJWTClaims(r).TenantID); err != nil {
 		slog.Error("tenant detail: SET app.tenant_id failed", "error", err)
-		writeGatewayJSONError(w, http.StatusInternalServerError, "failed to set tenant context")
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to set tenant context")
 		return
 	}
 
 	if r.Method == http.MethodDelete {
 		_, err := conn.Exec(r.Context(), `DELETE FROM tenants WHERE id::text = $1 OR slug = $1`, tenantIDStr)
 		if err != nil {
-			writeGatewayJSONError(w, http.StatusInternalServerError, "delete failed")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "delete failed")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -817,7 +817,7 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodGet {
-		writeGatewayJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeGatewayJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -830,10 +830,10 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// (#8) Distinguish not-found from real DB errors; never mask the latter as 404.
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeGatewayJSONError(w, http.StatusNotFound, "tenant not found")
+			writeGatewayJSONError(w, r, http.StatusNotFound, "tenant not found")
 		} else {
 			slog.Error("tenant detail: query failed", "error", err)
-			writeGatewayJSONError(w, http.StatusInternalServerError, "tenant lookup failed")
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "tenant lookup failed")
 		}
 		return
 	}
@@ -911,7 +911,7 @@ func writeGatewayJSON(w http.ResponseWriter, code int, data any) {
 
 // writeGatewayJSONError writes an error in the standard API format
 // {"error": {"code": "...", "message": "..."}} matching backend services.
-func writeGatewayJSONError(w http.ResponseWriter, statusCode int, message string) {
+func writeGatewayJSONError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
 	// (sa-135 residual, landed R57) codes aligned with the pkg/errors
 	// vocabulary (429=resource_exhausted, 500=internal) - the previous
 	// rate_limit_exceeded/internal_error set diverged from every backend
@@ -933,9 +933,8 @@ func writeGatewayJSONError(w http.ResponseWriter, statusCode int, message string
 	case http.StatusMethodNotAllowed:
 		code = "method_not_allowed"
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{"code": code, "message": message},
-	})
+	// (#460 R256 leg5) delegate to the WriteError family: identical nested
+	// shape plus request_id envelope field + X-Request-ID header for all
+	// 54 callers (sa-160 census; zero rigid test pins).
+	middleware.WriteError(w, r, statusCode, code, message)
 }
