@@ -840,7 +840,13 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Aggregate usage (#8: log scan failures instead of silently rendering 0)
 	var userCount, sessionCount int
-	tenantUUID, _ := uuid.Parse(id)
+	// (#467 R261) a discarded parse error silently rendered zero counts
+	// for malformed ids - fail loud instead.
+	tenantUUID, err := uuid.Parse(id)
+	if err != nil {
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid tenant id")
+		return
+	}
 	if err := conn.QueryRow(r.Context(), `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantUUID).Scan(&userCount); err != nil {
 		slog.Warn("tenant detail: user count query failed", "error", err)
 	}

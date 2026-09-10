@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -115,9 +116,23 @@ func (s *HTTPServer) handleUsageIngest(w http.ResponseWriter, r *http.Request) {
 		// can re-buffer instead of the batch vanishing behind a 202.
 		batch := &pgx.Batch{}
 		for _, rec := range payload.Events {
+			// (#467 R261) row hygiene: the only caller is the gateway
+			// metering aggregator (internal-auth wrapped), but validate
+			// anyway - tenant comes as a body string and Duration as
+			// float64; a gateway bug or a misconfigured InternalAuth
+			// should not poison the metering table.
+			tid, terr := uuid.Parse(rec.TenantID)
+			if terr != nil {
+				slog.Warn("usage ingest: skipping row with invalid tenant_id", "tenant_id", rec.TenantID)
+				continue
+			}
+			latency := rec.Duration
+			if latency < 0 || latency > 3.6e6 { // clamp to [0, 1h] ms
+				latency = 3.6e6
+			}
 			batch.Queue(`INSERT INTO api_usage_log (tenant_id, method, path, status_code, latency_ms)
 				VALUES ($1, $2, $3, $4, $5)`,
-				rec.TenantID, rec.Method, rec.Path, rec.Status, int(rec.Duration))
+				tid, rec.Method, rec.Path, rec.Status, int(latency))
 		}
 		if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
 			slog.Error("usage ingest batch failed", "error", err, "events", len(payload.Events))

@@ -1687,46 +1687,102 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 	var alerts []map[string]any
 
-	for _, rule := range s.getAnomalyRules(r.Context()) {
-		action, _ := rule["action"].(string)
-		threshold := amGetInt(rule, "threshold")
-		windowMins := amGetInt(rule, "window_minutes")
+	// (#175-perf R261) N+1 collapse: the loop ran ListEvents (COUNT + page
+	// query) per rule on audit_events. Rules share few distinct windows, so
+	// one GROUP BY action query per distinct window serves them all - and
+	// the counts are now EXACT (the old page fetch capped at threshold+10,
+	// so "count" underreported beyond that ceiling). The in-memory svc seam
+	// below stays as the nil-pool fallback (unit tests use it).
+	tenantIDStr := r.URL.Query().Get("tenant_id")
+	headerTenant := r.Header.Get("X-Tenant-ID")
+	if tenantIDStr != "" && (headerTenant == "" || tenantIDStr == headerTenant) && s.pool != nil {
+		if tenantID, err := uuid.Parse(tenantIDStr); err == nil {
+			countsByWindow := map[int]map[string]int{}
+			for _, rule := range s.getAnomalyRules(r.Context()) {
+				windowMins := amGetInt(rule, "window_minutes")
+				if _, done := countsByWindow[windowMins]; done {
+					continue
+				}
+				counts := map[string]int{}
+				countsByWindow[windowMins] = counts
+				since := time.Now().UTC().Add(-time.Duration(windowMins) * time.Minute)
+				rows, qerr := s.pool.Query(r.Context(), `
+					SELECT action, count(*) FROM audit_events
+					WHERE tenant_id = $1 AND result = 'failure' AND created_at >= $2
+					GROUP BY action`, tenantID, since)
+				if qerr != nil {
+					continue
+				}
+				for rows.Next() {
+					var a string
+					var c int
+					if rows.Scan(&a, &c) == nil {
+						counts[a] = c
+					}
+				}
+				rows.Close()
+			}
+			for _, rule := range s.getAnomalyRules(r.Context()) {
+				action, _ := rule["action"].(string)
+				threshold := amGetInt(rule, "threshold")
+				windowMins := amGetInt(rule, "window_minutes")
+				if counts, ok := countsByWindow[windowMins]; ok {
+					if count := counts[action]; count >= threshold {
+						alerts = append(alerts, map[string]any{
+							"rule_id":     rule["id"],
+							"rule_name":   rule["name"],
+							"severity":    rule["severity"],
+							"tenant_id":   tenantIDStr, // dispatchAlert scopes delivery by this key
+							"count":       count,
+							"threshold":   threshold,
+							"window_mins": windowMins,
+							"action":      action,
+							"triggered":   time.Now().UTC().Format(time.RFC3339),
+							"message":     fmt.Sprintf("%d '%s' failures in %d minutes (threshold: %d)", count, action, windowMins, threshold),
+						})
+					}
+				}
+			}
+		}
+	}
 
-		since := time.Now().UTC().Add(-time.Duration(windowMins) * time.Minute)
+	if len(alerts) == 0 && s.pool == nil {
+		// (#175-perf R261) nil-pool fallback: the in-memory svc seam
+		// (unit-test harness) - the pre-refactor per-rule loop verbatim.
 		tenantIDStr := r.URL.Query().Get("tenant_id")
 		headerTenant := r.Header.Get("X-Tenant-ID")
-		if tenantIDStr == "" || (headerTenant != "" && tenantIDStr != headerTenant) {
-			// Cross-tenant anomaly checks are not allowed (P1).
-			continue
-		}
-		tenantID, err := uuid.Parse(tenantIDStr)
-		if err != nil {
-			continue
-		}
-
-		events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
-			TenantID:  tenantID,
-			Action:    action,
-			StartTime: &since,
-			Result:    domain.EventResult("failure"),
-		}, 1, threshold+10)
-		if err != nil {
-			continue
-		}
-
-		if len(events) >= threshold {
-			alerts = append(alerts, map[string]any{
-				"rule_id":     rule["id"],
-				"rule_name":   rule["name"],
-				"severity":    rule["severity"],
-				"tenant_id":   tenantIDStr, // dispatchAlert scopes delivery by this key
-				"count":       len(events),
-				"threshold":   threshold,
-				"window_mins": windowMins,
-				"action":      action,
-				"triggered":   time.Now().UTC().Format(time.RFC3339),
-				"message":     fmt.Sprintf("%d '%s' failures in %d minutes (threshold: %d)", len(events), action, windowMins, threshold),
-			})
+		if tenantIDStr != "" && (headerTenant == "" || tenantIDStr == headerTenant) {
+			if tenantID, err := uuid.Parse(tenantIDStr); err == nil {
+				for _, rule := range s.getAnomalyRules(r.Context()) {
+					action, _ := rule["action"].(string)
+					threshold := amGetInt(rule, "threshold")
+					windowMins := amGetInt(rule, "window_minutes")
+					since := time.Now().UTC().Add(-time.Duration(windowMins) * time.Minute)
+					events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
+						TenantID:  tenantID,
+						Action:    action,
+						StartTime: &since,
+						Result:    domain.EventResult("failure"),
+					}, 1, threshold+10)
+					if err != nil {
+						continue
+					}
+					if len(events) >= threshold {
+						alerts = append(alerts, map[string]any{
+							"rule_id":     rule["id"],
+							"rule_name":   rule["name"],
+							"severity":    rule["severity"],
+							"tenant_id":   tenantIDStr,
+							"count":       len(events),
+							"threshold":   threshold,
+							"window_mins": windowMins,
+							"action":      action,
+							"triggered":   time.Now().UTC().Format(time.RFC3339),
+							"message":     fmt.Sprintf("%d '%s' failures in %d minutes (threshold: %d)", len(events), action, windowMins, threshold),
+						})
+					}
+				}
+			}
 		}
 	}
 

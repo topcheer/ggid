@@ -15,7 +15,7 @@ import (
 // Test 1: RunAll produces 15+ control results.
 func TestCCM_RunAll(t *testing.T) {
 	engine := NewCCMEngine()
-	results := engine.RunAll()
+	results := engine.RunAll(context.Background())
 
 	if len(results) < 15 {
 		t.Errorf("expected 15+ controls, got %d", len(results))
@@ -36,7 +36,7 @@ func TestCCM_RunAll(t *testing.T) {
 // Test 2: GetResults returns latest result per control.
 func TestCCM_GetResults(t *testing.T) {
 	engine := NewCCMEngine()
-	engine.RunAll()
+	engine.RunAll(context.Background())
 
 	results := engine.GetResults()
 	if len(results) < 15 {
@@ -47,7 +47,7 @@ func TestCCM_GetResults(t *testing.T) {
 // Test 3: GetSummary produces correct counts.
 func TestCCM_Summary(t *testing.T) {
 	engine := NewCCMEngine()
-	engine.RunAll()
+	engine.RunAll(context.Background())
 
 	summary := engine.GetSummary()
 
@@ -78,10 +78,10 @@ func TestCCM_Summary(t *testing.T) {
 // Test 4: GetHistory returns results after RunAll.
 func TestCCM_History(t *testing.T) {
 	engine := NewCCMEngine()
-	engine.RunAll()
-	engine.RunAll() // run twice for history
+	engine.RunAll(context.Background())
+	engine.RunAll(context.Background()) // run twice for history
 
-	history := engine.GetHistory("", 500)
+	history := engine.GetHistory(context.Background(), "", 500)
 	if len(history) < 30 { // 15 controls × 2 runs
 		t.Errorf("expected 30+ history entries, got %d", len(history))
 	}
@@ -90,9 +90,9 @@ func TestCCM_History(t *testing.T) {
 // Test 5: GetHistory filters by control_id.
 func TestCCM_HistoryFiltered(t *testing.T) {
 	engine := NewCCMEngine()
-	engine.RunAll()
+	engine.RunAll(context.Background())
 
-	history := engine.GetHistory("mfa_coverage", 10)
+	history := engine.GetHistory(context.Background(), "mfa_coverage", 10)
 	for _, h := range history {
 		if h.ControlID != "mfa_coverage" {
 			t.Errorf("expected all results to have control_id=mfa_coverage, got %s", h.ControlID)
@@ -151,7 +151,7 @@ func TestCCM_RunEndpoint(t *testing.T) {
 // Test 8: GET /ccm/results returns results after run.
 func TestCCM_ResultsEndpoint(t *testing.T) {
 	s := &HTTPServer{ccmEngine: NewCCMEngine()}
-	s.ccmEngine.RunAll()
+	s.ccmEngine.RunAll(context.Background())
 
 	req := httptest.NewRequest("GET", "/api/v1/audit/ccm/results", nil)
 	w := httptest.NewRecorder()
@@ -166,7 +166,7 @@ func TestCCM_ResultsEndpoint(t *testing.T) {
 // Test 9: GET /ccm/summary returns dashboard data.
 func TestCCM_SummaryEndpoint(t *testing.T) {
 	s := &HTTPServer{ccmEngine: NewCCMEngine()}
-	s.ccmEngine.RunAll()
+	s.ccmEngine.RunAll(context.Background())
 
 	req := httptest.NewRequest("GET", "/api/v1/audit/ccm/summary", nil)
 	w := httptest.NewRecorder()
@@ -219,7 +219,7 @@ func TestCCM_WrongMethod(t *testing.T) {
 // Test 12: GET /ccm/history returns results.
 func TestCCM_HistoryEndpoint(t *testing.T) {
 	s := &HTTPServer{ccmEngine: NewCCMEngine()}
-	s.ccmEngine.RunAll()
+	s.ccmEngine.RunAll(context.Background())
 
 	req := httptest.NewRequest("GET", "/api/v1/audit/ccm/history?control_id=mfa_coverage", nil)
 	w := httptest.NewRecorder()
@@ -238,7 +238,7 @@ func TestCCM_PersistenceWithRepo(t *testing.T) {
 	engine.SetRepository(repo)
 
 	// RunAll should persist to repo (no-op with nil pool) without panic.
-	results := engine.RunAll()
+	results := engine.RunAll(context.Background())
 	if len(results) < 15 {
 		t.Errorf("expected 15+ results, got %d", len(results))
 	}
@@ -291,7 +291,7 @@ func TestCCM_SetCCMRepository(t *testing.T) {
 // the no_data count while keeping it out of the score denominator.
 func TestCCM_NoFabricatedValues(t *testing.T) {
 	engine := NewCCMEngine() // pool == nil
-	results := engine.RunAll()
+	results := engine.RunAll(context.Background())
 
 	sawNoData := false
 	for _, r := range results {

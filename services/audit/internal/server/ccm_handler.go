@@ -67,7 +67,7 @@ func (s *HTTPServer) ccmHistory(w http.ResponseWriter, r *http.Request) {
 	controlID := r.URL.Query().Get("control_id")
 	limit := 100
 
-	results := s.ccmEngine.GetHistory(controlID, limit)
+	results := s.ccmEngine.GetHistory(r.Context(), controlID, limit)
 	if results == nil {
 		results = []CCMResult{}
 	}
@@ -88,7 +88,7 @@ func (s *HTTPServer) ccmRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := s.ccmEngine.RunAll()
+	results := s.ccmEngine.RunAll(r.Context())
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"results":      results,

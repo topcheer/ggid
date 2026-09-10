@@ -68,9 +68,11 @@ func (e *CCMEngine) SetPool(pool *pgxpool.Pool) {
 // RunAll evaluates all 15 compliance controls and stores results.
 // When a DB pool is available, it queries real data. Otherwise it falls
 // back to conservative hardcoded values.
-func (e *CCMEngine) RunAll() []*CCMResult {
+func (e *CCMEngine) RunAll(ctx context.Context) []*CCMResult {
+	// (#467 R261) request-scoped ctx threaded from the handler - the 8
+	// metric queries below previously ran on context.Background() with no
+	// cancellation propagation (client disconnect left them pinned).
 	now := time.Now()
-	ctx := context.Background()
 
 	// Query real metrics from the database when pool is available.
 	mfaPct := e.queryMfaCoverage(ctx)
@@ -320,7 +322,7 @@ func (e *CCMEngine) GetResults() []*CCMResult {
 }
 
 // GetHistory returns historical results, optionally filtered by control_id.
-func (e *CCMEngine) GetHistory(controlID string, limit int) []CCMResult {
+func (e *CCMEngine) GetHistory(ctx context.Context, controlID string, limit int) []CCMResult {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -330,7 +332,7 @@ func (e *CCMEngine) GetHistory(controlID string, limit int) []CCMResult {
 
 	// Try PG repo first for persisted history
 	if e.repo != nil {
-		ctx := context.Background()
+		// (#467 R261) request-scoped ctx (was Background - see RunAll).
 		// Use tenant from first stored result as fallback
 		records, err := e.repo.ListHistory(ctx, uuid.Nil, controlID, limit)
 		if err == nil && len(records) > 0 {

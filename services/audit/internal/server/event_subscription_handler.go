@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"net/url"
 )
 
 type EventSubscription struct {
@@ -59,6 +60,16 @@ func (s *HTTPServer) handleEventSubscription(w http.ResponseWriter, r *http.Requ
 		if len(req.Filter) > 32 {
 			writeJSONError(w, http.StatusBadRequest, "filter exceeds 32 keys")
 			return
+		}
+		// (#467 R261) the stored URL later drives webhook delivery -
+		// require an http(s) scheme and cap its length (empty is fine:
+		// sse delivery needs no URL; the callback enum branch above
+		// already rejects callback-without-url).
+		if req.CallbackURL != "" {
+			if u, uerr := url.ParseRequestURI(req.CallbackURL); uerr != nil || (u.Scheme != "http" && u.Scheme != "https") || len(req.CallbackURL) > 2048 {
+				writeJSONError(w, http.StatusBadRequest, "callback_url must be a valid http(s) URL (max 2048 chars)")
+				return
+			}
 		}
 		sub := &EventSubscription{ID: uuid.New().String(), Filter: req.Filter, CallbackURL: req.CallbackURL, Delivery: req.Delivery, Active: true, CreatedAt: time.Now().UTC()}
 		if s.memMapRepo2 != nil {

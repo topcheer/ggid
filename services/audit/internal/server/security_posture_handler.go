@@ -143,7 +143,13 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 
 	// --- Network dimension ---
 	var failedLogins, uniqueIPs int
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action LIKE '%login%failed%' AND created_at > now() - interval '24 hours'`, tenantID).Scan(&failedLogins)
+	// (#175-perf R261) the LIKE '%login%failed%' pattern could never match:
+	// action values are 'user.login' with the outcome in the SEPARATE result
+	// column (canonical: audit_repo.go:360). failedLogins was always 0 and
+	// the Network dimension never penalized - posture scores inflated.
+	var scanErr error
+	scanErr = s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action = 'user.login' AND result = 'failure' AND created_at > now() - interval '24 hours'`, tenantID).Scan(&failedLogins)
+	_ = scanErr
 	s.pool.QueryRow(ctx, `SELECT count(DISTINCT ip_address) FROM audit_events WHERE tenant_id = $1 AND created_at > now() - interval '24 hours' AND ip_address IS NOT NULL`, tenantID).Scan(&uniqueIPs)
 	if failedLogins > 10 {
 		d.Network = clampScore(100 - (failedLogins-10)*2)

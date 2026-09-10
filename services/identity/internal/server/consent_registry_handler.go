@@ -107,13 +107,16 @@ func (r *consentRepo) List(ctx context.Context, tenantID uuid.UUID, userID strin
 	if r.pool == nil {
 		return []*ConsentRecord{}, nil
 	}
+	// (#175-perf R261) LIMIT 200 mirrors the sibling list-endpoint
+	// convention (idx_consent_tenant_user keeps this cheap; pathological
+	// per-user cardinality no longer paginates the whole table).
 	q := `SELECT id,tenant_id,user_id,client_id,purpose,scopes,status,policy_version,granted_at,expires_at,withdrawn_at,withdrawn_reason,created_at FROM consent_records WHERE tenant_id=$1 AND user_id=$2`
 	args := []any{tenantID, userID}
 	if status != "" {
-		q += ` AND status=$3 ORDER BY created_at DESC`
+		q += ` AND status=$3 ORDER BY created_at DESC LIMIT 200`
 		args = append(args, status)
 	} else {
-		q += ` ORDER BY created_at DESC`
+		q += ` ORDER BY created_at DESC LIMIT 200`
 	}
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
