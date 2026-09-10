@@ -62,7 +62,12 @@ func (h *HTTPHandler) handleAttributeHistory(ctx context.Context, userID uuid.UU
 	}
 	var result []map[string]any
 	if h.identityPolicyMap != nil {
-		rows, _ := h.identityPolicyMap.List(r.Context(), "identity_attribute_history")
+		rows, lerr := h.identityPolicyMap.List(r.Context(), "identity_attribute_history")
+		if lerr != nil {
+			// (#465 R259 sibling, sa-174 census) fabricated-success fix.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list attribute history")
+			return
+		}
 		for _, row := range rows {
 			if rowTenant := getString(row, "tenant_id"); rowTenant != "" && rowTenant != tc.TenantID.String() {
 				continue

@@ -62,7 +62,12 @@ func (h *HTTPHandler) handleDIDList(w http.ResponseWriter, r *http.Request) {
 	}
 	var dids []string
 	if h.identityPolicyMap != nil {
-		rows, _ := h.identityPolicyMap.List(r.Context(), "identity_did_registry")
+		rows, lerr := h.identityPolicyMap.List(r.Context(), "identity_did_registry")
+		if lerr != nil {
+			// (#465 R259 sibling, sa-174 census) fabricated-success fix.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list did registry")
+			return
+		}
 		for _, row := range rows {
 			if did, ok := row["id"].(string); ok {
 				dids = append(dids, did)

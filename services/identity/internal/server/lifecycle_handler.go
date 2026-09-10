@@ -137,7 +137,12 @@ func (h *HTTPHandler) handleLifecycleRules(w http.ResponseWriter, r *http.Reques
 		// previous query-only filter returned all tenants when empty.
 		var rules []*LifecycleRule
 		if h.identityPolicyMap != nil {
-			rows, _ := h.identityPolicyMap.List(r.Context(), "lifecycle_rules_store")
+			rows, lerr := h.identityPolicyMap.List(r.Context(), "lifecycle_rules_store")
+			if lerr != nil {
+				// (#465 R259 sibling, sa-174 census) fabricated-success fix.
+				writeJSONError(w, http.StatusInternalServerError, "failed to list lifecycle rules")
+				return
+			}
 			for _, row := range rows {
 				rl := &LifecycleRule{
 					ID:         getString(row, "id"),
@@ -200,7 +205,12 @@ func (h *HTTPHandler) handleLifecyclePreview(ctx context.Context, userID uuid.UU
 		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
 			tenantIDStr = tc.TenantID.String()
 		}
-		rows, _ := h.identityPolicyMap.List(r.Context(), "lifecycle_rules_store")
+		rows, lerr := h.identityPolicyMap.List(r.Context(), "lifecycle_rules_store")
+		if lerr != nil {
+			// (#465 R259 sibling, sa-174 census) fabricated-success fix.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list lifecycle rules")
+			return
+		}
 		for _, row := range rows {
 			rl := &LifecycleRule{
 				ID:      getString(row, "id"),
