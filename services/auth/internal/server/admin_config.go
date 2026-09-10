@@ -20,7 +20,7 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	// user weaken them (4th instance of the #409 family; identity's
 	// system_config_handler gates the same sys_config table).
 	if r.Method != http.MethodGet && !hasAdminScope(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	tenantID := tenantIDFromRequest(r)
@@ -40,7 +40,7 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/config/")
 		key = strings.TrimSuffix(key, "/")
 		if key == "" || key == "/api/v1/admin/config" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config key required in path"})
+			writeError(w, http.StatusBadRequest, "config key required in path")
 			return
 		}
 
@@ -49,16 +49,16 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 		if body.Value == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "value is required"})
+			writeError(w, http.StatusBadRequest, "value is required")
 			return
 		}
 
 		if err := h.sysconfigStore.Set(r.Context(), tenantID, key, body.Value); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update config"})
+			writeError(w, http.StatusInternalServerError, "failed to update config")
 			return
 		}
 
@@ -83,12 +83,12 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/config/")
 		key = strings.TrimSuffix(key, "/reset")
 		if key == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config key required"})
+			writeError(w, http.StatusBadRequest, "config key required")
 			return
 		}
 
 		if err := h.sysconfigStore.Reset(r.Context(), tenantID, key); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reset config"})
+			writeError(w, http.StatusInternalServerError, "failed to reset config")
 			return
 		}
 
@@ -99,7 +99,7 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 // tenantIDFromRequest extracts the tenant ID from the X-Tenant-ID header

@@ -160,14 +160,14 @@ type socialLoginConfig struct {
 func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	provider, redirectURI, err := parseSocialPath(r.URL.Path)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
 
 	// Resolve tenant from header or query param (social login is pre-auth).
 	tenantID, err := resolveSocialTenant(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant context required: set X-Tenant-ID header or ?tenant_id= param"})
+		writeError(w, http.StatusBadRequest, "tenant context required: set X-Tenant-ID header or ?tenant_id= param")
 		return
 	}
 
@@ -184,7 +184,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	// Create connector instance.
 	connector, err := createSocialConnector(provider, cfg)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
 
@@ -206,7 +206,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 
 	// P2-11 fix: Validate redirect_uri against allowlist to prevent open redirect.
 	if redirectURI != "" && !isAllowedRedirectURI(redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "redirect_uri not allowed"})
+		writeError(w, http.StatusBadRequest, "redirect_uri not allowed")
 		return
 	}
 
@@ -221,7 +221,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	authURL, err := connector.GetAuthURL(r.Context(), state, callbackURI)
 	if err != nil {
 		slog.Error("social login: get auth URL", "provider", provider, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate authorization URL"})
+		writeError(w, http.StatusInternalServerError, "failed to generate authorization URL")
 		return
 	}
 
@@ -235,27 +235,27 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	provider, _, err := parseSocialPath(r.URL.Path)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
 
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	if code == "" || state == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing code or state parameter"})
+		writeError(w, http.StatusBadRequest, "missing code or state parameter")
 		return
 	}
 
 	// Validate state.
 	st, ok := socialStates.Get(state)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired state"})
+		writeError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
 	socialStates.Delete(state)
 
 	if st.Provider != provider {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider mismatch in state"})
+		writeError(w, http.StatusBadRequest, "provider mismatch in state")
 		return
 	}
 
@@ -263,13 +263,13 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.loadSocialConfig(r.Context(), st.TenantID, provider)
 	if err != nil {
 		slog.Error("social callback: load config", "provider", provider, "err", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "social provider not configured"})
+		writeError(w, http.StatusServiceUnavailable, "social provider not configured")
 		return
 	}
 
 	connector, err := createSocialConnector(provider, cfg)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
 
@@ -287,7 +287,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	userInfo, err := connector.HandleCallback(r.Context(), code, state, callbackURI)
 	if err != nil {
 		slog.Error("social callback: exchange", "provider", provider, "err", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to exchange authorization code"})
+		writeError(w, http.StatusBadGateway, "failed to exchange authorization code")
 		return
 	}
 
@@ -302,7 +302,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	userID, err := h.jitProvisionUser(r.Context(), st.TenantID, userInfo)
 	if err != nil {
 		slog.Error("social callback: JIT provision", "provider", provider, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to provision user"})
+		writeError(w, http.StatusInternalServerError, "failed to provision user")
 		return
 	}
 
@@ -310,7 +310,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	token, err := h.issueSocialJWT(r.Context(), st.TenantID, userID, provider)
 	if err != nil {
 		slog.Error("social callback: issue JWT", "provider", provider, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to issue token"})
+		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
 

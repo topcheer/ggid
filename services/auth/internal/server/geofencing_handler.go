@@ -87,7 +87,7 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 	if err := ensureGeofenceTable(r.Context(), h.pool); err != nil {
 		// (#376 R180) fail closed: deciding geo policy against an empty
 		// store (first-load failed) silently allows everything.
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "geofence store unavailable"})
+		writeError(w, http.StatusServiceUnavailable, "geofence store unavailable")
 		return
 	}
 

@@ -328,11 +328,11 @@ func (s *HTTPServer) recordTamperIncident(r *http.Request, issues []TamperIssue,
 // Recomputes prev_hash + hash for every event in chain order.
 func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
 	if !domain.IsHashChainEnabled() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hash chain not enabled"})
+		writeJSONError(w, http.StatusBadRequest, "hash chain not enabled")
 		return
 	}
 
@@ -341,12 +341,12 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 	// over the JWT-derived header and repair another tenant's chain.
 	tenantIDStr := r.Header.Get("X-Tenant-ID")
 	if tenantIDStr == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant_id is required"})
+		writeJSONError(w, http.StatusBadRequest, "tenant_id is required")
 		return
 	}
 	tenantID, err := uuid.Parse(tenantIDStr)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant_id"})
+		writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
 		return
 	}
 
@@ -384,7 +384,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 			ORDER BY created_at ASC, id ASC
 			LIMIT $4`, tenantID, lastCreatedAt, lastID, repairBatch)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			writeJSONError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
 
@@ -400,7 +400,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 				&e.IPAddress, &e.UserAgent, &e.RequestID, &e.CreatedAt,
 			); err != nil {
 				rows.Close()
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+				writeJSONError(w, http.StatusInternalServerError, "internal server error")
 				return
 			}
 			events = append(events, e)
@@ -408,7 +408,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			writeJSONError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
 		rows.Close()

@@ -31,13 +31,13 @@ func (s *HTTPServer) handleITDR(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "rules/"):
 		s.handleITDRRuleByID(w, r)
 	default:
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		writeJSONError(w, http.StatusNotFound, "not found")
 	}
 }
 
 func (s *HTTPServer) handleITDRListDetections(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -68,7 +68,7 @@ func (s *HTTPServer) handleITDRListDetections(w http.ResponseWriter, r *http.Req
 
 	detections, total, err := s.itdrRepo.ListDetections(r.Context(), f)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -82,24 +82,24 @@ func (s *HTTPServer) handleITDRListDetections(w http.ResponseWriter, r *http.Req
 
 func (s *HTTPServer) handleITDRDetectionByID(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "detection ID required"})
+		writeJSONError(w, http.StatusBadRequest, "detection ID required")
 		return
 	}
 	id, err := uuid.Parse(parts[len(parts)-1])
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid detection ID"})
+		writeJSONError(w, http.StatusBadRequest, "invalid detection ID")
 		return
 	}
 
 	det, err := s.itdrRepo.GetDetection(r.Context(), id, getTenantID(r))
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "detection not found"})
+		writeJSONError(w, http.StatusNotFound, "detection not found")
 		return
 	}
 
@@ -108,23 +108,23 @@ func (s *HTTPServer) handleITDRDetectionByID(w http.ResponseWriter, r *http.Requ
 
 func (s *HTTPServer) handleITDRAcknowledge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "detection ID required"})
+		writeJSONError(w, http.StatusBadRequest, "detection ID required")
 		return
 	}
 	id, err := uuid.Parse(parts[len(parts)-2])
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid detection ID"})
+		writeJSONError(w, http.StatusBadRequest, "invalid detection ID")
 		return
 	}
 
 	if err := s.itdrRepo.UpdateStatus(r.Context(), id, getTenantID(r), domain.DetectionAcknowledged); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -133,7 +133,7 @@ func (s *HTTPServer) handleITDRAcknowledge(w http.ResponseWriter, r *http.Reques
 
 func (s *HTTPServer) handleITDRResolve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -142,18 +142,18 @@ func (s *HTTPServer) handleITDRResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "detection ID required"})
+		writeJSONError(w, http.StatusBadRequest, "detection ID required")
 		return
 	}
 	id, err := uuid.Parse(parts[len(parts)-2])
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid detection ID"})
+		writeJSONError(w, http.StatusBadRequest, "invalid detection ID")
 		return
 	}
 
@@ -163,7 +163,7 @@ func (s *HTTPServer) handleITDRResolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.itdrRepo.UpdateStatus(r.Context(), id, getTenantID(r), status); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -172,7 +172,7 @@ func (s *HTTPServer) handleITDRResolve(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) handleITDRStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -187,7 +187,7 @@ func (s *HTTPServer) handleITDRStats(w http.ResponseWriter, r *http.Request) {
 	since := time.Now().UTC().Add(-window)
 	stats, err := s.itdrRepo.GetStats(r.Context(), tenantID, since)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -200,7 +200,7 @@ func (s *HTTPServer) handleITDRRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleITDRRuleByID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+	writeJSONError(w, http.StatusNotFound, "rule not found")
 }
 
 // Helper to get tenant ID from request header.

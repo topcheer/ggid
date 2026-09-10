@@ -1489,7 +1489,7 @@ func (s *HTTPServer) handleRetention(w http.ResponseWriter, r *http.Request) {
 		// every tenant's audit events (P0).
 		tenantID, terr := uuid.Parse(r.Header.Get("X-Tenant-ID"))
 		if terr != nil || tenantID == uuid.Nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
 			return
 		}
 

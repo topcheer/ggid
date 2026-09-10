@@ -129,11 +129,11 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		var rule CompositeRule
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
 		if rule.Name == "" || len(rule.Signals) == 0 {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": "name and signals required"})
+			writeJSONError(w, http.StatusBadRequest, "name and signals required")
 			return
 		}
 		rule.ID = uuid.New().String()
@@ -148,14 +148,14 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		}
 		// (#109 R46) range/enum validation shared with PUT.
 		if msg := validateCompositeRule(&rule); msg != "" {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": msg})
+			writeJSONError(w, http.StatusBadRequest, msg)
 			return
 		}
 		rule.Enabled = true
 		rule.CreatedAt = time.Now()
 		if s.compositeRepo != nil {
 			if err := s.compositeRepo.Create(r.Context(), &rule); err != nil {
-				writeJSON2(w, http.StatusInternalServerError, map[string]string{"error": "failed"})
+				writeJSONError(w, http.StatusInternalServerError, "failed")
 				return
 			}
 		} else {
@@ -170,7 +170,7 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		var update CompositeRule
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 		update.ID = id
@@ -187,12 +187,12 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 			update.Severity = "critical"
 		}
 		if msg := validateCompositeRule(&update); msg != "" {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": msg})
+			writeJSONError(w, http.StatusBadRequest, msg)
 			return
 		}
 		if s.compositeRepo != nil {
 			if err := s.compositeRepo.Update(r.Context(), &update); err != nil {
-				writeJSON2(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+				writeJSONError(w, http.StatusNotFound, "rule not found")
 				return
 			}
 		} else {
@@ -200,7 +200,7 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 			rule, ok := compositeRules[id]
 			if !ok {
 				compositeRulesMu.Unlock()
-				writeJSON2(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+				writeJSONError(w, http.StatusNotFound, "rule not found")
 				return
 			}
 			rule.Name = update.Name
@@ -252,7 +252,7 @@ func (s *HTTPServer) handleITDRKillChain(w http.ResponseWriter, r *http.Request)
 	inc, ok := itdrIncidents[id]
 	itdrIncidentsMu.RUnlock()
 	if !ok {
-		writeJSON2(w, http.StatusNotFound, map[string]string{"error": "incident not found"})
+		writeJSONError(w, http.StatusNotFound, "incident not found")
 		return
 	}
 	writeJSON2(w, http.StatusOK, map[string]any{
@@ -278,11 +278,11 @@ func (s *HTTPServer) handleITDRPlaybooks(w http.ResponseWriter, r *http.Request)
 		var pb Playbook
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&pb); err != nil {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
 		if pb.Name == "" || pb.Trigger == "" {
-			writeJSON2(w, http.StatusBadRequest, map[string]string{"error": "name and trigger required"})
+			writeJSONError(w, http.StatusBadRequest, "name and trigger required")
 			return
 		}
 		pb.ID = uuid.New().String()

@@ -112,7 +112,7 @@ func (h *Handler) handleMFAFactors(w http.ResponseWriter, r *http.Request) {
 			Algorithm:   otp.AlgorithmSHA1,
 		})
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate TOTP secret"})
+			writeError(w, http.StatusInternalServerError, "failed to generate TOTP secret")
 			return
 		}
 		secret := key.Secret()

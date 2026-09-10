@@ -49,7 +49,7 @@ type ctxScopesKey struct{}
 
 func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	// SECURITY: Extract identity from JWT context first (trustworthy),
@@ -89,13 +89,13 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !isAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required for impersonation"})
+		writeError(w, http.StatusForbidden, "admin scope required for impersonation")
 		return
 	}
 	// SECURITY: Block nested impersonation — an already-impersonated token
 	// must not be used to impersonate another user (prevents privilege chains).
 	if r.Header.Get("X-Impersonated") == "true" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "nested impersonation is not allowed"})
+		writeError(w, http.StatusForbidden, "nested impersonation is not allowed")
 		return
 	}
 	var req struct {
@@ -106,7 +106,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	// SECURITY (#145 R59): the impersonator identity is DERIVED from the
@@ -123,7 +123,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		callerID = r.Header.Get("X-User-ID")
 	}
 	if req.ImpersonatorID != "" && req.ImpersonatorID != callerID {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "impersonator_id must match the authenticated caller"})
+		writeError(w, http.StatusForbidden, "impersonator_id must match the authenticated caller")
 		return
 	}
 	req.ImpersonatorID = callerID
@@ -137,12 +137,12 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fail-closed when no tenant context is available from any source.
 	if effectiveTenantID == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+		writeError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	// Defense-in-depth: validate UUID format
 	if _, err := uuid.Parse(effectiveTenantID); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant context"})
+		writeError(w, http.StatusBadRequest, "invalid tenant context")
 		return
 	}
 	headerTenantID := effectiveTenantID
@@ -150,7 +150,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	// cross-tenant gate entirely and minted a tenant-less RS256
 	// credential. Reject it - callers must state the target tenant.
 	if req.TenantID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant_id is required"})
+		writeError(w, http.StatusBadRequest, "tenant_id is required")
 		return
 	}
 	// (#135 R55) ownership check: the target user must belong to the
@@ -163,11 +163,11 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		if err := h.pool.QueryRow(r.Context(),
 			`SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL)`,
 			req.TargetUserID, req.TenantID).Scan(&exists); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ownership check failed"})
+			writeError(w, http.StatusInternalServerError, "ownership check failed")
 			return
 		}
 		if !exists {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "target user not found in tenant"})
+			writeError(w, http.StatusNotFound, "target user not found in tenant")
 			return
 		}
 	}
@@ -187,7 +187,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !isPlatformAdmin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-tenant impersonation requires platform:admin scope"})
+			writeError(w, http.StatusForbidden, "cross-tenant impersonation requires platform:admin scope")
 			return
 		}
 	}
@@ -199,7 +199,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	cfg := *globalImpersonationConfig
 	impersonationConfigMu.RUnlock()
 	if cfg.RequireReason && strings.TrimSpace(req.Reason) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reason is required"})
+		writeError(w, http.StatusBadRequest, "reason is required")
 		return
 	}
 	if h.pool != nil && len(cfg.RestrictToRoles) > 0 {
@@ -218,7 +218,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 			trRows.Close()
 		}
 		if !targetHasAllowed {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "target user's roles are not eligible for impersonation"})
+			writeError(w, http.StatusForbidden, "target user's roles are not eligible for impersonation")
 			return
 		}
 	}
@@ -228,7 +228,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		parseUUIDSafe(req.TenantID), req.Reason,
 	)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request failed"})
+		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
 	// Sign an impersonation JWT using RS256 (same keypair as OAuth tokens)
@@ -372,13 +372,13 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	jwtToken := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	kp := h.authSvc.KeyProvider()
 	if kp == nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "key provider not configured"})
+		writeError(w, http.StatusInternalServerError, "key provider not configured")
 		return
 	}
 	jwtToken.Header["kid"] = kp.Metadata().KeyID
 	signedToken, signErr := jwtToken.SignedString(kp.Signer())
 	if signErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to sign impersonation token"})
+		writeError(w, http.StatusInternalServerError, "failed to sign impersonation token")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -394,7 +394,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -402,14 +402,14 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	// SECURITY: Verify the caller is the original impersonator or a platform:admin.
 	// Prevents any authenticated user from revoking another admin's impersonation session.
 	tok, _ := service.GetImpersonationToken(parseUUIDSafe(req.TokenID))
 	if tok == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
+		writeError(w, http.StatusNotFound, "token not found")
 		return
 	}
 	// (#135 R55) caller identity from JWT context first (trustworthy),
@@ -431,7 +431,7 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if tok.ImpersonatorID != parseUUIDSafe(callerID) && !isPlatformAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the impersonator or platform:admin can revoke"})
+		writeError(w, http.StatusForbidden, "only the impersonator or platform:admin can revoke")
 		return
 	}
 	if err := service.RevokeImpersonationToken(parseUUIDSafe(req.TokenID)); err != nil {
@@ -439,7 +439,7 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 		// lookup / marshal) - the input was already validated - so 500, not
 		// 400 (a 400 tells clients the grant is permanently bad and to
 		// discard state).
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
+		writeError(w, http.StatusInternalServerError, "revoke failed")
 		return
 	}
 	// Push JTI to Redis ZSET so the gateway CAECheck middleware blocks the token.
@@ -463,7 +463,7 @@ func (h *Handler) handleImpersonateRevoke(w http.ResponseWriter, r *http.Request
 
 func (h *Handler) handleConditionalUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -475,7 +475,7 @@ func (h *Handler) handleConditionalUI(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	resp := webauthn.BeginConditionalUI(&webauthn.ConditionalUIRequest{
@@ -489,7 +489,7 @@ func (h *Handler) handleConditionalUI(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSendNotification(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -500,7 +500,7 @@ func (h *Handler) handleSendNotification(w http.ResponseWriter, r *http.Request)
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -512,12 +512,12 @@ func (h *Handler) handleSendNotification(w http.ResponseWriter, r *http.Request)
 
 func (h *Handler) handleExpiryStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	userID := r.URL.Query().Get("user_id")
 	if userID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "user_id required"})
+		writeError(w, http.StatusBadRequest, "user_id required")
 		return
 	}
 	notif := service.GetExpiryNotification(parseUUIDSafe(userID))
@@ -535,7 +535,7 @@ func (h *Handler) handleExpiryStatus(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/auth/password-breach-check?password=X
 func (h *Handler) handleBreachCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -548,7 +548,7 @@ func (h *Handler) handleBreachCheck(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/auth/password-history-check?user_id=X&password=Y
 func (h *Handler) handlePasswordHistoryCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -557,7 +557,7 @@ func (h *Handler) handlePasswordHistoryCheck(w http.ResponseWriter, r *http.Requ
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -570,7 +570,7 @@ func (h *Handler) handlePasswordHistoryCheck(w http.ResponseWriter, r *http.Requ
 // GET /api/v1/auth/sessions/stream — SSE stream of active sessions
 func (h *Handler) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

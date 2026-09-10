@@ -31,7 +31,7 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 	// Require tenant context for all operations
 	tid := r.Header.Get("X-Tenant-ID")
 	if tid == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing tenant context"})
+		writeJSONError(w, http.StatusForbidden, "missing tenant context")
 		return
 	}
 
@@ -85,16 +85,16 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
 		if req.URL == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "url required"})
+			writeJSONError(w, http.StatusBadRequest, "url required")
 			return
 		}
 		// SECURITY: SSRF prevention — reject localhost, private IPs, link-local
 		if err := validateWebhookURL(req.URL); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+			writeJSONError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
 		hookID := uuid.New().String()
@@ -116,7 +116,7 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 				INSERT INTO audit_alert_webhooks (id, tenant_id, url, secret, active)
 				VALUES ($1, $2, $3, $4, true)`, hookID, tid, req.URL, secretHash)
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save webhook"})
+				writeJSONError(w, http.StatusInternalServerError, "failed to save webhook")
 				return
 			}
 		} else {
@@ -135,7 +135,7 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
 		if id == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id required"})
+			writeJSONError(w, http.StatusBadRequest, "id required")
 			return
 		}
 		if s.pool != nil {
@@ -155,10 +155,10 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "webhook not found"})
+		writeJSONError(w, http.StatusNotFound, "webhook not found")
 
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 

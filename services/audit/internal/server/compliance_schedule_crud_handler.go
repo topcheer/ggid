@@ -93,7 +93,7 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 					)`)
 				_, err = s.pool.Exec(r.Context(), `INSERT INTO compliance_schedules (id, data) VALUES ($1, $2)`, schedID, dataJSON)
 				if err != nil {
-					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save"})
+					writeJSONError(w, http.StatusInternalServerError, "failed to save")
 					return
 				}
 			}

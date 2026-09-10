@@ -44,7 +44,7 @@ func (h *TrustStoreHandler) HandleTrustStoreCAs(w http.ResponseWriter, r *http.R
 	// prefix), so unauthenticated direct-to-auth callers (#410 shape)
 	// could previously poison or strip trust anchors. GET stays readable.
 	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && !hasAdminScope(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	switch r.Method {
@@ -55,7 +55,7 @@ func (h *TrustStoreHandler) HandleTrustStoreCAs(w http.ResponseWriter, r *http.R
 	case http.MethodDelete:
 		h.removeCA(w, r)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -66,14 +66,14 @@ func (h *TrustStoreHandler) addCA(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	uploadedBy := "admin"
 	ca, err := h.store.AddCA(req.Name, req.PEMData, uploadedBy)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid CA certificate"})
+		writeError(w, http.StatusBadRequest, "invalid CA certificate")
 		return
 	}
 
@@ -83,7 +83,7 @@ func (h *TrustStoreHandler) addCA(w http.ResponseWriter, r *http.Request) {
 func (h *TrustStoreHandler) listCAs(w http.ResponseWriter, r *http.Request) {
 	cas, err := h.store.ListCAs()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to list trust store CAs"})
+		writeError(w, http.StatusInternalServerError, "failed to list trust store CAs")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"trusted_cas": cas})
@@ -92,12 +92,12 @@ func (h *TrustStoreHandler) listCAs(w http.ResponseWriter, r *http.Request) {
 func (h *TrustStoreHandler) removeCA(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/trust-store/cas/")
 	if id == "" || id == r.URL.Path {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "CA id is required"})
+		writeError(w, http.StatusBadRequest, "CA id is required")
 		return
 	}
 
 	if err := h.store.RemoveCA(id); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusNotFound, "operation failed")
 		return
 	}
 
@@ -135,7 +135,7 @@ func (h *TrustStoreHandler) HandleCertificates(w http.ResponseWriter, r *http.Re
 	// (#421 R218) same admin gate as the CA face: certificate upload/
 	// removal/revocation on the bare auth mux is admin semantics.
 	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && !hasAdminScope(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	switch r.Method {
@@ -150,7 +150,7 @@ func (h *TrustStoreHandler) HandleCertificates(w http.ResponseWriter, r *http.Re
 	case http.MethodDelete:
 		h.removeCertificate(w, r)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -164,7 +164,7 @@ func (h *TrustStoreHandler) uploadCertificate(w http.ResponseWriter, r *http.Req
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -174,14 +174,14 @@ func (h *TrustStoreHandler) uploadCertificate(w http.ResponseWriter, r *http.Req
 
 	cert, err := truststore.ParseCertificateFromPEM(req.Name, req.Type, req.PEMData, req.KeyPEMData)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusBadRequest, "operation failed")
 		return
 	}
 	cert.AutoRenew = req.AutoRenew
 
 	if err := h.store.AddCertificate(cert); err != nil {
 		slog.Error("trust store add cert error", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -199,7 +199,7 @@ func (h *TrustStoreHandler) getCertificate(w http.ResponseWriter, r *http.Reques
 
 	cert, err := h.store.GetCertificate(id)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusNotFound, "operation failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, cert)
@@ -209,7 +209,7 @@ func (h *TrustStoreHandler) removeCertificate(w http.ResponseWriter, r *http.Req
 	id := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/certificates/")
 
 	if err := h.store.RemoveCertificate(id); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusNotFound, "operation failed")
 		return
 	}
 
@@ -222,7 +222,7 @@ func (h *TrustStoreHandler) renewCertificate(w http.ResponseWriter, r *http.Requ
 
 	cert, err := h.store.GetCertificate(id)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusNotFound, "operation failed")
 		return
 	}
 
@@ -231,7 +231,7 @@ func (h *TrustStoreHandler) renewCertificate(w http.ResponseWriter, r *http.Requ
 	newPEM, newKey, fp, err := truststore.GenerateSelfSignedCert(cert.Name)
 	if err != nil {
 		slog.Error("trust store cert renewal error", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 
@@ -258,7 +258,7 @@ func (h *TrustStoreHandler) generateCSR(w http.ResponseWriter, r *http.Request) 
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -268,7 +268,7 @@ func (h *TrustStoreHandler) generateCSR(w http.ResponseWriter, r *http.Request) 
 
 	csrPEM, keyPEM, err := truststore.GenerateCSR(req.CommonName, req.Organization, req.KeyType)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation failed"})
+		writeError(w, http.StatusBadRequest, "operation failed")
 		return
 	}
 
@@ -341,7 +341,7 @@ func (h *TrustStoreHandler) HandleMTLSConfig(w http.ResponseWriter, r *http.Requ
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 
@@ -364,7 +364,7 @@ func (h *TrustStoreHandler) HandleMTLSConfig(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -373,7 +373,7 @@ func (h *TrustStoreHandler) HandleMTLSConfig(w http.ResponseWriter, r *http.Requ
 // POST /api/v1/auth/trust-store/verify — verify a certificate against the trust store
 func (h *TrustStoreHandler) HandleVerifyCert(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -382,27 +382,27 @@ func (h *TrustStoreHandler) HandleVerifyCert(w http.ResponseWriter, r *http.Requ
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	// Parse the certificate
 	block := pemDecodeSimple(req.PEMData)
 	if block == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid PEM data"})
+		writeError(w, http.StatusBadRequest, "invalid PEM data")
 		return
 	}
 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to parse certificate"})
+		writeError(w, http.StatusBadRequest, "failed to parse certificate")
 		return
 	}
 
 	// Get the trust pool
 	pool, err := h.store.CertPool()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to build cert pool"})
+		writeError(w, http.StatusInternalServerError, "failed to build cert pool")
 		return
 	}
 

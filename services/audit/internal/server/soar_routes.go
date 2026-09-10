@@ -21,7 +21,7 @@ func (s *HTTPServer) handleSOARRoute(w http.ResponseWriter, r *http.Request) {
 			s.handleITDRPlaybooks(w, r)
 			return
 		}
-		writeJSON2(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -49,7 +49,7 @@ func (s *HTTPServer) handleSOARRoute(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 1 && parts[0] == "executions" {
 		if r.Method != http.MethodGet {
-			writeJSON2(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		// Return executions from ITDR incidents (SOAR executions = incident response actions).
@@ -57,5 +57,5 @@ func (s *HTTPServer) handleSOARRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON2(w, http.StatusNotFound, map[string]any{"error": "not found"})
+	writeJSONError(w, http.StatusNotFound, "not found")
 }
