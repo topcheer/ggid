@@ -25,16 +25,20 @@ func TestEvaluateDLP_BlockCoreByNonAdmin(t *testing.T) {
 }
 
 func TestEvaluateDLP_AllowAdminExportCore(t *testing.T) {
+	// (#462 R258) vocabulary updated to the gateway-derived platform:admin
+	// (the bare "admin" literal is dead - the gateway never emits it); the
+	// test's intent is unchanged: an admin excluded by the tenant policy
+	// must not be blocked.
 	policies := []*DLPPolicy{
 		{Name: "Block core export", Trigger: "export", Action: "block", Enabled: true,
 			Conditions: map[string]any{"and": []any{
 				map[string]any{"$data.classification": "core"},
-				map[string]any{"$user.role": map[string]any{"$ne": "admin"}},
+				map[string]any{"$user.role": map[string]any{"$ne": "platform:admin"}},
 			}}},
 	}
-	result := EvaluateDLP(policies, "export", "audit_events", "core", "admin")
+	result := EvaluateDLP(policies, "export", "audit_events", "core", "platform:admin")
 	if result.Matched && result.Action == "block" {
-		t.Error("admin should not be blocked from core export")
+		t.Error("platform admin should not be blocked from core export")
 	}
 }
 
@@ -112,5 +116,20 @@ func TestDataGov_ClassificationAllowlist(t *testing.T) {
 	h.handleDataGovernance(w2, req2)
 	if w2.Code != http.StatusBadRequest {
 		t.Fatalf("#203: bad cross_border must be rejected 400, got %d", w2.Code)
+	}
+}
+
+// (#462 R258) default-action bypass takes the gateway-derived vocabulary:
+// platform:admin bypasses defaults; the dead "admin" literal no longer does.
+func TestEvaluateDLP_PlatformAdminBypassesDefaults(t *testing.T) {
+	if r := EvaluateDLP([]*DLPPolicy{}, "export", "audit_events", "core", "platform:admin"); r.Matched && r.Action == "block" {
+		t.Error("platform:admin must bypass the core default block")
+	}
+	if r := EvaluateDLP([]*DLPPolicy{}, "download", "user_attribute", "important", "platform:admin"); r.Matched && r.Action == "mask" {
+		t.Error("platform:admin must bypass the important default mask")
+	}
+	// Dead vocab: the gateway never emits bare "admin" - it must not bypass.
+	if r := EvaluateDLP([]*DLPPolicy{}, "export", "audit_events", "core", "admin"); !r.Matched || r.Action != "block" {
+		t.Errorf("bare admin literal must hit the default block, got matched=%v action=%s", r.Matched, r.Action)
 	}
 }

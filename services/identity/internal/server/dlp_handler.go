@@ -202,14 +202,20 @@ func EvaluateDLP(policies []*DLPPolicy, trigger, resourceType, dataClassificatio
 		}
 	}
 	// Default action based on classification (admins bypass defaults).
+	// (#462 R258) the bypass literal was bare "admin" - dead vocabulary the
+	// gateway never writes (jwt_claims mirrors platform:admin/tenant:admin
+	// scopes only), so the intended bypass was unreachable on legit paths
+	// (only in-cluster header forgers could hit it) while platform admins
+	// were blocked/masked by defaults. Accept the real vocabulary instead;
+	// tenant-policy $user.role conditions above are untouched tenant DSL.
 	switch dataClassification {
 	case "core":
-		if userRole == "admin" {
+		if userRole == "platform:admin" {
 			return &DLPTestResult{Matched: false, Action: "log", DataClassification: "core"}
 		}
 		return &DLPTestResult{Matched: true, Action: "block", Reason: "core data requires admin", DataClassification: "core"}
 	case "important":
-		if userRole == "admin" {
+		if userRole == "platform:admin" {
 			return &DLPTestResult{Matched: false, Action: "log", DataClassification: "important"}
 		}
 		return &DLPTestResult{Matched: true, Action: "mask", Reason: "important data PII masking", DataClassification: "important"}

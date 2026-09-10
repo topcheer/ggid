@@ -321,9 +321,14 @@ func (r *ProtectedAppRouter) evaluatePolicy(app *ProtectedApp, req *http.Request
 	jwtClaims := middleware.ExtractJWTClaims(req)
 	userID := jwtClaims.Subject
 	userRole := ""
+	// (#462 R258) bare "admin" claim dropped: role keys are tenant-
+	// controllable (rbac.go:318 rationale), so a tenant role keyed "admin"
+	// must not satisfy the ZTNA admin derivation. platform:admin (scope
+	// vocabulary) keeps mapping to the local "admin"; downstream $user.role
+	// policy semantics unchanged.
 	if jwtClaims.Permissions != nil {
 		for _, s := range jwtClaims.Permissions {
-			if s == "admin" || s == "platform:admin" {
+			if s == "platform:admin" {
 				userRole = "admin"
 				break
 			}
@@ -331,7 +336,7 @@ func (r *ProtectedAppRouter) evaluatePolicy(app *ProtectedApp, req *http.Request
 	}
 	if userRole == "" && jwtClaims.Roles != nil {
 		for _, s := range jwtClaims.Roles {
-			if s == "admin" || s == "platform:admin" {
+			if s == "platform:admin" {
 				userRole = "admin"
 				break
 			}
