@@ -57,15 +57,8 @@ func (h *HTTPHandler) handleBranding(w http.ResponseWriter, r *http.Request) {
 	if tc.TenantID.String() != tenantID {
 		// Check if user has platform:admin scope — X-Scopes is the
 		// gateway-derived (stripped + re-set from verified JWT) header.
-		scopes := strings.Split(r.Header.Get("X-Scopes"), ",")
-		isPlatformAdmin := false
-		for _, sc := range scopes {
-			if strings.TrimSpace(sc) == "platform:admin" {
-				isPlatformAdmin = true
-				break
-			}
-		}
-		if !isPlatformAdmin {
+		// (#463 R260) delegate to the sb* canonical family.
+		if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 			writeJSONError(w, http.StatusForbidden, "cannot access another tenant's branding")
 			return
 		}

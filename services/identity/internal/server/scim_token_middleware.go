@@ -47,13 +47,10 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 				// SECURITY: Require non-empty expected secret to prevent empty==empty bypass
 				// when GGID_INTERNAL_SECRET is not configured.
 				if expectedSecret != "" && internalSecret != "" && len(internalSecret) == len(expectedSecret) && subtle.ConstantTimeCompare([]byte(internalSecret), []byte(expectedSecret)) == 1 {
-					scopes := r.Header.Get("X-Scopes")
-					for _, s := range strings.Split(scopes, ",") {
-						s = strings.TrimSpace(s)
-						if s == "platform:admin" || s == "tenant:admin" {
-							next.ServeHTTP(w, r)
-							return
-						}
+					// (#463 R260) delegate to the sb* canonical family.
+					if sbHasAdminScope(r.Header.Get("X-Scopes")) {
+						next.ServeHTTP(w, r)
+						return
 					}
 				}
 			}

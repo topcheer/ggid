@@ -328,16 +328,10 @@ func (h *HTTPHandler) SetQuotaRepo(repo *quotaRepo) {
 // tenant's quota; tenant:admin only their own (tc.TenantID from the
 // gateway-verified context); everyone else 403.
 func quotaWriteAllowed(r *http.Request) bool {
+	// (#463 R260) delegate to the sb* canonical family.
 	scopes := r.Header.Get("X-Scopes")
-	isPlatform, isTenant := false, false
-	for _, sc := range strings.Split(scopes, ",") {
-		switch strings.TrimSpace(sc) {
-		case "platform:admin":
-			isPlatform = true
-		case "tenant:admin":
-			isTenant = true
-		}
-	}
+	isPlatform := sbHasPlatformAdminScope(scopes)
+	isTenant := sbScopeListed(scopes, "tenant:admin")
 	if isPlatform {
 		return true
 	}

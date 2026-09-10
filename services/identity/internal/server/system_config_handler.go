@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,14 +24,10 @@ func (h *HTTPHandler) handleSystemConfig(w http.ResponseWriter, r *http.Request)
 	// SECURITY: only admins can read or write system config.
 	// X-Scopes is gateway-derived (stripped from client, set from verified JWT).
 	// Never trust X-Is-Admin - it's a client-controllable header.
-	isAdmin := false
+	// (#463 R260) delegate to the sb* canonical family (system:config is
+	// the dedicated read vocabulary for this endpoint).
 	scopes := r.Header.Get("X-Scopes")
-	for _, s := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(s) == "platform:admin" || strings.TrimSpace(s) == "system:config" {
-			isAdmin = true
-			break
-		}
-	}
+	isAdmin := sbHasPlatformAdminScope(scopes) || sbScopeListed(scopes, "system:config")
 	if !isAdmin {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin privileges required"})
 		return
@@ -58,15 +53,8 @@ func (h *HTTPHandler) handleSystemConfig(w http.ResponseWriter, r *http.Request)
 func (h *HTTPHandler) systemConfigGet(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: system config contains sensitive global settings — restrict to platform:admin.
 	// Use exact scope matching (comma-separated) to prevent substring bypass like "notplatform:admin".
-	scopes := r.Header.Get("X-Scopes")
-	hasPlatformAdmin := false
-	for _, s := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(s) == "platform:admin" {
-			hasPlatformAdmin = true
-			break
-		}
-	}
-	if !hasPlatformAdmin {
+	// (#463 R260) delegate to the sb* canonical family.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "platform:admin scope required"})
 		return
 	}
@@ -106,15 +94,8 @@ func (h *HTTPHandler) systemConfigGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) systemConfigPut(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: PUT requires platform:admin (GET allows tenant:admin)
-	scopes := r.Header.Get("X-Scopes")
-	isPlatformAdmin := false
-	for _, s := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(s) == "platform:admin" {
-			isPlatformAdmin = true
-			break
-		}
-	}
-	if !isPlatformAdmin {
+	// (#463 R260) delegate to the sb* canonical family.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "platform:admin scope required"})
 		return
 	}

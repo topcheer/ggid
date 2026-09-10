@@ -186,14 +186,10 @@ func RequireAdminScope(next http.Handler) http.Handler {
 		if claims.Subject == "" {
 			// If API key scopes are present, enforce admin scope check.
 			if scopes, ok := r.Context().Value(APIKeyScopesKey).([]string); ok && len(scopes) > 0 {
-				isAdmin := false
-				for _, s := range scopes {
-					if s == "platform:admin" || s == "tenant:admin" {
-						isAdmin = true
-						break
-					}
-				}
-				if !isAdmin {
+				// (#463 R260) delegate to the canonical helper - this inline
+				// copy was case-SENSITIVE while the JWT branch's helpers use
+				// ToLower, so the same token could get mixed 200/403 verdicts.
+				if !hasAdminScope(scopes) {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusForbidden)
 					json.NewEncoder(w).Encode(map[string]any{
@@ -209,14 +205,8 @@ func RequireAdminScope(next http.Handler) http.Handler {
 				// platform-only check, letting a tenant:admin API key reach
 				// /api/v1/admin/* where a tenant:admin JWT is 403'd.
 				if isPlatformOnlyPath(r.URL.Path) {
-					hasPlatform := false
-					for _, s := range scopes {
-						if s == "platform:admin" {
-							hasPlatform = true
-							break
-						}
-					}
-					if !hasPlatform {
+					// (#463 R260) canonical helper (case normalization).
+					if !hasPlatformAdminScope(scopes) {
 						writeAdminForbidden(w, r)
 						return
 					}
@@ -332,6 +322,12 @@ func hasAdminScope(scopes []string) bool {
 // IsPlatformOnlyPath (#16) exported single source of truth - the router
 // package previously kept a divergent same-named copy that drifted.
 func IsPlatformOnlyPath(path string) bool { return isPlatformOnlyPath(path) }
+
+// HasAdminScope and HasPlatformAdminScope (#463) exported wrappers - the
+// router package's 4th hand-rolled copy over claims.Scopes drifted
+// case-sensitive while these helpers normalize; delegate instead.
+func HasAdminScope(scopes []string) bool         { return hasAdminScope(scopes) }
+func HasPlatformAdminScope(scopes []string) bool { return hasPlatformAdminScope(scopes) }
 
 // hasPlatformAdminScope checks for platform:admin scope only.
 // Used for platform-only paths where tenant:admin is insufficient.

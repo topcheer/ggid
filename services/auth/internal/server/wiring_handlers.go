@@ -80,14 +80,8 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: Impersonation requires admin scope — same-tenant needs tenant:admin,
 	// cross-tenant needs platform:admin (checked below). Without this, any authenticated
 	// user could impersonate anyone in their tenant.
-	isAdmin := false
-	for _, sc := range effectiveScopes {
-		s := strings.TrimSpace(sc)
-		if s == "platform:admin" || s == "tenant:admin" {
-			isAdmin = true
-			break
-		}
-	}
+	// (#463 R260) canonical matcher.
+	isAdmin := hasAuthScopeIn(effectiveScopes, "platform:admin") || hasAuthScopeIn(effectiveScopes, "tenant:admin")
 	if !isAdmin {
 		writeError(w, http.StatusForbidden, "admin scope required for impersonation")
 		return
@@ -179,13 +173,8 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		if len(crossTenantScopes) == 0 {
 			crossTenantScopes = strings.Split(r.Header.Get("X-Scopes"), ",")
 		}
-		isPlatformAdmin := false
-		for _, sc := range crossTenantScopes {
-			if strings.TrimSpace(sc) == "platform:admin" {
-				isPlatformAdmin = true
-				break
-			}
-		}
+		// (#463 R260) canonical matcher.
+		isPlatformAdmin := hasAuthScopeIn(crossTenantScopes, "platform:admin")
 		if !isPlatformAdmin {
 			writeError(w, http.StatusForbidden, "cross-tenant impersonation requires platform:admin scope")
 			return

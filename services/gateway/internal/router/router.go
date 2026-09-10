@@ -1445,27 +1445,17 @@ type BackendStats struct {
 
 // handleAdminRoutes returns all route configurations with enabled state.
 // hasAdminScope checks if the request has admin scope in JWT claims.
+// (#463 R260) delegates to the middleware canonical helper - this 4th
+// hand-rolled copy had drifted case-sensitive while the helpers normalize.
 func (gw *Gateway) hasAdminScope(r *http.Request) bool {
-	claims := middleware.ExtractJWTClaims(r)
-	for _, s := range claims.Scopes {
-		if s == "platform:admin" || s == "tenant:admin" {
-			return true
-		}
-	}
-	return false
+	return middleware.HasAdminScope(middleware.ExtractJWTClaims(r).Scopes)
 }
 
 // hasPlatformAdminScope checks for platform:admin only - used for operations
 // that affect the entire platform (route toggling, system config) where
 // tenant:admin must not have access.
 func (gw *Gateway) hasPlatformAdminScope(r *http.Request) bool {
-	claims := middleware.ExtractJWTClaims(r)
-	for _, s := range claims.Scopes {
-		if s == "platform:admin" {
-			return true
-		}
-	}
-	return false
+	return middleware.HasPlatformAdminScope(middleware.ExtractJWTClaims(r).Scopes)
 }
 
 func (gw *Gateway) handleAdminRoutes(w http.ResponseWriter, _ *http.Request) {

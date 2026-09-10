@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"strings"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/google/uuid"
@@ -47,14 +46,9 @@ func validateTenantAccess(w http.ResponseWriter, r *http.Request, requestedTenan
 // isAdminScope checks if the request has platform:admin or tenant:admin scope.
 // The gateway strips X-User-Scopes and sets X-Scopes from the verified JWT.
 func isAdminScope(r *http.Request) bool {
+	// (#463 R260) delegate to the canonical EqualFold matcher.
 	scopes := r.Header.Get("X-Scopes")
-	for _, s := range strings.Split(scopes, ",") {
-		switch strings.TrimSpace(s) {
-		case "platform:admin", "tenant:admin":
-			return true
-		}
-	}
-	return false
+	return hasAuthScope(scopes, "platform:admin") || hasAuthScope(scopes, "tenant:admin")
 }
 
 // handleProviderConfig handles GET/PUT /api/v1/providers/config

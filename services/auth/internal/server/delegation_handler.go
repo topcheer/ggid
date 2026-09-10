@@ -155,14 +155,12 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 	// were mintable - and CheckDelegation honors '*' as a universal key.
 	// Mirrors the api_keys_handler entitlements pattern (#60 R30).
 	callerScopes := parseCallerScopes(r)
-	isDelegAdmin := false
+	// (#463 R260) admin flag via the canonical matcher (held map unchanged).
 	held := make(map[string]bool, len(callerScopes))
 	for _, sc := range callerScopes {
 		held[sc] = true
-		if sc == "platform:admin" || sc == "tenant:admin" {
-			isDelegAdmin = true
-		}
 	}
+	isDelegAdmin := hasAuthScopeIn(callerScopes, "platform:admin") || hasAuthScopeIn(callerScopes, "tenant:admin")
 	if len(callerScopes) == 0 && !isDelegAdmin {
 		// fail-closed on absent entitlement evidence (same stance as #60)
 		writeError(w, http.StatusForbidden, "no verifiable caller scopes")
@@ -208,12 +206,8 @@ func (h *Handler) delegationRevoke(w http.ResponseWriter, r *http.Request, id st
 		writeError(w, http.StatusBadRequest, "X-User-ID header required")
 		return
 	}
-	isAdmin := false
-	for _, sc := range parseCallerScopes(r) {
-		if sc == "platform:admin" || sc == "tenant:admin" {
-			isAdmin = true
-		}
-	}
+	// (#463 R260) canonical matcher.
+	isAdmin := hasAuthScopeIn(parseCallerScopes(r), "platform:admin") || hasAuthScopeIn(parseCallerScopes(r), "tenant:admin")
 	if err := h.delRepo.Revoke(r.Context(), tc.TenantID, callerID, id, isAdmin); err != nil {
 		if stderrors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "delegation not found")

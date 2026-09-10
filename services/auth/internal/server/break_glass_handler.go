@@ -26,6 +26,13 @@ func (h *Handler) SetBreakGlassRepo(repo *repository.BreakGlassRepository) {
 // hasAuthScope reports whether the gateway-injected X-Scopes header carries
 // the target scope (comma-separated, case-insensitive - same shape as the
 // org service's #94/#214 gate).
+// hasAuthScopeIn is the []string form of hasAuthScope (#463 R260) - the
+// delegation/wiring gates operate on parsed scope lists; join and reuse the
+// canonical EqualFold matcher instead of hand-rolling case-sensitive loops.
+func hasAuthScopeIn(scopes []string, target string) bool {
+	return hasAuthScope(strings.Join(scopes, ","), target)
+}
+
 func hasAuthScope(scopesHeader, target string) bool {
 	for _, s := range strings.Split(scopesHeader, ",") {
 		if strings.EqualFold(strings.TrimSpace(s), target) {

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"strings"
 	"sync"
 
 	"encoding/json"
@@ -35,14 +34,8 @@ func (h *Handler) handleImpersonationConfig(w http.ResponseWriter, r *http.Reque
 	if r.Method == http.MethodPut {
 		scopes := r.Header.Get("X-Scopes")
 		// SECURITY: Exact scope matching — strings.Contains allows substring bypass.
-		hasPlatformAdmin := false
-		for _, s := range strings.FieldsFunc(scopes, func(r rune) bool { return r == ' ' || r == ',' }) {
-			if s == "platform:admin" {
-				hasPlatformAdmin = true
-				break
-			}
-		}
-		if !hasPlatformAdmin {
+		// (#463 R260) canonical EqualFold matcher (comma-only: gateway emits commas).
+		if !hasAuthScope(scopes, "platform:admin") {
 			writeError(w, http.StatusForbidden, "platform:admin scope required")
 			return
 		}
