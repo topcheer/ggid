@@ -170,24 +170,33 @@ func (h *Handler) handleDLPScan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// (#470 R263) fixed PII patterns hoisted to package level - detectPII
+// previously compiled all four on every scan call.
+var (
+	piiEmailRe  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	piiSSNRe    = regexp.MustCompile(`\d{3}-\d{2}-\d{4}`)
+	piiAPIKeyRe = regexp.MustCompile(`(?:sk_live_|sk_test_|AKIA)[A-Za-z0-9]{16,}`)
+	piiJWTRe    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+)
+
 // detectPII scans a string for PII patterns (lightweight version for auth service).
 func detectPII(input string) []map[string]string {
 	matches := []map[string]string{}
 
 	// Email
-	for _, m := range findPattern(input, `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`) {
+	for _, m := range piiEmailRe.FindAllString(input, -1) {
 		matches = append(matches, map[string]string{"type": "email", "value": mask(m)})
 	}
 	// SSN
-	for _, m := range findPattern(input, `\d{3}-\d{2}-\d{4}`) {
+	for _, m := range piiSSNRe.FindAllString(input, -1) {
 		matches = append(matches, map[string]string{"type": "ssn", "value": mask(m)})
 	}
 	// API key
-	for _, m := range findPattern(input, `(?:sk_live_|sk_test_|AKIA)[A-Za-z0-9]{16,}`) {
+	for _, m := range piiAPIKeyRe.FindAllString(input, -1) {
 		matches = append(matches, map[string]string{"type": "api_key", "value": mask(m)})
 	}
 	// JWT
-	for _, m := range findPattern(input, `eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`) {
+	for _, m := range piiJWTRe.FindAllString(input, -1) {
 		matches = append(matches, map[string]string{"type": "jwt", "value": mask(m)})
 	}
 

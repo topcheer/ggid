@@ -46,13 +46,26 @@ const (
 
 // --- Request ID ---
 
+// sanitizeRequestID keeps a client-supplied correlation id only when it is
+// a short printable-ASCII token (#469 leg c). Anything else (control
+// characters, newlines, oversized values) is replaced with a fresh UUID so
+// logs/audit trails cannot be forged or polluted via the header.
+func sanitizeRequestID(id string) string {
+	if len(id) == 0 || len(id) > 128 {
+		return uuid.New().String()
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e { // no spaces, no control chars
+			return uuid.New().String()
+		}
+	}
+	return id
+}
+
 // RequestID injects a unique request ID into every request.
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestID := r.Header.Get("X-Request-ID")
-		if requestID == "" {
-			requestID = uuid.New().String()
-		}
+		requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 		w.Header().Set("X-Request-ID", requestID)
 		ctx := context.WithValue(r.Context(), RequestIDKey, requestID)
 		next.ServeHTTP(w, r.WithContext(ctx))

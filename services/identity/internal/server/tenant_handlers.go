@@ -57,6 +57,10 @@ type BootstrapResponse struct {
 // comma-formatted multi-scope platform admin ("platform:admin,tenant:admin")
 // was silently 403'd - delegate to the package's canonical comma-split
 // exact-token helper.
+// tenantSlugPattern validates tenant slugs (bootstrap + create paths).
+// (#470 R263) hoisted from per-request MustCompile.
+var tenantSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
+
 func hasPlatformAdminScope(r *http.Request) bool {
 	return platformAdminScope(r.Header.Get("X-Scopes"))
 }
@@ -172,8 +176,7 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant name too long (max 100)"})
 		return
 	}
-	bootstrapSlugRe := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
-	if !bootstrapSlugRe.MatchString(req.TenantSlug) {
+	if !tenantSlugPattern.MatchString(req.TenantSlug) { // (#470 R263) hoisted
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "slug must match ^[a-z0-9][a-z0-9-]{0,48}$"})
 		return
 	}
@@ -612,8 +615,7 @@ func (h *HTTPHandler) tenantCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name too long (max 100)"})
 		return
 	}
-	slugRe := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
-	if req.Slug != "" && !slugRe.MatchString(req.Slug) {
+	if req.Slug != "" && !tenantSlugPattern.MatchString(req.Slug) { // (#470 R263) hoisted
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "slug must match ^[a-z0-9][a-z0-9-]{0,48}$"})
 		return
 	}

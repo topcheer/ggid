@@ -122,13 +122,35 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 	ctx, cancel := contextWithTimeout(5 * time.Second)
 	defer cancel()
 
-	// --- Identity dimension ---
+	// (#470 R263) fan-out collapse: these 10 counts are fully independent
+	// (same tenantID filter, no interdependency) but previously ran as 10
+	// serial round-trips per GET (15-100ms+). One multi-subquery SELECT
+	// serves them all in 1 RTT. SECURITY (R101 P0): every subquery stays
+	// tenant-scoped. (#175-perf R261) Network semantics preserved:
+	// action='user.login' AND result='failure' (outcome lives in the
+	// separate result column - the old LIKE never matched).
 	var totalUsers, mfaUsers, inactiveUsers int
-	// SECURITY (R101 P0): All queries scoped to tenantID to prevent cross-tenant data leak.
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantID).Scan(&totalUsers)
-	s.pool.QueryRow(ctx, `SELECT count(DISTINCT user_id) FROM mfa_devices WHERE tenant_id = $1 AND enabled=true`, tenantID).Scan(&mfaUsers)
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND (last_login_at < now() - interval '90 days' OR last_login_at IS NULL)`, tenantID).Scan(&inactiveUsers)
+	var activeSessions, revokedToday int
+	var failedLogins, uniqueIPs int
+	var tamperIssues, openIncidents, highSeverityThreats int
+	_ = activeSessions // scanned for completeness; not used in scoring
+	_ = s.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL),
+			(SELECT count(DISTINCT user_id) FROM mfa_devices WHERE tenant_id = $1 AND enabled=true),
+			(SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL AND (last_login_at < now() - interval '90 days' OR last_login_at IS NULL)),
+			(SELECT count(*) FROM sessions WHERE tenant_id = $1 AND revoked_at IS NULL AND expires_at > now()),
+			(SELECT count(*) FROM sessions WHERE tenant_id = $1 AND revoked_at IS NOT NULL AND revoked_at > now() - interval '24 hours'),
+			(SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action = 'user.login' AND result = 'failure' AND created_at > now() - interval '24 hours'),
+			(SELECT count(DISTINCT ip_address) FROM audit_events WHERE tenant_id = $1 AND created_at > now() - interval '24 hours' AND ip_address IS NOT NULL),
+			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'type' = 'tamper_detected' AND data->>'status' = 'open'),
+			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'status' IN ('open','investigating')),
+			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'severity' = 'critical' AND data->>'status' = 'open')`,
+		tenantID).Scan(&totalUsers, &mfaUsers, &inactiveUsers, &activeSessions,
+		&revokedToday, &failedLogins, &uniqueIPs, &tamperIssues,
+		&openIncidents, &highSeverityThreats)
 
+	// --- Identity dimension ---
 	if totalUsers > 0 {
 		mfaPct := mfaUsers * 100 / totalUsers
 		inactivePct := inactiveUsers * 100 / totalUsers
@@ -136,21 +158,9 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 	}
 
 	// --- Device dimension ---
-	var activeSessions, revokedToday int
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE tenant_id = $1 AND revoked_at IS NULL AND expires_at > now()`, tenantID).Scan(&activeSessions)
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE tenant_id = $1 AND revoked_at IS NOT NULL AND revoked_at > now() - interval '24 hours'`, tenantID).Scan(&revokedToday)
 	d.Device = clampScore(100 - revokedToday*3)
 
 	// --- Network dimension ---
-	var failedLogins, uniqueIPs int
-	// (#175-perf R261) the LIKE '%login%failed%' pattern could never match:
-	// action values are 'user.login' with the outcome in the SEPARATE result
-	// column (canonical: audit_repo.go:360). failedLogins was always 0 and
-	// the Network dimension never penalized - posture scores inflated.
-	var scanErr error
-	scanErr = s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action = 'user.login' AND result = 'failure' AND created_at > now() - interval '24 hours'`, tenantID).Scan(&failedLogins)
-	_ = scanErr
-	s.pool.QueryRow(ctx, `SELECT count(DISTINCT ip_address) FROM audit_events WHERE tenant_id = $1 AND created_at > now() - interval '24 hours' AND ip_address IS NOT NULL`, tenantID).Scan(&uniqueIPs)
 	if failedLogins > 10 {
 		d.Network = clampScore(100 - (failedLogins-10)*2)
 	}
@@ -159,14 +169,9 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 	}
 
 	// --- Data dimension ---
-	var tamperIssues int
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'type' = 'tamper_detected' AND data->>'status' = 'open'`, tenantID).Scan(&tamperIssues)
 	d.Data = clampScore(100 - tamperIssues*10)
 
 	// --- Workload dimension ---
-	var openIncidents, highSeverityThreats int
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'status' IN ('open','investigating')`, tenantID).Scan(&openIncidents)
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'severity' = 'critical' AND data->>'status' = 'open'`, tenantID).Scan(&highSeverityThreats)
 	d.Workload = clampScore(100 - openIncidents*5 - highSeverityThreats*10)
 
 	return d
