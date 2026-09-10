@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	stderrors "errors"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // SecurityIncident tracks a security incident.
@@ -125,21 +127,30 @@ func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) ([]*Se
 }
 
 // incidentGetFromDB reads a single incident from DB.
-func (s *HTTPServer) incidentGetFromDB(r *http.Request, id string) *SecurityIncident {
+// (#469 R262) error split: pgx.ErrNoRows flows to the mem-map fallback /
+// 404 as before, but real store errors (and corrupt rows) now surface as
+// errors instead of masquerading as 404 (#465-E convention).
+func (s *HTTPServer) incidentGetFromDB(r *http.Request, id string) (*SecurityIncident, error) {
 	if s.pool == nil {
-		return nil
+		return nil, nil
 	}
 	var dataJSON string
 	err := s.pool.QueryRow(r.Context(), `SELECT data::text FROM audit_incidents WHERE id = $1`, id).Scan(&dataJSON)
 	if err != nil {
-		return nil
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	var m map[string]any
 	if json.Unmarshal([]byte(dataJSON), &m) != nil {
-		return nil
+		return nil, errJSONCorrupt
 	}
-	return mapToIncident(m)
+	return mapToIncident(m), nil
 }
+
+// errJSONCorrupt marks a stored incident row that fails to decode (#469).
+var errJSONCorrupt = stderrors.New("incident row corrupt")
 
 // incidentResolveDB persists a resolution with a compare-and-set on the
 // current status: the upsert only fires when the stored row is still open,
@@ -307,7 +318,12 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Try DB first, then memMapRepo
-		inc := s.incidentGetFromDB(r, parts[0])
+		inc, dbErr := s.incidentGetFromDB(r, parts[0])
+		if dbErr != nil {
+			// (#469 R262) store outage/corrupt row is not a 404.
+			writeJSONError(w, http.StatusInternalServerError, "incident store unavailable")
+			return
+		}
 		if inc == nil && s.memMapRepo2 != nil {
 			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantIDStr, 1000) // (#166 R67)
 			for _, row := range rows {

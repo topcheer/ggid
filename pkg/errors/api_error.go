@@ -71,12 +71,20 @@ func WriteAPIError(w http.ResponseWriter, err error, requestID string) {
 // WriteSimpleAPIError writes a structured error with explicit code and message.
 // Useful for error paths that don't have a GGIDError (e.g., "method not allowed").
 func WriteSimpleAPIError(w http.ResponseWriter, status int, code, message string) {
+	WriteSimpleAPIErrorReqID(w, status, code, message, "")
+}
+
+// WriteSimpleAPIErrorReqID is the request-correlation form (#460): audit
+// service error envelopes echo the gateway's X-Request-ID so clients and
+// logs can correlate a failure to the originating request.
+func WriteSimpleAPIErrorReqID(w http.ResponseWriter, status int, code, message, requestID string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(apiErrorResponse{
 		Error: APIError{
-			Code:    code,
-			Message: message,
+			Code:      code,
+			Message:   message,
+			RequestID: requestID,
 		},
 	})
 }

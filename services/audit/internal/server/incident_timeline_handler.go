@@ -27,7 +27,12 @@ func (s *HTTPServer) handleIncidentTimeline(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Verify the incident belongs to the caller's tenant.
-	inc := s.incidentGetFromDB(r, incidentID)
+	inc, dbErr := s.incidentGetFromDB(r, incidentID)
+	if dbErr != nil {
+		// (#469 R262) store outage/corrupt row is not a 404.
+		writeJSONError(w, http.StatusInternalServerError, "incident store unavailable")
+		return
+	}
 	if inc == nil {
 		writeJSONError(w, http.StatusNotFound, "incident not found")
 		return

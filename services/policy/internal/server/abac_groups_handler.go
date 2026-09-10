@@ -53,7 +53,11 @@ func (s *HTTPServer) handleABACGroups(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_abac_groups")
+			rows, listErr := s.policyMap.List(r.Context(), "policy_abac_groups")
+			if listErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable") // #468 R262
+				return
+			}
 			result = rows
 		}
 		if result == nil {

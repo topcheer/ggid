@@ -93,7 +93,11 @@ func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request
 		tid := callerTenant(r)
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_delegated_admins")
+			rows, listErr := s.policyMap.List(r.Context(), "policy_delegated_admins")
+			if listErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable") // #468 R262
+				return
+			}
 			for _, row := range rows {
 				if pmGetString(row, "tenant_id") == tid {
 					result = append(result, row)

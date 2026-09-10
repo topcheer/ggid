@@ -53,7 +53,11 @@ func (s *HTTPServer) handlePermissionBoundaries(w http.ResponseWriter, r *http.R
 	case http.MethodGet:
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_permission_boundaries")
+			rows, listErr := s.policyMap.List(r.Context(), "policy_permission_boundaries")
+			if listErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable") // #468 R262
+				return
+			}
 			result = rows
 		}
 		if result == nil {

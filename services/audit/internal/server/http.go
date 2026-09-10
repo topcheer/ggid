@@ -363,7 +363,7 @@ func (s *HTTPServer) RegisterRoutes(mux *http.ServeMux) {
 // GET /api/v1/audit/events?tenant_id=X&action=Y&result=Z&page_size=N
 func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -389,7 +389,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if actorIDStr := r.URL.Query().Get("actor_id"); actorIDStr != "" {
 		actorID, err := uuid.Parse(actorIDStr)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid actor_id")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid actor_id")
 			return
 		}
 		filter.ActorID = &actorID
@@ -480,18 +480,18 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/audit/events/{id}
 func (s *HTTPServer) handleEventByID(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	idStr := strings.TrimPrefix(r.URL.Path, "/api/v1/audit/events/")
 	if idStr == "" {
-		writeJSONError(w, http.StatusBadRequest, "event ID is required")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "event ID is required")
 		return
 	}
 	id, err := uuid.Parse(idStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid event ID")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "invalid event ID")
 		return
 	}
 
@@ -500,7 +500,7 @@ func (s *HTTPServer) handleEventByID(w http.ResponseWriter, r *http.Request) {
 	// any tenant's audit events.
 	tenantIDStr := r.Header.Get("X-Tenant-ID")
 	if tenantIDStr == "" {
-		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 		return
 	}
 
@@ -514,7 +514,7 @@ func (s *HTTPServer) handleEventByID(w http.ResponseWriter, r *http.Request) {
 	// be accessible to platform:admin. Events with a real tenant must match.
 	if event != nil && event.TenantID != uuid.Nil {
 		if event.TenantID.String() != tenantIDStr {
-			writeJSONError(w, http.StatusNotFound, "event not found")
+			writeJSONErrorR(w, r, http.StatusNotFound, "event not found")
 			return
 		}
 	} else if event != nil && event.TenantID == uuid.Nil && tenantIDStr != "" {
@@ -527,7 +527,7 @@ func (s *HTTPServer) handleEventByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !isPlatformAdmin {
-			writeJSONError(w, http.StatusNotFound, "event not found")
+			writeJSONErrorR(w, r, http.StatusNotFound, "event not found")
 			return
 		}
 	}
@@ -537,7 +537,7 @@ func (s *HTTPServer) handleEventByID(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/audit/stats?tenant_id=X
 func (s *HTTPServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -586,7 +586,7 @@ func statsToJSON(s *domain.Stats) map[string]any {
 // GET /api/v1/audit/export?tenant_id=X&format=csv|json&action=Y&result=Z
 func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -600,7 +600,7 @@ func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 		format = "json"
 	}
 	if format != "csv" && format != "json" {
-		writeJSONError(w, http.StatusBadRequest, "format must be csv or json")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "format must be csv or json")
 		return
 	}
 
@@ -630,7 +630,7 @@ func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	if fromRaw := r.URL.Query().Get("from"); fromRaw != "" {
 		if startTime != nil {
-			writeJSONError(w, http.StatusBadRequest, "start_time and from are mutually exclusive")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "start_time and from are mutually exclusive")
 			return
 		}
 		startTime, ok = parseTimeParam(w, fromRaw, "from")
@@ -640,7 +640,7 @@ func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	if toRaw := r.URL.Query().Get("to"); toRaw != "" {
 		if endTime != nil {
-			writeJSONError(w, http.StatusBadRequest, "end_time and to are mutually exclusive")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "end_time and to are mutually exclusive")
 			return
 		}
 		endTime, ok = parseTimeParam(w, toRaw, "to")
@@ -737,7 +737,7 @@ func writeAuditCSV(w http.ResponseWriter, events []*domain.AuditEvent) {
 // event counts by action, hourly buckets, top actors, failure rate
 func (s *HTTPServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -800,13 +800,13 @@ func (s *HTTPServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/audit/stream?tenant_id=X — Server-Sent Events for real-time audit events
 func (s *HTTPServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "streaming not supported")
+		writeJSONErrorR(w, r, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -870,7 +870,7 @@ func (s *HTTPServer) handleStream(w http.ResponseWriter, r *http.Request) {
 // Returns correlated event chains for security analysis.
 func (s *HTTPServer) handleCorrelate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -985,11 +985,11 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 			// (P1: cross-tenant webhook listing).
 			tenantID := r.Header.Get("X-Tenant-ID")
 			if q := r.URL.Query().Get("tenant_id"); q != "" && q != tenantID {
-				writeJSONError(w, http.StatusForbidden, "tenant mismatch")
+				writeJSONErrorR(w, r, http.StatusForbidden, "tenant mismatch")
 				return
 			}
 			if tenantID == "" {
-				writeJSONError(w, http.StatusForbidden, "tenant context required")
+				writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 				return
 			}
 			query := `SELECT id, url, events, secret, enabled, created_at FROM audit_webhooks`
@@ -1024,7 +1024,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 					})
 				}
 				if err := rows.Err(); err != nil {
-					writeJSONError(w, http.StatusInternalServerError, "failed to list audit webhooks") // (#172 R69)
+					writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to list audit webhooks") // (#172 R69)
 					return
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"webhooks": result, "count": len(result)})
@@ -1037,7 +1037,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		// used to enumerate ALL tenants' webhook configs here.
 		tenantID := r.Header.Get("X-Tenant-ID")
 		if tenantID == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 			return
 		}
 		auditWebhooks.RLock()
@@ -1070,16 +1070,16 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 		if req.URL == "" {
-			writeJSONError(w, http.StatusBadRequest, "url is required")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "url is required")
 			return
 		}
 		// SECURITY: SSRF prevention
 		if err := validateWebhookURL(req.URL); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid request")
 			return
 		}
 		if req.SeverityThreshold == "" {
@@ -1102,7 +1102,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		// in-process UUID (invisible to the pool-mode GET list, un-deletable,
 		// gone on restart). Reject it up front instead.
 		if tenantID == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 			return
 		}
 		// SECURITY: hash secret before storage
@@ -1140,7 +1140,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 			// (#58 R62 fact-1b) a failed INSERT in pool mode must surface as
 			// 500, not silently fall through to the memory fallback - the
 			// fallback row is invisible to every other pool-mode reader.
-			writeJSONError(w, http.StatusInternalServerError, "failed to persist webhook")
+			writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to persist webhook")
 			return
 		}
 		// Memory fallback
@@ -1164,12 +1164,12 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
 		if id == "" {
-			writeJSONError(w, http.StatusBadRequest, "id is required")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "id is required")
 			return
 		}
 		callerTenant := r.Header.Get("X-Tenant-ID")
 		if callerTenant == "" {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 			return
 		}
 		// (#148 R60) PG mode: this DELETE used to touch only the
@@ -1183,11 +1183,11 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 				`DELETE FROM audit_webhooks WHERE id::text = $1 AND tenant_id = $2`,
 				id, callerTenant)
 			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
+				writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to delete webhook")
 				return
 			}
 			if tag.RowsAffected() == 0 {
-				writeJSONError(w, http.StatusNotFound, "webhook not found")
+				writeJSONErrorR(w, r, http.StatusNotFound, "webhook not found")
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -1208,13 +1208,13 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 		}
 		auditWebhooks.Unlock()
 		if !found {
-			writeJSONError(w, http.StatusNotFound, "webhook not found")
+			writeJSONErrorR(w, r, http.StatusNotFound, "webhook not found")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -1223,7 +1223,7 @@ func (s *HTTPServer) handleAuditWebhooks(w http.ResponseWriter, r *http.Request)
 // Supports AND/OR logic operator.
 func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -1234,7 +1234,7 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query().Get("q")
 	if query == "" {
-		writeJSONError(w, http.StatusBadRequest, "q query parameter is required")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "q query parameter is required")
 		return
 	}
 	logic := r.URL.Query().Get("logic")
@@ -1358,7 +1358,7 @@ func getIntegritySecret() []byte {
 
 func (s *HTTPServer) handleVerifyIntegrity(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -1371,7 +1371,7 @@ func (s *HTTPServer) handleVerifyIntegrity(w http.ResponseWriter, r *http.Reques
 	// key would report misleading "tampered"/"valid" verdicts (sa-2).
 	secret := getIntegritySecret()
 	if len(secret) == 0 {
-		writeJSONError(w, http.StatusServiceUnavailable, "integrity verification not configured (GGID_AUDIT_INTEGRITY_KEY unset)")
+		writeJSONErrorR(w, r, http.StatusServiceUnavailable, "integrity verification not configured (GGID_AUDIT_INTEGRITY_KEY unset)")
 		return
 	}
 
@@ -1459,7 +1459,7 @@ func (s *HTTPServer) handleRetention(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 		s.retention.mu.Lock()
@@ -1489,7 +1489,7 @@ func (s *HTTPServer) handleRetention(w http.ResponseWriter, r *http.Request) {
 		// every tenant's audit events (P0).
 		tenantID, terr := uuid.Parse(r.Header.Get("X-Tenant-ID"))
 		if terr != nil || tenantID == uuid.Nil {
-			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 			return
 		}
 
@@ -1512,7 +1512,7 @@ func (s *HTTPServer) handleRetention(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -1559,7 +1559,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
 	if callerTenant == "" && !isPlatform {
-		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required")
 		return
 	}
 	switch r.Method {
@@ -1590,11 +1590,11 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 		if req.Name == "" || req.Action == "" {
-			writeJSONError(w, http.StatusBadRequest, "name and action are required")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "name and action are required")
 			return
 		}
 		if req.Threshold == 0 {
@@ -1608,7 +1608,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		}
 		if callerTenant == "" {
 			// platform:admin without a tenant header cannot own a rule
-			writeJSONError(w, http.StatusForbidden, "tenant context required to create rules")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant context required to create rules")
 			return
 		}
 		rule := map[string]any{
@@ -1623,7 +1623,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		}
 		if s.memMapRepo2 != nil {
 			if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_anomaly_rules", rule["id"].(string), rule); err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to persist rule")
+				writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to persist rule")
 				return
 			}
 		}
@@ -1635,7 +1635,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 	case http.MethodDelete:
 		idStr := r.URL.Query().Get("id")
 		if idStr == "" {
-			writeJSONError(w, http.StatusBadRequest, "id is required")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "id is required")
 			return
 		}
 		// (#103 R44 + #459 R252) Ownership check: only the owning tenant (or
@@ -1661,7 +1661,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if !owned {
-			writeJSONError(w, http.StatusNotFound, "rule not found")
+			writeJSONErrorR(w, r, http.StatusNotFound, "rule not found")
 			return
 		}
 		if s.memMapRepo2 != nil {
@@ -1679,7 +1679,7 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -1976,7 +1976,7 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 	// could disable alerting for ALL tenants or point webhook_url at an
 	// attacker host. Platform-admin only (sibling of R42 #95).
 	if !platformAdminScope(r.Header.Get("X-Scopes")) {
-		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		writeJSONErrorR(w, r, http.StatusForbidden, "platform:admin scope required")
 		return
 	}
 	switch r.Method {
@@ -1999,7 +1999,7 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 		// (#108 R46) CONCURRENCY: validate BEFORE taking the lock (pure
@@ -2008,7 +2008,7 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 		if req.WebhookURL != "" {
 			// SECURITY: SSRF prevention
 			if err := validateWebhookURL(req.WebhookURL); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "invalid request")
+				writeJSONErrorR(w, r, http.StatusBadRequest, "invalid request")
 				return
 			}
 		}
@@ -2045,7 +2045,7 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -2054,12 +2054,12 @@ func (s *HTTPServer) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 	// (#101 R44) Test dispatch confirms delivery to the configured webhook -
 	// same platform gate as the config itself.
 	if !platformAdminScope(r.Header.Get("X-Scopes")) {
-		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		writeJSONErrorR(w, r, http.StatusForbidden, "platform:admin scope required")
 		return
 	}
 
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	testAlert := map[string]any{
@@ -2081,7 +2081,7 @@ func (s *HTTPServer) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/audit/reports — generate compliance report (SOC2/GDPR)
 func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -2093,7 +2093,7 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 
@@ -2108,7 +2108,7 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 		req.Format = "soc2"
 	}
 	if req.Format != "soc2" && req.Format != "gdpr" {
-		writeJSONError(w, http.StatusBadRequest, "format must be 'soc2' or 'gdpr'")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "format must be 'soc2' or 'gdpr'")
 		return
 	}
 
@@ -2133,11 +2133,11 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 	// (#163 R66) inverted or over-wide ranges used to produce empty or
 	// unbounded scans with a 200.
 	if !startTime.Before(endTime) {
-		writeJSONError(w, http.StatusBadRequest, "start_time must be before end_time")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "start_time must be before end_time")
 		return
 	}
 	if endTime.Sub(startTime) > maxAuditTimeSpanDays*24*time.Hour {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
+		writeJSONErrorR(w, r, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
 		return
 	}
 
@@ -2147,7 +2147,7 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 		EndTime:   &endTime,
 	}, 1, 500)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to query events")
+		writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to query events")
 		return
 	}
 
@@ -2159,7 +2159,7 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 // Uses the compliance package to generate structured reports (SOC2/HIPAA/GDPR).
 func (s *HTTPServer) handleComplianceReportV2(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONErrorR(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -2168,7 +2168,7 @@ func (s *HTTPServer) handleComplianceReportV2(w http.ResponseWriter, r *http.Req
 		reportType = compliance.ReportSOC2
 	}
 	if reportType != compliance.ReportSOC2 && reportType != compliance.ReportHIPAA && reportType != compliance.ReportGDPR {
-		writeJSONError(w, http.StatusBadRequest, "type must be soc2, hipaa, or gdpr")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "type must be soc2, hipaa, or gdpr")
 		return
 	}
 
@@ -2197,11 +2197,11 @@ func (s *HTTPServer) handleComplianceReportV2(w http.ResponseWriter, r *http.Req
 	// (#163 R66) inverted or over-wide ranges used to produce empty or
 	// unbounded scans with a 200.
 	if !from.Before(to) {
-		writeJSONError(w, http.StatusBadRequest, "from must be before to")
+		writeJSONErrorR(w, r, http.StatusBadRequest, "from must be before to")
 		return
 	}
 	if to.Sub(from) > maxAuditTimeSpanDays*24*time.Hour {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
+		writeJSONErrorR(w, r, http.StatusBadRequest, fmt.Sprintf("time range too wide (max %d days)", maxAuditTimeSpanDays))
 		return
 	}
 
@@ -2210,7 +2210,7 @@ func (s *HTTPServer) handleComplianceReportV2(w http.ResponseWriter, r *http.Req
 	report, err := gen.Generate(r.Context(), reportType, from, to)
 	if err != nil {
 		slog.Error("report generation error", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "failed to generate report")
+		writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to generate report")
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
@@ -2450,12 +2450,12 @@ func resolveValidatedTenant(w http.ResponseWriter, r *http.Request) (uuid.UUID, 
 	if headerTenant != "" {
 		hid, err := uuid.Parse(headerTenant)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid X-Tenant-ID header")
+			writeJSONErrorR(w, r, http.StatusBadRequest, "invalid X-Tenant-ID header")
 			return uuid.Nil, false
 		}
 		// If query param also present, it MUST match header (prevent BOLA).
 		if queryTenant != "" && queryTenant != headerTenant {
-			writeJSONError(w, http.StatusForbidden, "tenant_id mismatch: query parameter does not match authenticated tenant")
+			writeJSONErrorR(w, r, http.StatusForbidden, "tenant_id mismatch: query parameter does not match authenticated tenant")
 			return uuid.Nil, false
 		}
 		return hid, true
@@ -2465,11 +2465,11 @@ func resolveValidatedTenant(w http.ResponseWriter, r *http.Request) (uuid.UUID, 
 	// Only X-Tenant-ID header (set by gateway from validated JWT) is trusted.
 	// Query param tenant_id is only accepted if it matches the header.
 	if queryTenant != "" {
-		writeJSONError(w, http.StatusForbidden, "tenant_id query parameter requires matching X-Tenant-ID header")
+		writeJSONErrorR(w, r, http.StatusForbidden, "tenant_id query parameter requires matching X-Tenant-ID header")
 		return uuid.Nil, false
 	}
 
-	writeJSONError(w, http.StatusBadRequest, "tenant_id is required")
+	writeJSONErrorR(w, r, http.StatusBadRequest, "tenant_id is required")
 	return uuid.Nil, false
 }
 
@@ -2479,6 +2479,12 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	errors.WriteSimpleAPIError(w, status, httpStatusToCode(status), msg)
+}
+
+// writeJSONErrorR is the request-correlated form (#460): the error envelope
+// carries request_id from the gateway-injected X-Request-ID header.
+func writeJSONErrorR(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	errors.WriteSimpleAPIErrorReqID(w, status, httpStatusToCode(status), msg, r.Header.Get("X-Request-ID"))
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {

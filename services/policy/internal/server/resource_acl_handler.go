@@ -69,7 +69,13 @@ func (s *HTTPServer) handleResourceACL(w http.ResponseWriter, r *http.Request) {
 		tid := r.Header.Get("X-Tenant-ID")
 		var result []*ResourceACL
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_resource_acls")
+			rows, listErr := s.policyMap.List(r.Context(), "policy_resource_acls")
+			if listErr != nil {
+				// (#468 R262) mirror the write path's 503 stance - an
+				// outage is not an empty ACL table.
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable")
+				return
+			}
 			for _, row := range rows {
 				if pmGetString(row, "tenant_id") != tid {
 					continue

@@ -32,7 +32,13 @@ func (s *HTTPServer) handlePolicyInheritance(w http.ResponseWriter, r *http.Requ
 
 	if strings.HasSuffix(r.URL.Path, "/inheritance") && r.Method == http.MethodGet {
 		if s.policyMap != nil {
-			row, _ := s.policyMap.Get(r.Context(), "policy_inheritance", policyID)
+			row, getErr := s.policyMap.Get(r.Context(), "policy_inheritance", policyID)
+			if getErr != nil {
+				// (#468 R262) store outage is not "no inheritance
+				// configured" - fail honest 500 (#465-family convention).
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable")
+				return
+			}
 			if row != nil {
 				writeJSON(w, http.StatusOK, row)
 				return
@@ -57,7 +63,13 @@ func (s *HTTPServer) handlePolicyInheritance(w http.ResponseWriter, r *http.Requ
 		}
 		override := OverrideRule{ID: "ov-" + uuid.New().String()[:8], RuleRef: req.RuleRef, Effect: req.Effect, Reason: req.Reason}
 		if s.policyMap != nil {
-			row, _ := s.policyMap.Get(r.Context(), "policy_inheritance", policyID)
+			row, getErr := s.policyMap.Get(r.Context(), "policy_inheritance", policyID)
+			if getErr != nil {
+				// (#468 R262) fail honest 500 instead of silently
+				// creating a fresh default row over an outage.
+				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable")
+				return
+			}
 			if row == nil {
 				row = map[string]any{"policy_id": policyID, "child_policies": []string{}, "overridden_rules": []any{}}
 			}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"log/slog"
 )
 
 // GET /api/v1/policy/blast-radius/{policy_id}
@@ -37,7 +38,13 @@ func (s *HTTPServer) handlePolicyBlastRadius(w http.ResponseWriter, r *http.Requ
 	roles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 50)
 	if err == nil && len(roles) > 0 {
 		for _, role := range roles {
-			perms, _ := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
+			perms, permErr := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
+			if permErr != nil {
+				// (#468 R262) derived view: skip the role with a Warn
+				// instead of counting it as zero-permission affected.
+				slog.Warn("blast radius: role permissions unavailable", "role_id", role.ID.String(), "error", permErr)
+				continue
+			}
 			affectedRoles = append(affectedRoles, map[string]any{
 				"role_id":             role.ID.String(),
 				"role_name":           role.Name,

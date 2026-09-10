@@ -55,7 +55,12 @@ func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request)
 			if ruleID != req.RuleID {
 				continue
 			}
-			alert := s.evaluateRule(r, rule, tenantID, since)
+			alert, evalErr := s.evaluateRule(r, rule, tenantID, since)
+			if evalErr != nil {
+				// (#469 R262) detection fail-closed on store outage.
+				writeJSONError(w, http.StatusInternalServerError, "alert evaluation unavailable")
+				return
+			}
 			if alert != nil {
 				triggered = append(triggered, alert)
 			}
@@ -65,7 +70,12 @@ func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request)
 		// Evaluate all rules
 		rules := s.getAnomalyRules(r.Context())
 		for _, rule := range rules {
-			alert := s.evaluateRule(r, rule, tenantID, since)
+			alert, evalErr := s.evaluateRule(r, rule, tenantID, since)
+			if evalErr != nil {
+				// (#469 R262) detection fail-closed on store outage.
+				writeJSONError(w, http.StatusInternalServerError, "alert evaluation unavailable")
+				return
+			}
 			if alert != nil {
 				triggered = append(triggered, alert)
 			}
@@ -86,7 +96,10 @@ func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request)
 }
 
 // evaluateRule evaluates a single anomaly rule against recent events.
-func (s *HTTPServer) evaluateRule(r *http.Request, rule map[string]any, tenantID uuid.UUID, since time.Time) map[string]any {
+// (#469 R262) returns an error when the underlying event query fails - the
+// old nil-on-error shape was a detection fail-open (rule silently not
+// evaluated during a DB outage).
+func (s *HTTPServer) evaluateRule(r *http.Request, rule map[string]any, tenantID uuid.UUID, since time.Time) (map[string]any, error) {
 	action, _ := rule["action"].(string)
 	threshold, _ := rule["threshold"].(int)
 	windowMins, _ := rule["window_minutes"].(int)
@@ -108,7 +121,7 @@ func (s *HTTPServer) evaluateRule(r *http.Request, rule map[string]any, tenantID
 		StartTime: &windowStart,
 	}, 1, threshold+10)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	if len(events) >= threshold {
@@ -125,10 +138,10 @@ func (s *HTTPServer) evaluateRule(r *http.Request, rule map[string]any, tenantID
 			"message":      formatAlertMessage(len(events), action, windowMins, threshold),
 		}
 		s.dispatchAlert(alert)
-		return alert
+		return alert, nil
 	}
 
-	return nil
+	return nil, nil
 }
 
 func formatAlertMessage(count int, action string, windowMins, threshold int) string {
