@@ -56,8 +56,9 @@ func GRPCWebHandler(translator *GRPCWebTranslator, next http.Handler) http.Handl
 
 		// Use a recording response writer to capture the gRPC response
 		rec := &grpcWebResponseWriter{
-			ResponseWriter: w,
-			headers:        make(http.Header),
+			ResponseWriter:  w,
+			headers:         make(http.Header),
+			origContentType: originalCT,
 		}
 
 		// Forward to backend via next handler (which is the gRPC proxy)
@@ -85,9 +86,10 @@ func GRPCWebHandler(translator *GRPCWebTranslator, next http.Handler) http.Handl
 // grpcWebResponseWriter captures the gRPC response for translation.
 type grpcWebResponseWriter struct {
 	http.ResponseWriter
-	body    []byte
-	headers http.Header
-	status  int
+	body            []byte
+	headers         http.Header
+	status          int
+	origContentType string
 }
 
 func (g *grpcWebResponseWriter) Header() http.Header {
@@ -99,6 +101,16 @@ func (g *grpcWebResponseWriter) Header() http.Header {
 
 func (g *grpcWebResponseWriter) WriteHeader(code int) {
 	g.status = code
+	// (#488 R277) restoring Content-Type AFTER ServeHTTP was dead code -
+	// the passthrough WriteHeader had already committed the header block,
+	// so every grpc-web response shipped the backend/raw CT. Override in
+	// the writer itself, before the real commit.
+	if g.origContentType != "" {
+		if g.ResponseWriter.Header().Get("Content-Type") == "" ||
+			strings.HasPrefix(g.ResponseWriter.Header().Get("Content-Type"), "application/grpc") {
+			g.ResponseWriter.Header().Set("Content-Type", g.origContentType)
+		}
+	}
 	g.ResponseWriter.WriteHeader(code)
 }
 

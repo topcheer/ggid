@@ -582,14 +582,59 @@ func padBytes(b []byte, length int) []byte {
 
 // --- Internal helpers ---
 
+// clientAudienceAllowlist (#485(E) R277) is the per-client registered
+// audience list (RFC 8707 resource validation). Empty entry = no list
+// registered for that client = today's permissive behavior preserved
+// (incremental enforcement: the future admin/persistence layer wires
+// SetClientAudiences; once a list exists it is enforced).
+var clientAudienceAllowlist = struct {
+	sync.RWMutex
+	m map[string][]string
+}{m: map[string][]string{}}
+
+// SetClientAudiences registers the allowed audience list for a client.
+// An empty slice removes the registration (back to permissive).
+func SetClientAudiences(clientID string, audiences []string) {
+	clientAudienceAllowlist.Lock()
+	defer clientAudienceAllowlist.Unlock()
+	if len(audiences) == 0 {
+		delete(clientAudienceAllowlist.m, clientID)
+		return
+	}
+	clientAudienceAllowlist.m[clientID] = audiences
+}
+
+// audienceAllowedFor reports whether requested is permitted for clientID.
+// No registration = allow (backward compatible).
+func audienceAllowedFor(clientID, requested string) bool {
+	clientAudienceAllowlist.RLock()
+	list, ok := clientAudienceAllowlist.m[clientID]
+	clientAudienceAllowlist.RUnlock()
+	if !ok {
+		return true
+	}
+	for _, a := range list {
+		if a == requested {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveAudience returns the caller-requested target audience (RFC 8707 /
 // Auth0-style `audience` parameter), falling back to the client_id when not
 // provided — preserving the pre-existing default behavior.
+// (#485(E) R277) a registered per-client allowlist now bounds the choice:
+// a requested audience outside the client's list falls back instead of
+// self-selecting the token recipient across refreshes.
 func resolveAudience(requested, fallback string) string {
 	if requested != "" {
 		// SECURITY: Reject reserved AS-internal audiences from caller-supplied values.
 		// This prevents regular users from minting tokens that can introspect other tokens.
 		if requested == "ggid" || requested == "introspection" {
+			return fallback
+		}
+		if !audienceAllowedFor(fallback, requested) {
 			return fallback
 		}
 		return requested

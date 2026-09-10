@@ -93,9 +93,12 @@ func (s *NHILifecycleService) DetectOrphans(thresholdDays int) []NHIOrphan {
 	return orphans
 }
 
-func (s *NHILifecycleService) DecommissionNHI(id string) *DecommissionResult {
+func (s *NHILifecycleService) DecommissionNHI(id string) (*DecommissionResult, error) {
+	// (#488 R277) the error was fully swallowed and the nil result mapped
+	// to 404 "not found" upstream - a real backend failure (DB down,
+	// conflict) was misreported as absence. Propagate it.
 	if err := s.backend.Decommission(context.Background(), id); err != nil {
-		return nil
+		return nil, err
 	}
 	// (#306 R125) the previous body fabricated TokensRevoked:1/Audited:true
 	// while NO token revocation or audit write exists (the #299 pattern).
@@ -105,5 +108,5 @@ func (s *NHILifecycleService) DecommissionNHI(id string) *DecommissionResult {
 		TokensRevoked: 0,
 		Disabled:      true,
 		Audited:       false,
-	}
+	}, nil
 }

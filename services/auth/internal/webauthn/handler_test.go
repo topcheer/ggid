@@ -474,7 +474,7 @@ func TestFinishRegistration_InvalidAttestation(t *testing.T) {
 	req.Header.Set("X-User-ID", testUserIDStr) // #234 R93
 	h.finishRegistration(rr, req)
 	assertStatus(t, rr, http.StatusBadRequest)
-	assertBodyContains(t, rr, "verify attestation")
+	assertBodyContains(t, rr, "UNKNOWN_ERROR") // (#488 R277) sanitized default
 }
 
 // ---------------------------------------------------------------------------
@@ -594,7 +594,7 @@ func TestFinishAuthentication_InvalidAssertion(t *testing.T) {
 	req.Header.Set("X-Tenant-ID", testTenantIDStr)
 	h.finishAuthentication(rr, req)
 	assertStatus(t, rr, http.StatusUnauthorized)
-	assertBodyContains(t, rr, "verify assertion")
+	assertBodyContains(t, rr, "UNKNOWN_ERROR") // (#488 R277) sanitized default
 }
 
 // ---------------------------------------------------------------------------

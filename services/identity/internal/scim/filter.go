@@ -3,6 +3,7 @@
 package scim
 
 import (
+	"log/slog"
 	"fmt"
 	"strings"
 	"time"
@@ -568,6 +569,13 @@ func resolveAttrPath(attrs map[string]any, path string) any {
 		// Parse and apply the inner filter
 		innerFilter, err := ParseFilter(filterStr)
 		if err != nil {
+			// (#488 R277) malformed client-supplied sub-filter silently
+			// evaluated as attribute-absent with zero trace. The resolver
+			// returns `any`, so error-tunneling a sentinel here would leak
+			// into attribute values - keep lenient semantics but make the
+			// swallow visible to operators.
+			slog.Warn("scim: malformed sub-filter treated as attribute-absent",
+				"filter", filterStr, "error", err)
 			return nil
 		}
 

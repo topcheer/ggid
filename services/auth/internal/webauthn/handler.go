@@ -525,7 +525,9 @@ func classifyError(err error) (code, message string) {
 	case strings.Contains(lower, "security") || strings.Contains(lower, "origin"):
 		return "SECURITY_ERROR", "Security verification failed"
 	default:
-		return "UNKNOWN_ERROR", msg
+		// (#488 R277) the raw library error text (which can embed
+		// origin/RP-ID/config context) reached the response body.
+		return "UNKNOWN_ERROR", "An unexpected authentication error occurred"
 	}
 }
 

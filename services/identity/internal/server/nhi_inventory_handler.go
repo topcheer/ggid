@@ -69,7 +69,12 @@ func (h *HTTPHandler) handleNHIDecommission(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := parts[len(parts)-1]
-	result := nhiSvc.DecommissionNHI(id)
+	result, dErr := nhiSvc.DecommissionNHI(id)
+	if dErr != nil {
+		// (#488 R277) backend failure is a 500, not a 404.
+		writeJSONError(w, http.StatusInternalServerError, "decommission failed")
+		return
+	}
 	if result == nil {
 		writeJSONError(w, http.StatusNotFound, "nhi not found")
 		return

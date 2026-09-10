@@ -343,8 +343,14 @@ func (tbl *TenantBucketLimiter) StartCleanup(interval, maxAge time.Duration) {
 	tbl.cleanupDone = make(chan struct{})
 	go func() {
 		defer func() {
+			// (#484 P3 R277) this outer recover used to log-then-exit:
+			// a panic OUTSIDE the per-tick net (e.g. ticker misuse)
+			// silently killed the cleanup daemon forever - memory
+			// growth returned with no trace beyond one log line.
+			// Restart the loop instead of dying.
 			if r := recover(); r != nil {
-				slog.Error("token bucket cleanup panic", "error", r)
+				slog.Error("token bucket cleanup panic (restarting)", "error", r)
+				go tbl.StartCleanup(interval, maxAge)
 			}
 		}()
 		ticker := time.NewTicker(interval)

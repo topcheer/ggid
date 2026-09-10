@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -70,4 +70,29 @@ func parseAudClaim(t *testing.T, token string) string {
 	}
 	aud, _ := claims["aud"].(string)
 	return aud
+}
+
+// (#485(E) R277) registered allowlist bounds the caller's audience choice;
+// unregistered clients keep the permissive default.
+func TestResolveAudience_AllowlistEnforced(t *testing.T) {
+	SetClientAudiences("client-reg", []string{"https://api.example.com"})
+	defer SetClientAudiences("client-reg", nil)
+
+	// in-list: honored
+	if got := resolveAudience("https://api.example.com", "client-reg"); got != "https://api.example.com" {
+		t.Errorf("in-list audience rejected: %q", got)
+	}
+	// out-of-list: falls back (no self-selected recipient)
+	if got := resolveAudience("https://evil.example.net", "client-reg"); got != "client-reg" {
+		t.Errorf("out-of-list audience leaked: %q", got)
+	}
+	// reserved: still rejected even if in-list
+	SetClientAudiences("client-reg2", []string{"introspection"})
+	if got := resolveAudience("introspection", "client-reg2"); got != "client-reg2" {
+		t.Errorf("reserved audience leaked: %q", got)
+	}
+	// unregistered client: permissive default preserved
+	if got := resolveAudience("https://any.example.com", "client-unreg"); got != "https://any.example.com" {
+		t.Errorf("unregistered client regressed: %q", got)
+	}
 }

@@ -26,8 +26,17 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 }
 
 // GetRequestID extracts the request ID from an HTTP context.
+// (#488 R277) two request-ID key types coexist in this package: the mounted
+// writer (middleware.go RequestIDMiddleware) stores under
+// RequestIDKey contextKey("request_id"), while this file's family uses
+// RequestIDContextKey struct{}. Readers on the wrong key always got "".
+// Read BOTH - struct key first (legacy WithRequestID), then the mounted
+// writer's key - so timeout/error_writer/rbac correlation IDs resolve.
 func GetRequestID(ctx context.Context) string {
-	if v, ok := ctx.Value(RequestIDContextKey{}).(string); ok {
+	if v, ok := ctx.Value(RequestIDContextKey{}).(string); ok && v != "" {
+		return v
+	}
+	if v, ok := ctx.Value(RequestIDKey).(string); ok && v != "" {
 		return v
 	}
 	return ""

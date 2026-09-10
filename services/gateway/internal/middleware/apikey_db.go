@@ -48,6 +48,13 @@ func NewDBAPIKeyValidator(ctx context.Context, dbURL string) *DBAPIKeyValidator 
 	}
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
+		// (#488 R277) a pool-creation failure (bad DSN, DB unreachable at
+		// boot) previously returned nil exactly like config-off: an entire
+		// auth mechanism silently disabled, indistinguishable from
+		// intentional configuration. Still return nil (boot continues
+		// without DB-backed keys) but LOUDLY - the operator must see it.
+		slog.Error("api key validator: pool creation failed - DB-backed API key auth DISABLED",
+			"error", err)
 		return nil
 	}
 	v := &DBAPIKeyValidator{
