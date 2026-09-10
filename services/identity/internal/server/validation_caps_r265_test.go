@@ -1,7 +1,8 @@
 package server
 
 // (#471 R265) regression pins for the identity-side validation caps:
-// consent purpose/scopes caps and org-transfer DefaultRoles cap.
+// consent purpose/scopes caps (the org-transfer leg was REJECTED - that
+// endpoint is a documented #53 501 stub).
 
 import (
 	"context"
@@ -46,4 +47,3 @@ func TestConsentRegistry_Caps(t *testing.T) {
 		t.Errorf("too many scopes: expected 400, got %d", rec.Code)
 	}
 }
-
