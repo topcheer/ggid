@@ -128,8 +128,8 @@ func (rc *ResponseCache) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Capture response
-		cw := &rcCaptureWriter{ResponseWriter: w, header: make(http.Header)}
+		// Capture response (buffered - see rcCaptureWriter note).
+		cw := &rcCaptureWriter{header: make(http.Header)}
 		next.ServeHTTP(cw, r)
 
 		// Only cache successful responses with acceptable body size
@@ -145,12 +145,16 @@ func (rc *ResponseCache) Middleware(next http.Handler) http.Handler {
 				etag:         etag,
 				lastModified: lastMod,
 			})
-			// Set cache headers on the original response
-			w.Header().Set("ETag", etag)
-			w.Header().Set("Last-Modified", lastMod)
-			w.Header().Set("Cache-Control", "private")
-			w.Header().Set("X-Cache", "MISS")
+			cw.flush(w, map[string]string{
+				"ETag":          etag,
+				"Last-Modified": lastMod,
+				"Cache-Control": "private",
+				"X-Cache":       "MISS",
+			})
+			return
 		}
+		// Not cacheable: replay captured response unchanged.
+		cw.flush(w, nil)
 	})
 }
 
@@ -237,21 +241,46 @@ type rcCaptureWriter struct {
 	body   []byte
 }
 
+// (#481(G) R272) the capture writer used to pass WriteHeader/Write
+// straight through - by the time the middleware computed the body-derived
+// ETag after next.ServeHTTP, the response was committed and every header
+// Set (ETag/Last-Modified/X-Cache/Cache-Control on the MISS path) was a
+// silent no-op: first-response clients never got an ETag and the 304
+// revalidation branch was unreachable for them. The body was fully
+// captured either way, so buffering costs no extra memory - it only
+// delays the single final write. NOTE: this middleware is not wired to
+// any streaming route (no production mount today - tests only).
 func (cw *rcCaptureWriter) WriteHeader(code int) {
 	cw.status = code
-	cw.ResponseWriter.WriteHeader(code)
 }
 
 func (cw *rcCaptureWriter) Write(b []byte) (int, error) {
 	cw.body = append(cw.body, b...)
-	return cw.ResponseWriter.Write(b)
+	return len(b), nil
 }
 
 func (cw *rcCaptureWriter) Header() http.Header {
-	if len(cw.header) == 0 {
-		cw.header = cw.ResponseWriter.Header().Clone()
+	if cw.header == nil {
+		cw.header = make(http.Header)
 	}
-	return cw.ResponseWriter.Header()
+	return cw.header
+}
+
+// flush buffers to the real ResponseWriter once the handler completed.
+func (cw *rcCaptureWriter) flush(w http.ResponseWriter, extra map[string]string) {
+	if cw.status == 0 {
+		cw.status = http.StatusOK
+	}
+	for k, v := range cw.header {
+		for _, val := range v {
+			w.Header().Add(k, val)
+		}
+	}
+	for k, v := range extra {
+		w.Header().Set(k, v)
+	}
+	w.WriteHeader(cw.status)
+	w.Write(cw.body)
 }
 
 // --- helpers ---

@@ -16,8 +16,13 @@ import (
 )
 
 var (
-	keyCache   []byte
-	keyCacheMu sync.Mutex
+	keyCache []byte
+	// (#482 R272) getKey was a full Mutex Lock on every MFA verify/login
+	// (auth hot path) while the guarded value is written exactly once.
+	// RWMutex: RLock on the read-mostly fast path, Lock only on the
+	// first (miss) computation. The nil (key-not-set) return stays
+	// uncached so a later-set env is still picked up - semantics intact.
+	keyCacheMu sync.RWMutex
 )
 
 // encryptedPrefix marks TOTP secrets that were encrypted with AES-GCM.
@@ -27,9 +32,15 @@ const encryptedPrefix = "enc:"
 // getKey resolves the AES-256 encryption key from GGID_ENCRYPTION_KEY env.
 // Returns nil if not set (caller must handle — EncryptTOTPSecret is fail-closed).
 func getKey() []byte {
+	keyCacheMu.RLock()
+	if keyCache != nil {
+		defer keyCacheMu.RUnlock()
+		return keyCache
+	}
+	keyCacheMu.RUnlock()
 	keyCacheMu.Lock()
 	defer keyCacheMu.Unlock()
-	if keyCache != nil {
+	if keyCache != nil { // double-check after upgrade
 		return keyCache
 	}
 	val := os.Getenv("GGID_ENCRYPTION_KEY")

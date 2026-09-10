@@ -1,6 +1,7 @@
 package provisioning
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -21,9 +22,9 @@ func NewInstanceProvisioner() *InstanceProvisioner {
 
 // ProvisionResult contains info about a provisioned instance.
 type ProvisionResult struct {
-	Namespace    string
-	HelmRelease  string
-	TenantID     string
+	Namespace   string
+	HelmRelease string
+	TenantID    string
 }
 
 // Provision deploys a dedicated GGID instance via Helm.
@@ -102,6 +103,12 @@ func runCommandCapture(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	output, err := cmd.Output()
 	if err != nil {
+		// (#481(C) R272) ExitError.Stderr was dropped - the operator saw a
+		// bare "exit status N" with no WHY (missing binary, PATH failure).
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return "", fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, string(ee.Stderr))
+		}
 		return "", err
 	}
 	return string(output), nil

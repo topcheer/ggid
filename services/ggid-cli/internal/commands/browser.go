@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 )
@@ -22,6 +24,10 @@ func openBrowserOS(url string) {
 		args = []string{url}
 	}
 
-	// Best-effort: ignore errors silently.
-	_ = exec.Command(cmd, args...).Start()
+	// (#481(D) R272) headless systems got neither the URL nor the
+	// failure - Start's error was fully discarded. Best-effort launch,
+	// but print the URL so the user can open it manually.
+	if err := exec.Command(cmd, args...).Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "could not open browser (%v); open manually: %s\n", err, url)
+	}
 }

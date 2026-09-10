@@ -87,7 +87,10 @@ func TestResponseCache_CleanupRemovesExpired(t *testing.T) {
 
 // --- rcCaptureWriter.Header() ---
 
-func TestRcCaptureWriter_Header_CreatesClone(t *testing.T) {
+// (#481(G) R272) the capture writer is fully buffered now: Header()
+// returns the writer's OWN map (no clone of the recorder's); handler-set
+// headers land there and flush() copies them to the real writer.
+func TestRcCaptureWriter_Header_OwnMap(t *testing.T) {
 	rec := httptest.NewRecorder()
 	rec.Header().Set("X-Custom", "value1")
 
@@ -96,21 +99,20 @@ func TestRcCaptureWriter_Header_CreatesClone(t *testing.T) {
 		status:         200,
 	}
 
-	// First call should clone headers
 	h1 := cw.Header()
-	if h1.Get("X-Custom") != "value1" {
-		t.Errorf("Header() missing custom header: %q", h1.Get("X-Custom"))
+	if h1.Get("X-Custom") != "" {
+		t.Errorf("Header() must NOT inherit recorder headers (buffered), got %q", h1.Get("X-Custom"))
+	}
+	h1.Set("X-Handler", "set")
+	if cw.Header().Get("X-Handler") != "set" {
+		t.Error("Header() must return the same stored map")
 	}
 
-	// Verify internal header was populated
-	if len(cw.header) == 0 {
-		t.Error("cw.header should be populated after first Header() call")
-	}
-
-	// Second call should use the stored header
-	h2 := cw.Header()
-	if h2.Get("X-Custom") != "value1" {
-		t.Errorf("second Header() missing custom header")
+	// flush copies handler headers (+ extras) to the real writer.
+	rec.Header().Set("X-Custom", "value1")
+	cw.flush(rec, map[string]string{"X-Extra": "e"})
+	if rec.Header().Get("X-Handler") != "set" || rec.Header().Get("X-Extra") != "e" {
+		t.Error("flush must copy handler + extra headers")
 	}
 }
 
@@ -124,8 +126,14 @@ func TestRcCaptureWriter_WriteHeader(t *testing.T) {
 	if cw.status != 201 {
 		t.Errorf("status = %d", cw.status)
 	}
+	// Buffered: the real writer is untouched until flush.
+	if rec.Code != 200 {
+		t.Errorf("recorder code before flush = %d, want 200", rec.Code)
+	}
+	rec.Header().Set("X-Custom", "v")
+	cw.flush(rec, nil)
 	if rec.Code != 201 {
-		t.Errorf("recorder code = %d", rec.Code)
+		t.Errorf("recorder code after flush = %d, want 201", rec.Code)
 	}
 }
 
@@ -144,8 +152,17 @@ func TestRcCaptureWriter_Write(t *testing.T) {
 	if string(cw.body) != "hello world" {
 		t.Errorf("captured body = %q", cw.body)
 	}
+	// Buffered: nothing hits the real writer until flush.
+	if rec.Body.String() != "" {
+		t.Errorf("response body before flush = %q", rec.Body.String())
+	}
+	rec.Header().Set("X-Custom", "v")
+	cw.flush(rec, nil)
 	if rec.Body.String() != "hello world" {
-		t.Errorf("response body = %q", rec.Body.String())
+		t.Errorf("response body after flush = %q", rec.Body.String())
+	}
+	if rec.Code != 200 { // implicit 200
+		t.Errorf("implicit status = %d, want 200", rec.Code)
 	}
 }
 

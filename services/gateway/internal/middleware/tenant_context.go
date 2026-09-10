@@ -6,7 +6,15 @@ import (
 )
 
 // TenantContextKey is the context key for tenant ID.
-const TenantContextKey contextKey = "tenant_id"
+//
+// (#481(E) R272) this was byte-identical to TenantIDKey ("tenant_id", same
+// package + unexported contextKey type) - i.e. THE SAME key at runtime.
+// Any future wiring of InjectTenantContext downstream of JWTAuth would
+// silently overwrite the VERIFIED tenant under TenantIDKey with the raw
+// X-Tenant-ID header (the else branch below trusts a pre-set header).
+// Distinct string now; the raw-header branch also needs hardening before
+// this middleware is ever mounted (recorded on #481(E)).
+const TenantContextKey contextKey = "gateway_tenant_context"
 
 // InjectTenantContext extracts tenant_id from JWT claims and injects it
 // into both the request context and X-Tenant-ID header for downstream services.
