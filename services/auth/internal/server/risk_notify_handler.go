@@ -12,6 +12,14 @@ func (h *Handler) handleRiskNotify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#479 R269) security-event notify for an ARBITRARY user_id had zero
+	// auth - sibling breach-notify got an admin gate in R9, this arm was
+	// missed. Platform-only: cross-user trigger, zero tenant attribution
+	// (#458 discipline).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	var req struct {
 		UserID    string `json:"user_id"`

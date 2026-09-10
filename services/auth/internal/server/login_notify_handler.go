@@ -22,6 +22,13 @@ var (
 // POST /api/v1/auth/login-notify — send login notification
 // GET /api/v1/auth/login-notify/config — get/update notification preferences
 func (h *Handler) handleLoginNotify(w http.ResponseWriter, r *http.Request) {
+	// (#479 R269) both arms (GET config for an arbitrary user_id - a real
+	// cross-user preference read - and POST) ran with zero auth.
+	// Platform-only per #458 discipline (cross-user, no tenant column).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.URL.Path == "/api/v1/auth/login-notify/config" && r.Method == http.MethodGet {
 		userID := r.URL.Query().Get("user_id")
 		loginNotifyMu.RLock()

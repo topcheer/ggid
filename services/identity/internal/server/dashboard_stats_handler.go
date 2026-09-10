@@ -55,62 +55,36 @@ func (h *HTTPHandler) handleDashboardStats(w http.ResponseWriter, r *http.Reques
 		// fabricated value. Chain the first error and fail honestly.
 		var statErr error
 
-		// Total users (non-deleted)
-		if statErr == nil {
-			statErr = pool.QueryRow(ctx, `
-				SELECT count(*) FROM users WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR tenant_id = $1)
-			`, tenantID).Scan(&stats.TotalUsers)
-		}
-
-		// Active sessions (non-revoked, created in last 24h)
-		if statErr == nil {
-			statErr = pool.QueryRow(ctx, `
-				SELECT count(*) FROM sessions WHERE revoked_at IS NULL AND created_at > NOW() - INTERVAL '24 hours'
-				AND ($1::uuid IS NULL OR tenant_id = $1)
-			`, tenantID).Scan(&stats.ActiveSessions)
-		}
-
-		// OAuth clients count
-		if statErr == nil {
-			statErr = pool.QueryRow(ctx, `
-				SELECT count(*) FROM oauth_clients WHERE enabled = true
-				AND ($1::uuid IS NULL OR tenant_id = $1)
-			`, tenantID).Scan(&stats.OAuthClients)
-		}
-
-		// Login stats from audit_events.
-		// Failed logins: action='user.login', result='failure'.
-		// Successful logins: action='token_issued', result='success'
-		// (OAuth password grant logs token_issued, not user.login success).
+		// (#479 R269) these were SIX serial QueryRow round-trips (summed
+		// latency, two of them full audit_events scans). Independent
+		// metrics, same tenant filter - collapsed into ONE round-trip via
+		// scalar subqueries; the three audit metrics share a single
+		// audit_events scan (top-level WHERE + FILTER). Error semantics
+		// preserved: one Scan, first error fails honestly (R63/R259).
 		since := time.Now().Add(-24 * time.Hour)
-		if statErr == nil {
-			statErr = pool.QueryRow(ctx, `
-				SELECT count(*) FILTER (WHERE action = 'user.login' AND result = 'failure') AS failed,
-				       count(*) FILTER (WHERE action = 'token_issued' AND result = 'success') AS success
-				FROM audit_events WHERE action IN ('user.login', 'token_issued') AND created_at > $1
-				AND ($2::uuid IS NULL OR tenant_id = $2)
-			`, since, tenantID).Scan(&stats.FailedLogins24h, &stats.SuccessfulLogins24h)
-		}
-
-		// Audit events from last 24h
-		if statErr == nil {
-			statErr = pool.QueryRow(ctx, `
-				SELECT count(*) FROM audit_events WHERE created_at > $1
-				AND ($2::uuid IS NULL OR tenant_id = $2)
-			`, since, tenantID).Scan(&stats.AuditEvents24h)
-		}
-
-		// MFA enrollment rate from mfa_devices table
-		if statErr == nil && stats.TotalUsers > 0 {
-			var mfaCount int
-			if err := pool.QueryRow(ctx, `
-					SELECT count(DISTINCT user_id) FROM mfa_devices WHERE verified_at IS NOT NULL
-					AND ($1::uuid IS NULL OR tenant_id = $1)
-				`, tenantID).Scan(&mfaCount); err != nil {
-				statErr = err
-			} else if mfaCount > 0 {
-				stats.MFAEnrollmentRate = (mfaCount * 100) / stats.TotalUsers
-			}
+		var mfaCount int
+		statErr = pool.QueryRow(ctx, `
+			SELECT
+				(SELECT count(*) FROM users WHERE deleted_at IS NULL
+					AND ($1::uuid IS NULL OR tenant_id = $1)),
+				(SELECT count(*) FROM sessions WHERE revoked_at IS NULL
+					AND created_at > NOW() - INTERVAL '24 hours'
+					AND ($1::uuid IS NULL OR tenant_id = $1)),
+				(SELECT count(*) FROM oauth_clients WHERE enabled = true
+					AND ($1::uuid IS NULL OR tenant_id = $1)),
+				count(*) FILTER (WHERE action = 'user.login' AND result = 'failure'),
+				count(*) FILTER (WHERE action = 'token_issued' AND result = 'success'),
+				count(*),
+				(SELECT count(DISTINCT user_id) FROM mfa_devices WHERE verified_at IS NOT NULL
+					AND ($1::uuid IS NULL OR tenant_id = $1))
+			FROM audit_events
+			WHERE created_at > $2 AND ($1::uuid IS NULL OR tenant_id = $1)
+		`, tenantID, since).Scan(
+			&stats.TotalUsers, &stats.ActiveSessions, &stats.OAuthClients,
+			&stats.FailedLogins24h, &stats.SuccessfulLogins24h, &stats.AuditEvents24h,
+			&mfaCount)
+		if statErr == nil && stats.TotalUsers > 0 && mfaCount > 0 {
+			stats.MFAEnrollmentRate = (mfaCount * 100) / stats.TotalUsers
 		}
 
 		if statErr != nil {

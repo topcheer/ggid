@@ -25,6 +25,14 @@ func (h *HTTPHandler) handleProvisionWebhook(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#479 R269) provisioning control-plane receiver had ZERO auth: any
+	// east-west caller could submit IdP create/update/delete user events.
+	// Gate platform-only (cross-tenant user lifecycle, zero tenant
+	// attribution in the event payload - #458 discipline).
+	if !hasPlatformAdminScope(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 
 	var req struct {
 		EventType  string         `json:"event_type"`
