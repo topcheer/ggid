@@ -73,10 +73,16 @@ func handleConsentScreen(w http.ResponseWriter, r *http.Request) {
 		req.TermsURL = html.EscapeString(req.TermsURL)
 
 		if mapRepoVar != nil {
-			b, _ := json.Marshal(req)
-			var dataMap map[string]any
-			json.Unmarshal(b, &dataMap)
-			dataMap["client_id"] = clientID
+			// (#486 R275) struct->JSON->map round-trip per write replaced
+			// with a direct build (identical keys, no double serialization).
+			dataMap := map[string]any{
+				"client_id":            clientID,
+				"title":                req.Title,
+				"description":          req.Description,
+				"data_sharing_summary": req.DataSharingSummary,
+				"privacy_url":          req.PrivacyURL,
+				"terms_url":            req.TermsURL,
+			}
 			mapRepoVar.Store(r.Context(), "oauth_consent_screens", clientID, dataMap)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{

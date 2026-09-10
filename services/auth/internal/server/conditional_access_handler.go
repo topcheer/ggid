@@ -106,7 +106,7 @@ func (h *Handler) capCreate(w http.ResponseWriter, r *http.Request, tenantID uui
 		Name:       req.Name,
 		Conditions: req.Conditions,
 		Action:     req.Action,
-		Priority:   req.Priority,
+		Priority:   boundedPriority(req.Priority),
 		Enabled:    req.Enabled,
 	}
 	if policy.Action == "" {
@@ -168,7 +168,7 @@ func (h *Handler) capUpdate(w http.ResponseWriter, r *http.Request, tenantID, id
 		Name:       req.Name,
 		Conditions: req.Conditions,
 		Action:     req.Action,
-		Priority:   req.Priority,
+		Priority:   boundedPriority(req.Priority),
 		Enabled:    req.Enabled,
 	}
 
@@ -263,4 +263,17 @@ func (h *Handler) capEvaluate(w http.ResponseWriter, r *http.Request) {
 	)
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// boundedPriority (#483(D) R275): clamp out-of-range priorities into
+// [0,1000] (geofencing precedent) so ORDER BY evaluation order cannot be
+// corrupted and int32 overflow cannot reach the INSERT.
+func boundedPriority(p int) int {
+	if p < 0 {
+		return 0
+	}
+	if p > 1000 {
+		return 1000
+	}
+	return p
 }

@@ -48,9 +48,13 @@ func handleUsagePolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if mapRepoVar != nil {
-			b, _ := json.Marshal(p)
-			var dataMap map[string]any
-			json.Unmarshal(b, &dataMap)
+			// (#486 R275) same round-trip removal as consent_screen.
+			dataMap := map[string]any{
+				"max_tokens_per_day":   p.MaxTokensPerDay,
+				"max_requests_per_min": p.MaxRequestsPerMin,
+				"allowed_scopes":       p.AllowedScopes,
+				"rate_limit_strategy":  p.RateLimitStrategy,
+			}
 			mapRepoVar.Store(r.Context(), "oauth_usage_policies", clientID, dataMap)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "client_id": clientID, "policy": p})

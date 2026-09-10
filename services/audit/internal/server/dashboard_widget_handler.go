@@ -50,6 +50,16 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "title is required")
 			return
 		}
+		// (#483(D) R275) Position was completely unvalidated and
+		// refresh_interval had only a lower default - bound both.
+		if req.Position < 0 || req.Position > 10000 {
+			writeJSONError(w, http.StatusBadRequest, "position must be between 0 and 10000")
+			return
+		}
+		if req.RefreshInterval > 86400 { // upper: 1 day
+			writeJSONError(w, http.StatusBadRequest, "refresh_interval must be <= 86400 seconds")
+			return
+		}
 		if req.ChartType == "" {
 			req.ChartType = "line"
 		}

@@ -13,6 +13,7 @@ import (
 // tokenReuseEvent records a suspicious token reuse attempt.
 type tokenReuseEvent struct {
 	ID         string `json:"id"`
+	TenantID   string `json:"tenant_id"`
 	TokenID    string `json:"token_id"`
 	TokenType  string `json:"token_type"` // access, refresh, rotated
 	UserID     string `json:"user_id"`
@@ -44,6 +45,13 @@ func (h *Handler) handleTokenReuseCheck(w http.ResponseWriter, r *http.Request) 
 
 		userFilter := r.URL.Query().Get("user_id")
 
+		// (#485 R275) tenant predicate was entirely absent - the only
+		// filters were hours+user_id, so any caller reaching this route
+		// could read every tenant's reuse events (ip/user_agent leak).
+		// Store is test-seeded today (no production writer), but the
+		// read path must still be tenant-scoped before one lands.
+		tenantFilter := r.Header.Get("X-Tenant-ID")
+
 		cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
 
 		tokenReuseStore.RLock()
@@ -60,6 +68,9 @@ func (h *Handler) handleTokenReuseCheck(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 			if !t.After(cutoff) {
+				continue
+			}
+			if e.TenantID != tenantFilter {
 				continue
 			}
 			if userFilter != "" && e.UserID != userFilter {
@@ -113,6 +124,7 @@ func (h *Handler) handleTokenReuseCheck(w http.ResponseWriter, r *http.Request) 
 
 		event := tokenReuseEvent{
 			ID:         uuid.New().String(),
+			TenantID:   r.Header.Get("X-Tenant-ID"),
 			TokenID:    req.TokenID,
 			TokenType:  req.TokenType,
 			UserID:     req.UserID,

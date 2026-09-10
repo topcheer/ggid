@@ -32,13 +32,17 @@ func (s *HTTPServer) handleResourceACL(w http.ResponseWriter, r *http.Request) {
 			Priority      int    `json:"priority"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
 		if req.ResourcePath == "" || req.Principal == "" {
 			writeJSONError(w, http.StatusBadRequest, "resource_path and principal required")
+			return
+		}
+		// (#483(D) R275) Priority persisted verbatim - bound like geofencing.
+		if req.Priority < 0 || req.Priority > 1000 {
+			writeJSONError(w, http.StatusBadRequest, "priority must be between 0 and 1000")
 			return
 		}
 		if req.Effect == "" {

@@ -75,7 +75,12 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 	}
 
 	// Validate input lengths to prevent DoS and data corruption.
-	if len(input.Username) > 255 || len(input.Email) > 320 || len(input.DisplayName) > 255 || len(input.Phone) > 32 || len(input.Locale) > 10 || len(input.Timezone) > 64 {
+	// (#483(E) R275) Phone cap was 32 while the column is VARCHAR(20)
+	// (mig 001:224): 21-32 char values passed every gate then died at
+	// INSERT with a generic 500. The service gate is the single write
+	// boundary for the six direct callers (JIT, SCIM single+bulk,
+	// bulk_import, CSV, bootstrap) - align it to the column.
+	if len(input.Username) > 255 || len(input.Email) > 320 || len(input.DisplayName) > 255 || len(input.Phone) > 20 || len(input.Locale) > 10 || len(input.Timezone) > 64 {
 		return nil, gerr.InvalidArgument("input field exceeds maximum length")
 	}
 
