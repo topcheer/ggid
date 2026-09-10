@@ -902,3 +902,31 @@ func TestAllMethodsRequireTenantContext(t *testing.T) {
 		t.Error("UnlockUser should fail without tenant context")
 	}
 }
+
+// (#483(E) R275) Phone cap is 20 on BOTH write paths (column VARCHAR(20),
+// mig 001:224). 21-32 char values must 400 at validation time, never reach
+// the INSERT/UPDATE.
+func TestUpdateUser_PhoneCap20(t *testing.T) {
+	repo := newMockRepo()
+	svc := NewIdentityService(repo)
+
+	// Seed one user via the create funnel.
+	created, err := svc.CreateUser(testCtx(testTenantID), &domain.CreateUserInput{
+		Username: "phonecap", Email: "phonecap@example.com",
+		Password: "SecurePassword123!", DisplayName: "Phone Cap",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	long := "+86 010 1234 5678 9012" // 22 chars
+	_, err = svc.UpdateUser(testCtx(testTenantID), created.ID, &domain.UpdateUserInput{Phone: &long})
+	if err == nil {
+		t.Fatal("expected 21+ char phone to be rejected on update path")
+	}
+
+	short := "+861012345678" // fits VARCHAR(20)
+	if _, err := svc.UpdateUser(testCtx(testTenantID), created.ID, &domain.UpdateUserInput{Phone: &short}); err != nil {
+		t.Fatalf("short phone should pass: %v", err)
+	}
+}
