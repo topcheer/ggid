@@ -75,6 +75,24 @@ func (h *Handler) createAuthMethodPolicy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// (#483(F) R274) RequiredMethods/ForbiddenMethods were persisted
+	// verbatim: one typo'd entry ('webauthnn') can never match a real
+	// method downstream - a required list that matches nothing locks the
+	// whole group out of authentication until the row is fixed. Validate
+	// against the documented factor universe (union of mfa_config
+	// AllowedFactors and available_methods surfaces + backup_code).
+	if msg := validateMethodLists(req.RequiredMethods, req.ForbiddenMethods); msg != "" {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_METHOD", msg)
+		return
+	}
+	// (#483(D) R274) Priority persisted verbatim: negative or >1000
+	// corrupts ORDER BY priority evaluation order (int32 overflow hits
+	// an insert-time 500). Bound like geofencing_handler.
+	if req.Priority < 0 || req.Priority > 1000 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_PRIORITY", "priority must be between 0 and 1000")
+		return
+	}
+
 	policy := &repository.AuthMethodPolicy{
 		ID:               uuid.New(),
 		TenantID:         tenantID,
@@ -109,6 +127,15 @@ func (h *Handler) updateAuthMethodPolicy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if msg := validateMethodLists(req.RequiredMethods, req.ForbiddenMethods); msg != "" {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_METHOD", msg)
+		return
+	}
+	if req.Priority < 0 || req.Priority > 1000 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_PRIORITY", "priority must be between 0 and 1000")
+		return
+	}
+
 	policy := &repository.AuthMethodPolicy{
 		ID:               id,
 		TenantID:         tenantID,
@@ -137,4 +164,25 @@ func (h *Handler) deleteAuthMethodPolicy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// validateMethodLists (#483(F) R274): closed enum check for
+// required/forbidden method names. Empty lists are valid (no constraint).
+var knownAuthMethods = map[string]bool{
+	"password": true, "totp": true, "webauthn": true, "push": true,
+	"sms": true, "email": true, "backup_code": true,
+}
+
+func validateMethodLists(required, forbidden []string) string {
+	for _, m := range required {
+		if !knownAuthMethods[m] {
+			return "unknown required method: " + m
+		}
+	}
+	for _, m := range forbidden {
+		if !knownAuthMethods[m] {
+			return "unknown forbidden method: " + m
+		}
+	}
+	return ""
 }

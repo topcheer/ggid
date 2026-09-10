@@ -100,7 +100,7 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	groups := h.getMockGroups(tc.TenantID.String(), displayName)
+	groups := h.getMockGroups(r.Context(), tc.TenantID.String(), displayName)
 
 	// Merge DB-persisted groups (Task-C): created via POST and stored in
 	// scim_groups. Role-derived groups keep their IDs; skip ID collisions.
@@ -356,7 +356,7 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 	patchGroupStoreMu.Lock()
 	defer patchGroupStoreMu.Unlock()
 	if len(patchGroupStore) == 0 {
-		for _, g := range h.getMockGroups("", "") {
+		for _, g := range h.getMockGroups(context.Background(), "", "") {
 			gc := g
 			patchGroupStore[g.ID] = &gc
 		}
@@ -501,7 +501,9 @@ func (h *Handler) deleteGroup(w http.ResponseWriter, r *http.Request, id string)
 // getMockGroups returns SCIM groups from the database.
 // SCIM Groups map to GGID roles. Members are users assigned to that role.
 // Falls back to default groups if DB is unavailable.
-func (h *Handler) getMockGroups(tenantID, filter string) []SCIMGroup {
+// (#484 R274) ctx param: this ran a fresh context.Background() while the
+// sibling queries used r.Context() - uncancellable after client disconnect.
+func (h *Handler) getMockGroups(ctx context.Context, tenantID, filter string) []SCIMGroup {
 	if h == nil || h.svc == nil {
 		return defaultSCIMGroups(filter)
 	}
@@ -516,7 +518,7 @@ func (h *Handler) getMockGroups(tenantID, filter string) []SCIMGroup {
 		return defaultSCIMGroups(filter)
 	}
 
-	rows, err := pool.Query(context.Background(), `
+	rows, err := pool.Query(ctx, `
 		SELECT DISTINCT role_id, role_name FROM (
 			SELECT ur.role_id::text as role_id, r.name as role_name
 			FROM user_roles ur

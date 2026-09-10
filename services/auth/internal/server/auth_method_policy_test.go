@@ -132,3 +132,54 @@ func TestAuthMethodPolicies_NoTenant(t *testing.T) {
 		t.Fatalf("expected 401 without tenant, got %d", w.Code)
 	}
 }
+
+// (#483(F) R274) typo'd method names must be rejected at validation time:
+// a required list that can never match locks the whole group out of auth.
+func TestAuthMethodPolicy_CreateRejectsUnknownMethod(t *testing.T) {
+	h := newTestHandlerWithPolicyRepo()
+	tid := uuid.New()
+
+	body, _ := json.Marshal(map[string]any{
+		"group_id":          uuid.New().String(),
+		"required_methods":  []string{"webauthnn"}, // typo
+		"forbidden_methods": []string{},
+		"priority":          100,
+	})
+	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewReader(body))
+	req = reqWithTenantContext(req, tid)
+	w := httptest.NewRecorder()
+	h.handleAuthMethodPolicies(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown required method, got %d", w.Code)
+	}
+	var resp map[string]any
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp["error"] != nil && resp["error"].(map[string]any)["code"] != "INVALID_METHOD" {
+		t.Errorf("expected INVALID_METHOD, got %v", resp["error"])
+	}
+}
+
+func TestAuthMethodPolicy_CreateRejectsBadPriority(t *testing.T) {
+	h := newTestHandlerWithPolicyRepo()
+	tid := uuid.New()
+
+	body, _ := json.Marshal(map[string]any{
+		"group_id":         uuid.New().String(),
+		"required_methods": []string{"totp"},
+		"priority":         5000,
+	})
+	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewReader(body))
+	req = reqWithTenantContext(req, tid)
+	w := httptest.NewRecorder()
+	h.handleAuthMethodPolicies(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range priority, got %d", w.Code)
+	}
+	var resp map[string]any
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp["error"] != nil && resp["error"].(map[string]any)["code"] != "INVALID_PRIORITY" {
+		t.Errorf("expected INVALID_PRIORITY, got %v", resp["error"])
+	}
+}

@@ -112,12 +112,26 @@ func SecurityHeaders(next http.Handler) http.Handler {
 }
 
 // RequestID adds a unique request ID to the context and response header.
+// sanitizeRequestID (#484 R274): mirror of the gateway twin - keep a
+// client-supplied correlation id only when it is a short printable-ASCII
+// token. Raw echo let crafted values flow into response headers/context/
+// error envelopes; net/http's write-time validation turns those into
+// aborted responses (client-triggerable) instead of sanitized ones.
+func sanitizeRequestID(id string) string {
+	if len(id) == 0 || len(id) > 128 {
+		return uuid.New().String()
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e { // no spaces, no control chars
+			return uuid.New().String()
+		}
+	}
+	return id
+}
+
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get("X-Request-ID")
-		if id == "" {
-			id = uuid.New().String()
-		}
+		id := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 		w.Header().Set("X-Request-ID", id)
 		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
 		next.ServeHTTP(w, r.WithContext(ctx))

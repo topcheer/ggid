@@ -53,11 +53,13 @@ var (
 
 // resolveWebAuthnRPID reads RP ID from sys_config DB table first, falls back to env.
 // Returns error if neither source provides a value.
-func resolveWebAuthnRPID(h *Handler) (string, error) {
+// (#484 R274) ctx param: was a fresh context.Background() on every WebAuthn
+// ceremony - uncancellable after client disconnect.
+func resolveWebAuthnRPID(ctx context.Context, h *Handler) (string, error) {
 	// 1. Try DB
 	if h.pool != nil {
 		var configJSON []byte
-		err := h.pool.QueryRow(context.Background(),
+		err := h.pool.QueryRow(ctx,
 			`SELECT value::text FROM sys_config WHERE key = 'webauthn_config'`).Scan(&configJSON)
 		if err == nil && len(configJSON) > 0 {
 			var cfg struct {
@@ -77,7 +79,8 @@ func resolveWebAuthnRPID(h *Handler) (string, error) {
 
 // resolveRPIDForConfig returns RP ID for display purposes (no error).
 func resolveRPIDForConfig(h *Handler) string {
-	rpID, err := resolveWebAuthnRPID(h)
+	// Display-only helper; short bounded query.
+	rpID, err := resolveWebAuthnRPID(context.Background(), h)
 	if err != nil {
 		return ""
 	}
