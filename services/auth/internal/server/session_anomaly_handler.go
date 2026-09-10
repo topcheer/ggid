@@ -36,7 +36,10 @@ func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Reque
 		// session_id with NO gate at all - unauthenticated direct-to-auth
 		// callers could read a session's movement history. Admin gate now
 		// matches the POST arm's posture (ip_history is sensitive).
-		if !hasAdminScope(r) {
+		// (#458 R266) sessions are user-attributed with zero tenant column
+		// in the anomaly store - cross-session reads are cross-tenant, so
+		// platform-only (same migration as the POST arm below).
+		if !hasPlatformAdminScope(r) {
 			writeError(w, http.StatusForbidden, "admin scope required")
 			return
 		}
@@ -93,7 +96,9 @@ func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, "ip_history too long")
 			return
 		}
-		if !hasAdminScope(r) {
+		// (#458 R266) platform-only: cross-session write arm, zero tenant
+		// attribution in store (biometric/device_binding precedent).
+		if !hasPlatformAdminScope(r) {
 			writeError(w, http.StatusForbidden, "admin scope required")
 			return
 		}

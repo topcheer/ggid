@@ -42,7 +42,10 @@ func (h *Handler) handleBreachWarnings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid user_id")
 		return
 	}
-	if !hasAdminScope(r) {
+	// (#458 R266) warnings are user_id-keyed with ZERO tenant attribution
+	// in storage - cross-user here is cross-tenant, so the write/read arm
+	// is platform-only (biometric/device_binding precedent from R248).
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
