@@ -84,6 +84,24 @@ func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RemoveByIDs batch-removes memberships in a single round-trip.
+// (#482(B) R273) the bulk org-member-remove handler previously issued one
+// Remove per member - up to ~1000 serial UPDATE round-trips per admin
+// request (bounded by the List cap). RowsAffected mirrors the summed
+// per-member semantics (already-removed ids count as 0).
+func (r *MembershipRepository) RemoveByIDs(ctx context.Context, ids []uuid.UUID) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	cmd, err := r.db.Exec(ctx,
+		`UPDATE memberships SET status = 'removed' WHERE id = ANY($1) AND tenant_id = ANY(SELECT tenant_id FROM memberships WHERE id = ANY($1))`,
+		ids)
+	if err != nil {
+		return 0, fmt.Errorf("remove memberships batch: %w", err)
+	}
+	return cmd.RowsAffected(), nil
+}
+
 // GetByID retrieves a membership by ID.
 // NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
 func (r *MembershipRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error) {

@@ -13,17 +13,17 @@ import (
 
 // roleRequest represents a self-service role access request.
 type roleRequest struct {
-	ID           string    `json:"id"`
-	UserID       string    `json:"user_id"`
-	RoleID       string    `json:"role_id"`
-	TenantID     string    `json:"tenant_id"`
-	Reason       string    `json:"reason"`
-	Duration     string    `json:"duration,omitempty"` // e.g. "8h", "7d", "permanent"
-	Status       string    `json:"status"`             // pending, approved, rejected, expired
-	RequestedAt  string    `json:"requested_at"`
-	ReviewedBy   string    `json:"reviewed_by,omitempty"`
-	ReviewedAt   string    `json:"reviewed_at,omitempty"`
-	ReviewComment string   `json:"review_comment,omitempty"`
+	ID            string           `json:"id"`
+	UserID        string           `json:"user_id"`
+	RoleID        string           `json:"role_id"`
+	TenantID      string           `json:"tenant_id"`
+	Reason        string           `json:"reason"`
+	Duration      string           `json:"duration,omitempty"` // e.g. "8h", "7d", "permanent"
+	Status        string           `json:"status"`             // pending, approved, rejected, expired
+	RequestedAt   string           `json:"requested_at"`
+	ReviewedBy    string           `json:"reviewed_by,omitempty"`
+	ReviewedAt    string           `json:"reviewed_at,omitempty"`
+	ReviewComment string           `json:"review_comment,omitempty"`
 	ApprovalChain []map[string]any `json:"approval_chain,omitempty"`
 }
 
@@ -162,6 +162,31 @@ func (s *HTTPServer) approveRoleRequest(w http.ResponseWriter, r *http.Request, 
 		roleRequestStore.Unlock()
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("request already %s", rr.Status))
 		return
+	}
+	// (#480(A) R273) approve flipped status with no role-existence check -
+	// approved records referencing ghost role_ids surface in the list as a
+	// compliance-record hallucination. UUID-shaped RoleIDs are verified
+	// against the real role store before approval.
+	if rid, uerr := uuid.Parse(rr.RoleID); uerr == nil && s.roleSvc != nil {
+		var tenantUUID uuid.UUID
+		if t, terr := uuid.Parse(rr.TenantID); terr == nil {
+			tenantUUID = t
+		}
+		roles, lerr := s.roleSvc.ListRoles(r.Context(), tenantUUID, 1, 1000)
+		if lerr == nil {
+			found := false
+			for _, ro := range roles {
+				if ro.ID == rid {
+					found = true
+					break
+				}
+			}
+			if !found {
+				roleRequestStore.Unlock()
+				writeJSONError(w, http.StatusNotFound, "role not found")
+				return
+			}
+		}
 	}
 	rr.Status = "approved"
 	rr.ReviewedBy = body.ApproverID

@@ -402,6 +402,11 @@ func (e *CCMEngine) GetSummary() map[string]any {
 }
 
 func (e *CCMEngine) getLastRunTime() *time.Time {
+	// (#483 R273) this was the ONLY reader of e.results without the
+	// mutex (all siblings take e.mu.RLock): racing a RunControl write
+	// is a concurrent-map-iteration fatal-panic candidate.
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	var latest *time.Time
 	for _, r := range e.results {
 		if latest == nil || r.CheckedAt.After(*latest) {

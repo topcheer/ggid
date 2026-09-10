@@ -146,6 +146,14 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	switch capAction {
 	case "block", "deny":
 		return nil, errors.Unauthenticated(fmt.Sprintf("access denied by policy: %s", capPolicy))
+	case "require_step_up":
+		// (#483 R273) this action is persistable (repo ValidateAction
+		// accepts it) but had NO case here - a require_step_up policy
+		// fell through and the token was issued on password alone,
+		// silently bypassing the control. Fail-closed: until a real
+		// step-up flow exists, demand the same second-factor evidence
+		// as require_mfa.
+		fallthrough
 	case "require_mfa":
 		if req.MFACode == "" && req.BackupCode == "" {
 			return nil, errors.New(errors.ErrUnauthenticated,

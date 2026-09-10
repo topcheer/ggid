@@ -163,6 +163,15 @@ func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
 	delete(m.members, id)
 	return nil
 }
+
+func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID) (int64, error) {
+	var n int64
+	for _, id := range ids {
+		delete(m.members, id)
+		n++
+	}
+	return n, nil
+}
 func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membership, error) {
 	if m, ok := m.members[id]; ok {
 		return m, nil

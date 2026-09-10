@@ -318,6 +318,18 @@ func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
 	return errors.New("not found")
 }
 
+// (#482(B) R273) batch arm mirrors summed per-member semantics.
+func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID) (int64, error) {
+	var n int64
+	for _, id := range ids {
+		if mem, ok := m.members[id]; ok {
+			mem.Status = domain.MembershipRemoved
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membership, error) {
 	if mem, ok := m.members[id]; ok {
 		return mem, nil

@@ -1816,14 +1816,20 @@ func (s *HTTPServer) handlePolicyVersions(w http.ResponseWriter, r *http.Request
 		}
 
 		version := map[string]any{
-			"version":    len(policyVersions[policyID]) + 1,
 			"name":       policy.Name,
 			"effect":     string(policy.Effect),
 			"actions":    policy.Actions,
 			"resources":  policy.Resources,
 			"created_at": time.Now().UTC().Format(time.RFC3339),
 		}
+		// (#483 R273) the version number was computed from an UNLOCKED
+		// read of policyVersions while every write takes the mutex:
+		// concurrent snapshot POSTs race (concurrent map read and map
+		// write can fatal-panic the service; absent the panic, both
+		// compute the same number -> duplicate version labels). Compute
+		// and append atomically now.
 		policyVersionsMu.Lock()
+		version["version"] = len(policyVersions[policyID]) + 1
 		policyVersions[policyID] = append(policyVersions[policyID], version)
 		policyVersionsMu.Unlock()
 		writeJSON(w, http.StatusCreated, version)

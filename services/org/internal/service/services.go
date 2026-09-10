@@ -58,6 +58,7 @@ type MemberRepo interface {
 	Create(ctx context.Context, m *domain.Membership) error
 	Activate(ctx context.Context, id uuid.UUID) error
 	Remove(ctx context.Context, id uuid.UUID) error
+	RemoveByIDs(ctx context.Context, ids []uuid.UUID) (int64, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error)
 	List(ctx context.Context, filter repository.ListMembersFilter, limit, offset int) ([]*domain.Membership, error)
 	// ExistsForScope (#64 R31) invite dedup check.
@@ -322,6 +323,10 @@ func (s *MembershipService) AcceptInvitation(ctx context.Context, id uuid.UUID) 
 
 func (s *MembershipService) Remove(ctx context.Context, id uuid.UUID) error {
 	return s.repo.Remove(ctx, id)
+}
+
+func (s *MembershipService) RemoveByIDs(ctx context.Context, ids []uuid.UUID) (int64, error) {
+	return s.repo.RemoveByIDs(ctx, ids)
 }
 
 func (s *MembershipService) List(ctx context.Context, filter repository.ListMembersFilter, page, pageSize int) ([]*domain.Membership, error) {

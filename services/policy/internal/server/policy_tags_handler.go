@@ -12,13 +12,13 @@ import (
 
 // policyTag represents a version tag on a policy.
 type policyTag struct {
-	ID         string `json:"id"`
-	PolicyID   string `json:"policy_id"`
-	Version    int    `json:"version"`
-	Tag        string `json:"tag"`        // release, candidate, draft, deprecated
-	TaggedBy   string `json:"tagged_by"`
-	TaggedAt   string `json:"tagged_at"`
-	Note       string `json:"note,omitempty"`
+	ID       string `json:"id"`
+	PolicyID string `json:"policy_id"`
+	Version  int    `json:"version"`
+	Tag      string `json:"tag"` // release, candidate, draft, deprecated
+	TaggedBy string `json:"tagged_by"`
+	TaggedAt string `json:"tagged_at"`
+	Note     string `json:"note,omitempty"`
 }
 
 var policyTagStore = struct {
@@ -56,9 +56,24 @@ func (s *HTTPServer) handlePolicyTags(w http.ResponseWriter, r *http.Request) {
 			Note     string `json:"note"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+
+		// (#480(A) R273) PolicyID had zero existence check: a garbage id
+		// could be tagged 'release' and surface in by_tag counts a release
+		// pipeline would trust. UUID-shaped ids are now verified against
+		// the real policy store (demo seeds like 'pol-001' pass through
+		// until #53 persistence lands).
+		if pid, err := uuid.Parse(policyID); err == nil && s.policySvc != nil {
+			if _, gerr := s.policySvc.GetPolicy(r.Context(), pid); gerr != nil {
+				writeJSONError(w, http.StatusNotFound, "policy not found")
+				return
+			}
+		}
+		if req.Version < 1 {
+			writeJSONError(w, http.StatusBadRequest, "version must be >= 1")
 			return
 		}
 
@@ -119,9 +134,9 @@ func (s *HTTPServer) handlePolicyTags(w http.ResponseWriter, r *http.Request) {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tags":       result,
-			"total":      len(result),
-			"by_tag":     tagCounts,
+			"tags":   result,
+			"total":  len(result),
+			"by_tag": tagCounts,
 		})
 
 	default:

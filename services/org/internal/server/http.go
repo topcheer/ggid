@@ -1396,14 +1396,15 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 		userIDSet[uid] = true
 	}
 
-	removed := 0
+	// (#482(B) R273) one Remove per matched member = up to ~1000 serial
+	// round-trips; collect the matched ids and batch in one call.
+	matched := make([]uuid.UUID, 0, len(members))
 	for _, m := range members {
 		if userIDSet[m.UserID.String()] {
-			if err := s.memberSvc.Remove(r.Context(), m.ID); err == nil {
-				removed++
-			}
+			matched = append(matched, m.ID)
 		}
 	}
+	removed, _ := s.memberSvc.RemoveByIDs(r.Context(), matched)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "completed",
