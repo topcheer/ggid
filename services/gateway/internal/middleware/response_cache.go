@@ -9,6 +9,7 @@ import (
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"log/slog"
 )
 
 // ResponseCacheConfig configures the response caching middleware.
@@ -208,14 +209,22 @@ func (rc *ResponseCache) cleanup() {
 		case <-rc.done:
 			return
 		case <-ticker.C:
-			rc.mu.Lock()
-			now := time.Now()
-			for k, v := range rc.cache {
-				if now.After(v.expiresAt) {
-					delete(rc.cache, k)
+			// (#464 R258) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("response cache cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				rc.mu.Lock()
+				now := time.Now()
+				for k, v := range rc.cache {
+					if now.After(v.expiresAt) {
+						delete(rc.cache, k)
+					}
 				}
-			}
-			rc.mu.Unlock()
+				rc.mu.Unlock()
+			}()
 		}
 	}
 }

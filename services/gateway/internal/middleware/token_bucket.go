@@ -352,7 +352,16 @@ func (tbl *TenantBucketLimiter) StartCleanup(interval, maxAge time.Duration) {
 		for {
 			select {
 			case <-ticker.C:
-				tbl.Cleanup(maxAge)
+				// (#464 R258) per-tick recover: bucket eviction must
+				// survive a panicking tick (OOM risk if the daemon dies).
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("token bucket cleanup panic (tick skipped)", "error", r)
+						}
+					}()
+					tbl.Cleanup(maxAge)
+				}()
 			case <-tbl.cleanupDone:
 				return
 			}

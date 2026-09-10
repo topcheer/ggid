@@ -337,7 +337,19 @@ func (s *Server) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		log.Printf("Identity server shutting down...")
-		s.grpcSrv.GracefulStop()
+		// (#464 R258) GracefulStop is unbounded - a hung long-lived RPC
+		// would starve the HTTP 10s shutdown below entirely. oauth's
+		// bounded pattern (5s -> Stop) adopted; R337 notes identity gRPC
+		// currently has ~0 consumers, so this is defense for when one lands.
+		if s.grpcSrv != nil {
+			grpcDone := make(chan struct{})
+			go func() { s.grpcSrv.GracefulStop(); close(grpcDone) }()
+			select {
+			case <-grpcDone:
+			case <-time.After(5 * time.Second):
+				s.grpcSrv.Stop()
+			}
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = s.httpSrv.Shutdown(shutdownCtx)

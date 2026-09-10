@@ -143,23 +143,34 @@ func (s *HTTPServer) StartRetentionCleanup(ctx context.Context, interval time.Du
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.retention.mu.RLock()
-				enabled := s.retention.enabled
-				days := s.retention.days
-				s.retention.mu.RUnlock()
-				if !enabled {
-					continue
-				}
-				// System-wide scheduled cleanup — uuid.Nil is the internal
-				// all-tenants mode, not reachable from the HTTP path.
-				deleted, err := s.svc.CleanupOldEvents(ctx, uuid.Nil, days)
-				if err != nil {
-					continue
-				}
-				s.retention.mu.Lock()
-				s.retention.lastRun = time.Now().UTC()
-				s.retention.lastDeleted = deleted
-				s.retention.mu.Unlock()
+				// (#464 R258) per-tick recover: the goroutine-top recover
+				// let the first panic kill the retention daemon silently
+				// (retention policy unenforced until restart). The daemon
+				// now survives; the tick is skipped.
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("retention cleanup panic (tick skipped)", "error", r)
+						}
+					}()
+					s.retention.mu.RLock()
+					enabled := s.retention.enabled
+					days := s.retention.days
+					s.retention.mu.RUnlock()
+					if !enabled {
+						return
+					}
+					// System-wide scheduled cleanup — uuid.Nil is the internal
+					// all-tenants mode, not reachable from the HTTP path.
+					deleted, err := s.svc.CleanupOldEvents(ctx, uuid.Nil, days)
+					if err != nil {
+						return
+					}
+					s.retention.mu.Lock()
+					s.retention.lastRun = time.Now().UTC()
+					s.retention.lastDeleted = deleted
+					s.retention.mu.Unlock()
+				}()
 			}
 		}
 	}()

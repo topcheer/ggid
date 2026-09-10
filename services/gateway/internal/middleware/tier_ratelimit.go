@@ -141,14 +141,22 @@ func (trl *TierRateLimiter) cleanup() {
 	for {
 		select {
 		case <-ticker.C:
-			trl.mu.Lock()
-			now := time.Now()
-			for k, b := range trl.buckets {
-				if now.After(b.expireAt) {
-					delete(trl.buckets, k)
+			// (#464 R258) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("tier ratelimit cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				trl.mu.Lock()
+				now := time.Now()
+				for k, b := range trl.buckets {
+					if now.After(b.expireAt) {
+						delete(trl.buckets, k)
+					}
 				}
-			}
-			trl.mu.Unlock()
+				trl.mu.Unlock()
+			}()
 		case <-trl.done:
 			return
 		}
