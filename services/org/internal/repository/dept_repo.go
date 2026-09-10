@@ -34,11 +34,22 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 		}
 	}
 
+	// (#481 R271) INSERT(path='temp') + UPDATE(real path) were two
+	// autocommit writes: if the UPDATE failed after the INSERT committed,
+	// the department was left stuck at path='temp' - poisoning every
+	// ORDER BY path / subtree path <@ computation, with no rollback and
+	// no uniqueness guard against client retries. Single tx now.
 	query := `
 		INSERT INTO departments (org_id, parent_id, name, path, manager_id, metadata)
 		VALUES ($1, $2, $3, 'temp'::ltree, $4, $5)
 		RETURNING id, created_at`
-	err := r.db.QueryRow(ctx, query, dept.OrgID, dept.ParentID, dept.Name, dept.ManagerID, metadataJSON).
+	tx, txErr := r.db.Begin(ctx)
+	if txErr != nil {
+		return fmt.Errorf("create department (begin): %w", txErr)
+	}
+	defer tx.Rollback(ctx) // no-op after commit
+
+	err := tx.QueryRow(ctx, query, dept.OrgID, dept.ParentID, dept.Name, dept.ManagerID, metadataJSON).
 		Scan(&dept.ID, &dept.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create department: %w", err)
@@ -51,11 +62,11 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 		dept.Path = label
 	}
 
-	_, err = r.db.Exec(ctx, `UPDATE departments SET path = $2::ltree WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`, dept.ID, dept.Path)
+	_, err = tx.Exec(ctx, `UPDATE departments SET path = $2::ltree WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`, dept.ID, dept.Path)
 	if err != nil {
 		return fmt.Errorf("update dept path: %w", err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // GetByID retrieves a department by ID.

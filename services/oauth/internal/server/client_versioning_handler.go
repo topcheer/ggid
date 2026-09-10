@@ -30,7 +30,8 @@ func handleClientVersioning(w http.ResponseWriter, r *http.Request) {
 		clientID = strings.TrimSuffix(clientID, "/version")
 	}
 	if clientID == "" || strings.Contains(clientID, "/") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid client_id"}); return
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid client_id"})
+		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/versions") && r.Method == http.MethodGet {
 		var versions []map[string]any
@@ -48,7 +49,9 @@ func handleClientVersioning(w http.ResponseWriter, r *http.Request) {
 				versions = v.([]map[string]any)
 			}
 		}
-		if versions == nil { versions = []map[string]any{} }
+		if versions == nil {
+			versions = []map[string]any{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"client_id": clientID, "versions": versions, "total": len(versions)})
 		return
 	}
@@ -58,11 +61,22 @@ func handleClientVersioning(w http.ResponseWriter, r *http.Request) {
 			Note   string         `json:"note"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"}); return }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
 
 		versionNum := 1
 		if mapRepoVar != nil {
-			rows, _ := mapRepoVar.List(r.Context(), "oauth_client_versions")
+			// (#474(B) R271) the List error was swallowed: on outage
+			// count=0 silently RESET version numbering to 1 - the Save
+			// below then collides/overwrites existing v1..vN. Fail
+			// honest instead of fabricating a numbering reset.
+			rows, lerr := mapRepoVar.List(r.Context(), "oauth_client_versions")
+			if lerr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "version store unavailable"})
+				return
+			}
 			count := 0
 			for _, row := range rows {
 				if cid, ok := row["client_id"].(string); ok && cid == clientID {

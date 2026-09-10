@@ -26,7 +26,16 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 
 	// Query real roles from DB
 	roles, err := s.roleSvc.ListRoles(r.Context(), tc.TenantID, 1, 100)
-	if err != nil || len(roles) == 0 {
+	// (#474(C) R271) err was merged with len==0 -> a store outage served
+	// a fabricated empty 200 'no roles found' (standing-privilege report
+	// reads clean during an outage). Split: error fails honest 503
+	// (R259/#468 sibling convention); a genuinely empty tenant keeps the
+	// honest empty report.
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "role store unavailable"})
+		return
+	}
+	if len(roles) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"standing_access": []any{},
 			"total":           0,
@@ -44,7 +53,12 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 		// Get permissions for this role
 		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
 		if err != nil {
-			continue
+			// (#474(C) R271) bare continue dropped the role from the
+			// report - understating standing privilege during an outage
+			// is the dangerous direction for a security report. Fail
+			// honest rather than emit an incomplete report.
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "permissions store unavailable"})
+			return
 		}
 
 		// Identify privileged permissions
@@ -62,15 +76,15 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 
 		if len(privilegedPerms) > 0 {
 			access = append(access, map[string]any{
-				"role_id":         role.ID.String(),
-				"role_name":       role.Name,
-				"role_key":        role.Key,
-				"access_type":     "standing",
-				"duration":        "permanent",
-				"privileged_perms": privilegedPerms,
-				"perm_count":      len(privilegedPerms),
-				"recommendation":  "convert_to_jit",
-				"max_duration":    "4h",
+				"role_id":           role.ID.String(),
+				"role_name":         role.Name,
+				"role_key":          role.Key,
+				"access_type":       "standing",
+				"duration":          "permanent",
+				"privileged_perms":  privilegedPerms,
+				"perm_count":        len(privilegedPerms),
+				"recommendation":    "convert_to_jit",
+				"max_duration":      "4h",
 				"approval_required": true,
 			})
 		}

@@ -147,8 +147,14 @@ func (r *dlpRepo) LogEvent(ctx context.Context, e *DLPEvent) {
 	if e.ID == uuid.Nil {
 		e.ID = uuid.New()
 	}
-	r.pool.Exec(ctx, `INSERT INTO dlp_events (id,tenant_id,policy_id,user_id,user_name,trigger,resource_type,data_classification,action_taken,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		e.ID, e.TenantID, e.PolicyID, e.UserID, e.UserName, e.Trigger, e.ResourceType, e.DataClassification, e.ActionTaken, e.Reason)
+	// (#481 R271) both return values were silently discarded: the dlp_events
+	// security audit row could vanish on any DB error behind a 200 from the
+	// caller. LogEvent is best-effort by contract (void), but the failure
+	// must at least be visible to operators.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO dlp_events (id,tenant_id,policy_id,user_id,user_name,trigger,resource_type,data_classification,action_taken,reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		e.ID, e.TenantID, e.PolicyID, e.UserID, e.UserName, e.Trigger, e.ResourceType, e.DataClassification, e.ActionTaken, e.Reason); err != nil {
+		slog.Warn("dlp event insert failed", "event_id", e.ID, "error", err)
+	}
 }
 
 func (r *dlpRepo) ListEvents(ctx context.Context, tenantID uuid.UUID, action string) ([]*DLPEvent, error) {

@@ -101,6 +101,12 @@ func handleTokenEventStream(w http.ResponseWriter, r *http.Request) {
 
 	// Stream new events
 	ctx := r.Context()
+	// (#480(B) R271) heartbeat used time.After(30s) inside for-select:
+	// every arriving token event discarded an un-fired 30s timer
+	// (allocation/timer churn for the lifetime of the stream). A single
+	// ticker is the correct shape.
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -116,7 +122,7 @@ func handleTokenEventStream(w http.ResponseWriter, r *http.Request) {
 			})
 			fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()
-		case <-time.After(30 * time.Second):
+		case <-heartbeat.C:
 			fmt.Fprintf(w, ": heartbeat\n\n")
 			flusher.Flush()
 		}
