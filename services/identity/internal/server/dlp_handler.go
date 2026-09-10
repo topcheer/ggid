@@ -263,6 +263,40 @@ func matchesDLPConditions(conditions map[string]any, classification, userRole st
 	return true
 }
 
+// validateDLPPolicy enforces the documented contract on both create and
+// update (#471 R264): length caps into TEXT columns with no DB backstop
+// (sibling: hr_connector caps name at 128) and Action membership for the
+// block/mask/log vocabulary - EvaluateDLP returns Action verbatim as the
+// enforcement instruction, so junk values flowed to enforcement.
+func validateDLPPolicy(w http.ResponseWriter, p *DLPPolicy) bool {
+	if p.Name == "" || p.Trigger == "" {
+		writeJSONError(w, http.StatusBadRequest, "name and trigger required")
+		return false
+	}
+	if len(p.Name) > 128 {
+		writeJSONError(w, http.StatusBadRequest, "name too long (max 128)")
+		return false
+	}
+	if len(p.Description) > 1024 {
+		writeJSONError(w, http.StatusBadRequest, "description too long (max 1024)")
+		return false
+	}
+	if len(p.Trigger) > 2048 {
+		writeJSONError(w, http.StatusBadRequest, "trigger too long (max 2048)")
+		return false
+	}
+	if p.Action == "" {
+		p.Action = "log"
+	}
+	switch p.Action {
+	case "block", "mask", "log":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "action must be block, mask, or log")
+		return false
+	}
+	return true
+}
+
 // --- API Handlers ---
 
 func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
@@ -306,12 +340,8 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.TenantID = tc.TenantID
-		if p.Name == "" || p.Trigger == "" {
-			writeJSONError(w, http.StatusBadRequest, "name and trigger required")
+		if !validateDLPPolicy(w, &p) {
 			return
-		}
-		if p.Action == "" {
-			p.Action = "log"
 		}
 		p.Enabled = true
 		if h.dlpPolicyRepo != nil {
@@ -352,6 +382,9 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.TenantID = tc.TenantID
+		if !validateDLPPolicy(w, &p) {
+			return
+		}
 		if h.dlpPolicyRepo != nil {
 			if err := h.dlpPolicyRepo.Update(r.Context(), &p); err != nil {
 				slog.Error("dlp policy update failed", "error", err) // (#R199 V1 sa-175 gap)

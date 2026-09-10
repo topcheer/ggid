@@ -53,6 +53,12 @@ func (h *Handler) handlePasswordBreachNotify(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "user_ids is required")
 		return
 	}
+	// (#471 R264) cap per-request token minting + JSONB payload size
+	// (sibling cap convention: session_revoke 100).
+	if len(req.UserIDs) > 100 {
+		writeError(w, http.StatusBadRequest, "user_ids too many (max 100)")
+		return
+	}
 	if req.BreachName == "" {
 		req.BreachName = "unnamed_breach"
 	}

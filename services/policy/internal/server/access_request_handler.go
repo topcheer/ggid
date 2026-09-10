@@ -128,6 +128,12 @@ func (s *HTTPServer) createAccessRequest(w http.ResponseWriter, r *http.Request)
 	if req.ExpiryHours <= 0 {
 		req.ExpiryHours = 72
 	}
+	// (#471 R264) same fix family as delegated_admin (#88 R39): the old
+	// code accepted unbounded expiry (876000h = 100y role grants).
+	if req.ExpiryHours > 720 {
+		writeJSONError(w, http.StatusBadRequest, "expiry_hours too large (max 720)")
+		return
+	}
 	now := time.Now().UTC()
 	ar := &AccessRequest{
 		ID: uuid.New().String(), TenantID: callerTenant(r), RequesterID: req.RequesterID,

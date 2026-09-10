@@ -80,3 +80,31 @@ func TestTimeoutMiddleware_RegularRequestStillTimesOut(t *testing.T) {
 		t.Fatalf("non-stream request must still receive 504 on deadline, got %d", rec.Code)
 	}
 }
+
+// (#469 leg d R264) the SSE exemption is route-table based: a non-stream
+// route cannot opt out of the deadline by sending the SSE Accept header.
+func TestTimeoutMiddleware_SSEHeaderAloneNotExempt(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		w.WriteHeader(http.StatusOK)
+	})
+	mw := TimeoutMiddleware(&TimeoutConfig{Default: 50 * time.Millisecond})(handler)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/events/export", nil)
+	req.Header.Set("Accept", "text/event-stream") // forged
+	rec := httptest.NewRecorder()
+
+	finished := make(chan struct{})
+	go func() {
+		mw.ServeHTTP(rec, req)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("middleware did not return")
+	}
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("forged SSE header on non-stream route must still 504, got %d", rec.Code)
+	}
+}

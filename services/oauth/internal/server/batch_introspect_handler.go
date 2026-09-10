@@ -37,6 +37,14 @@ func handleBatchIntrospect(w http.ResponseWriter, r *http.Request, svc *service.
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token_ids required"})
 		return
 	}
+	// (#471 R264) cap the per-request fan-out (sibling cap convention:
+	// session_revoke 100, link 1000) - each token runs a sequential
+	// IntrospectToken (DB/JWT work); a 1MB body could otherwise queue
+	// tens of thousands of them.
+	if len(req.TokenIDs) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token_ids too many (max 100)"})
+		return
+	}
 
 	// SECURITY (#164 R66): the two SINGLE introspect endpoints enforce
 	// RFC 7662 client authentication (introspectRequestAuthenticated) and

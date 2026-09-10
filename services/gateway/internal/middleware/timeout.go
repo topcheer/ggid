@@ -140,7 +140,7 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 			// cycle - R71 fixed only the buffering half (Flush forwarding),
 			// the deadline itself still applied. SSE requests carry
 			// Accept: text/event-stream; skip them like WS upgrades.
-			if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/.well-known/") || isWebSocketUpgrade(r) || isEventStreamRequest(r) {
+			if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/.well-known/") || isWebSocketUpgrade(r) || isKnownSSEStreamRoute(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -195,8 +195,37 @@ func TimeoutMiddleware(cfg *TimeoutConfig) func(http.Handler) http.Handler {
 	}
 }
 
+// sseStreamRoutes are the known long-lived SSE endpoints (#469 leg d).
+// The previous Accept-header heuristic was client-controllable: ANY GET
+// could skip the gateway deadline by sending `Accept: text/event-stream`
+// (e.g. heavy export endpoints). Route membership is the honest predicate
+// for the TIMEOUT exemption specifically; gzip.go keeps the header hint
+// (skipping compression is benign, skipping deadlines is not).
+var sseStreamRoutes = []string{
+	"/api/v1/audit/stream",
+	"/api/v1/audit/threat-feed/stream",
+	"/api/v1/threat-feed/stream", // gateway pre-rewrite form
+	"/api/v1/auth/sessions/stream",
+	"/api/v1/oauth/token-events/stream",
+}
+
+// isKnownSSEStreamRoute reports whether this is one of the known SSE stream
+// routes (long-lived response; an absolute request deadline would sever it).
+func isKnownSSEStreamRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	for _, p := range sseStreamRoutes {
+		if r.URL.Path == p {
+			return true
+		}
+	}
+	return false
+}
+
 // isEventStreamRequest reports whether the client asked for an SSE stream
-// (long-lived response; an absolute request deadline would sever it).
+// (client hint; used by gzip.go to skip compression - unlike the deadline
+// exemption above, honoring the hint here is harmless).
 func isEventStreamRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 }

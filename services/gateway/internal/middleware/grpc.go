@@ -138,6 +138,14 @@ func (p *GRPCProxy) HandleConn(ctx context.Context, clientConn net.Conn, targetA
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer func() {
+			// (#472 R264) post-Hijack the net/http server cannot backstop
+			// a panic - a tunnel goroutine panic crashes the whole process
+			// (wsproxy.go recover pattern).
+			if rec := recover(); rec != nil {
+				slog.Error("grpc tunnel panic", "panic", rec)
+			}
+		}()
 		io.Copy(backendConn, clientConn)
 		// Close backend write side to signal EOF to backend
 		if cw, ok := backendConn.(interface{ CloseWrite() error }); ok {
@@ -146,6 +154,14 @@ func (p *GRPCProxy) HandleConn(ctx context.Context, clientConn net.Conn, targetA
 	}()
 	go func() {
 		defer wg.Done()
+		defer func() {
+			// (#472 R264) post-Hijack the net/http server cannot backstop
+			// a panic - a tunnel goroutine panic crashes the whole process
+			// (wsproxy.go recover pattern).
+			if rec := recover(); rec != nil {
+				slog.Error("grpc tunnel panic", "panic", rec)
+			}
+		}()
 		io.Copy(clientConn, backendConn)
 		// Close client write side to signal EOF to client
 		if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
@@ -215,6 +231,14 @@ func (p *GRPCProxy) GRPCHTTPHandler(next http.Handler) http.Handler {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				// (#472 R264) post-Hijack the net/http server cannot backstop
+				// a panic - a tunnel goroutine panic crashes the whole process
+				// (wsproxy.go recover pattern).
+				if rec := recover(); rec != nil {
+					slog.Error("grpc tunnel panic", "panic", rec)
+				}
+			}()
 			io.Copy(backendConn, clientConn)
 			if cw, ok := backendConn.(interface{ CloseWrite() error }); ok {
 				cw.CloseWrite()
@@ -222,6 +246,14 @@ func (p *GRPCProxy) GRPCHTTPHandler(next http.Handler) http.Handler {
 		}()
 		go func() {
 			defer wg.Done()
+			defer func() {
+				// (#472 R264) post-Hijack the net/http server cannot backstop
+				// a panic - a tunnel goroutine panic crashes the whole process
+				// (wsproxy.go recover pattern).
+				if rec := recover(); rec != nil {
+					slog.Error("grpc tunnel panic", "panic", rec)
+				}
+			}()
 			io.Copy(clientConn, backendConn)
 			if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 				cw.CloseWrite()
