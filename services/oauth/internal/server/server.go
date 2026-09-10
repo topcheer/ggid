@@ -2600,7 +2600,8 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// (#218), so a direct-connection caller or a future routing gap
 		// cannot mutate agent registry records with a plain JWT.
 		if !hasAdminScopeHeader(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required for agent management"})
+			// (#460 R257 sa-163) internal-API flat site -> family helper.
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required for agent management")
 			return
 		}
 		// Agent scope management: POST /api/v1/agents/{id}/scopes
@@ -2685,7 +2686,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// this tree reachable by any caller the gateway routes here,
 		// and these are agent-governance surfaces.
 		if !hasAdminScopeHeader(r) {
-			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 			return
 		}
 		path := r.URL.Path
@@ -2696,7 +2697,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		} else if strings.HasSuffix(path, "/behavior") {
 			handleAgentBehavior(w, r)
 		} else {
-			writeJSONError(w, http.StatusNotFound, "not found")
+			writeJSONError(w, r, http.StatusNotFound, "not found")
 		}
 	})
 	mux.HandleFunc("/api/v1/oauth/introspection/config", func(w http.ResponseWriter, r *http.Request) {
@@ -2704,23 +2705,23 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// R143) and fapi config (R227): introspection config is a
 		// platform-level policy surface.
 		if !hasAdminScopeHeader(r) {
-			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
 			// Honest 501: the old hardcoded {30, true} was fabricated -
 			// no introspection config store exists.
-			writeJSONError(w, http.StatusNotImplemented,
+			writeJSONError(w, r, http.StatusNotImplemented,
 				"introspection config is not implemented; this endpoint previously returned hardcoded values")
 		case http.MethodPut:
 			// Honest 501: the old handler discarded the decode error,
 			// applied no bounds to ttl_seconds, and echoed
 			// {updated:true} while persisting nothing.
-			writeJSONError(w, http.StatusNotImplemented,
+			writeJSONError(w, r, http.StatusNotImplemented,
 				"introspection config updates are not implemented; the previous response was a fabricated success")
 		default:
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	})
 
@@ -2760,17 +2761,17 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// bound allowed_scopes to a subset of the caller's own scopes
 		// (wildcard rejected) - the delegationCreate pattern.
 		if !hasAdminScopeHeader(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required to register agents"})
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required to register agents")
 			return
 		}
 		tenantID, err := uuid.Parse(r.Header.Get("X-Tenant-ID"))
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid X-Tenant-ID header required"})
+			writeJSONError(w, r, http.StatusBadRequest, "valid X-Tenant-ID header required")
 			return
 		}
 		ownerID, err := uuid.Parse(r.Header.Get("X-User-ID"))
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid X-User-ID header required"})
+			writeJSONError(w, r, http.StatusBadRequest, "valid X-User-ID header required")
 			return
 		}
 		var req service.AgentRegistration
@@ -3619,7 +3620,7 @@ func parseAuthnRequest(rawXML []byte) (entityID, acsURL, requestID string) {
 }
 
 // writeJSONError writes a standard JSON error response.
-func writeJSONError(w http.ResponseWriter, status int, msg string) {
+func writeJSONError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	code := "internal"
 	switch status {
 	case http.StatusBadRequest:
@@ -3637,6 +3638,21 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 		// ErrResourceExhausted) and all six gateway rate-limit middleware
 		// already emit resource_exhausted; oauth was the outlier.
 		code = "resource_exhausted"
+	}
+	// (#460 R257 sa-163) request_id correlation: envelope gains the
+	// request_id field + X-Request-ID header, matching the gateway
+	// WriteError family (pkg/middleware.RequestID is the upstream source;
+	// gateway-injected X-Request-ID covers proxied paths).
+	id := middleware.FromContext(r.Context())
+	if id == "" {
+		id = r.Header.Get("X-Request-ID")
+	}
+	if id != "" {
+		w.Header().Set("X-Request-ID", id)
+		writeJSON(w, status, map[string]any{
+			"error": map[string]string{"code": code, "message": msg, "request_id": id},
+		})
+		return
 	}
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{"code": code, "message": msg},

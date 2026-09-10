@@ -51,7 +51,7 @@ func handleTokenEventStream(w http.ResponseWriter, r *http.Request) {
 	// scope for ALL tenants - this stream used to be anonymously reachable
 	// via the unanchored publicPaths prefix match on /api/v1/oauth/token.
 	if !requireVerifiedAdmin(r) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 		return
 	}
 

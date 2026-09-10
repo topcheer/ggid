@@ -46,12 +46,12 @@ func handleOIDCClaimMapping(w http.ResponseWriter, r *http.Request) {
 		var req OIDCClaimMappingResult
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "count": len(req.Mappings)})
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }

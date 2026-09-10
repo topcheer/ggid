@@ -25,130 +25,130 @@ type NonCompliantClient struct {
 
 type OAuth21AuditResult struct {
 	ComplianceChecklist  []ComplianceCheck    `json:"compliance_checklist"`
-	OverallCompliancePct float64             `json:"overall_compliance_pct"`
+	OverallCompliancePct float64              `json:"overall_compliance_pct"`
 	NonCompliantClients  []NonCompliantClient `json:"non_compliant_clients"`
 	RemediationActions   []string             `json:"remediation_actions"`
-	TotalClientsAudited  int                   `json:"total_clients_audited"`
+	TotalClientsAudited  int                  `json:"total_clients_audited"`
 }
 
 func handleOAuth21Audit(oauthSvc *service.OAuthService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	clients, _, err := oauthSvc.ListClients(r.Context(), 1000, 0)
-	if err != nil {
-		writeInternalError(w, "OAuth21Audit", err)
-		return
-	}
-
-	var nonCompliantClients []NonCompliantClient
-	var remediationActions []string
-	checkResults := map[string]bool{
-		"pkce":          true,
-		"implicit":      true,
-		"password":      true,
-		"redirect_uris": true,
-		"auth_method":   true,
-	}
-
-	for _, c := range clients {
-		issues := auditClient(c)
-		if len(issues) == 0 {
-			continue
+		if r.Method != http.MethodGet {
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
+			return
 		}
 
-		// Update global check results based on issue types
-		for _, issue := range issues {
-			switch issue {
-			case "public_client_without_pkce":
-				checkResults["pkce"] = false
-			case "implicit_grant_enabled":
-				checkResults["implicit"] = false
-			case "password_grant_enabled":
-				checkResults["password"] = false
-			case "insecure_redirect_uri", "non_https_redirect_uri":
-				checkResults["redirect_uris"] = false
-			case "invalid_token_endpoint_auth_method":
-				checkResults["auth_method"] = false
+		clients, _, err := oauthSvc.ListClients(r.Context(), 1000, 0)
+		if err != nil {
+			writeInternalError(w, "OAuth21Audit", err)
+			return
+		}
+
+		var nonCompliantClients []NonCompliantClient
+		var remediationActions []string
+		checkResults := map[string]bool{
+			"pkce":          true,
+			"implicit":      true,
+			"password":      true,
+			"redirect_uris": true,
+			"auth_method":   true,
+		}
+
+		for _, c := range clients {
+			issues := auditClient(c)
+			if len(issues) == 0 {
+				continue
 			}
-		}
 
-		riskLevel := "medium"
-		for _, issue := range issues {
-			if issue == "password_grant_enabled" || issue == "implicit_grant_enabled" || issue == "non_https_redirect_uri" {
-				riskLevel = "high"
-				break
+			// Update global check results based on issue types
+			for _, issue := range issues {
+				switch issue {
+				case "public_client_without_pkce":
+					checkResults["pkce"] = false
+				case "implicit_grant_enabled":
+					checkResults["implicit"] = false
+				case "password_grant_enabled":
+					checkResults["password"] = false
+				case "insecure_redirect_uri", "non_https_redirect_uri":
+					checkResults["redirect_uris"] = false
+				case "invalid_token_endpoint_auth_method":
+					checkResults["auth_method"] = false
+				}
 			}
+
+			riskLevel := "medium"
+			for _, issue := range issues {
+				if issue == "password_grant_enabled" || issue == "implicit_grant_enabled" || issue == "non_https_redirect_uri" {
+					riskLevel = "high"
+					break
+				}
+			}
+
+			nonCompliantClients = append(nonCompliantClients, NonCompliantClient{
+				ClientID:   c.ClientID,
+				ClientName: c.Name,
+				Issues:     issues,
+				RiskLevel:  riskLevel,
+			})
+
+			remediationActions = append(remediationActions, buildRemediation(c, issues)...)
 		}
 
-		nonCompliantClients = append(nonCompliantClients, NonCompliantClient{
-			ClientID:   c.ClientID,
-			ClientName: c.Name,
-			Issues:     issues,
-			RiskLevel:  riskLevel,
-		})
+		complianceChecklist := []ComplianceCheck{
+			{
+				Requirement:    "PKCE required for all public clients",
+				Status:         boolStatus(checkResults["pkce"]),
+				Detail:         pkceDetail(checkResults["pkce"], len(nonCompliantClients)),
+				RemediationURL: "/docs/oauth-2-1-migration",
+			},
+			{
+				Requirement:    "Implicit grant disabled",
+				Status:         boolStatus(checkResults["implicit"]),
+				Detail:         conditionalDetail(checkResults["implicit"], "No clients use implicit flow", "One or more clients use implicit flow"),
+				RemediationURL: "/docs/oauth-2-1-migration",
+			},
+			{
+				Requirement:    "Password grant disabled",
+				Status:         boolStatus(checkResults["password"]),
+				Detail:         conditionalDetail(checkResults["password"], "No clients use password grant", "One or more clients use password grant"),
+				RemediationURL: "/docs/oauth-2-1-migration",
+			},
+			{
+				Requirement:    "Exact redirect URI matching with HTTPS",
+				Status:         boolStatus(checkResults["redirect_uris"]),
+				Detail:         conditionalDetail(checkResults["redirect_uris"], "All redirect URIs use HTTPS", "One or more redirect URIs are not HTTPS"),
+				RemediationURL: "/docs/oauth-2-1-migration",
+			},
+			{
+				Requirement:    "Token endpoint auth method allowed",
+				Status:         boolStatus(checkResults["auth_method"]),
+				Detail:         conditionalDetail(checkResults["auth_method"], "All clients use allowed auth methods", "One or more clients use unsupported auth methods"),
+				RemediationURL: "/docs/oauth-2-1-migration",
+			},
+			{
+				Requirement:    "DPoP for sender-constrained tokens",
+				Status:         "partial",
+				Detail:         "DPoP enforcement requires client configuration review outside this audit scope",
+				RemediationURL: "/docs/dpop-setup",
+			},
+		}
 
-		remediationActions = append(remediationActions, buildRemediation(c, issues)...)
-	}
+		overallPct := 100.0
+		if len(clients) > 0 {
+			compliant := len(clients) - len(nonCompliantClients)
+			overallPct = float64(compliant) / float64(len(clients)) * 100
+		}
 
-	complianceChecklist := []ComplianceCheck{
-		{
-			Requirement: "PKCE required for all public clients",
-			Status:      boolStatus(checkResults["pkce"]),
-			Detail:      pkceDetail(checkResults["pkce"], len(nonCompliantClients)),
-			RemediationURL: "/docs/oauth-2-1-migration",
-		},
-		{
-			Requirement: "Implicit grant disabled",
-			Status:      boolStatus(checkResults["implicit"]),
-			Detail:      conditionalDetail(checkResults["implicit"], "No clients use implicit flow", "One or more clients use implicit flow"),
-			RemediationURL: "/docs/oauth-2-1-migration",
-		},
-		{
-			Requirement: "Password grant disabled",
-			Status:      boolStatus(checkResults["password"]),
-			Detail:      conditionalDetail(checkResults["password"], "No clients use password grant", "One or more clients use password grant"),
-			RemediationURL: "/docs/oauth-2-1-migration",
-		},
-		{
-			Requirement: "Exact redirect URI matching with HTTPS",
-			Status:      boolStatus(checkResults["redirect_uris"]),
-			Detail:      conditionalDetail(checkResults["redirect_uris"], "All redirect URIs use HTTPS", "One or more redirect URIs are not HTTPS"),
-			RemediationURL: "/docs/oauth-2-1-migration",
-		},
-		{
-			Requirement: "Token endpoint auth method allowed",
-			Status:      boolStatus(checkResults["auth_method"]),
-			Detail:      conditionalDetail(checkResults["auth_method"], "All clients use allowed auth methods", "One or more clients use unsupported auth methods"),
-			RemediationURL: "/docs/oauth-2-1-migration",
-		},
-		{
-			Requirement: "DPoP for sender-constrained tokens",
-			Status:      "partial",
-			Detail:      "DPoP enforcement requires client configuration review outside this audit scope",
-			RemediationURL: "/docs/dpop-setup",
-		},
-	}
+		result := OAuth21AuditResult{
+			ComplianceChecklist:  complianceChecklist,
+			OverallCompliancePct: overallPct,
+			NonCompliantClients:  nonCompliantClients,
+			RemediationActions:   remediationActions,
+			TotalClientsAudited:  len(clients),
+		}
 
-	overallPct := 100.0
-	if len(clients) > 0 {
-		compliant := len(clients) - len(nonCompliantClients)
-		overallPct = float64(compliant) / float64(len(clients)) * 100
-	}
-
-	result := OAuth21AuditResult{
-		ComplianceChecklist:  complianceChecklist,
-		OverallCompliancePct: overallPct,
-		NonCompliantClients:  nonCompliantClients,
-		RemediationActions:   remediationActions,
-		TotalClientsAudited:  len(clients),
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(result)
 	}
 }
 
@@ -178,9 +178,9 @@ func auditClient(c *domain.OAuthClient) []string {
 	}
 
 	allowedAuthMethods := map[string]bool{
-		"client_secret_post":   true,
-		"client_secret_basic":  true,
-		"private_key_jwt":      true,
+		"client_secret_post":  true,
+		"client_secret_basic": true,
+		"private_key_jwt":     true,
 	}
 	if c.TokenEndpointAuthMethod != "" && !allowedAuthMethods[c.TokenEndpointAuthMethod] {
 		issues = append(issues, "invalid_token_endpoint_auth_method")

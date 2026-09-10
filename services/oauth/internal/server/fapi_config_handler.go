@@ -72,7 +72,7 @@ func handleFAPIConfig(oauthSvc *service.OAuthService) http.HandlerFunc {
 		case http.MethodPut:
 			handleFAPIConfigPut(w, r, ctx, oauthSvc)
 		default:
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	}
 }

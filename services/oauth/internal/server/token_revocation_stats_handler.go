@@ -20,9 +20,9 @@ type TokenRevocationStatsResult struct {
 // caller; now admin-gated with an honest 501 until a real store exists.
 func handleTokenRevocationStats(w http.ResponseWriter, r *http.Request) {
 	if !hasAdminScopeHeader(r) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 		return
 	}
-	writeJSONError(w, http.StatusNotImplemented,
+	writeJSONError(w, r, http.StatusNotImplemented,
 		"token revocation statistics is not implemented; this endpoint previously returned fabricated demo data")
 }

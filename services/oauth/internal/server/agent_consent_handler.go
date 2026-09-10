@@ -23,17 +23,17 @@ func handleAgentConsent(w http.ResponseWriter, r *http.Request) {
 	// "agents", for EVERY call.)
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 6 || parts[5] == "" {
-		writeJSONError(w, http.StatusBadRequest, "missing agent id")
+		writeJSONError(w, r, http.StatusBadRequest, "missing agent id")
 		return
 	}
 	if _, err := uuid.Parse(parts[5]); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid agent id (must be UUID)")
+		writeJSONError(w, r, http.StatusBadRequest, "invalid agent id (must be UUID)")
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		writeJSONError(w, http.StatusNotImplemented,
+		writeJSONError(w, r, http.StatusNotImplemented,
 			"agent consent tracking is not implemented; this endpoint previously returned fabricated demo data")
 	case http.MethodPost:
 		var req struct {
@@ -44,12 +44,12 @@ func handleAgentConsent(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		writeJSONError(w, http.StatusNotImplemented,
+		writeJSONError(w, r, http.StatusNotImplemented,
 			"agent consent recording is not implemented; the previous implementation stored entries that nothing ever read")
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }

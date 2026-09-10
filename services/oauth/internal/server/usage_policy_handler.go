@@ -17,7 +17,7 @@ type UsagePolicy struct {
 func handleUsagePolicy(w http.ResponseWriter, r *http.Request) {
 	// (#53 batch 4, R145) admin gate: platform-level policy surface.
 	if !hasAdminScopeHeader(r) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 		return
 	}
 	if !strings.HasSuffix(r.URL.Path, "/usage-policy") {

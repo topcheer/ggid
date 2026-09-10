@@ -13,12 +13,12 @@ var shadowScanner = service.NewShadowScanner(nil)
 
 func handleAgentDriftDetect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
 	if len(parts) < 1 {
-		writeJSONError(w, http.StatusBadRequest, "agent id required")
+		writeJSONError(w, r, http.StatusBadRequest, "agent id required")
 		return
 	}
 	agentID := parts[len(parts)-1]
@@ -29,7 +29,7 @@ func handleAgentDriftDetect(w http.ResponseWriter, r *http.Request) {
 
 func handleAgentShadows(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	report := shadowScanner.ScanShadows(nil)
@@ -39,13 +39,13 @@ func handleAgentShadows(w http.ResponseWriter, r *http.Request) {
 
 func handleAgentDriftReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"status":    "ok",
-		"message":   "full drift report endpoint",
-		"reports":   []any{},
+		"status":  "ok",
+		"message": "full drift report endpoint",
+		"reports": []any{},
 	})
 }

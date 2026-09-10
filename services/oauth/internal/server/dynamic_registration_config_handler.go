@@ -43,7 +43,7 @@ func getDynamicRegistrationConfig() DynamicRegistrationConfig {
 func handleDynamicRegistrationConfig(w http.ResponseWriter, r *http.Request) {
 	// (#53 batch 4, R145) admin gate: platform-level policy surface.
 	if !hasAdminScopeHeader(r) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 		return
 	}
 	switch r.Method {
@@ -55,11 +55,11 @@ func handleDynamicRegistrationConfig(w http.ResponseWriter, r *http.Request) {
 		var cfg DynamicRegistrationConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 			return
 		}
 		if cfg.MaxRedirectURIs < 1 {
-			writeJSONError(w, http.StatusBadRequest, "max_redirect_uris must be at least 1")
+			writeJSONError(w, r, http.StatusBadRequest, "max_redirect_uris must be at least 1")
 			return
 		}
 		dcrConfigMu.Lock()
@@ -69,6 +69,6 @@ func handleDynamicRegistrationConfig(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }

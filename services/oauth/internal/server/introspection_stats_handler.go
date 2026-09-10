@@ -7,20 +7,20 @@ import (
 )
 
 type IntrospectionClientStat struct {
-	ClientID    string `json:"client_id"`
-	ClientName  string `json:"client_name"`
-	Requests    int    `json:"requests"`
+	ClientID     string  `json:"client_id"`
+	ClientName   string  `json:"client_name"`
+	Requests     int     `json:"requests"`
 	AvgLatencyMs float64 `json:"avg_latency_ms"`
 }
 
 type IntrospectionStats struct {
-	TotalRequests  int                       `json:"total_requests"`
-	UniqueClients  int                       `json:"unique_clients"`
-	AvgLatencyMs   float64                   `json:"avg_latency_ms"`
-	CacheHitRate   float64                   `json:"cache_hit_rate"`
-	RateLimitHits  int                       `json:"rate_limit_hits"`
-	TopClients     []IntrospectionClientStat `json:"top_clients"`
-	GeneratedAt    string                    `json:"generated_at"`
+	TotalRequests int                       `json:"total_requests"`
+	UniqueClients int                       `json:"unique_clients"`
+	AvgLatencyMs  float64                   `json:"avg_latency_ms"`
+	CacheHitRate  float64                   `json:"cache_hit_rate"`
+	RateLimitHits int                       `json:"rate_limit_hits"`
+	TopClients    []IntrospectionClientStat `json:"top_clients"`
+	GeneratedAt   string                    `json:"generated_at"`
 }
 
 var introspectionStatsStore sync.Map
@@ -50,12 +50,12 @@ func initIntrospectionStats() {
 func handleIntrospectionStats(w http.ResponseWriter, r *http.Request) {
 	initIntrospectionStats()
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	val, ok := introspectionStatsStore.Load("latest")
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "no data")
+		writeJSONError(w, r, http.StatusNotFound, "no data")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

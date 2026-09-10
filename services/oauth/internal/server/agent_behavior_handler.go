@@ -16,7 +16,7 @@ import (
 // analytics source is wired.
 func handleAgentBehavior(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	// Path shape: /api/v1/oauth/agents/{agentID}/<sub> - after Split,
@@ -25,13 +25,13 @@ func handleAgentBehavior(w http.ResponseWriter, r *http.Request) {
 	// EVERY call - every response was labeled with agent id "agents".)
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 6 || parts[5] == "" {
-		writeJSONError(w, http.StatusBadRequest, "missing agent id")
+		writeJSONError(w, r, http.StatusBadRequest, "missing agent id")
 		return
 	}
 	if _, err := uuid.Parse(parts[5]); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid agent id (must be UUID)")
+		writeJSONError(w, r, http.StatusBadRequest, "invalid agent id (must be UUID)")
 		return
 	}
-	writeJSONError(w, http.StatusNotImplemented,
+	writeJSONError(w, r, http.StatusNotImplemented,
 		"agent behavior analysis is not implemented; this endpoint previously returned fabricated demo data")
 }

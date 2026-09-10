@@ -25,11 +25,11 @@ type ClientOnboardingResult struct {
 func handleClientOnboarding(w http.ResponseWriter, r *http.Request) {
 	// (#53 batch 4, R145) admin gate: platform-level policy surface.
 	if !hasAdminScopeHeader(r) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
 		return
 	}
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -40,7 +40,7 @@ func handleClientOnboarding(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 

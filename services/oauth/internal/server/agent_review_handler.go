@@ -8,30 +8,30 @@ import (
 )
 
 type AgentReview struct {
-	ID              string    `json:"id"`
-	AgentID         string    `json:"agent_id"`
-	Reviewer        string    `json:"reviewer"`
-	ScopesReviewed  []string  `json:"scopes_reviewed"`
-	Decision        string    `json:"decision"`
-	Comment         string    `json:"comment"`
-	Timestamp       time.Time `json:"timestamp"`
+	ID             string    `json:"id"`
+	AgentID        string    `json:"agent_id"`
+	Reviewer       string    `json:"reviewer"`
+	ScopesReviewed []string  `json:"scopes_reviewed"`
+	Decision       string    `json:"decision"`
+	Comment        string    `json:"comment"`
+	Timestamp      time.Time `json:"timestamp"`
 }
 
 var reviewSeq int
 
 func handleAgentReviewCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var rv AgentReview
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&rv); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if rv.AgentID == "" || rv.Reviewer == "" {
-		writeJSONError(w, http.StatusBadRequest, "agent_id and reviewer required")
+		writeJSONError(w, r, http.StatusBadRequest, "agent_id and reviewer required")
 		return
 	}
 	reviewSeq++
@@ -51,7 +51,7 @@ func handleAgentReviewCreate(w http.ResponseWriter, r *http.Request) {
 
 func handleAgentReviewList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var list []map[string]any
@@ -64,12 +64,12 @@ func handleAgentReviewList(w http.ResponseWriter, r *http.Request) {
 
 func handleAgentReviewGet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
-		writeJSONError(w, http.StatusBadRequest, "agent id required")
+		writeJSONError(w, r, http.StatusBadRequest, "agent id required")
 		return
 	}
 	agentID := parts[4]
@@ -83,30 +83,30 @@ func handleAgentReviewGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSONError(w, http.StatusNotFound, "review not found")
+	writeJSONError(w, r, http.StatusNotFound, "review not found")
 }
 
 func handleAgentReviewUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
-		writeJSONError(w, http.StatusBadRequest, "review id required")
+		writeJSONError(w, r, http.StatusBadRequest, "review id required")
 		return
 	}
 	reviewID := parts[len(parts)-1]
 	var rv AgentReview
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&rv); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if mapRepoVar != nil {
 		existing, err := mapRepoVar.Get(r.Context(), "oauth_agent_reviews", reviewID)
 		if err != nil {
-			writeJSONError(w, http.StatusNotFound, "review not found")
+			writeJSONError(w, r, http.StatusNotFound, "review not found")
 			return
 		}
 		existing["decision"] = rv.Decision
@@ -117,7 +117,7 @@ func handleAgentReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(existing)
 		return
 	}
-	writeJSONError(w, http.StatusNotFound, "review not found")
+	writeJSONError(w, r, http.StatusNotFound, "review not found")
 }
 
 func fmtReviewID(n int) string {
