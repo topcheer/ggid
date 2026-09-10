@@ -121,10 +121,13 @@ func (h *HTTPHandler) handleSystemInitialized(w http.ResponseWriter, r *http.Req
 	sysInitCacheMu.Unlock()
 	if !cacheFresh {
 		var tenantCount, userCount int
-		if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM tenants`).Scan(&tenantCount); err != nil {
+		// (#479(C) R270) two serial counts merged into one round-trip on
+		// the bootstrap/system-check path.
+		if err := h.svc.Pool().QueryRow(ctx, `
+			SELECT (SELECT count(*) FROM tenants),
+			       (SELECT count(*) FROM users WHERE deleted_at IS NULL)
+		`).Scan(&tenantCount, &userCount); err != nil {
 			tenantCount = 0
-		}
-		if err := h.svc.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&userCount); err != nil {
 			userCount = 0
 		}
 		sysInitCacheMu.Lock()

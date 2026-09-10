@@ -11,13 +11,13 @@ import (
 
 // simulationResult captures the impact of proposed policy rules.
 type simulationResult struct {
-	ID           string         `json:"id"`
+	ID            string           `json:"id"`
 	ProposedRules []map[string]any `json:"proposed_rules"`
-	WouldAllow   []map[string]any `json:"would_allow"`
-	WouldDeny    []map[string]any `json:"would_deny"`
-	Unchanged    []map[string]any `json:"unchanged"`
-	Summary      map[string]int `json:"summary"`
-	SimulatedAt  string         `json:"simulated_at"`
+	WouldAllow    []map[string]any `json:"would_allow"`
+	WouldDeny     []map[string]any `json:"would_deny"`
+	Unchanged     []map[string]any `json:"unchanged"`
+	Summary       map[string]int   `json:"summary"`
+	SimulatedAt   string           `json:"simulated_at"`
 }
 
 var simulationStore = struct {
@@ -45,6 +45,19 @@ func (s *HTTPServer) handlePolicySimulate(w http.ResponseWriter, r *http.Request
 	}
 	if len(req.ProposedRules) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "proposed_rules must not be empty")
+		return
+	}
+
+	// (#476 R270) both sides had only non-empty checks: the nested
+	// case x rule evaluation is request-driven unbounded compute (100k x
+	// 100k = 10^10 iterations inside one request). Cap both (sibling:
+	// http.go:725 UserIDs<=1000 in the same package).
+	if len(req.ProposedRules) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "proposed_rules too many (max 100)")
+		return
+	}
+	if len(req.TestCases) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "test_cases too many (max 100)")
 		return
 	}
 
@@ -82,9 +95,9 @@ func (s *HTTPServer) handlePolicySimulate(w http.ResponseWriter, r *http.Request
 			if actionMatch && resourceMatch {
 				matched = true
 				entry := map[string]any{
-					"test_case": tc,
+					"test_case":    tc,
 					"matched_rule": rule,
-					"effect": effect,
+					"effect":       effect,
 				}
 				if effect == "allow" {
 					wouldAllow = append(wouldAllow, entry)
@@ -96,9 +109,9 @@ func (s *HTTPServer) handlePolicySimulate(w http.ResponseWriter, r *http.Request
 		}
 		if !matched {
 			unchanged = append(unchanged, map[string]any{
-				"test_case":  tc,
-				"effect":     "no_match",
-				"note":       "no proposed rule matched this test case",
+				"test_case": tc,
+				"effect":    "no_match",
+				"note":      "no proposed rule matched this test case",
 			})
 		}
 	}

@@ -847,11 +847,13 @@ func (gw *Gateway) handleTenantDetail(w http.ResponseWriter, r *http.Request) {
 		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid tenant id")
 		return
 	}
-	if err := conn.QueryRow(r.Context(), `SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantUUID).Scan(&userCount); err != nil {
-		slog.Warn("tenant detail: user count query failed", "error", err)
-	}
-	if err := conn.QueryRow(r.Context(), `SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.tenant_id = $1 AND s.revoked_at IS NULL`, tenantUUID).Scan(&sessionCount); err != nil {
-		slog.Warn("tenant detail: session count query failed", "error", err)
+	// (#479(C) R270) two serial count round-trips merged into one
+	// (scalar subqueries; independent metrics, same tenant filter).
+	if err := conn.QueryRow(r.Context(), `
+		SELECT (SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL),
+		       (SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.tenant_id = $1 AND s.revoked_at IS NULL)
+	`, tenantUUID).Scan(&userCount, &sessionCount); err != nil {
+		slog.Warn("tenant detail: count query failed", "error", err)
 	}
 
 	writeGatewayJSON(w, http.StatusOK, map[string]any{
