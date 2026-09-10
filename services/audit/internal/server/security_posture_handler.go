@@ -260,6 +260,9 @@ func (s *HTTPServer) savePostureHistory(tenantID uuid.UUID, overall int, d postu
 	var lastEval time.Time
 	ctx2, cancel2 := contextWithTimeout(3 * time.Second)
 	defer cancel2()
+	// Throttle-read failure is deliberately tolerated: a zero lastEval makes
+	// time.Since() huge, so we fall through and save - the fail-open direction
+	// costs one extra history row, never a silent miss.
 	_ = s.pool.QueryRow(ctx2,
 		`SELECT evaluated_at FROM zt_posture_history WHERE tenant_id = $1 ORDER BY evaluated_at DESC LIMIT 1`,
 		tenantID).Scan(&lastEval)
@@ -268,10 +271,15 @@ func (s *HTTPServer) savePostureHistory(tenantID uuid.UUID, overall int, d postu
 	}
 	ctx3, cancel3 := contextWithTimeout(3 * time.Second)
 	defer cancel3()
-	s.pool.Exec(ctx3,
+	if _, err := s.pool.Exec(ctx3,
 		`INSERT INTO zt_posture_history (tenant_id, overall_score, identity_score, device_score, network_score, data_score, workload_score, grade, findings, recommendations)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		tenantID, overall, d.Identity, d.Device, d.Network, d.Data, d.Workload, grade, string(findingsJSON), string(recsJSON))
+		tenantID, overall, d.Identity, d.Device, d.Network, d.Data, d.Workload, grade, string(findingsJSON), string(recsJSON)); err != nil {
+		// (#sa-199 R268) A lost posture snapshot must not be silent: the GET's
+		// computed result is still returned, but trend-tracking degradation is
+		// logged loudly instead of vanishing.
+		log.Printf("[WARN] posture history insert failed (tenant %s): %v", tenantID, err)
+	}
 }
 
 func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {

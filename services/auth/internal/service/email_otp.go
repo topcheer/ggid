@@ -73,7 +73,12 @@ func (s *EmailOTPService) VerifyOTP(ctx context.Context, userID uuid.UUID, code 
 		return ErrInvalidOTPCode
 	}
 
-	_ = s.store.DeleteOTP(ctx, key)
+	// (#sa-199 R268) Single-use enforcement is part of verification success:
+	// swallowing the delete leaves a just-verified code replayable until TTL
+	// while the caller still sees success. Fail closed instead.
+	if err := s.store.DeleteOTP(ctx, key); err != nil {
+		return fmt.Errorf("consume otp: %w", err)
+	}
 	return nil
 }
 

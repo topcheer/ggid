@@ -133,6 +133,7 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	isClean := critical == 0
 	alertTriggered := false
+	incidentRecorded := isClean // vacuously true: nothing to record when clean
 
 	// Tamper detection alerting: record an incident on critical findings.
 	if !isClean {
@@ -142,7 +143,14 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 			"tenants_checked", len(tenantIDs),
 			"events_verified", totalVerified,
 		)
-		s.recordTamperIncident(r, issues, totalVerified)
+		// (#sa-199 R268) Incident-persist failure must surface in the verdict:
+		// alert_triggered alone would claim the SOC incident exists while the
+		// row was never written.
+		if err := s.recordTamperIncident(r, issues, totalVerified); err != nil {
+			slog.Error("failed to persist tamper incident", "error", err)
+		} else {
+			incidentRecorded = true
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -156,6 +164,7 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 		"tenants_checked":    len(tenantIDs),
 		"hash_chain_enabled": domain.IsHashChainEnabled(),
 		"alert_triggered":    alertTriggered,
+		"incident_recorded":  incidentRecorded,
 		"checks_run":         []string{"hash_chain_verification", "chain_linkage", "gap_detection", "timestamp_anomaly"},
 		"verified_at":        time.Now().UTC().Format(time.RFC3339),
 		"recommendation": func() string {
@@ -288,7 +297,9 @@ func verifyEventChain(rows []*auditChainRow) (int, int, int, []TamperIssue) {
 }
 
 // recordTamperIncident persists a tamper-detection incident to audit_incidents.
-func (s *HTTPServer) recordTamperIncident(r *http.Request, issues []TamperIssue, eventsVerified int) {
+// Returns an error when the incident could NOT be persisted, so the caller can
+// reflect that honestly in the tamper-check verdict.
+func (s *HTTPServer) recordTamperIncident(r *http.Request, issues []TamperIssue, eventsVerified int) error {
 	critical := []TamperIssue{}
 	for _, i := range issues {
 		if i.Severity == "critical" {
@@ -312,15 +323,16 @@ func (s *HTTPServer) recordTamperIncident(r *http.Request, issues []TamperIssue,
 	}
 	dataJSON, err := json.Marshal(data)
 	if err != nil {
-		slog.Error("tamper incident marshal failed", "error", err)
-		return
+		return err
 	}
 	id := data["id"].(string)
 	if _, err := s.pool.Exec(r.Context(),
 		`INSERT INTO audit_incidents (id, data) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET data = $2`,
 		id, string(dataJSON)); err != nil {
 		slog.Error("tamper incident insert failed", "error", err)
+		return err
 	}
+	return nil
 }
 
 // handleRepairChain recomputes all hash chain hashes for a tenant.

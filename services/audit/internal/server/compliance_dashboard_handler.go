@@ -51,7 +51,10 @@ func (s *HTTPServer) handleComplianceDashboard(w http.ResponseWriter, r *http.Re
 		"overall_coverage": overallPct,
 		"total_controls":   totalControls,
 		"total_covered":    totalCovered,
-		"data_source":      "live",
+		// (#sa-199 R268) The framework coverage table above is a static
+		// reference matrix, not tenant-computed data - the previous "live"
+		// label fabricated provenance. Only audit_stats (when present) is live.
+		"data_source": "static_framework_reference",
 	}
 
 	// Enrich with real audit stats if available.
@@ -61,6 +64,7 @@ func (s *HTTPServer) handleComplianceDashboard(w http.ResponseWriter, r *http.Re
 			"failed_logins_24h": stats.FailedLogins24h,
 			"top_actors_count":  len(stats.TopActors),
 			"events_by_action":  stats.EventsByAction,
+			"source":            "live",
 		}
 	}
 

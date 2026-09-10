@@ -30,16 +30,26 @@ func (s *HTTPServer) handleRiskScore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, score)
 }
 
-// accessReviewTenantID extracts the tenant ID from X-Tenant-ID header.
-func accessReviewTenantID(r *http.Request) uuid.UUID {
-	id, _ := uuid.Parse(r.Header.Get("X-Tenant-ID"))
-	return id
+// accessReviewTenantID extracts the tenant ID from the X-Tenant-ID header.
+// (#sa-199 R268) Fail-closed like compliance_dashboard (R38): a missing/bogus
+// header previously produced uuid.Nil, and every access-review read/write then
+// silently targeted the NIL tenant scope instead of rejecting the request.
+func accessReviewTenantID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.Header.Get("X-Tenant-ID"))
+	if err != nil || id == uuid.Nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return uuid.Nil, false
+	}
+	return id, true
 }
 
 // POST /api/v1/audit/access-reviews — create a pending access review
 // GET  /api/v1/audit/access-reviews — list reviews (filtered by status, optionally manager_id)
 func (s *HTTPServer) handleAccessReviews(w http.ResponseWriter, r *http.Request) {
-	tenantID := accessReviewTenantID(r)
+	tenantID, ok := accessReviewTenantID(w, r)
+	if !ok {
+		return
+	}
 	repo := service.NewAccessReviewRepo(s.pool)
 
 	switch r.Method {
@@ -92,7 +102,10 @@ func (s *HTTPServer) handleAccessReviewDecision(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	tenantID := accessReviewTenantID(r)
+	tenantID, ok := accessReviewTenantID(w, r)
+	if !ok {
+		return
+	}
 
 	var req struct {
 		ReviewID string `json:"review_id"`
