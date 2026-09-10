@@ -404,7 +404,7 @@ func (s *HTTPServer) handleSoDMatrixToggle(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		RuleID  string `json:"rule_id"`
-		Enabled bool   `json:"enabled"`
+		Enabled *bool  `json:"enabled"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -419,7 +419,7 @@ func (s *HTTPServer) handleSoDMatrixToggle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	data := map[string]any{
-		"rule_id": req.RuleID, "enabled": req.Enabled || true, "toggled_at": time.Now().UTC(),
+		"rule_id": req.RuleID, "enabled": sodEnabledOrDefault(req.Enabled), "toggled_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
 		storeErr := s.policyMap.Store(r.Context(), "sod_matrix_toggles", req.RuleID, data)
@@ -463,4 +463,14 @@ func (s *HTTPServer) handleTimeBasedRules(w http.ResponseWriter, r *http.Request
 		rules = []map[string]any{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules, "count": len(rules)})
+}
+
+// sodEnabledOrDefault (#487 R276): absent enabled = default-on (security
+// control); explicit false still disables - the earlier literal
+// `req.Enabled || true` made explicit-false unreachable.
+func sodEnabledOrDefault(v *bool) bool {
+	if v == nil {
+		return true
+	}
+	return *v
 }
