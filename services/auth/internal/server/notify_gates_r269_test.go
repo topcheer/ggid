@@ -26,6 +26,13 @@ func TestRiskNotify_PlatformOnlyGate(t *testing.T) {
 		t.Errorf("tenant:admin: got %d want 403", w.Code)
 	}
 
+	reqN := httptest.NewRequest(http.MethodPost, "/api/v1/auth/risk-notify", nil)
+	wN := httptest.NewRecorder()
+	h.handleRiskNotify(wN, reqN)
+	if wN.Code != http.StatusForbidden {
+		t.Errorf("no scopes: got %d want 403", wN.Code)
+	}
+
 	reqP := httptest.NewRequest(http.MethodPost, "/api/v1/auth/risk-notify", strings.NewReader(body))
 	reqP.Header.Set("X-Scopes", "platform:admin")
 	wP := httptest.NewRecorder()
@@ -53,6 +60,13 @@ func TestLoginNotify_PlatformOnlyGate(t *testing.T) {
 	h.handleLoginNotify(w2, req2)
 	if w2.Code != http.StatusForbidden {
 		t.Errorf("GET no scopes: got %d want 403", w2.Code)
+	}
+
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login-notify/config", strings.NewReader(`{"user_id":"`+uid+`","notify":true}`))
+	wPost := httptest.NewRecorder()
+	h.handleLoginNotify(wPost, reqPost)
+	if wPost.Code != http.StatusForbidden {
+		t.Errorf("POST no scopes: got %d want 403", wPost.Code)
 	}
 
 	reqP := httptest.NewRequest(http.MethodGet, "/api/v1/auth/login-notify/config?user_id="+uid, nil)
