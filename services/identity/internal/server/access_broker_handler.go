@@ -205,7 +205,13 @@ func (h *HTTPHandler) ztnaMetrics(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
 		return
 	}
-	apps, _ := h.abRepo.ListApps(r.Context(), tc.TenantID)
+	apps, err := h.abRepo.ListApps(r.Context(), tc.TenantID)
+	if err != nil {
+		// (#465 R259) fabricated-success fix: metrics used to render
+		// all-zero on DB failure.
+		writeJSONError(w, http.StatusInternalServerError, "failed to list access broker apps")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_apps":     len(apps),
 		"enabled_apps":   len(apps),

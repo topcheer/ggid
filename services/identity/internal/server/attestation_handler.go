@@ -79,7 +79,11 @@ func (h *HTTPHandler) handleAttestationPending(w http.ResponseWriter, r *http.Re
 			writeJSONError(w, http.StatusBadRequest, "tenant context required")
 			return
 		}
-		rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "identity_attestations", tc.TenantID)
+		rows, lerr := h.identityPolicyMap.ListForTenant(r.Context(), "identity_attestations", tc.TenantID)
+		if lerr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list attestations")
+			return
+		}
 		for _, row := range rows {
 			if getString(row, "status") == "pending" {
 				result = append(result, row)

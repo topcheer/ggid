@@ -82,7 +82,11 @@ func (h *HTTPHandler) handleSCIMTargets(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		var targets []map[string]any
 		if h.identityPolicyMap != nil {
-			rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "scim_targets", tc.TenantID)
+			rows, lerr := h.identityPolicyMap.ListForTenant(r.Context(), "scim_targets", tc.TenantID)
+			if lerr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list scim targets")
+				return
+			}
 			targets = rows
 		}
 		if targets == nil {
@@ -149,7 +153,11 @@ func (h *HTTPHandler) handleSCIMSyncLog(w http.ResponseWriter, r *http.Request) 
 	}
 	var log []map[string]any
 	if h.identityPolicyMap != nil {
-		rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "scim_sync_log", tc.TenantID)
+		rows, lerr := h.identityPolicyMap.ListForTenant(r.Context(), "scim_sync_log", tc.TenantID)
+		if lerr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list sync log")
+			return
+		}
 		log = rows
 	}
 	if log == nil {

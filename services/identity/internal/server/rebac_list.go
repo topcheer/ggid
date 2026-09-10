@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"log/slog"
 )
 
 // ListObjectsRequest finds all objects a subject can access with a given relation.
@@ -107,7 +108,13 @@ func (h *HTTPHandler) handleReBACListSubjects(w http.ResponseWriter, r *http.Req
 	// Also check computed relations (can_view → viewer, editor, owner).
 	computedRels := computedRelationsFor(req.Relation)
 	for _, altRel := range computedRels {
-		altSubjects, _ := h.rebacRepo.DirectSubjects(r.Context(), tc.TenantID, req.Namespace, req.Object, altRel)
+		altSubjects, derr := h.rebacRepo.DirectSubjects(r.Context(), tc.TenantID, req.Namespace, req.Object, altRel)
+		if derr != nil {
+			// (#465 R259) partial-data variant: enrichment failure logs and
+			// skips the computed relation; the primary subjects stay honest.
+			slog.Warn("rebac computed-relation enrichment failed", "relation", altRel, "error", derr)
+			continue
+		}
 		subjects = appendUnique(subjects, altSubjects)
 	}
 

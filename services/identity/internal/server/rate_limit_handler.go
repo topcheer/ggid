@@ -193,14 +193,24 @@ func (h *HTTPHandler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		parts := strings.Split(path, "/")
-		if len(parts) >= 2 {
-			ruleID, err := uuid.Parse(parts[len(parts)-1])
-			if err == nil && h.rateLimitRepo != nil {
-				if derr := h.rateLimitRepo.Delete(r.Context(), ruleID, tc.TenantID); derr != nil {
-					writeJSONError(w, http.StatusInternalServerError, "failed to delete rule")
-					return
-				}
-			}
+		// (#465 R259) malformed IDs used to fall through to 204 - silent
+		// fake success masking client bugs and repo miswiring.
+		if len(parts) < 2 {
+			writeJSONError(w, http.StatusBadRequest, "malformed rule id")
+			return
+		}
+		ruleID, err := uuid.Parse(parts[len(parts)-1])
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "malformed rule id")
+			return
+		}
+		if h.rateLimitRepo == nil {
+			writeJSONError(w, http.StatusInternalServerError, "rate limit store unavailable")
+			return
+		}
+		if derr := h.rateLimitRepo.Delete(r.Context(), ruleID, tc.TenantID); derr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete rule")
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -208,7 +208,12 @@ func (h *HTTPHandler) handleHRConnectors(w http.ResponseWriter, r *http.Request)
 	case http.MethodGet:
 		var connectors []*HRConnectorConfig
 		if h.hrConnectorRepo != nil {
-			connectors, _ = h.hrConnectorRepo.ListConnectors(r.Context())
+			var err error
+			connectors, err = h.hrConnectorRepo.ListConnectors(r.Context())
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list connectors")
+				return
+			}
 		}
 		if connectors == nil {
 			connectors = []*HRConnectorConfig{}
@@ -231,7 +236,13 @@ func (h *HTTPHandler) handleHRSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Get all enabled connectors and sync each.
-	connectors, _ := h.hrConnectorRepo.ListConnectors(r.Context())
+	connectors, err := h.hrConnectorRepo.ListConnectors(r.Context())
+	if err != nil {
+		// (#465 R259) fabricated-action fix: reporting "synced, 0 events"
+		// on a failed listing fakes operational success.
+		writeJSONError(w, http.StatusInternalServerError, "failed to list connectors")
+		return
+	}
 	totalEvents := 0
 	for _, c := range connectors {
 		if !c.Enabled {
@@ -270,7 +281,12 @@ func (h *HTTPHandler) handleHRSyncLog(w http.ResponseWriter, r *http.Request) {
 	}
 	var log []map[string]any
 	if h.hrConnectorRepo != nil {
-		log, _ = h.hrConnectorRepo.ListSyncLog(r.Context(), limit)
+		var err error
+		log, err = h.hrConnectorRepo.ListSyncLog(r.Context(), limit)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list sync log")
+			return
+		}
 	}
 	if log == nil {
 		log = []map[string]any{}
@@ -285,7 +301,12 @@ func (h *HTTPHandler) handleHRDormant(w http.ResponseWriter, r *http.Request) {
 	}
 	var dormant []*UserLifecycleState
 	if h.dormantRepo != nil {
-		dormant, _ = h.dormantRepo.ListDormant(r.Context())
+		var err error
+		dormant, err = h.dormantRepo.ListDormant(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to list dormant accounts")
+			return
+		}
 	}
 	if dormant == nil {
 		dormant = []*UserLifecycleState{}
@@ -306,7 +327,14 @@ func (h *HTTPHandler) handleHRReconcile(w http.ResponseWriter, r *http.Request) 
 	}
 	var ghosts []*GhostAccount
 	if h.dormantRepo != nil {
-		ghosts, _ = h.dormantRepo.ListGhosts(r.Context())
+		var err error
+		ghosts, err = h.dormantRepo.ListGhosts(r.Context())
+		if err != nil {
+			// (#465 R259) fabricated-action fix: "reconciled, 0 ghosts"
+			// on failure fakes success.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list ghost accounts")
+			return
+		}
 	}
 	if ghosts == nil {
 		ghosts = []*GhostAccount{}

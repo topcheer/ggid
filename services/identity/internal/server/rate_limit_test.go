@@ -1,8 +1,11 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -62,5 +65,31 @@ func TestTenantRateLimit_Defaults(t *testing.T) {
 	}
 	if rl.RPSLimit != 100 || rl.BurstLimit != 200 || rl.Strategy != "token_bucket" {
 		t.Error("defaults not applied correctly")
+	}
+}
+
+// (#465 R259) malformed rule IDs used to fall through to 204 (silent fake
+// success); nil repo likewise. Both must fail loudly now.
+func TestRateLimitDelete_MalformedIDRejected(t *testing.T) {
+	h := &HTTPHandler{} // rateLimitRepo nil: the 400 parse arm fires first
+	tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	for _, seg := range []string{"not-a-uuid", "12345"} {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/identity/tenants/rate-limits/"+seg, nil)
+		req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+		req.Header.Set("X-Scopes", "openid,platform:admin")
+		w := httptest.NewRecorder()
+		h.handleRateLimits(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("malformed id %q: expected 400, got %d (body: %s)", seg, w.Code, w.Body.String())
+		}
+	}
+	// Valid UUID but no repo wired: honest 500, not 204.
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/identity/tenants/rate-limits/22222222-2222-2222-2222-222222222222", nil)
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+	req.Header.Set("X-Scopes", "openid,platform:admin")
+	w := httptest.NewRecorder()
+	h.handleRateLimits(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("nil repo: expected 500, got %d (body: %s)", w.Code, w.Body.String())
 	}
 }

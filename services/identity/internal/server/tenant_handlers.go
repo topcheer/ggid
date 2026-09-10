@@ -78,8 +78,15 @@ func (h *HTTPHandler) handleTenantResolve(w http.ResponseWriter, r *http.Request
 
 	var t TenantInfo
 	if err := row.Scan(&t.ID, &t.Name, &t.Slug); err != nil {
+		// (#465 R259) any scan error (incl. DB outage) used to surface as
+		// 404 - misclassifying outages as client misses.
+		if errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("tenant resolve: not found", "slug", slug)
+			writeJSONError(w, http.StatusNotFound, "tenant not found")
+			return
+		}
 		slog.Error("tenant resolve: scan error", "slug", slug, "error", err)
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "tenant not found"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to resolve tenant")
 		return
 	}
 

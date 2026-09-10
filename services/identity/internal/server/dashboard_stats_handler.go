@@ -43,10 +43,11 @@ func (h *HTTPHandler) handleDashboardStats(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		// Set RLS context for this pooled connection's queries
-		if tenantID != nil {
-			_, _ = pool.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID.String())
-		}
+		// (#465 R259) the set_config Exec was ineffective by construction
+		// (is_local=true on pool.Exec = own implicit tx; the GUC reverted
+		// before the queries ran) and its error was discarded - removed.
+		// The ($1::uuid IS NULL OR tenant_id = $1) param filters in every
+		// stat query do the actual tenant scoping.
 
 		// (#150-family R63) every Scan error used to be discarded, so a DB
 		// degradation served zero-valued stats with 200 - a security

@@ -131,7 +131,16 @@ func (h *HTTPHandler) handleBackupList(w http.ResponseWriter, r *http.Request) {
 	}
 	var backups []*BackupRecord
 	if h.backupRepo != nil {
-		backups, _ = h.backupRepo.List(r.Context(), 50)
+		var err error
+		backups, err = h.backupRepo.List(r.Context(), 50)
+		if err != nil {
+			// (#465 R259) fabricated-success fix: on DB failure the DR
+			// dashboard used to show "no backups ever" (200 empty) - the
+			// exact ambiguity the honest TriggerBackup 501 (#246 R98)
+			// tried to eliminate.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list backups")
+			return
+		}
 	}
 	if backups == nil {
 		backups = []*BackupRecord{}

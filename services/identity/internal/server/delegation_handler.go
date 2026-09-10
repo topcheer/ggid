@@ -104,10 +104,15 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 		}
 		d := &Delegation{ID: "dlg-" + uuid.New().String()[:8], DelegatedTo: req.DelegatedTo, Scope: req.Scope, StartDate: start, EndDate: end, Status: "active", CreatedAt: now}
 		if h.identityPolicyMap != nil {
-			h.identityPolicyMap.Store(r.Context(), "identity_delegations", d.ID, map[string]any{
+			if serr := h.identityPolicyMap.Store(r.Context(), "identity_delegations", d.ID, map[string]any{
 				"user_id": uid, "tenant_id": r.Header.Get("X-Tenant-ID"), "delegated_to": d.DelegatedTo, "scope": d.Scope,
 				"start_date": d.StartDate, "end_date": d.EndDate, "status": d.Status,
-			})
+			}); serr != nil {
+				// (#465 R259) adjacent write-path sibling: 201 with the
+				// delegation un-persisted fabricated a grant.
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist delegation")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, d)
 	case http.MethodGet:
@@ -121,7 +126,11 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 		var result []map[string]any
 		now := time.Now().UTC()
 		if h.identityPolicyMap != nil {
-			rows, _ := h.identityPolicyMap.List(r.Context(), "identity_delegations")
+			rows, lerr := h.identityPolicyMap.List(r.Context(), "identity_delegations")
+			if lerr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list delegations")
+				return
+			}
 			for _, row := range rows {
 				if getString(row, "user_id") != uid {
 					continue

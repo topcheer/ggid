@@ -239,6 +239,9 @@ func (h *HTTPHandler) consentList(w http.ResponseWriter, r *http.Request, tenant
 		var id, tenantIDStr, grantedTo, grantedBy, scope, expiresAt, revokedAt, reason string
 		var createdAt time.Time
 		if err := rows.Scan(&id, &tenantIDStr, &grantedTo, &grantedBy, &scope, &expiresAt, &revokedAt, &reason, &createdAt); err != nil {
+			// (#465 R259) dropped consent rows were invisible; now logged
+			// (rows.Err backstop at the loop end handles mid-iteration aborts).
+			slog.Warn("impersonation consent list: row scan failed", "error", err)
 			continue
 		}
 		status := "active"
@@ -377,11 +380,18 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// End any existing active impersonation for this admin+tenant
-	_, _ = h.svc.Pool().Exec(r.Context(), `
+	// End any existing active impersonation for this admin+tenant.
+	// (#465 R259) the error was discarded: a failed end-session UPDATE
+	// left two concurrently-active sessions (single-active invariant
+	// silently broken). Fail-closed now.
+	if _, uerr := h.svc.Pool().Exec(r.Context(), `
 		UPDATE impersonation_sessions SET ended_at = NOW()
 		WHERE impersonator_id = $1 AND tenant_id = $2 AND ended_at IS NULL`,
-		impersonatorID, tenantUUID)
+		impersonatorID, tenantUUID); uerr != nil {
+		slog.Error("impersonation: failed to end prior active session", "error", uerr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to end prior impersonation session")
+		return
+	}
 
 	// Create new impersonation session
 	var sessionID string
