@@ -429,7 +429,18 @@ func main() {
 	shutdown.New(&shutdown.Resources{HTTPServer: httpServer}).Execute()
 
 	log.Println("Audit Service: shutting down...")
-	grpcServer.GracefulStop()
+	// (#464 R259) GracefulStop is unbounded - a hung long-lived RPC would
+	// block the resource teardown below forever. oauth's bounded pattern
+	// (5s -> Stop) adopted fleet-wide.
+	{
+		done := make(chan struct{})
+		go func() { grpcServer.GracefulStop(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			grpcServer.Stop()
+		}
+	}
 	if natsConsumer != nil {
 		natsConsumer.Close()
 	}

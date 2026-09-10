@@ -555,7 +555,15 @@ func main() {
 
 	// Graceful stop gRPC server first (allows in-flight requests to complete).
 	if grpcServerRef != nil {
-		grpcServerRef.GracefulStop()
+		// (#464 R259) bounded GracefulStop (oauth pattern; see audit cmd)
+		// - a hung long-lived RPC would block shutdownMgr.Execute() forever.
+		done := make(chan struct{})
+		go func() { grpcServerRef.GracefulStop(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			grpcServerRef.Stop()
+		}
 		log.Println("Auth gRPC server stopped")
 	}
 
