@@ -775,15 +775,8 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/gateway/rate-limits/") && r.Method == http.MethodPut {
 		// SECURITY (R227 P1): Require admin scope for rate limit changes.
-		claims := middleware.ExtractJWTClaims(r)
-		isAdmin := false
-		for _, s := range claims.Scopes {
-			if s == "platform:admin" || s == "tenant:admin" {
-				isAdmin = true
-				break
-			}
-		}
-		if !isAdmin {
+		// (#463 R260) delegates to the canonical case-normalizing helper.
+		if !gw.hasAdminScope(r) {
 			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "admin scope required")
 			return
 		}
@@ -800,6 +793,14 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/devices/posture/policies/") && r.Method == http.MethodPut {
+		// SECURITY (#466 R260 P1): rewriting the tenant device compliance
+		// policy is admin-only - the handler's tenant-context check alone let
+		// ANY authenticated tenant user lower thresholds / drop block actions.
+		// Same stance as the R227 rate-limits gate.
+		if !gw.hasAdminScope(r) {
+			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "admin scope required")
+			return
+		}
 		gw.handlePostureUpdatePolicy(w, r)
 		return
 	}

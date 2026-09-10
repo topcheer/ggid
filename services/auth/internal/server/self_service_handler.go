@@ -224,7 +224,9 @@ func (h *Handler) handleSelfServiceSessions(w http.ResponseWriter, r *http.Reque
 // handleAdminMFAReset allows an administrator to reset all MFA factors for a user.
 // POST /api/v1/admin/mfa/reset
 // Body: {"user_id": "...", "reason": "..."}
-// Requires admin scope (X-Is-Admin: true or X-Scopes containing "admin").
+// Requires admin scope via X-Scopes only (#466 R260 doc fix: X-Is-Admin is a
+// client-controllable header the gateway strips - the stale mention invited
+// "restoring" that fast path; the check below only reads X-Scopes).
 func (h *Handler) handleAdminMFAReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
