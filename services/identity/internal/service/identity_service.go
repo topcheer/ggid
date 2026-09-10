@@ -334,7 +334,9 @@ func (s *IdentityService) UpdateUser(ctx context.Context, id uuid.UUID, input *d
 	if input.DisplayName != nil && len(*input.DisplayName) > 255 {
 		return nil, gerr.InvalidArgument("display name exceeds maximum length")
 	}
-	if input.Phone != nil && len(*input.Phone) > 32 {
+	if input.Phone != nil && len(*input.Phone) > 20 {
+		// (#483(E) R275) same VARCHAR(20) column (mig 001:224) as the
+		// create funnel - update path previously kept the stale 32 cap.
 		return nil, gerr.InvalidArgument("phone exceeds maximum length")
 	}
 	return s.repo.UpdateUser(ctx, tc.TenantID, id, input)
