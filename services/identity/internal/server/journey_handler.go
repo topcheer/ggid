@@ -245,6 +245,15 @@ func (h *HTTPHandler) journeyCreate(w http.ResponseWriter, r *http.Request) {
 	if j.Status == "" {
 		j.Status = "draft"
 	}
+	// (#476 R267) create arm now mirrors the same-file PUT whitelist
+	// (R203): a bogus status persisted via create is invisible to the
+	// list filter (AND status = $2) forever.
+	switch j.Status {
+	case "draft", "active", "archived":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "status must be draft, active, or archived"})
+		return
+	}
 	j.CreatedAt = time.Now()
 	j.UpdatedAt = j.CreatedAt
 	if h.journeyRepo != nil {

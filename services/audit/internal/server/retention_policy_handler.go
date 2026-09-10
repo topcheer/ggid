@@ -97,6 +97,11 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusBadRequest, "action must be delete or anonymize")
 			return
 		}
+		// (#476 R267) description cap into the StoreJSON blob (sibling 1024).
+		if len(req.Description) > 1024 {
+			writeJSONError(w, http.StatusBadRequest, "description too long (max 1024)")
+			return
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
@@ -141,6 +146,23 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 		}
 		if req.ID == "" {
 			writeJSONError(w, http.StatusBadRequest, "id is required")
+			return
+		}
+		// (#476 R267) validate BEFORE any repo access - bounds do not need
+		// the DB, and validating after the ownership load made the rejects
+		// unreachable under store degradation (fail-closed 500 masked them).
+		if req.RetentionDays < 30 || req.RetentionDays > 3650 {
+			writeJSONError(w, http.StatusBadRequest, "retention_days must be between 30 and 3650")
+			return
+		}
+		switch req.Action {
+		case "delete", "anonymize":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "action must be delete or anonymize")
+			return
+		}
+		if len(req.Description) > 1024 {
+			writeJSONError(w, http.StatusBadRequest, "description too long (max 1024)")
 			return
 		}
 		if s.memMapRepo2 != nil {

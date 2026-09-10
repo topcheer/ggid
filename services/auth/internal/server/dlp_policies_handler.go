@@ -210,8 +210,3 @@ func mask(s string) string {
 	return "***"
 }
 
-// findPattern finds all matches of a regex pattern in input.
-func findPattern(input, pattern string) []string {
-	re := regexp.MustCompile(pattern)
-	return re.FindAllString(input, -1)
-}
