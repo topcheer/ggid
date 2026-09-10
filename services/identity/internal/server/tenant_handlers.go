@@ -505,7 +505,11 @@ func tenantBoundaryOK(r *http.Request, targetTenantID string) bool {
 	}
 	for _, role := range strings.Split(r.Header.Get("X-User-Role"), ",") {
 		role = strings.TrimSpace(role)
-		if role == "platform:admin" || role == "Platform Administrator" {
+		// (#462 R257) 'Platform Administrator' display-name literal
+		// dropped: the gateway never writes it (jwt_claims.go mirrors
+		// scope strings only), so it was dead vocabulary serving only
+		// in-cluster header forgers (#233 class).
+		if role == "platform:admin" {
 			return true
 		}
 	}
@@ -521,7 +525,9 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 	isPlatformAdmin := false
 	for _, r := range strings.Split(roles, ",") {
 		r = strings.TrimSpace(r)
-		if r == "platform:admin" || r == "Platform Administrator" {
+		// (#462 R257) display-name literal dropped (dead vocab, forgeable
+		// via raw headers in-cluster).
+		if r == "platform:admin" {
 			isPlatformAdmin = true
 			break
 		}

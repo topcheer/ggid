@@ -92,3 +92,20 @@ func TestSystemBootstrap_FormatGates(t *testing.T) {
 		t.Errorf("oversized email: got %d, want 400", w.Code)
 	}
 }
+
+// (#462 R257) dead-vocabulary rejections: the display-name role literal and
+// the bare "admin" scope are no longer admin-granting anywhere.
+func TestTenantGate_DeadVocabRejected(t *testing.T) {
+	req := httptest.NewRequest("GET", "/api/v1/tenants/t1", nil)
+	// display-name role only (no scopes, no matching header tenant)
+	req.Header.Set("X-User-Role", "Platform Administrator")
+	if tenantBoundaryOK(req, "t-other") {
+		t.Fatal("display-name role literal must not grant cross-tenant access")
+	}
+	// scope-mirror still works (gateway-derived, legit path)
+	req2 := httptest.NewRequest("GET", "/api/v1/tenants/t1", nil)
+	req2.Header.Set("X-User-Role", "platform:admin")
+	if !tenantBoundaryOK(req2, "t-other") {
+		t.Fatal("X-User-Role platform:admin mirror must keep working")
+	}
+}

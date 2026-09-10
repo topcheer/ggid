@@ -44,3 +44,19 @@ func TestSCIMTokenList_RequiresAdminScope(t *testing.T) {
 		})
 	}
 }
+
+// (#462 R257) bare "admin" scope is no longer admin-granting (dead vocab:
+// no issuance path produces it; rbac.go:318 documents it unacceptable).
+func TestSCIMToken_BareAdminScopeRejected(t *testing.T) {
+	h := &HTTPHandler{scimRepo: &scimTokenRepo{}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/scim/tokens", nil)
+	tid := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: tid}))
+	req.Header.Set("X-Scopes", "openid,admin")
+	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	w := httptest.NewRecorder()
+	h.handleSCIMTokens(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("bare admin scope must 403, got %d (body: %s)", w.Code, w.Body.String())
+	}
+}

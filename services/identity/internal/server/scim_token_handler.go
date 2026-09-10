@@ -47,7 +47,11 @@ func (h *HTTPHandler) handleSCIMTokens(w http.ResponseWriter, r *http.Request) {
 		isAdmin := false
 		for _, s := range scopes {
 			s = strings.TrimSpace(s)
-			if s == "admin" || s == "platform:admin" || s == "tenant:admin" {
+			// (#462 R257) bare 'admin' dropped: no issuance path produces
+			// that scope literal (api-key namespace whitelist + oauth
+			// filterSafeScopes), and rbac.go:318 documents loose 'admin'
+			// as unacceptable (tenant-controlled role keys revive it).
+			if s == "platform:admin" || s == "tenant:admin" {
 				isAdmin = true
 				break
 			}
