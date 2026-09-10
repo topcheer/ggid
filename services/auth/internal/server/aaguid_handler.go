@@ -64,6 +64,14 @@ func (h *Handler) addAAGUID(w http.ResponseWriter, r *http.Request) {
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid request body")
 		return
 	}
+	if len(req.Name) > 128 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name too long (max 128)")
+		return
+	}
+	if len(req.Description) > 1024 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "description too long (max 1024)")
+		return
+	}
 	if req.AAGUID == "" {
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "aaguid is required")
 		return

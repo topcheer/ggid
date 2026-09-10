@@ -252,6 +252,16 @@ func (h *HTTPHandler) handleConsentRegistry(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "user_id and purpose required")
 			return
 		}
+		// (#471 R265) caps into TEXT columns with no DB backstop (sibling
+		// conventions: purpose 256, array 100).
+		if len(req.Purpose) > 256 {
+			writeJSONError(w, http.StatusBadRequest, "purpose too long (max 256)")
+			return
+		}
+		if len(req.Scopes) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "too many scopes (max 100)")
+			return
+		}
 		// Caller may only grant consent for themselves.
 		if req.UserID != callerUser {
 			writeJSONError(w, http.StatusForbidden, "cannot grant consent for other users")

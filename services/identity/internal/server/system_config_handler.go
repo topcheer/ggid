@@ -112,11 +112,15 @@ func (h *HTTPHandler) systemConfigPut(w http.ResponseWriter, r *http.Request) {
 		updatedBy = &uid
 	}
 
-	// Upsert each key-value pair
+	// (#473 R265) Upsert each key-value pair - a failed key now fails the
+	// PUT honestly (upserts are idempotent, retry-safe) instead of a
+	// fabricated {"updated":true} with keys that never persisted.
 	for key, value := range req {
 		valueJSON, err := json.Marshal(value)
 		if err != nil {
-			continue
+			slog.Error("system config: marshal error", "key", key, "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist key "+key)
+			return
 		}
 
 		if updatedBy != nil {
@@ -134,6 +138,8 @@ func (h *HTTPHandler) systemConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			slog.Error("system config: upsert error", "key", key, "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist key "+key)
+			return
 		}
 	}
 

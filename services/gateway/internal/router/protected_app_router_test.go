@@ -115,6 +115,9 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 	// Start upstream that echoes headers.
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Got-User", r.Header.Get("X-GGID-User"))
+		w.Header().Set("X-Got-Remote-Groups", r.Header.Get("Remote-Groups"))
+		w.Header().Set("X-Got-Fwd-Email", r.Header.Get("X-Forwarded-Email"))
+		w.Header().Set("X-Got-AuthReq-User", r.Header.Get("X-Auth-Request-User"))
 		w.Header().Set("X-Got-Roles", r.Header.Get("X-GGID-Roles"))
 		w.Header().Set("X-Got-Tenant", r.Header.Get("X-GGID-Tenant"))
 		w.WriteHeader(http.StatusOK)
@@ -144,6 +147,10 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 	// Attempt to forge headers — must be stripped.
 	req.Header.Set("X-GGID-User", "forged")
 	req.Header.Set("X-User-ID", "forged-user")
+	// (#469 leg e R265) oauth2-proxy ecosystem vocabulary must be stripped too.
+	req.Header.Set("Remote-Groups", "forged-admins")
+	req.Header.Set("X-Forwarded-Email", "forged@evil.example")
+	req.Header.Set("X-Auth-Request-User", "forged-authreq")
 	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{
 		Subject:  "user-123",
 		TenantID: "tenant-456",
@@ -166,6 +173,17 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 	}
 	if w.Header().Get("X-Got-Tenant") != "tenant-456" {
 		t.Errorf("expected tenant-456, got %s", w.Header().Get("X-Got-Tenant"))
+	}
+	// (#469 leg e R265) forged oauth2-proxy ecosystem headers must NOT
+	// reach the upstream app.
+	if got := w.Header().Get("X-Got-Remote-Groups"); got != "" {
+		t.Errorf("Remote-Groups must be stripped, got %q", got)
+	}
+	if got := w.Header().Get("X-Got-Fwd-Email"); got != "" {
+		t.Errorf("X-Forwarded-Email must be stripped, got %q", got)
+	}
+	if got := w.Header().Get("X-Got-AuthReq-User"); got != "" {
+		t.Errorf("X-Auth-Request-User must be stripped, got %q", got)
 	}
 }
 

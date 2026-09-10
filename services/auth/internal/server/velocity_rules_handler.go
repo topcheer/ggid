@@ -79,11 +79,34 @@ func (h *Handler) handleVelocityRules(w http.ResponseWriter, r *http.Request) {
 		if req.Threshold == 0 {
 			req.Threshold = 5
 		}
+		// (#471 R265) two-sided bound (seed values 5-20; negatives passed
+		// through verbatim) + Window must parse as a duration + Action and
+		// PerScope membership from the seed vocabulary.
+		if req.Threshold < 0 || req.Threshold > 100000 {
+			writeError(w, http.StatusBadRequest, "threshold out of range (0-100000)")
+			return
+		}
+		if _, err := time.ParseDuration(req.Window); err != nil {
+			writeError(w, http.StatusBadRequest, "window must be a valid duration (e.g. 60s, 5m, 1h)")
+			return
+		}
 		if req.Action == "" {
 			req.Action = "block"
 		}
+		switch req.Action {
+		case "block", "captcha", "lockout", "rate_limit":
+		default:
+			writeError(w, http.StatusBadRequest, "action must be block, captcha, lockout, or rate_limit")
+			return
+		}
 		if req.PerScope == "" {
 			req.PerScope = "per_ip"
+		}
+		switch req.PerScope {
+		case "per_ip", "per_account", "per_client":
+		default:
+			writeError(w, http.StatusBadRequest, "per_scope must be per_ip, per_account, or per_client")
+			return
 		}
 		rule := VelocityRule{
 			RuleID: fmt.Sprintf("vr-%d", time.Now().UnixNano()%100000),

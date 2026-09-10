@@ -16,9 +16,10 @@ func AdminOnly(next http.Handler) http.Handler {
 		claims := ExtractJWTClaims(r)
 		// SECURITY: fail-closed — reject when no scopes present.
 		if len(claims.Scopes) == 0 || !hasAdminScope(claims.Scopes) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			w.Write([]byte(`{"detail":"insufficient permissions","title":"Forbidden","type":"https://ggid.dev/errors/forbidden"}`))
+			// (#474 R265) same-file canonical envelope (writeAdminForbidden)
+			// - the inline 403 carried no request_id, drifting from the
+			// #427/R220 "every middleware denial is traceable" convention.
+			writeAdminForbidden(w, r)
 			return
 		}
 

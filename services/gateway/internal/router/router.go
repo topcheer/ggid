@@ -1011,13 +1011,16 @@ func (gw *Gateway) Handler() http.Handler {
 	handler = gw.rateLimiter.Middleware(handler)
 	handler = middleware.HostValidation(gw.hostValidationConfig())(handler)
 	handler = middleware.SecurityHeadersConfigurable(middleware.DefaultSecurityHeadersConfig())(handler)
+	// Shutdown: return 503 during graceful drain so k8s/load balancer
+	// stops sending traffic before the process exits.
+	// (#474 R265) wrapped BEFORE RequestID/PanicRecovery so the drain 503
+	// carries an X-Request-ID and is panic-protected too (it was previously
+	// the only short-circuit outside RequestID - untraceable + unprotected).
+	handler = shutdown.HealthCheckMiddleware(handler)
 	// SECURITY: RequestID must be outermost so PanicRecovery has request_id
 	// available when logging panics. Execution order: RequestID → PanicRecovery → ...
 	handler = middleware.PanicRecovery(logger)(handler)
 	handler = middleware.RequestID(handler)
-	// Shutdown: return 503 during graceful drain so k8s/load balancer
-	// stops sending traffic before the process exits.
-	handler = shutdown.HealthCheckMiddleware(handler)
 
 	return handler
 }

@@ -70,6 +70,12 @@ func (h *Handler) handleEnrollmentCampaigns(w http.ResponseWriter, r *http.Reque
 		if c.Status == "" {
 			c.Status = "active"
 		}
+		// (#471 R265) no status vocabulary is consumed anywhere yet, so cap
+		// the display-string scale instead of inventing a lifecycle enum.
+		if len(c.Status) > 32 {
+			writeError(w, http.StatusBadRequest, "status too long (max 32)")
+			return
+		}
 		campaignStoreMu.Lock()
 		campaignStore = append(campaignStore, c)
 		campaignStoreMu.Unlock()

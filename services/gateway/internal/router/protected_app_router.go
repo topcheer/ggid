@@ -478,6 +478,14 @@ func (r *ProtectedAppRouter) injectHeaders(app *ProtectedApp, req *http.Request)
 		"X-WebAuth-User", "X-WebAuth-Roles", "X-Forwarded-User",
 		"X-Step-Up-Token",
 		"X-User-ID", "X-User-Email", "X-User-Roles", "X-Scopes", "X-Tenant-ID",
+		// (#469 leg e R265) oauth2-proxy ecosystem vocabulary - ZTNA
+		// protected apps commonly ALSO read these (the comment above
+		// promises "trusted by upstream apps"); only X-Forwarded-User was
+		// cleared, so a forged X-Forwarded-Email / Remote-Groups /
+		// X-Auth-Request-* sailed straight through to app authz.
+		"X-Forwarded-Email", "X-Forwarded-Groups", "X-Forwarded-Preferred-Username",
+		"Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name",
+		"X-Auth-Request-User", "X-Auth-Request-Groups", "X-Auth-Request-Email",
 	}
 	for _, h := range forgedHeaders {
 		req.Header.Del(h)
