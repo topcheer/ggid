@@ -98,23 +98,30 @@ func (r *OrgRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID, li
 
 // GetSubTree returns all descendants using LTREE <@ operator.
 func (r *OrgRepository) GetSubTree(ctx context.Context, tenantID, rootID uuid.UUID) ([]*domain.Organization, error) {
-	var rootPath string
-	err := r.db.QueryRow(ctx, `SELECT path::text FROM organizations WHERE id = $1 AND tenant_id = $2`, rootID, tenantID).Scan(&rootPath)
-	if err != nil {
-		return nil, mapErr(err, "organization", rootID.String())
-	}
-
+	// (#485(F) R276) was a 1+1 pattern: QueryRow for the root path, then
+	// Query with that path. A scalar subquery collapses it to one round
+	// trip. 404-vs-empty distinction is preserved WITHOUT a second query:
+	// ltree <@ is reflexive (root <@ root is TRUE), so an existing root
+	// always yields >= 1 row (itself); a missing/cross-tenant root makes
+	// the subquery NULL, and `path <@ NULL` filters everything out.
 	query := `
 		SELECT id, tenant_id, parent_id, name, path::text, metadata, created_at, updated_at
 		FROM organizations
-		WHERE tenant_id = $1 AND path <@ $2::ltree
+		WHERE tenant_id = $1 AND path <@ (SELECT path FROM organizations WHERE id = $2 AND tenant_id = $1)
 		ORDER BY path`
-	rows, err := r.db.Query(ctx, query, tenantID, rootPath)
+	rows, err := r.db.Query(ctx, query, tenantID, rootID)
 	if err != nil {
 		return nil, fmt.Errorf("get subtree: %w", err)
 	}
 	defer rows.Close()
-	return scanOrgRows(rows)
+	orgs, err := scanOrgRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(orgs) == 0 {
+		return nil, mapErr(pgx.ErrNoRows, "organization", rootID.String())
+	}
+	return orgs, nil
 }
 
 // Update modifies an organization.

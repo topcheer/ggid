@@ -118,9 +118,13 @@ func IssueImpersonationToken(impersonatorID, targetUserID, tenantID uuid.UUID, r
 	// Persist to Redis with TTL = expiry
 	impersonationMu.RLock()
 	redisClient := impRedisClient
+	// (#487 R276) marshal a VALUE snapshot taken under the lock that
+	// guards Revoked writes - marshaling the shared pointer raced a
+	// concurrent Revoke (unsynchronized bool write vs read, -race bait).
+	snap := *t
 	impersonationMu.RUnlock()
 	if redisClient != nil {
-		data, mErr := json.Marshal(t)
+		data, mErr := json.Marshal(snap)
 		if mErr != nil {
 			return nil, fmt.Errorf("marshal impersonation token: %w", mErr)
 		}
@@ -195,9 +199,13 @@ func RevokeImpersonationToken(id uuid.UUID) error {
 	// Update Redis
 	impersonationMu.RLock()
 	redisClient := impRedisClient
+	// (#487 R276) marshal a VALUE snapshot taken under the lock that
+	// guards Revoked writes - marshaling the shared pointer raced a
+	// concurrent Revoke (unsynchronized bool write vs read, -race bait).
+	snap := *t
 	impersonationMu.RUnlock()
 	if redisClient != nil {
-		data, mErr := json.Marshal(t)
+		data, mErr := json.Marshal(snap)
 		if mErr != nil {
 			return fmt.Errorf("marshal impersonation token: %w", mErr)
 		}

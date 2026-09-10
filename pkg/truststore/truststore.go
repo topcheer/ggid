@@ -39,8 +39,8 @@ type Certificate struct {
 	Type         string    `json:"type"` // "TLS", "signing", "JWT"
 	Issuer       string    `json:"issuer"`
 	Fingerprint  string    `json:"fingerprint"`
-	PEMData      string    `json:"pem_data"`      // certificate PEM
-	KeyPEMData   string    `json:"-"`              // private key PEM (never exposed in JSON)
+	PEMData      string    `json:"pem_data"` // certificate PEM
+	KeyPEMData   string    `json:"-"`        // private key PEM (never exposed in JSON)
 	ExpiryDate   time.Time `json:"expiry_date"`
 	AutoRenew    bool      `json:"auto_renew"`
 	DaysToExpiry int       `json:"days_to_expiry"`
@@ -49,12 +49,12 @@ type Certificate struct {
 
 // MTLSConfig holds the mTLS authentication configuration.
 type MTLSConfig struct {
-	RequireMTLS          bool         `json:"require_mtls"`
-	TrustedCACerts       []TrustedCA  `json:"trusted_ca_certs"`
-	PerClientCertBinding bool         `json:"per_client_cert_binding"`
-	RevocationCheck      string       `json:"revocation_check"` // "none", "CRL", "OCSP", "both"
-	AllowSelfSigned      bool         `json:"allow_self_signed"`
-	FallbackToBearer     bool         `json:"fallback_to_bearer"`
+	RequireMTLS          bool        `json:"require_mtls"`
+	TrustedCACerts       []TrustedCA `json:"trusted_ca_certs"`
+	PerClientCertBinding bool        `json:"per_client_cert_binding"`
+	RevocationCheck      string      `json:"revocation_check"` // "none", "CRL", "OCSP", "both"
+	AllowSelfSigned      bool        `json:"allow_self_signed"`
+	FallbackToBearer     bool        `json:"fallback_to_bearer"`
 }
 
 // Store is the interface for a CA trust store.
@@ -108,16 +108,17 @@ func (s *MemoryStore) AddCA(name, pemData, uploadedBy string) (*TrustedCA, error
 	fp := fingerprint(cert)
 	id := generateID()
 
-	// Check for duplicate fingerprints
-	s.mu.RLock()
+	// (#487 R276) dedup check and insert must be ATOMIC: two concurrent
+	// uploads of the same certificate could both pass the RLock dedup
+	// window and insert duplicate fingerprint entries under distinct ids.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, existing := range s.cas {
 		if existing.Fingerprint == fp {
-			s.mu.RUnlock()
 			return nil, fmt.Errorf("CA certificate with fingerprint %s already exists (id: %s, name: %s)",
 				fp, existing.ID, existing.Name)
 		}
 	}
-	s.mu.RUnlock()
 
 	ca := &TrustedCA{
 		ID:          id,
@@ -131,9 +132,7 @@ func (s *MemoryStore) AddCA(name, pemData, uploadedBy string) (*TrustedCA, error
 		UploadedBy:  uploadedBy,
 	}
 
-	s.mu.Lock()
 	s.cas[id] = ca
-	s.mu.Unlock()
 
 	return ca, nil
 }
@@ -280,7 +279,7 @@ func fingerprint(cert *x509.Certificate) string {
 
 // generateID generates a short unique ID.
 func generateID() string {
-	return fmt.Sprintf("ca-%s", time.Now().UTC().Format("20060102") + "-" +
+	return fmt.Sprintf("ca-%s", time.Now().UTC().Format("20060102")+"-"+
 		hex.EncodeToString(randomBytes(4)))
 }
 

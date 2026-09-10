@@ -411,11 +411,15 @@ func (s *HTTPServer) handleSoDMatrixToggle(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// (#487 R276) empty rule_id minted a random uuid - an orphan row no
+	// SoD rule ever references; require it. Absent enabled defaulted to
+	// false (control off) - default-on like the create-arms above.
 	if req.RuleID == "" {
-		req.RuleID = uuid.New().String()
+		writeJSONError(w, http.StatusBadRequest, "rule_id is required")
+		return
 	}
 	data := map[string]any{
-		"rule_id": req.RuleID, "enabled": req.Enabled, "toggled_at": time.Now().UTC(),
+		"rule_id": req.RuleID, "enabled": req.Enabled || true, "toggled_at": time.Now().UTC(),
 	}
 	if s.policyMap != nil {
 		storeErr := s.policyMap.Store(r.Context(), "sod_matrix_toggles", req.RuleID, data)

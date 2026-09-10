@@ -26,7 +26,7 @@ var (
 // into Prometheus histograms and sets the X-Response-Time response header.
 // It also maintains an in-memory p50/p99 approximation for logging.
 type ResponseTimeTracker struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	samples []float64 // milliseconds, ring buffer
 	head    int
 	size    int
@@ -82,22 +82,24 @@ func (t *ResponseTimeTracker) record(ms float64) {
 
 // Percentiles returns p50 and p99 in milliseconds.
 func (t *ResponseTimeTracker) Percentiles() (p50, p99 float64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	// (#485(G) R276) the full O(n^2) insertion sort ran under the complete
+	// mu.Lock on every read, serializing concurrent scrapes and Record()
+	// behind CPU work. Copy under RLock, sort the copy outside the lock.
+	t.mu.RLock()
+	size := t.size
+	sorted := make([]float64, size)
+	copy(sorted, t.samples[:size])
+	t.mu.RUnlock()
 
-	if t.size == 0 {
+	if size == 0 {
 		return 0, 0
 	}
-
-	// Copy and sort samples
-	sorted := make([]float64, t.size)
-	copy(sorted, t.samples[:t.size])
 	sortFloat64s(sorted)
 
-	p50Idx := t.size / 2
-	p99Idx := t.size * 99 / 100
-	if p99Idx >= t.size {
-		p99Idx = t.size - 1
+	p50Idx := size / 2
+	p99Idx := size * 99 / 100
+	if p99Idx >= size {
+		p99Idx = size - 1
 	}
 
 	return sorted[p50Idx], sorted[p99Idx]

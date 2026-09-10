@@ -17,7 +17,15 @@ func (h *Handler) handleSessionTimeout(w http.ResponseWriter, r *http.Request) {
 	riskStr := r.URL.Query().Get("risk_score")
 	riskScore := 0
 	if riskStr != "" {
-		riskScore, _ = strconv.Atoi(riskStr)
+		// (#487 R276) parse errors previously fell through to 0 = the
+		// LOWEST risk tier = the LONGEST timeout (fail-open direction
+		// for garbage input). Reject instead.
+		n, aErr := strconv.Atoi(riskStr)
+		if aErr != nil || n < 0 || n > 100 {
+			writeError(w, http.StatusBadRequest, "risk_score must be an integer 0-100")
+			return
+		}
+		riskScore = n
 	}
 
 	var timeoutSeconds int

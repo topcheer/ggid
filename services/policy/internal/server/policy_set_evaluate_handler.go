@@ -44,6 +44,18 @@ func (s *HTTPServer) handlePolicySetEvaluate(w http.ResponseWriter, r *http.Requ
 	// Fetch policies if IDs provided, otherwise get all
 	var policies []*domainPolicyRef
 	if len(req.PolicyIDs) > 0 {
+		// (#487 R276) elements had zero validation: empty strings and
+		// arbitrary junk were fabricated into allow-effect policies.
+		if len(req.PolicyIDs) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "too many policy ids")
+			return
+		}
+		for _, pid := range req.PolicyIDs {
+			if pid == "" || len(pid) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "invalid policy id element")
+				return
+			}
+		}
 		for i, pid := range req.PolicyIDs {
 			policies = append(policies, &domainPolicyRef{
 				ID: pid, Name: "policy-" + pid, Effect: "allow",
@@ -124,11 +136,11 @@ func (s *HTTPServer) handlePolicySetEvaluate(w http.ResponseWriter, r *http.Requ
 			"resource": req.Resource,
 			"action":   req.Action,
 		},
-		"results":         results,
-		"total_policies":  len(results),
-		"final_decision":  finalDecision,
-		"matched_count":   countMatched(results),
-		"evaluated_at":    time.Now().UTC().Format(time.RFC3339),
+		"results":        results,
+		"total_policies": len(results),
+		"final_decision": finalDecision,
+		"matched_count":  countMatched(results),
+		"evaluated_at":   time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -144,10 +156,10 @@ func countMatched(results []setEvalResult) int {
 
 // domainPolicyRef is a lightweight reference to a domain policy for evaluation.
 type domainPolicyRef struct {
-	ID       string
-	Name     string
-	Effect   string
-	Actions  []string
+	ID        string
+	Name      string
+	Effect    string
+	Actions   []string
 	Resources []string
-	Priority int
+	Priority  int
 }

@@ -17,7 +17,7 @@ type capRequest struct {
 	Conditions repository.Conditions `json:"conditions"`
 	Action     string                `json:"action"`
 	Priority   int                   `json:"priority"`
-	Enabled    bool                  `json:"enabled"`
+	Enabled    *bool                 `json:"enabled"`
 }
 
 // capEvaluateRequest is the DTO for the evaluate endpoint.
@@ -107,7 +107,7 @@ func (h *Handler) capCreate(w http.ResponseWriter, r *http.Request, tenantID uui
 		Conditions: req.Conditions,
 		Action:     req.Action,
 		Priority:   boundedPriority(req.Priority),
-		Enabled:    req.Enabled,
+		Enabled:    true, // (#487 R276) create default-on; absent != false
 	}
 	if policy.Action == "" {
 		policy.Action = repository.ActionBlock
@@ -162,6 +162,32 @@ func (h *Handler) capUpdate(w http.ResponseWriter, r *http.Request, tenantID, id
 		return
 	}
 
+	// (#487 R276) resolve the stored policy for the nil=keep tri-state.
+	if h.capRepo == nil {
+		errors.WriteSimpleAPIError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "policy store unavailable")
+		return
+	}
+	var storedEnabled bool
+	{
+		policies, listErr := h.capRepo.ListByTenant(r.Context(), tenantID)
+		if listErr != nil {
+			errors.WriteSimpleAPIError(w, http.StatusInternalServerError, "INTERNAL", "failed to load policy")
+			return
+		}
+		found := false
+		for _, p := range policies {
+			if p.ID == id {
+				storedEnabled = p.Enabled
+				found = true
+				break
+			}
+		}
+		if !found {
+			errors.WriteSimpleAPIError(w, http.StatusNotFound, "NOT_FOUND", "policy not found")
+			return
+		}
+	}
+
 	policy := &repository.ConditionalAccessPolicy{
 		ID:         id,
 		TenantID:   tenantID,
@@ -169,7 +195,12 @@ func (h *Handler) capUpdate(w http.ResponseWriter, r *http.Request, tenantID, id
 		Conditions: req.Conditions,
 		Action:     req.Action,
 		Priority:   boundedPriority(req.Priority),
-		Enabled:    req.Enabled,
+		// (#487 R276) nil=keep was impossible with a plain bool: a PUT
+		// body omitting "enabled" zero-valued to false and silently
+		// DISABLED the conditional-access policy (the CAE scanner's
+		// deny/step-up control). Absent now keeps prior value; explicit
+		// false still disables. time_based_handler *bool precedent.
+		Enabled: capEnabledOrDefault(req.Enabled, storedEnabled),
 	}
 
 	if h.capRepo != nil {
@@ -276,4 +307,13 @@ func boundedPriority(p int) int {
 		return 1000
 	}
 	return p
+}
+
+// capEnabledOrDefault (#487 R276): tri-state resolve for the PUT arm -
+// nil keeps the stored value, explicit bool wins.
+func capEnabledOrDefault(v *bool, stored bool) bool {
+	if v == nil {
+		return stored
+	}
+	return *v
 }
