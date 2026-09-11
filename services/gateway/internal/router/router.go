@@ -1787,7 +1787,14 @@ func (gw *Gateway) handleHealthOverview(w http.ResponseWriter, _ *http.Request) 
 		}
 	} else {
 		// Fallback: list routes as healthy
-		for prefix, backendURL := range gw.cfg.Routes {
+		// (#399 R206 family R279) bare gw.cfg field read raced
+		// handleReloadRoutes' pointer swap - the same snapshot fix was
+		// applied to the other readers (616/666/709/1216); this fallback
+		// branch was the straggler.
+		gw.mu.RLock()
+		routesSnapshot := gw.cfg.Routes
+		gw.mu.RUnlock()
+		for prefix, backendURL := range routesSnapshot {
 			name := strings.TrimPrefix(prefix, "/api/v1/")
 			if name == "" {
 				name = strings.TrimPrefix(prefix, "/")

@@ -61,6 +61,15 @@ func (s *HTTPServer) handleComplianceGaps(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#491 R279) status was free-text while the documented vocab is
+		// open|in_progress|resolved - a typo'd value stored a state no
+		// consumer branch ever matches (stuck-record semantics).
+		switch req.Status {
+		case "open", "in_progress", "resolved":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "status must be open|in_progress|resolved")
+			return
+		}
 		gapMu.Lock()
 		for i := range gaps {
 			if gaps[i].ID == gapID {

@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	pb "github.com/ggid/ggid/api/gen/org/v1"
@@ -176,7 +177,16 @@ func (h *TenantHandler) UpdateTenant(ctx context.Context, req *pb.UpdateTenantRe
 		t.MaxUsers = int(*req.MaxUsers)
 	}
 	if req.Status != nil {
-		t.Status = domain.TenantStatus(*req.Status)
+		// (#491 R279) raw cast with no vocab gate: a typo'd "suspended "
+		// stored a lifecycle state matching none of the three constants -
+		// suspend/resume guards downstream took wrong branches and the
+		// tenant fell outside every lifecycle state.
+		switch domain.TenantStatus(*req.Status) {
+		case domain.TenantActive, domain.TenantSuspended, domain.TenantDeleted:
+			t.Status = domain.TenantStatus(*req.Status)
+		default:
+			return nil, fmt.Errorf("invalid status %q (active|suspended|deleted)", *req.Status)
+		}
 	}
 	if req.Settings != nil {
 		t.Settings = jsonToMap(*req.Settings)
