@@ -2,8 +2,8 @@ package repository
 
 import (
 	"context"
-	stderrors "errors"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -16,27 +16,27 @@ import (
 // (device posture, risk score, geo, time, auth method, IP) and returns
 // an action: allow, require_mfa, require_step_up, or block.
 type ConditionalAccessPolicy struct {
-	ID          uuid.UUID  `json:"id"`
-	TenantID    uuid.UUID  `json:"tenant_id"`
-	Name        string     `json:"name"`
-	Conditions  Conditions `json:"conditions"`
-	Action      string     `json:"action"`
-	Priority    int        `json:"priority"`
-	Enabled     bool       `json:"enabled"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID         uuid.UUID  `json:"id"`
+	TenantID   uuid.UUID  `json:"tenant_id"`
+	Name       string     `json:"name"`
+	Conditions Conditions `json:"conditions"`
+	Action     string     `json:"action"`
+	Priority   int        `json:"priority"`
+	Enabled    bool       `json:"enabled"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 // Conditions defines the matching criteria for a conditional access policy.
 // All specified conditions must match (AND logic) for the policy to trigger.
 // Empty/zero fields are ignored (not evaluated).
 type Conditions struct {
-	DevicePostureLessThan *int     `json:"device_posture_less_than,omitempty"`
-	RiskScoreGreaterThan  *int     `json:"risk_score_greater_than,omitempty"`
-	GeoCountries          []string `json:"geo_countries,omitempty"`
+	DevicePostureLessThan *int       `json:"device_posture_less_than,omitempty"`
+	RiskScoreGreaterThan  *int       `json:"risk_score_greater_than,omitempty"`
+	GeoCountries          []string   `json:"geo_countries,omitempty"`
 	TimeNotInRange        *TimeRange `json:"time_not_in_range,omitempty"`
-	AuthMethodNotIn       []string `json:"auth_method_not_in,omitempty"`
-	IPNotInAllowlist      []string `json:"ip_not_in_allowlist,omitempty"`
+	AuthMethodNotIn       []string   `json:"auth_method_not_in,omitempty"`
+	IPNotInAllowlist      []string   `json:"ip_not_in_allowlist,omitempty"`
 }
 
 // TimeRange defines an allowed time window.
@@ -56,10 +56,10 @@ type EvalContext struct {
 
 // Action constants.
 const (
-	ActionAllow          = "allow"
-	ActionRequireMFA     = "require_mfa"
-	ActionRequireStepUp  = "require_step_up"
-	ActionBlock          = "block"
+	ActionAllow         = "allow"
+	ActionRequireMFA    = "require_mfa"
+	ActionRequireStepUp = "require_step_up"
+	ActionBlock         = "block"
 )
 
 // ConditionalAccessRepository manages conditional access policies in PostgreSQL.
@@ -131,6 +131,9 @@ func (r *ConditionalAccessRepository) ListByTenant(ctx context.Context, tenantID
 			continue
 		}
 		policies = append(policies, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return policies, nil
 }

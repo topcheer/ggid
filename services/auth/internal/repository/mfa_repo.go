@@ -162,6 +162,9 @@ func (r *pgMFADeviceRepo) ListDevicesByUser(ctx context.Context, tenantID, userI
 		}
 		devices = append(devices, d)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return devices, nil
 }
 

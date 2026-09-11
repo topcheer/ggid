@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,9 +13,9 @@ import (
 
 // DormantThresholdDays is the inactivity period before marking dormant.
 const (
-	DormantThresholdDays   = 90
-	SuspendThresholdDays   = 120
-	ArchiveThresholdDays   = 150
+	DormantThresholdDays = 90
+	SuspendThresholdDays = 120
+	ArchiveThresholdDays = 150
 )
 
 // UserLifecycleState tracks the dormant→suspend→archive progression.
@@ -21,19 +23,19 @@ type UserLifecycleState struct {
 	UserID       string     `json:"user_id"`
 	State        string     `json:"state"`
 	DormantSince *time.Time `json:"dormant_since,omitempty"`
-	SuspendedAt *time.Time `json:"suspended_at,omitempty"`
-	ArchivedAt  *time.Time `json:"archived_at,omitempty"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
-	NotifiedAt  *time.Time `json:"notified_at,omitempty"`
+	SuspendedAt  *time.Time `json:"suspended_at,omitempty"`
+	ArchivedAt   *time.Time `json:"archived_at,omitempty"`
+	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	NotifiedAt   *time.Time `json:"notified_at,omitempty"`
 }
 
 // GhostAccount is a user in GGID but not in HR active list.
 type GhostAccount struct {
-	UserID        string    `json:"user_id"`
-	Email         string    `json:"email"`
-	Recommendation string   `json:"recommendation"`
-	Status        string    `json:"status"`
-	DetectedAt    time.Time `json:"detected_at"`
+	UserID         string    `json:"user_id"`
+	Email          string    `json:"email"`
+	Recommendation string    `json:"recommendation"`
+	Status         string    `json:"status"`
+	DetectedAt     time.Time `json:"detected_at"`
 }
 
 // dormantRepo manages dormant lifecycle + ghost account state.
@@ -46,7 +48,9 @@ func newDormantRepo(pool *pgxpool.Pool) *dormantRepo {
 }
 
 func (r *dormantRepo) EnsureSchema(ctx context.Context) error {
-	if r.pool == nil { return nil }
+	if r.pool == nil {
+		return nil
+	}
 	_, err := r.pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS user_lifecycle_state (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -72,7 +76,9 @@ func (r *dormantRepo) EnsureSchema(ctx context.Context) error {
 
 // UpsertState creates or updates a user's lifecycle state.
 func (r *dormantRepo) UpsertState(ctx context.Context, s *UserLifecycleState) error {
-	if r.pool == nil { return nil }
+	if r.pool == nil {
+		return nil
+	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO user_lifecycle_state (user_id,state,dormant_since,suspended_at,archived_at,last_login_at,notified_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -86,22 +92,38 @@ func (r *dormantRepo) UpsertState(ctx context.Context, s *UserLifecycleState) er
 
 // ListDormant returns users in dormant/suspended/archived state.
 func (r *dormantRepo) ListDormant(ctx context.Context) ([]*UserLifecycleState, error) {
-	if r.pool == nil { return []*UserLifecycleState{}, nil }
-	rows, err := r.pool.Query(ctx, `SELECT user_id,state,dormant_since,suspended_at,archived_at,last_login_at,notified_at FROM user_lifecycle_state WHERE state != 'active' ORDER BY updated_at DESC`)
-	if err != nil { return nil, err }
+	if r.pool == nil {
+		return []*UserLifecycleState{}, nil
+	}
+	// (#496 R284) was unbounded (full table materialized per GET request;
+	// archived rows are never pruned so the table grows monotonically)
+	// with scan errors silently swallowed and no rows.Err. Bounded to the
+	// 500 most recently updated; scan errors surfaced.
+	rows, err := r.pool.Query(ctx, `SELECT user_id,state,dormant_since,suspended_at,archived_at,last_login_at,notified_at FROM user_lifecycle_state WHERE state != 'active' ORDER BY updated_at DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var result []*UserLifecycleState
 	for rows.Next() {
 		s := &UserLifecycleState{}
-		if err := rows.Scan(&s.UserID, &s.State, &s.DormantSince, &s.SuspendedAt, &s.ArchivedAt, &s.LastLoginAt, &s.NotifiedAt); err != nil { continue }
+		if err := rows.Scan(&s.UserID, &s.State, &s.DormantSince, &s.SuspendedAt, &s.ArchivedAt, &s.LastLoginAt, &s.NotifiedAt); err != nil {
+			slog.Warn("dormant list: row scan failed", "error", err)
+			continue
+		}
 		result = append(result, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list dormant: %w", err)
 	}
 	return result, nil
 }
 
 // CreateGhost flags a user as a potential ghost account.
 func (r *dormantRepo) CreateGhost(ctx context.Context, userID, email, recommendation string) error {
-	if r.pool == nil { return nil }
+	if r.pool == nil {
+		return nil
+	}
 	_, err := r.pool.Exec(ctx, `INSERT INTO ghost_accounts (user_id,email,recommendation,status) VALUES ($1,$2,$3,'flagged') ON CONFLICT DO NOTHING`,
 		userID, email, recommendation)
 	return err
@@ -109,14 +131,20 @@ func (r *dormantRepo) CreateGhost(ctx context.Context, userID, email, recommenda
 
 // ListGhosts returns flagged ghost accounts awaiting action.
 func (r *dormantRepo) ListGhosts(ctx context.Context) ([]*GhostAccount, error) {
-	if r.pool == nil { return []*GhostAccount{}, nil }
+	if r.pool == nil {
+		return []*GhostAccount{}, nil
+	}
 	rows, err := r.pool.Query(ctx, `SELECT user_id,email,recommendation,status,detected_at FROM ghost_accounts WHERE status='flagged' ORDER BY detected_at DESC`)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var result []*GhostAccount
 	for rows.Next() {
 		g := &GhostAccount{}
-		if err := rows.Scan(&g.UserID, &g.Email, &g.Recommendation, &g.Status, &g.DetectedAt); err != nil { continue }
+		if err := rows.Scan(&g.UserID, &g.Email, &g.Recommendation, &g.Status, &g.DetectedAt); err != nil {
+			continue
+		}
 		result = append(result, g)
 	}
 	return result, nil
@@ -227,7 +255,7 @@ func (r *dormantRepo) ProcessHREventJML(ctx context.Context, event *HREvent) str
 // --- Supporting Types ---
 
 type UserLoginInfo struct {
-	UserID     string
+	UserID      string
 	LastLoginAt *time.Time
 }
 

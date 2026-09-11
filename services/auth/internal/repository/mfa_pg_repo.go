@@ -131,6 +131,9 @@ func (r *pgMFADeviceRepository) ListDevicesByUser(ctx context.Context, tenantID,
 		device.Secret = decrypted
 		devices = append(devices, device)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list mfa devices: %w", err)
+	}
 
 	tx.Commit(ctx)
 	return devices, nil

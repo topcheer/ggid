@@ -12,14 +12,14 @@ import (
 
 // AuthMethodPolicy represents a rule governing which auth methods are required or forbidden for a group.
 type AuthMethodPolicy struct {
-	ID               uuid.UUID  `json:"id"`
-	TenantID         uuid.UUID  `json:"tenant_id"`
-	GroupID          string     `json:"group_id"`
-	RequiredMethods  []string   `json:"required_methods"`
-	ForbiddenMethods []string   `json:"forbidden_methods"`
-	Priority         int        `json:"priority"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID               uuid.UUID `json:"id"`
+	TenantID         uuid.UUID `json:"tenant_id"`
+	GroupID          string    `json:"group_id"`
+	RequiredMethods  []string  `json:"required_methods"`
+	ForbiddenMethods []string  `json:"forbidden_methods"`
+	Priority         int       `json:"priority"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // AuthMethodPolicyRepository manages auth method policy persistence in PostgreSQL.
@@ -91,6 +91,9 @@ func (r *AuthMethodPolicyRepository) ListByTenant(ctx context.Context, tenantID 
 			continue
 		}
 		policies = append(policies, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return policies, nil
 }

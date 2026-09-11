@@ -194,6 +194,10 @@ func (r *pgClientRepo) ListClients(ctx context.Context, tenantID uuid.UUID, page
 		}
 		clients = append(clients, c)
 	}
+	if err := rows.Err(); err != nil {
+		tx.Rollback(ctx)
+		return nil, 0, ggiderrors.Wrap(ggiderrors.ErrInternal, "rows", err)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, fmt.Errorf("commit: %w", err)

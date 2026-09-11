@@ -10,16 +10,16 @@ import (
 
 // BreakGlassRecord represents an emergency access event persisted in DB.
 type BreakGlassRecord struct {
-	ID               uuid.UUID  `json:"id"`
-	TenantID         uuid.UUID  `json:"tenant_id"`
-	Requester        uuid.UUID  `json:"requester"`
-	RequesterName    string     `json:"requester_name"`
-	Reason           string     `json:"reason"`
-	Scope            string     `json:"scope"`
-	DurationMinutes  int        `json:"duration_minutes"`
-	ActivatedAt      time.Time  `json:"activated_at"`
-	DeactivatedAt    *time.Time `json:"deactivated_at,omitempty"`
-	Status           string     `json:"status"`
+	ID              uuid.UUID  `json:"id"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	Requester       uuid.UUID  `json:"requester"`
+	RequesterName   string     `json:"requester_name"`
+	Reason          string     `json:"reason"`
+	Scope           string     `json:"scope"`
+	DurationMinutes int        `json:"duration_minutes"`
+	ActivatedAt     time.Time  `json:"activated_at"`
+	DeactivatedAt   *time.Time `json:"deactivated_at,omitempty"`
+	Status          string     `json:"status"`
 }
 
 // BreakGlassRepository manages break-glass record persistence.
@@ -97,6 +97,9 @@ func (r *BreakGlassRepository) ListByTenant(ctx context.Context, tenantID uuid.U
 			continue
 		}
 		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return records, nil
 }

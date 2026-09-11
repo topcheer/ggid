@@ -693,6 +693,9 @@ func (r *pgRepo) ListUserEmails(ctx context.Context, tenantID, userID uuid.UUID)
 		}
 		emails = append(emails, e)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "rows", err)
+	}
 
 	tx.Commit(ctx)
 	return emails, nil
@@ -926,6 +929,9 @@ func (r *pgRepo) ListExternalIdentities(ctx context.Context, tenantID, userID uu
 			return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "scan identity", err)
 		}
 		identities = append(identities, ei)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "rows", err)
 	}
 
 	tx.Commit(ctx)

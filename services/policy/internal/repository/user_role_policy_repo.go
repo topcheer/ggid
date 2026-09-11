@@ -74,6 +74,9 @@ func (r *UserRoleRepository) ListByUser(ctx context.Context, userID uuid.UUID) (
 		}
 		assignments = append(assignments, ur)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return assignments, nil
 }
 
@@ -95,6 +98,9 @@ func (r *UserRoleRepository) GetRoleIDsForUser(ctx context.Context, userID uuid.
 			return nil, err
 		}
 		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
@@ -120,6 +126,9 @@ func (r *UserRoleRepository) GetUserRoles(ctx context.Context, userID uuid.UUID,
 			return nil, err
 		}
 		assignments = append(assignments, ur)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return assignments, nil
 }
@@ -215,6 +224,9 @@ func (r *PolicyRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID,
 		}
 		policies = append(policies, p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return policies, nil
 }
 
@@ -303,6 +315,9 @@ func (r *PolicyRepository) GetPoliciesForPrincipal(ctx context.Context, principa
 		}
 		policies = append(policies, p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return policies, nil
 }
 
@@ -332,6 +347,9 @@ func (r *PolicyRepository) GetPoliciesForUserAndRoles(ctx context.Context, userI
 			json.Unmarshal(condBytes, &p.Conditions)
 		}
 		policies = append(policies, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return policies, nil
 }
@@ -363,6 +381,9 @@ func (r *PolicyRepository) GetTenantPolicies(ctx context.Context, tenantID uuid.
 			json.Unmarshal(condBytes, &p.Conditions)
 		}
 		policies = append(policies, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return policies, nil
 }

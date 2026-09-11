@@ -118,6 +118,9 @@ func (r *JITRequestRepository) List(ctx context.Context, tenantID uuid.UUID, sta
 		}
 		result = append(result, req)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -180,6 +183,9 @@ func (r *JITRequestRepository) ListExpired(ctx context.Context) ([]*JITRequest, 
 			continue
 		}
 		result = append(result, req)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
