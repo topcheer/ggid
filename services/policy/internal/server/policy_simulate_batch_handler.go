@@ -7,14 +7,14 @@ import (
 )
 
 type SimulateBatchRequest struct {
-	Subjects []string `json:"subjects"`
+	Subjects  []string `json:"subjects"`
 	Resources []string `json:"resources"`
 	Actions   []string `json:"actions"`
 }
 
 type SubjectResult struct {
-	Subject  string                  `json:"subject"`
-	Results  []ResourceActionResult   `json:"results"`
+	Subject string                 `json:"subject"`
+	Results []ResourceActionResult `json:"results"`
 }
 
 type ResourceActionResult struct {
@@ -25,10 +25,10 @@ type ResourceActionResult struct {
 }
 
 type AggregateStats struct {
-	TotalChecks   int     `json:"total_checks"`
-	AllowedCount  int     `json:"allowed_count"`
-	DeniedCount   int     `json:"denied_count"`
-	AllowRate     float64 `json:"allow_rate"`
+	TotalChecks  int     `json:"total_checks"`
+	AllowedCount int     `json:"allowed_count"`
+	DeniedCount  int     `json:"denied_count"`
+	AllowRate    float64 `json:"allow_rate"`
 }
 
 type SimulateBatchResult struct {
@@ -52,6 +52,15 @@ func (s *HTTPServer) handlePolicySimulateBatch(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// (#494 R282) combinatorial cap: the triple loop below is
+	// len(S)*len(R)*len(A) - a 1MB body of minimal JSON packs ~170k
+	// elements per array (~1.8e14 iterations, CPU/memory hang with no
+	// failure signal). Cap each array at 100 (max 1e6 combos).
+	const simulateBatchMaxElements = 100
+	if len(req.Subjects) > simulateBatchMaxElements || len(req.Resources) > simulateBatchMaxElements || len(req.Actions) > simulateBatchMaxElements {
+		writeJSONError(w, http.StatusBadRequest, "subjects/resources/actions each limited to 100 items")
+		return
+	}
 	if len(req.Subjects) == 0 {
 		req.Subjects = []string{"user:alice", "user:bob", "role:admin"}
 	}

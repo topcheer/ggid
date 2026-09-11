@@ -1316,6 +1316,12 @@ func (s *HTTPServer) handleBulkAddMembers(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "user_ids is required")
 		return
 	}
+	// (#494 R282) array cap: 1MB of UUIDs ≈ 26k sequential per-element DB
+	// inserts in one request. Mirror the policy bulk cap (http.go:721).
+	if len(req.UserIDs) > 1000 {
+		writeJSONError(w, http.StatusBadRequest, "user_ids limited to 1000 items")
+		return
+	}
 
 	// SECURITY: use verified tenant from header, not from request body
 	tenantID := s.getTenantID(r)

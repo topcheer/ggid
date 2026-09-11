@@ -88,6 +88,12 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
 			count = v
 		}
 	}
+	// (#494 R282) page-size cap: count had no upper bound - count=999999999
+	// emitted the ENTIRE tenant group corpus in one response. Mirror the
+	// users-list cap (handler.go: pageSize > 100 -> 100).
+	if count > 100 {
+		count = 100
+	}
 
 	filter := r.URL.Query().Get("filter")
 	displayName := ""

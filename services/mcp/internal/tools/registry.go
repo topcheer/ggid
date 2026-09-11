@@ -4,6 +4,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/ggid/ggid/services/mcp/internal/client"
 )
@@ -14,7 +15,7 @@ type Tool struct {
 	Description    string         `json:"description"`
 	InputSchema    map[string]any `json:"inputSchema"`
 	RequiredScopes []string       `json:"-"`
-	Handler        ToolHandler     `json:"-"`
+	Handler        ToolHandler    `json:"-"`
 }
 
 // ToolHandler executes a tool and returns its result.
@@ -22,6 +23,7 @@ type ToolHandler func(ctx context.Context, c *client.Client, args map[string]any
 
 // Registry holds all registered tools.
 type Registry struct {
+	mu    sync.RWMutex
 	tools []Tool
 }
 
@@ -38,12 +40,22 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) register(tools ...Tool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.tools = append(r.tools, tools...)
 }
 
 // All returns every registered tool.
+// (#494 R282) copy-on-read under the same lock as register: the exported
+// RegisterTool made the collection mutable at any time while per-request
+// readers iterated it lock-free (concurrent map/slice read-write panic
+// the moment anyone registers at runtime).
 func (r *Registry) All() []Tool {
-	return r.tools
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Tool, len(r.tools))
+	copy(out, r.tools)
+	return out
 }
 
 // FilterByScopes returns only tools whose RequiredScopes are satisfied.
@@ -52,6 +64,8 @@ func (r *Registry) FilterByScopes(scopes []string) []Tool {
 	for _, s := range scopes {
 		scopeSet[s] = true
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var available []Tool
 	for _, t := range r.tools {
 		// SECURITY: Tools with no RequiredScopes should NOT be accessible
@@ -70,9 +84,12 @@ func (r *Registry) FilterByScopes(scopes []string) []Tool {
 
 // Find returns a tool by name.
 func (r *Registry) Find(name string) (*Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for i := range r.tools {
 		if r.tools[i].Name == name {
-			return &r.tools[i], true
+			tool := r.tools[i]
+			return &tool, true
 		}
 	}
 	return nil, false

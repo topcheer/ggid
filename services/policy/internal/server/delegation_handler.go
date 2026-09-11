@@ -33,6 +33,12 @@ func (s *HTTPServer) handleDelegate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
+	// (#494 R282) array cap: permissions had no size bound (sibling
+	// MaxDurationH is capped at 720h); 1MB packs thousands of entries.
+	if len(req.Permissions) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "permissions limited to 100 items"})
+		return
+	}
 	hours := time.Duration(req.MaxDurationH) * time.Hour
 	if hours <= 0 {
 		hours = 24 * time.Hour // default 24h
