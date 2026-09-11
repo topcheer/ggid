@@ -1664,8 +1664,16 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 			writeJSONErrorR(w, r, http.StatusNotFound, "rule not found")
 			return
 		}
+		// (#502 R290) memory was filtered FIRST and the DB error discarded -
+		// the row survived in DB and the rule resurrected on restart (same
+		// family as the R289 geofencing fix). DB-first now; memory only
+		// follows a successful delete.
 		if s.memMapRepo2 != nil {
-			_ = s.memMapRepo2.DeleteJSON(r.Context(), "audit_anomaly_rules", idStr)
+			if derr := s.memMapRepo2.DeleteJSON(r.Context(), "audit_anomaly_rules", idStr); derr != nil {
+				slog.Error("anomaly-rules delete: DB failed - keeping in-memory rule", "error", derr)
+				writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to delete rule")
+				return
+			}
 		}
 		anomalyRulesMu.Lock()
 		filtered := anomalyRules[:0]

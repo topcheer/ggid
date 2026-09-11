@@ -769,7 +769,11 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
-			_ = h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username)
+			// (#502 R290) brute-force counters were silently lost on store
+			// failure - at minimum surface it for alerting.
+			if rerr := h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username); rerr != nil {
+				slog.Error("RecordFailedLogin failed - brute-force counter not incremented", "error", rerr)
+			}
 		}
 		attTenant, _ := ggidtenant.FromContext(r.Context()) // best-effort: unknown user => ""
 		attTenantID := ""
@@ -819,7 +823,10 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 		if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 			if err := h.authSvc.MFAService().VerifyUserCode(r.Context(), tc.TenantID, userID, req.MFACode); err != nil {
 				// SECURITY: record failed MFA attempt for brute-force protection.
-				_ = h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username)
+				// (#502 R290) same surfacing as the login path.
+				if rerr := h.authSvc.RecordFailedLogin(r.Context(), tc.TenantID, req.Username); rerr != nil {
+					slog.Error("RecordFailedLogin (MFA) failed - brute-force counter not incremented", "error", rerr)
+				}
 				// (#272 R110) also write the attempt trail (was counter-only
 				// - MFA brute-force never appeared in login attempts).
 				mfaTenant2, _ := ggidtenant.FromContext(r.Context())
