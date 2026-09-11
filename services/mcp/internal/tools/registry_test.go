@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -59,5 +60,40 @@ func TestHasAllScopes(t *testing.T) {
 	}
 	if hasAllScopes(have, []string{"c"}) {
 		t.Error("should not have c")
+	}
+}
+
+// (#494 R282) concurrent register/read pin: RegisterTool is an exported
+// mutator; before the RWMutex, runtime registration racing per-request
+// readers (All/FilterByScopes/Find) was a guaranteed slice read-write
+// panic. Run with -race to verify.
+func TestRegistryConcurrentRegisterRead(t *testing.T) {
+	r := NewRegistry()
+	done := make(chan struct{})
+
+	// Writer: register tools concurrently with readers.
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			r.RegisterTool(Tool{
+				Name:           fmt.Sprintf("dyn_tool_%d", i),
+				Description:    "dynamic",
+				RequiredScopes: []string{"mcp:read"},
+			})
+		}
+	}()
+
+	// Readers hammer all three accessors while the writer runs.
+	for j := 0; j < 4; j++ {
+		for i := 0; i < 100; i++ {
+			_ = r.All()
+			_ = r.FilterByScopes([]string{"mcp:read"})
+			_, _ = r.Find("users_list")
+		}
+	}
+	<-done
+
+	if got := len(r.All()); got < 200 {
+		t.Errorf("expected >= 200 tools after concurrent registration, got %d", got)
 	}
 }
