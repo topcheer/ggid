@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
+	pb "github.com/ggid/ggid/api/gen/org/v1"
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/google/uuid"
@@ -113,12 +116,12 @@ func TestToGRPCError_GenericError(t *testing.T) {
 func TestTenantToProto(t *testing.T) {
 	now := time.Now().UTC()
 	tenant := &domain.Tenant{
-		ID:     uuid.New(),
-		Name:   "Acme Corp",
-		Slug:   "acme",
-		Plan:   domain.PlanEnterprise,
-		Status: domain.TenantActive,
-		MaxUsers: 100,
+		ID:        uuid.New(),
+		Name:      "Acme Corp",
+		Slug:      "acme",
+		Plan:      domain.PlanEnterprise,
+		Status:    domain.TenantActive,
+		MaxUsers:  100,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -201,5 +204,24 @@ func TestTeamToProto(t *testing.T) {
 	}
 	if p.Description != "Site Reliability" {
 		t.Errorf("expected Site Reliability, got %s", p.Description)
+	}
+}
+
+// (#490 R279) UpdateTenant status vocab gate: a typo'd status must be
+// rejected before reaching the service (previously raw-cast, storing a
+// lifecycle state matching none of the three constants). The gate fires
+// before h.svc is touched, so a nil service pins the rejection path.
+func TestUpdateTenant_StatusVocabGate(t *testing.T) {
+	h := &TenantHandler{} // nil svc: gate must fire first
+	bad := "suspended "   // trailing space - the exact typo that used to strand tenants
+	_, err := h.UpdateTenant(context.Background(), &pb.UpdateTenantRequest{
+		Id:     uuid.New().String(),
+		Status: &bad,
+	})
+	if err == nil {
+		t.Fatal("expected error for status outside the vocabulary")
+	}
+	if want := `invalid status "suspended "`; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err.Error(), want)
 	}
 }
