@@ -235,14 +235,22 @@ func (r *ITDRRepository) GetStats(ctx context.Context, tenantID uuid.UUID, since
 	r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2`, tenantID, since).Scan(&stats.Total)
 
 	// By severity.
-	rows, _ := r.pool.Query(ctx, `SELECT severity, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY severity`, tenantID, since)
-	for rows.Next() {
-		var sev string
-		var cnt int
-		rows.Scan(&sev, &cnt)
-		stats.BySeverity[sev] = cnt
+	// (#497 R285) Query error was discarded (`rows, _ :=`) - a failed
+	// severity aggregation silently reported zero counts. Surface it.
+	rows, qerr := r.pool.Query(ctx, `SELECT severity, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY severity`, tenantID, since)
+	if qerr == nil {
+		for rows.Next() {
+			var sev string
+			var cnt int
+			rows.Scan(&sev, &cnt)
+			stats.BySeverity[sev] = cnt
+		}
+		qerr = rows.Err()
+		rows.Close()
 	}
-	rows.Close()
+	if qerr != nil {
+		slog.Warn("itdr stats: by-severity query failed", "error", qerr)
+	}
 
 	// By status.
 	rows, _ = r.pool.Query(ctx, `SELECT status, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY status`, tenantID, since)
