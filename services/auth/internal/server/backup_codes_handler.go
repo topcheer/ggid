@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/ggid/ggid/pkg/crypto"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -17,6 +18,11 @@ import (
 // backupCodesGenerateRequest is the body for POST /api/v1/auth/mfa/backup-codes/generate.
 type backupCodesGenerateRequest struct {
 	UserID string `json:"user_id"`
+	// (#495 R281) password re-auth: backup-code regeneration mints
+	// single-use MFA-bypass credentials and returns them in plaintext -
+	// the exact threat model mfaDisable's KB-269 password gate defends
+	// (stolen session token), previously with zero re-auth here.
+	Password string `json:"password"`
 }
 
 // backupCodesGenerate handles POST /api/v1/auth/mfa/backup-codes/generate.
@@ -60,6 +66,33 @@ func (h *Handler) backupCodesGenerate(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(req.UserID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
+
+	// (#495 R281) KB-269-family step-up: require password re-auth before
+	// minting new backup codes (mirror of mfaDisable in http.go:1516).
+	// A stolen session token must not be enough to obtain persistent
+	// MFA-bypass credentials.
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "password is required to regenerate backup codes")
+		return
+	}
+	verified := false
+	if h.pool != nil {
+		var storedHash string
+		qerr := h.pool.QueryRow(r.Context(),
+			`SELECT c.secret FROM credentials c
+		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
+		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
+			userID).Scan(&storedHash)
+		if qerr == nil && storedHash != "" {
+			match, _ := crypto.VerifyPassword(req.Password, storedHash)
+			verified = match
+		}
+	}
+	if !verified {
+		slog.Error("backup codes generate: re-auth failed", "user_id", req.UserID)
+		writeError(w, http.StatusUnauthorized, "password verification failed")
 		return
 	}
 

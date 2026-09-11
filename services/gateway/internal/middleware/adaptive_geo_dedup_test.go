@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -143,31 +144,76 @@ func TestRequestDeduplicator_Delete(t *testing.T) {
 }
 
 func TestDedupMiddleware_CacheHit(t *testing.T) {
+	// (#494 R281) keys are tenant:user-scoped now - seed via a real first
+	// request instead of a manually-Set bare key (the old test pinned the
+	// insecure cross-user-shareable contract).
 	d := NewRequestDeduplicator(5 * time.Minute)
-	d.Set("idem-1", http.StatusOK, []byte(`{"cached":true}`),
-		http.Header{"Content-Type": []string{"application/json"}})
 
 	callCount := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"cached":true}`))
 	})
 	h := DedupMiddleware(d)(next)
 
-	// First request: cache hit
+	// First request: populates the cache (backend called once).
+	w1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest("GET", "/api/v1/data", nil)
+	r1.Header.Set("Idempotency-Key", "idem-1")
+	h.ServeHTTP(w1, r1)
+	if callCount != 1 {
+		t.Fatalf("backend should be called once on first request, got %d", callCount)
+	}
+
+	// Second request, same key: cache hit, backend NOT called again.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/v1/data", nil)
 	r.Header.Set("Idempotency-Key", "idem-1")
 	h.ServeHTTP(w, r)
 
-	if callCount != 0 {
-		t.Error("backend should NOT be called on cache hit")
+	if callCount != 1 {
+		t.Error("backend should NOT be called again on cache hit")
 	}
 	if w.Body.String() != `{"cached":true}` {
 		t.Errorf("expected cached body, got %s", w.Body.String())
 	}
 	if w.Header().Get("X-Deduplicated") != "true" {
 		t.Error("expected X-Deduplicated header")
+	}
+}
+
+// (#494 R281) cross-user isolation: the same Idempotency-Key from a
+// different tenant/user must NOT hit the first user's cached response.
+func TestDedupMiddleware_CrossUserIsolation(t *testing.T) {
+	d := NewRequestDeduplicator(5 * time.Minute)
+	tenantA := WithVerifiedClaims(context.Background(), JWTCClaims{TenantID: "t-a", Subject: "user-a"})
+	tenantB := WithVerifiedClaims(context.Background(), JWTCClaims{TenantID: "t-b", Subject: "user-b"})
+
+	callCount := 0
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		callCount++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"who":"first"}`))
+	})
+	h := DedupMiddleware(d)(next)
+
+	w1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest("GET", "/api/v1/data", nil).WithContext(tenantA)
+	r1.Header.Set("Idempotency-Key", "shared-key")
+	h.ServeHTTP(w1, r1)
+
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest("GET", "/api/v1/data", nil).WithContext(tenantB)
+	r2.Header.Set("Idempotency-Key", "shared-key")
+	h.ServeHTTP(w2, r2)
+
+	if callCount != 2 {
+		t.Errorf("second tenant must miss the cache (got %d backend calls, want 2)", callCount)
+	}
+	if w2.Header().Get("X-Deduplicated") == "true" {
+		t.Error("second tenant must not receive a deduplicated (shared) response")
 	}
 }
 

@@ -594,15 +594,22 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	if serr := rbac.EnsureSystemPermissions(r.Context(), rbac.NewPgxTx(tx)); serr != nil {
 		slog.Error("bootstrap: failed to ensure permission catalog", "error", serr)
 	}
+	// (#496 R281) was a per-key Exec loop (10-30 round trips per tenant
+	// bootstrap); set-based UNNEST instead - direct copy of the identity
+	// twin fix (#449 R236 sa-100: clause order matters, UNNEST precedes
+	// the JOIN whose ON references u.pk).
 	for roleKey, permKeys := range rbac.DefaultRolePermissionKeys() {
-		for _, pk := range permKeys {
+		{
 			if _, eerr := tx.Exec(r.Context(),
 				`INSERT INTO role_permissions (role_id, permission_id)
-				 SELECT r.id, p.id FROM roles r, permissions p
-				 WHERE r.tenant_id = $1 AND r.key = $2 AND p.key = $3
+				 SELECT r.id, p.id
+				 FROM roles r
+				 CROSS JOIN UNNEST($2::text[]) AS u(pk)
+				 JOIN permissions p ON p.key = u.pk
+				 WHERE r.tenant_id = $1 AND r.key = $3
 				 ON CONFLICT DO NOTHING`,
-				tenantID, roleKey, pk); eerr != nil {
-				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "permission", pk, "error", eerr)
+				tenantID, permKeys, roleKey); eerr != nil {
+				slog.Error("bootstrap: role-permission seed failed", "role", roleKey, "error", eerr)
 				compensateUser("role-permission seed", eerr)
 				writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to seed role permissions")
 				return

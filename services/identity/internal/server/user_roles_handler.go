@@ -226,6 +226,17 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 
 		// SECURITY: only delete roles within the caller's tenant.
 		// (#79 R36) The fail-closed tenant check guarantees callerTenantID != "".
+		// (#495 R281) parent-side check added: the grant arm (:164-172,
+		// BOLA protection) verifies the USER belongs to the caller's
+		// tenant; the delete arm checked only the role - a caller could
+		// strip roles from a cross-tenant user_id (legacy/seed rows).
+		var parentOK bool
+		if perr := pool.QueryRow(ctx,
+			`SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2`,
+			userID, callerTenantID).Scan(&parentOK); perr != nil || !parentOK {
+			writeJSONError(w, http.StatusNotFound, "role assignment not found")
+			return
+		}
 		cmd, err2 := pool.Exec(ctx, `
 			DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2
 			AND role_id IN (SELECT id FROM roles WHERE tenant_id = $3)

@@ -237,6 +237,15 @@ func DedupMiddleware(dedup *RequestDeduplicator) func(http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
+			// SECURITY (#494 R281): the bare header value was the WHOLE
+			// cache key - two tenants/users sending the same Idempotency-Key
+			// would share a cached response (cross-user data leak) the
+			// moment this middleware is wired. Scope it like coalesceKey
+			// (tenant:user:method+path+key). The middleware is currently
+			// NOT assembled (#491 R280 dead-code quad) - this pre-arms the
+			// scoping so wiring it later is safe.
+			claims := ClaimsFromContext(r.Context())
+			key = claims.TenantID + ":" + claims.Subject + ":" + r.Method + " " + r.URL.Path + ":" + key
 
 			// Check cache
 			if entry, ok := dedup.Get(key); ok {
