@@ -89,6 +89,31 @@ func TestNestedObjectRedaction(t *testing.T) {
 	}
 }
 
+// (#491 R280) depth-cap pin: a body nested past dlpMaxDepth (64) must
+// not panic the gateway worker - the deep subtree passes through
+// unredacted (documented tradeoff), shallow levels still redact.
+func TestRedactValueDepthCap(t *testing.T) {
+	cfg := DefaultDLPEgressConfig()
+	var matches []PIIMatch
+	// Build 100 levels: {"a":{"a":{...{"email":"x@y.com"}}}}
+	deep := map[string]any{"email": "jane@test.com"}
+	for i := 0; i < 100; i++ {
+		deep = map[string]any{"a": deep}
+	}
+	out := redactValue("", deep, cfg, &matches) // must not panic
+	if out == nil {
+		t.Fatal("depth-capped redactValue returned nil root")
+	}
+	// Shallow nesting still redacts: depth 2 < cap.
+	shallow := map[string]any{"user": map[string]any{"email": "jane@test.com"}}
+	m2 := []PIIMatch{}
+	red := redactValue("", shallow, cfg, &m2).(map[string]any)
+	inner := red["user"].(map[string]any)
+	if inner["email"] == "jane@test.com" {
+		t.Fatal("shallow email was not redacted - cap regressed shallow path")
+	}
+}
+
 func TestPasswordFullMask(t *testing.T) {
 	cfg := DefaultDLPEgressConfig()
 	input := []byte(`{"password":"supersecret123","token":"sk_live_abcdef1234567890"}`)
