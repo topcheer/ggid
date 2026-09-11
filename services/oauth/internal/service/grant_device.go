@@ -165,6 +165,21 @@ func (s *OAuthService) PollDeviceToken(ctx context.Context, deviceCode, clientID
 		info2.Status = "consumed"
 		deviceCodeMu.Unlock()
 
+		// (#490 R278) SECURITY: use-time user-status re-check (the
+		// grant_refresh.go:141 pattern): if the approving user was
+		// deleted/suspended between approval and this poll, a token for
+		// a dead account was still issued. The claim above already
+		// consumed the code, so this fails the poll honestly.
+		if s.pool != nil {
+			var userStatus string
+			serr := s.pool.QueryRow(ctx,
+				`SELECT status FROM users WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+				*approvedUserID, tenantID).Scan(&userStatus)
+			if serr != nil || userStatus != "active" {
+				return nil, fmt.Errorf("access_denied: user no longer active")
+			}
+		}
+
 		accessToken, expiresIn, err := s.issueDeviceAccessToken(tenantID, *approvedUserID, clientIDStored, approvedScope)
 		if err != nil {
 			// Issuance failed after the claim: the code is spent. This

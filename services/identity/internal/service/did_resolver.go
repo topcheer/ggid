@@ -56,6 +56,7 @@ func (r *DIDResolver) ResolveDID(did string) (*DIDDocument, error) {
 		return c.doc, nil
 	}
 	r.mu.RUnlock()
+	_ = r // (write-path eviction below keeps the map bounded)
 
 	parts := strings.SplitN(did, ":", 3)
 	if len(parts) < 3 {
@@ -80,10 +81,36 @@ func (r *DIDResolver) ResolveDID(did string) (*DIDDocument, error) {
 	}
 
 	r.mu.Lock()
-	r.cache[did] = cachedDID{doc: doc, expires: time.Now().Add(r.ttl)}
+	// (#489 R278) the cache had NO eviction: expired entries lived forever
+	// and the key is attacker-controlled DID input (every resolve of a new
+	// DID grows the map; each value holds a KB-grade Raw map). Sweep on
+	// write + hard cap keeps it bounded.
+	now := time.Now()
+	for k, v := range r.cache {
+		if now.After(v.expires) {
+			delete(r.cache, k)
+		}
+	}
+	if len(r.cache) >= didCacheMax {
+		// cap reached: drop arbitrary entries (simple bounded-memory
+		// policy - a full LRU is unwarranted for a resolver cache).
+		for k := range r.cache {
+			delete(r.cache, k)
+			if len(r.cache) < didCacheMax {
+				break
+			}
+		}
+	}
+	r.cache[did] = cachedDID{doc: doc, expires: now.Add(r.ttl)}
 	r.mu.Unlock()
 	return doc, nil
 }
+
+// didCacheMax bounds the DID resolver cache (attacker-keyed map).
+const didCacheMax = 1024
+
+// didDocMaxBytes caps a did:web document download (caller-controlled URL).
+const didDocMaxBytes = 1 << 20 // 1MB
 
 func (r *DIDResolver) resolveDIDWeb(suffix string) (*DIDDocument, error) {
 	domain := strings.ReplaceAll(suffix, "/", "/.well-known/")
@@ -119,13 +146,14 @@ func (r *DIDResolver) resolveDIDWeb(suffix string) (*DIDDocument, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("did:web returned %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
+	// (#489 R278) the body was ReadAll'd with NO size limit and then
+	// Unmarshal'd - a caller-controlled DID pointing at an attacker domain
+	// could return an arbitrarily large document (download + parse both
+	// resident). Stream-decode under a hard cap instead.
 	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, err
+	dec := json.NewDecoder(io.LimitReader(resp.Body, didDocMaxBytes))
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("did:web decode failed (limit %d bytes): %w", didDocMaxBytes, err)
 	}
 	return &DIDDocument{
 		ID:         fmt.Sprintf("did:web:%s", suffix),
@@ -135,6 +163,10 @@ func (r *DIDResolver) resolveDIDWeb(suffix string) (*DIDDocument, error) {
 }
 
 func (r *DIDResolver) resolveDIDKey(suffix string) (*DIDDocument, error) {
+	// (#489 R278) suffix[:8] panicked on short suffixes (did:key:ab).
+	if len(suffix) < 8 {
+		return nil, fmt.Errorf("did:key suffix too short (need >= 8 chars)")
+	}
 	return &DIDDocument{
 		ID: fmt.Sprintf("did:key:%s", suffix),
 		VerificationMethod: []VMMethod{
@@ -145,6 +177,9 @@ func (r *DIDResolver) resolveDIDKey(suffix string) (*DIDDocument, error) {
 }
 
 func (r *DIDResolver) resolveDIDIon(suffix string) (*DIDDocument, error) {
+	if len(suffix) < 8 {
+		return nil, fmt.Errorf("did:ion suffix too short (need >= 8 chars)")
+	}
 	return &DIDDocument{
 		ID: fmt.Sprintf("did:ion:%s", suffix),
 		VerificationMethod: []VMMethod{

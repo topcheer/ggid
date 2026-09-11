@@ -49,9 +49,35 @@ func RecordConsentReceipt(userID, clientID, purpose string, categories, thirdPar
 		json.Unmarshal(b, &dataMap)
 		mapRepoVar.Store(context.Background(), "oauth_consent_receipts", r.ID, dataMap)
 	}
+	// (#489 R278) the receipt cache had NO eviction - every production
+	// consent path stored a full ConsentReceipt (Scopes/Events slices)
+	// forever (the "test/dev fallback" comment understated the write
+	// path: Store is unconditional). Bound it.
+	// Evict oldest-granted beyond the cap (single sweep, approximate).
+	n := 0
+	oldestKey := ""
+	var oldestAt time.Time
+	receiptCache.Range(func(k, v any) bool {
+		n++
+		if rr, ok := v.(*ConsentReceipt); ok {
+			if oldestAt.IsZero() || rr.GrantedAt.Before(oldestAt) {
+				oldestAt = rr.GrantedAt
+				if ks, ok2 := k.(string); ok2 {
+					oldestKey = ks
+				}
+			}
+		}
+		return true
+	})
+	if n >= receiptCacheMax && oldestKey != "" {
+		receiptCache.Delete(oldestKey)
+	}
 	receiptCache.Store(r.ID, r)
 	return r
 }
+
+// receiptCacheMax bounds the in-memory consent receipt cache.
+const receiptCacheMax = 1024
 
 // GET /api/v1/oauth/consent/{id}/receipt — get GDPR-compliant consent receipt.
 func handleConsentReceipt(w http.ResponseWriter, r *http.Request) {

@@ -17,7 +17,8 @@ import (
 // GET /api/v1/providers/status?tenant_id=<uuid>&client_id=<string>
 //
 // Response:
-//   {"sms_otp": false, "email_otp": true, "passkey": true, "password": true}
+//
+//	{"sms_otp": false, "email_otp": true, "passkey": true, "password": true}
 func (h *Handler) handleProviderStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -33,6 +34,14 @@ func (h *Handler) handleProviderStatus(w http.ResponseWriter, r *http.Request) {
 	var clientID *string
 	if cid := r.URL.Query().Get("client_id"); cid != "" {
 		clientID = &cid
+	}
+
+	// (#490 R278) SECURITY: this handler honored an arbitrary ?tenant_id=
+	// with no guard - unlike sibling provider_config_handler (BOLA fix
+	// family), any caller could enumerate which tenants have SMS/Email
+	// OTP providers configured. Same validateTenantAccess gate.
+	if !validateTenantAccess(w, r, tenantID) {
+		return
 	}
 
 	ctx := r.Context()

@@ -184,6 +184,14 @@ type auditResponseWriter struct {
 	bytesWritten int64
 }
 
+// Unwrap (#487-family R278 hygiene) lets http.ResponseController reach
+// Flush/Hijacker on the underlying writer when this wrapper is mounted -
+// without it, streaming routes mounted behind the wrapper lose SSE/WS
+// capabilities silently.
+func (a *auditResponseWriter) Unwrap() http.ResponseWriter {
+	return a.ResponseWriter
+}
+
 func (w *auditResponseWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)

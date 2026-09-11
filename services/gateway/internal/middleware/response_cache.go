@@ -241,6 +241,14 @@ type rcCaptureWriter struct {
 	body   []byte
 }
 
+// Unwrap (#487-family R278 hygiene) lets http.ResponseController reach
+// Flush/Hijacker on the underlying writer when this wrapper is mounted -
+// without it, streaming routes mounted behind the wrapper lose SSE/WS
+// capabilities silently.
+func (r *rcCaptureWriter) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // (#481(G) R272) the capture writer used to pass WriteHeader/Write
 // straight through - by the time the middleware computed the body-derived
 // ETag after next.ServeHTTP, the response was committed and every header

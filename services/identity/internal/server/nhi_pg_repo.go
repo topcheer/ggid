@@ -237,6 +237,11 @@ type NHIPGRepo struct {
 // ErrNHINotFound (#306 R125) no row matched the id+tenant predicate.
 var ErrNHINotFound = errors.New("nhi not found")
 
+// ErrNHIStorageUnavailable (#487-family R278) the PG backend is not wired;
+// write paths must fail honestly instead of reporting a no-op as success
+// (the #299 fabrication pattern).
+var ErrNHIStorageUnavailable = errors.New("nhi storage unavailable")
+
 func NewNHIPGRepo(pool *pgxpool.Pool) *NHIPGRepo {
 	return newNHIPGRepo(pool)
 }
@@ -376,8 +381,12 @@ func (r *NHIPGRepo) NHIExistsForTenant(ctx context.Context, id string, tenantID 
 // (#306 R125) tenant-scoped: the bare id predicate would let any tenant
 // decommission any other tenant's NHI once the PG backend is wired.
 func (r *NHIPGRepo) DecommissionNHI(ctx context.Context, tenantID uuid.UUID, id string) error {
+	// (#487-family R278) nil-pool previously returned nil - a decommission
+	// that never happened was reported as success all the way up to the
+	// HTTP 200. Read paths keep the empty-result degraded mode; this WRITE
+	// path now fails honestly (handler maps it to 500).
 	if r.pool == nil {
-		return nil
+		return ErrNHIStorageUnavailable
 	}
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE nhi_identities SET status = 'decommissioned', updated_at = now()

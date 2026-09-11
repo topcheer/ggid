@@ -157,6 +157,14 @@ type captureWriter struct {
 	status int
 }
 
+// Unwrap (#487-family R278 hygiene) lets http.ResponseController reach
+// Flush/Hijacker on the underlying writer when this wrapper is mounted -
+// without it, streaming routes mounted behind the wrapper lose SSE/WS
+// capabilities silently.
+func (c *captureWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
+}
+
 func (c *captureWriter) WriteHeader(code int) {
 	c.status = code
 	// Don't delegate to inner ResponseWriter yet — we control timing

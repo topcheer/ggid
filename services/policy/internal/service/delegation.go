@@ -64,6 +64,20 @@ func (s *PolicyService) DelegatePermissions(ctx context.Context, tenantID, deleg
 		}
 	}
 
+	// (#490 R278) SUBSET CHECK: the delegated set was never verified
+	// against the delegator's OWN permissions - an admin could mint
+	// delegations for rights they lack (delete:org etc). The policy
+	// service has no user-permission repo, so enforcement rides an
+	// optional hook (incremental: nil = not wired yet, current behavior
+	// preserved; wiring it in the handler layer enforces subset).
+	if delegatorPermChecker != nil {
+		for _, p := range permissions {
+			if !delegatorPermChecker(ctx, tenantID, delegatorID, p) {
+				return nil, errors.PermissionDenied("delegator does not hold permission: " + p)
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	d := &Delegation{
 		ID:          uuid.New(),
@@ -154,3 +168,13 @@ func ResetDelegationStore() {
 
 // Ensure domain types are referenced to avoid unused import.
 var _ = domain.EffectAllow
+
+// delegatorPermChecker (#490 R278) optionally verifies the delegator holds
+// each permission being delegated. Wire via SetDelegatorPermChecker; nil
+// preserves the pre-hook behavior (incremental enforcement).
+var delegatorPermChecker func(ctx context.Context, tenantID, userID uuid.UUID, perm string) bool
+
+// SetDelegatorPermChecker wires the subset-check hook (nil disables).
+func SetDelegatorPermChecker(f func(ctx context.Context, tenantID, userID uuid.UUID, perm string) bool) {
+	delegatorPermChecker = f
+}

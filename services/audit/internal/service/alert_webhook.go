@@ -63,6 +63,23 @@ func (s *AlertWebhookService) DeliverAlert(name string, alert []byte) error {
 		s.mu.Unlock()
 		return nil // skip duplicate
 	}
+	// (#489 R278) the dedup key embeds the FULL alert payload (high
+	// cardinality: fingerprint/timestamps) and entries were never evicted
+	// - long-lived audit processes grew without bound. Sweep entries past
+	// the 5-minute window on every write, then hard-cap.
+	for k, ts := range s.dedupCache {
+		if time.Since(ts) >= 5*time.Minute {
+			delete(s.dedupCache, k)
+		}
+	}
+	if len(s.dedupCache) >= dedupCacheMax {
+		for k := range s.dedupCache {
+			delete(s.dedupCache, k)
+			if len(s.dedupCache) < dedupCacheMax {
+				break
+			}
+		}
+	}
 	s.dedupCache[dedupKey] = time.Now()
 	stats := s.stats[name]
 	s.mu.Unlock()
@@ -214,3 +231,6 @@ func (w *AlertWebhookSender) Sign(payload []byte) string {
 	mac.Write(payload)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
+
+// dedupCacheMax bounds the alert dedup cache (payload-keyed map).
+const dedupCacheMax = 4096

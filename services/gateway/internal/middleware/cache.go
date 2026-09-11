@@ -141,6 +141,14 @@ type cacheResponseWriter struct {
 	statusCode int
 }
 
+// Unwrap (#487-family R278 hygiene) lets http.ResponseController reach
+// Flush/Hijacker on the underlying writer when this wrapper is mounted -
+// without it, streaming routes mounted behind the wrapper lose SSE/WS
+// capabilities silently.
+func (c *cacheResponseWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
+}
+
 func (w *cacheResponseWriter) WriteHeader(code int) {
 	w.statusCode = code
 	w.ResponseWriter.WriteHeader(code)

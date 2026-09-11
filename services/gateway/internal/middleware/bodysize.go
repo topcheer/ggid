@@ -31,6 +31,14 @@ type maxBodyWriter struct {
 	http.ResponseWriter
 }
 
+// Unwrap (#487-family R278 hygiene) lets http.ResponseController reach
+// Flush/Hijacker on the underlying writer when this wrapper is mounted -
+// without it, streaming routes mounted behind the wrapper lose SSE/WS
+// capabilities silently.
+func (m *maxBodyWriter) Unwrap() http.ResponseWriter {
+	return m.ResponseWriter
+}
+
 func (w *maxBodyWriter) Write(data []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(data)
 	return n, err
