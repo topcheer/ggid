@@ -61,7 +61,7 @@ func (s *HTTPServer) handleComplianceGaps(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		// (#491 R279) status was free-text while the documented vocab is
+		// (#490 R279) status was free-text while the documented vocab is
 		// open|in_progress|resolved - a typo'd value stored a state no
 		// consumer branch ever matches (stuck-record semantics).
 		switch req.Status {

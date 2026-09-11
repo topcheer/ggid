@@ -38,7 +38,7 @@ func (s *HTTPServer) handleAnomalyDetectionCRUD(w http.ResponseWriter, r *http.R
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
-		// (#491 R279) free-text status (compliance_gaps sibling): gate to
+		// (#490 R279) free-text status (compliance_gaps sibling): gate to
 		// the documented vocab so typo'd values can't strand records.
 		switch req.Status {
 		case "open", "investigating", "resolved":

@@ -177,7 +177,7 @@ func (h *TenantHandler) UpdateTenant(ctx context.Context, req *pb.UpdateTenantRe
 		t.MaxUsers = int(*req.MaxUsers)
 	}
 	if req.Status != nil {
-		// (#491 R279) raw cast with no vocab gate: a typo'd "suspended "
+		// (#490 R279) raw cast with no vocab gate: a typo'd "suspended "
 		// stored a lifecycle state matching none of the three constants -
 		// suspend/resume guards downstream took wrong branches and the
 		// tenant fell outside every lifecycle state.

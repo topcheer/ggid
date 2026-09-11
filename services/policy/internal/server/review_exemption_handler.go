@@ -39,7 +39,7 @@ func (s *HTTPServer) handleReviewExemptions(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "role required")
 			return
 		}
-		// (#491 R279) parse errors were discarded and any garbage
+		// (#490 R279) parse errors were discarded and any garbage
 		// ExpiresAt silently became a 90-day exemption the caller never
 		// asked for; parseable-but-absurd values (year 9999 = effective
 		// permanent review exemption; past dates = dead-on-arrival) had
