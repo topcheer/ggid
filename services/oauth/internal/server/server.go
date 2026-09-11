@@ -3500,6 +3500,11 @@ func buildIdP(cfg *conf.Config, pool *pgxpool.Pool) *saml.IdentityProvider {
 //
 // Falls back to an ephemeral key (with a loud warning) only when no DB is
 // available. An ephemeral key breaks SP trust on every restart.
+// samlKeyMu (#501 R288) serializes the generate-and-persist cold-start path
+// of loadSAMLSigningKey so concurrent first requests cannot each mint a
+// different SAML IdP signing key.
+var samlKeyMu sync.Mutex
+
 func loadSAMLSigningKey(cfg *conf.Config, pool *pgxpool.Pool) (*rsa.PrivateKey, []byte) {
 	// 1. File mounts (K8s secrets).
 	keyPath, certPath := os.Getenv("SAML_IDP_KEY_PATH"), os.Getenv("SAML_IDP_CERT_PATH")
@@ -3541,6 +3546,29 @@ func loadSAMLSigningKey(cfg *conf.Config, pool *pgxpool.Pool) (*rsa.PrivateKey, 
 		}
 
 		// 3. Generate and persist so restarts keep SP trust.
+		// (#501 R288) This whole generate+persist block now runs under
+		// samlKeyMu: two concurrent cold-start requests previously each
+		// generated their own RSA key; the loser's INSERT was silently
+		// dropped by DO NOTHING yet it kept signing with its LOCAL key -
+		// assertions that fail SP validation after the next restart.
+		// On conflict we re-read the winner's row and return THAT key.
+		samlKeyMu.Lock()
+		defer samlKeyMu.Unlock()
+		var existing string
+		if err := pool.QueryRow(ctx,
+			`SELECT value::text FROM sys_config WHERE key = 'saml_idp_signing'`).Scan(&existing); err == nil {
+			var stored struct {
+				PrivateKeyPEM string `json:"private_key_pem"`
+				CertPEM       string `json:"cert_pem"`
+			}
+			if json.Unmarshal([]byte(existing), &stored) == nil && stored.PrivateKeyPEM != "" {
+				if key, kerr := jwt.ParseRSAPrivateKeyFromPEM([]byte(stored.PrivateKeyPEM)); kerr == nil {
+					if block, _ := pem.Decode([]byte(stored.CertPEM)); block != nil {
+						return key, block.Bytes
+					}
+				}
+			}
+		}
 		key, kerr := rsa.GenerateKey(rand.Reader, 2048)
 		if kerr == nil {
 			certDER := generateSelfSignedCert(key)

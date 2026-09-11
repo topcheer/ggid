@@ -103,8 +103,19 @@ func (s *HTTPServer) jitCreateRequest(w http.ResponseWriter, r *http.Request) {
 		req.ScopeType = "tenant"
 	}
 
-	userID, _ := uuid.Parse(req.UserID)
-	roleID, _ := uuid.Parse(req.RoleID)
+	// (#501 R288) discarded parse errors persisted uuid.Nil user/role ids
+	// into jit_requests with a 201 - downstream approval/elevation against
+	// the nil role failed later.
+	userID, uerr := uuid.Parse(req.UserID)
+	if uerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid user_id is required"})
+		return
+	}
+	roleID, rerr := uuid.Parse(req.RoleID)
+	if rerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid role_id is required"})
+		return
+	}
 
 	jitReq := &repository.JITRequest{
 		ID:          uuid.New(),

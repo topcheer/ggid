@@ -1,9 +1,9 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"context"
 
 	"github.com/ggid/ggid/services/policy/internal/service"
 	"github.com/google/uuid"
@@ -24,7 +24,13 @@ func (s *HTTPServer) handleSoDCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	uid, _ := uuid.Parse(req.UserID)
+	// (#501 R288) a garbage user_id silently evaluated as uuid.Nil and
+	// returned 200 "no violations", masking the malformed call.
+	uid, uerr := uuid.Parse(req.UserID)
+	if uerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid user_id is required"})
+		return
+	}
 	violations := service.CheckSoD(context.Background(), uid, req.Roles)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"violations": violations,

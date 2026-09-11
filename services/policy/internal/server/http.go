@@ -2302,8 +2302,20 @@ func (s *HTTPServer) handleDryRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Evaluate against policies using the evaluator
-	userID, _ := uuid.Parse(req.UserID)
+	// (#501 R288) the parse error was discarded - a garbage user_id silently
+	// became uuid.Nil and the PDP computed an authorization decision for a
+	// nonexistent subject, returning 200 instead of 400.
+	// Empty user_id keeps the documented anonymous-evaluation path (pinned
+	// by TestHandleDryRun); only a non-empty malformed id is rejected.
+	userID := uuid.Nil
+	if req.UserID != "" {
+		var uerr error
+		userID, uerr = uuid.Parse(req.UserID)
+		if uerr != nil {
+			writeJSONError(w, http.StatusBadRequest, "valid user_id is required")
+			return
+		}
+	}
 	evaluator := &service.Evaluator{}
 	checkResult, err := evaluator.Check(r.Context(), &domain.CheckRequest{
 		UserID:     userID,
