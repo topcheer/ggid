@@ -224,7 +224,7 @@ func (s *OAuthService) CreateClient(ctx context.Context, input *CreateClientInpu
 		Enabled:                 true,
 	}
 	// SECURITY: Filter admin scopes to prevent privilege escalation.
-	input.Scopes = filterSafeScopes(input.Scopes)
+	input.Scopes = FilterSafeScopes(input.Scopes)
 	client.Scopes = input.Scopes
 	if client.Scopes == nil {
 		client.Scopes = []string{"openid", "profile", "email"}
@@ -390,7 +390,7 @@ func (s *OAuthService) UpdateClientMetadata(ctx context.Context, clientID string
 	}
 	if updates.Scopes != nil {
 		// SECURITY: Filter admin scopes to prevent privilege escalation.
-		client.Scopes = filterSafeScopes(updates.Scopes)
+		client.Scopes = FilterSafeScopes(updates.Scopes)
 	}
 	if updates.TokenEndpointAuthMethod != nil {
 		client.TokenEndpointAuthMethod = *updates.TokenEndpointAuthMethod
@@ -1662,7 +1662,11 @@ func contains(slice []string, item string) bool {
 // SECURITY (R230): strict 4-scope whitelist here broke M2M
 // client_credentials tokens — custom scopes were stripped, downstream
 // authz failed.
-func filterSafeScopes(scopes []string) []string {
+// FilterSafeScopes strips admin/platform:*/tenant:* scopes (case-insensitive).
+// (#515 R300) exported so the client-scope binding handler applies the same
+// filter as CreateClient/UpdateClientMetadata - it used to persist caller
+// scopes verbatim.
+func FilterSafeScopes(scopes []string) []string {
 	var filtered []string
 	for _, sc := range scopes {
 		if sc == "" {

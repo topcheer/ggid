@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ggid/ggid/services/oauth/internal/service"
 )
 
 // POST /api/v1/oauth/clients/{id}/scopes — bind scopes to client
@@ -33,18 +35,25 @@ func handleClientScopes(w http.ResponseWriter, r *http.Request) {
 			Scopes []string `json:"scopes"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
 			return
 		}
+		// (#515 R300) mirror CreateClient/UpdateClientMetadata
+		// (oauth_service.go:227/:393): this binding path used to persist
+		// caller-supplied scopes verbatim, so a tenant admin could grant a
+		// client admin/platform:*/tenant:* scopes that the create/update
+		// paths strip. NOTE: the tenant-vs-clientID comparison leg remains
+		// open - it needs the real client store wired here (the mapRepo seam
+		// is the #53 fabricated-store family).
+		safe := service.FilterSafeScopes(req.Scopes)
 		data := map[string]any{
-			"client_id": clientID, "scopes": req.Scopes, "updated_at": time.Now().UTC(),
+			"client_id": clientID, "scopes": safe, "updated_at": time.Now().UTC(),
 		}
 		if mapRepoVar != nil {
 			mapRepoVar.Store(r.Context(), "oauth_client_scopes", clientID, data)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "bound", "client_id": clientID, "scopes": req.Scopes})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "bound", "client_id": clientID, "scopes": safe})
 
 	case http.MethodGet:
 		var scopes []string
@@ -64,9 +73,47 @@ func handleClientScopes(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodDelete:
 		if len(parts) >= 3 {
-			// Delete specific scope from client
+			// Delete specific scope from client. (#515 R300) this used to be
+			// a stubbed 200 {"status":"removed"} without touching the store
+			// - the GET right after disagreed. Real remove now.
 			scopeName := parts[2]
-			writeJSON(w, http.StatusOK, map[string]any{"status": "removed", "client_id": clientID, "scope": scopeName})
+			if mapRepoVar == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "scope store unavailable"})
+				return
+			}
+			row, gerr := mapRepoVar.Get(r.Context(), "oauth_client_scopes", clientID)
+			if gerr != nil || row == nil {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "no scopes bound for client"})
+				return
+			}
+			var kept []string
+			switch sv := row["scopes"].(type) {
+			case []any:
+				for _, v := range sv {
+					kept = append(kept, fmt.Sprintf("%v", v))
+				}
+			case []string:
+				for _, v := range sv {
+					if v != scopeName {
+						kept = append(kept, v)
+					}
+				}
+			default:
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "stored scope binding malformed"})
+				return
+			}
+			if len(kept) == 0 {
+				mapRepoVar.Delete(r.Context(), "oauth_client_scopes", clientID)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			row["scopes"] = kept
+			row["updated_at"] = time.Now().UTC()
+			if err := mapRepoVar.Store(r.Context(), "oauth_client_scopes", clientID, row); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to persist scope removal"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "removed", "client_id": clientID, "scope": scopeName, "remaining": kept})
 		} else {
 			// Delete all scopes for client
 			if mapRepoVar != nil {

@@ -159,8 +159,8 @@ func TestBug_PasswordGrant_NoGrantTypeCheck(t *testing.T) {
 // Test if scope patterns like "openid.*" can bypass the filter
 func TestBug_FilterSafeScopes_PatternBypass(t *testing.T) {
 	testCases := []struct {
-		name     string
-		scopes   []string
+		name       string
+		scopes     []string
 		shouldPass bool
 	}{
 		{"Valid OAuth scopes", []string{"openid", "profile", "email", "offline_access"}, true},
@@ -173,7 +173,7 @@ func TestBug_FilterSafeScopes_PatternBypass(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := filterSafeScopes(tc.scopes)
+			result := FilterSafeScopes(tc.scopes)
 
 			if tc.shouldPass {
 				if len(result) == 0 && len(tc.scopes) > 0 {

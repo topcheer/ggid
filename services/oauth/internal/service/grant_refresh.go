@@ -188,7 +188,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// Admin scopes (platform:*, tenant:*) come from the user's DB role keys,
 	// not from the refresh request - prevents scope escalation.
 	// RFC 6749 §6: requested scope must not include any scope not originally granted.
-	safeScopes := filterSafeScopes(req.Scope)
+	safeScopes := FilterSafeScopes(req.Scope)
 	// Narrow to scopes that were in the original authorization (record.Scope).
 	if len(record.Scope) > 0 {
 		recordScopeSet := make(map[string]bool, len(record.Scope))

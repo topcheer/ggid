@@ -173,7 +173,7 @@ func (s *OAuthService) JWTBearerGrant(ctx context.Context, req *JWTBearerRequest
 	scopeStr := ""
 	if len(req.Scope) > 0 {
 		// SECURITY: Filter scopes to prevent admin/platform scope injection.
-		filtered := filterSafeScopes(req.Scope)
+		filtered := FilterSafeScopes(req.Scope)
 		scopeStr = strings.Join(filtered, " ")
 	}
 

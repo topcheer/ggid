@@ -193,7 +193,7 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	if len(client.Scopes) > 0 {
 		requestedScopes = intersectScopes(req.Scope, client.Scopes)
 	}
-	filteredScopes := filterSafeScopes(requestedScopes)
+	filteredScopes := FilterSafeScopes(requestedScopes)
 	roleKeys, rkErr := s.fetchUserRoleKeys(ctx, tenantID, userID)
 	if rkErr != nil {
 		return nil, errors.Internal("fetch user role keys", rkErr)

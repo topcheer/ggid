@@ -83,7 +83,7 @@ func (s *OAuthService) CreateAuthorizationCode(ctx context.Context, req *Authori
 	// REQUEST, then inject the user's actual DB role keys - which also
 	// fixes the reverse breakage where real admins never carried
 	// tenant:admin through this flow and every admin gate 403'd them.
-	filteredScopes := filterSafeScopes(req.Scope)
+	filteredScopes := FilterSafeScopes(req.Scope)
 	roleKeys, rkErr := s.fetchUserRoleKeys(ctx, req.TenantID, req.UserID)
 	if rkErr != nil {
 		// (#335 R147) fail-closed: refuse to mint a token without the
