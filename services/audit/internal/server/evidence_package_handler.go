@@ -115,15 +115,28 @@ func (s *HTTPServer) generateEvidencePackage(w http.ResponseWriter, r *http.Requ
 	now := time.Now().UTC()
 	from := now.AddDate(0, -1, 0)
 	to := now
+	// (#506 R293) malformed dates used to be silently ignored (the export
+	// ran on the default month-window) and an inverted from>to range was
+	// exported verbatim as an authoritative artifact. Both now 400.
 	if f := r.URL.Query().Get("from"); f != "" {
-		if t, err := time.Parse(time.RFC3339, f); err == nil {
-			from = t
+		t, err := time.Parse(time.RFC3339, f)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "from must be RFC3339")
+			return
 		}
+		from = t
 	}
 	if t := r.URL.Query().Get("to"); t != "" {
-		if parsed, err := time.Parse(time.RFC3339, t); err == nil {
-			to = parsed
+		parsed, err := time.Parse(time.RFC3339, t)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "to must be RFC3339")
+			return
 		}
+		to = parsed
+	}
+	if from.After(to) {
+		writeJSONError(w, http.StatusBadRequest, "from must not be after to")
+		return
 	}
 
 	// 1. Generate structured compliance report from audit events.

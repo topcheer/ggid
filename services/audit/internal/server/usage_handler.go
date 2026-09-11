@@ -102,6 +102,14 @@ func (s *HTTPServer) handleUsageIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#506 R293) the 1MB body cap alone allowed a minimal-JSON payload of
+	// ~10k+ events into one SendBatch; mirror the #494/R282 org twin's
+	// 1000-event cap (the gateway aggregator batches far below this).
+	if len(payload.Events) > 1000 {
+		writeJSONError(w, http.StatusBadRequest, "too many events (max 1000)")
+		return
+	}
+
 	// Keep in-memory store for backward compatibility.
 	usageStore.Add(payload.Events)
 

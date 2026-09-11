@@ -83,6 +83,29 @@ func (s *HTTPServer) handleReportGenerate(w http.ResponseWriter, r *http.Request
 	if req.Format == "" {
 		req.Format = "json"
 	}
+	// (#506 R293) from_date/to_date were raw strings persisted verbatim:
+	// no parse, no order check, no length cap. Validate RFC3339 shape,
+	// from<=to, and a small length bound before persisting.
+	for name, v := range map[string]string{"from_date": req.FromDate, "to_date": req.ToDate} {
+		if len(v) > 64 {
+			writeJSONError(w, http.StatusBadRequest, name+" too long")
+			return
+		}
+		if v != "" {
+			if _, err := time.Parse(time.RFC3339, v); err != nil {
+				writeJSONError(w, http.StatusBadRequest, name+" must be RFC3339")
+				return
+			}
+		}
+	}
+	if req.FromDate != "" && req.ToDate != "" {
+		fd, e1 := time.Parse(time.RFC3339, req.FromDate)
+		td, e2 := time.Parse(time.RFC3339, req.ToDate)
+		if e1 == nil && e2 == nil && fd.After(td) {
+			writeJSONError(w, http.StatusBadRequest, "from_date must not be after to_date")
+			return
+		}
+	}
 
 	now := time.Now().UTC()
 	report := &GeneratedReport{
