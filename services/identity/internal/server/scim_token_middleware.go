@@ -65,9 +65,11 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 
 		token := strings.TrimPrefix(authHeader, "Bearer ")
 		if h.scimRepo == nil {
-			w.Header().Set("Content-Type", "application/json")
+			// (#505 R292) RFC 7644 envelope - was ad-hoc {"error":...},
+			// a second schema on the same auth surface.
+			w.Header().Set("Content-Type", "application/scim+json")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(`{"error":"SCIM not configured"}`))
+			w.Write([]byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"SCIM not configured","status":"503"}`))
 			return
 		}
 
@@ -75,17 +77,19 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 		scimToken, err := h.scimRepo.FindByHash(r.Context(), tokenHash)
 		if err != nil || scimToken == nil {
 			slog.Warn("SCIM auth: invalid or revoked token", "remote_addr", r.RemoteAddr)
-			w.Header().Set("Content-Type", "application/json")
+			// (#505 R292) RFC 7644 envelope - was ad-hoc {"error":...}.
+			w.Header().Set("Content-Type", "application/scim+json")
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"error":"invalid SCIM token"}`))
+			w.Write([]byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"invalid SCIM token","status":"401"}`))
 			return
 		}
 
 		// Check expiry.
 		if scimToken.ExpiresAt != nil && scimToken.ExpiresAt.Before(time.Now()) {
-			w.Header().Set("Content-Type", "application/json")
+			// (#505 R292) RFC 7644 envelope - was ad-hoc {"error":...}.
+			w.Header().Set("Content-Type", "application/scim+json")
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"error":"SCIM token expired"}`))
+			w.Write([]byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"SCIM token expired","status":"401"}`))
 			return
 		}
 

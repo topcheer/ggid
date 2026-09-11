@@ -245,9 +245,16 @@ func (e *CCMEngine) queryAuditChainIntegrity(ctx context.Context) int {
 }
 
 func (e *CCMEngine) queryAdminAccounts(ctx context.Context) int {
+	// (#504 R292) schema drift fix: user_roles has NO role_name/active
+	// columns (that query errored at runtime into the -1 no_data branch,
+	// silently disabling this CCM dimension). Join roles for the name and
+	// express "currently held" via expires_at, matching the real schema
+	// (policy migration 000002).
 	v := e.queryScalarFloat(ctx, `
-		SELECT count(DISTINCT user_id) FROM user_roles
-		WHERE role_name LIKE '%admin%' AND active = true
+		SELECT count(DISTINCT ur.user_id) FROM user_roles ur
+		JOIN roles r ON r.id = ur.role_id
+		WHERE r.name ILIKE '%admin%'
+		  AND (ur.expires_at IS NULL OR ur.expires_at > now())
 	`)
 	if v < 0 {
 		return -1 // (#150 R60) unavailable, never a fabricated 25
