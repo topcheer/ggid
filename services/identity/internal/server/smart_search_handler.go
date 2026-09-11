@@ -87,8 +87,16 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := h.listUsersCapped(ctx)
-	if err != nil {
+	// (#503 R291) the search predicate is now pushed down into SQL (repo
+	// ListUsers Search: username/email/display_name/phone ILIKE), so a
+	// single capped page of CANDIDATES replaces the old full-corpus pull
+	// (listUsersCapped paged up to 1000 users per request only to filter
+	// them in Go). Scoring/ranking semantics unchanged; directory_health
+	// still uses listUsersCapped for its genuine corpus-wide stats.
+	result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
+		PageSize: 100, Offset: 0, Search: query,
+	})
+	if err != nil || result == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"query":   query,
 			"results": []searchResult{},
@@ -98,7 +106,7 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var scored []searchResult
-	for _, u := range result {
+	for _, u := range result.Users {
 		var matchType string
 		var score float64
 

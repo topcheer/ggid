@@ -320,7 +320,11 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 	}
 
 	if filter.Search != "" {
-		where = append(where, fmt.Sprintf("(username ILIKE $%d OR email ILIKE $%d) ESCAPE '\\'", argIdx, argIdx))
+		// (#503 R291) smart-search scores username/email/display_name/phone,
+		// so the pushed-down disjunction must cover all four - the old
+		// two-column predicate let the server fall back to full-corpus
+		// pulls (see smart_search_handler listUsersCapped history).
+		where = append(where, fmt.Sprintf("(username ILIKE $%d OR email ILIKE $%d OR display_name ILIKE $%d OR phone ILIKE $%d) ESCAPE '\\'", argIdx, argIdx, argIdx, argIdx))
 		args = append(args, "%"+escapeLikeWildcards(filter.Search)+"%")
 		argIdx++
 	}
