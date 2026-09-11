@@ -77,17 +77,28 @@ func (h *OAuthGRPCHandler) GetClient(ctx context.Context, req *oauthv1.GetClient
 	return domainToPbClient(client), nil
 }
 
+// parsePageToken extracts a numeric page offset. (#514 R299) the old
+// `v == 1 && err != nil` guard was dead code - a single-verb %d Sscanf
+// never returns v==1 with a non-nil err, so the "fall back to 0" comment
+// lied. Explicit contract: fully-parsed leading numbers kept, else 0.
+func parsePageToken(tok string) int {
+	offset := 0
+	if v, _ := fmt.Sscanf(tok, "%d", &offset); v != 1 {
+		offset = 0
+	}
+	return offset
+}
+
 func (h *OAuthGRPCHandler) ListClients(ctx context.Context, req *oauthv1.ListClientsRequest) (*oauthv1.ListClientsResponse, error) {
 	pageSize := int(req.GetPageSize())
 	if pageSize <= 0 {
 		pageSize = 50
 	}
-	offset := 0
-	if req.GetPageToken() != "" {
-		if v, err := fmt.Sscanf(req.GetPageToken(), "%d", &offset); v == 1 && err != nil {
-			// ignore parse error, use offset 0
-		}
-	}
+	// (#514 R299) Sscanf returns n=1 even for a partial parse ("123abc")
+	// with a non-nil err - the old `v == 1 && err != nil` guard never ran
+	// for garbage tokens (v==0) and kept the mutated offset while eating
+	// the error for partial ones. Reset unless fully parsed.
+	offset := parsePageToken(req.GetPageToken())
 
 	clients, total, err := h.svc.ListClients(ctx, pageSize, offset)
 	if err != nil {

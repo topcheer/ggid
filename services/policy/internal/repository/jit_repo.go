@@ -72,7 +72,10 @@ func (r *JITRequestRepository) EnsureSchema(ctx context.Context) error {
 
 func (r *JITRequestRepository) Create(ctx context.Context, req *JITRequest) error {
 	if r.pool == nil {
-		return nil
+		// (#514 R299) a nil pool on a MUTATING path must not fake success:
+		// callers believed the JIT request persisted and Approve/Revoke
+		// later found nothing. Honest error instead of silent skip.
+		return fmt.Errorf("jit repo: no database pool configured")
 	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO jit_requests (id, tenant_id, user_id, role_id, scope_type, scope_id, reason, duration_min, status, created_at, updated_at)

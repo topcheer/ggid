@@ -140,12 +140,16 @@ func (s *ExportService) ExportEvents(ctx context.Context, events []domain.AuditE
 		return nil, fmt.Errorf("unsupported export format: %s", format)
 	}
 	if err != nil {
+		// (#514 R299) remove the truncated partial file so downstream
+		// consumers of outputDir cannot mistake it for a valid export.
+		file.Close()
+		os.Remove(filePath)
 		return nil, fmt.Errorf("export %s: %w", format, err)
 	}
 
-	stat, _ := file.Stat()
+	stat, statErr := file.Stat()
 	var fileSize int64
-	if stat != nil {
+	if statErr == nil && stat != nil {
 		fileSize = stat.Size()
 	}
 
