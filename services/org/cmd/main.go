@@ -6,12 +6,10 @@ import (
 	"crypto/tls"
 	"flag"
 	"log"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -168,27 +166,13 @@ func main() {
 		ReadTimeout:       30 * time.Second, // (#507 R294) no request timeouts: a slow body or hung handler hung the conn forever
 		WriteTimeout:      60 * time.Second, // (#507 R294) org/policy have no streaming routes
 		IdleTimeout:       120 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#507 R295) inline recover removed - the pkg/middleware version
+		// carries the headersSent guard (panic-after-flush: log only,
+		// never append the 500 envelope into a partial body).
+		Handler: middleware.PanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
-			defer func() {
-				if rvr := recover(); rvr != nil {
-					// (#144 R58 sa-149 follow-up) same shape as
-					// pkg/middleware.PanicRecovery: JSON envelope with
-					// application/json and slog correlation instead of
-					// text/plain http.Error + bare log.Printf.
-					slog.Error("panic recovered in org handler",
-						"panic", rvr,
-						"request_id", r.Header.Get("X-Request-ID"),
-						"method", r.Method,
-						"path", r.URL.Path,
-						"stack", string(debug.Stack()))
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusInternalServerError)
-					_, _ = w.Write([]byte(`{"error":"internal server error"}`))
-				}
-			}()
 			protectedMux.ServeHTTP(w, r)
-		}),
+		})),
 	}
 
 	go func() {
