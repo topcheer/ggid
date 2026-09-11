@@ -236,6 +236,20 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 		// Handle members/{userId} and roles/{roleId} sub-paths
 		subParts := strings.SplitN(subPath, "/", 2)
 		if len(subParts) == 2 {
+			// (#511 R296) literal bulk sub-paths are checked BEFORE the
+			// generic members/{userId} dispatch: "bulk"/"bulk-remove" are
+			// action segments, not member IDs - the generic branch below
+			// used to swallow them and shadowed the bulk handlers into
+			// dead code on BOTH twin prefixes (organizations/ rewrites to
+			// orgs/ before this dispatch).
+			if subParts[0] == "members" && subParts[1] == "bulk" {
+				s.handleBulkAddMembers(w, r, id)
+				return
+			}
+			if subParts[0] == "members" && strings.HasPrefix(subParts[1], "bulk-remove") {
+				s.handleBulkRemoveMembers(w, r, id)
+				return
+			}
 			if subParts[0] == "members" {
 				s.handleOrgMemberByID(w, r, id, subParts[1])
 				return
@@ -250,14 +264,6 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 			}
 			if subParts[0] == "stats" {
 				s.handleOrgStats(w, r, id)
-				return
-			}
-			if subParts[0] == "members" && subParts[1] == "bulk" {
-				s.handleBulkAddMembers(w, r, id)
-				return
-			}
-			if subParts[0] == "members" && strings.HasPrefix(subParts[1], "bulk-remove") {
-				s.handleBulkRemoveMembers(w, r, id)
 				return
 			}
 		}
