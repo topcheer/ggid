@@ -165,6 +165,8 @@ func main() {
 		Addr:              cfg.HTTPAddr,
 		MaxHeaderBytes:    1 << 20,          // 1MB max headers
 		ReadHeaderTimeout: 10 * time.Second, // (#427 R220) slowloris: header read deadline
+		ReadTimeout:       30 * time.Second, // (#507 R294) no request timeouts: a slow body or hung handler hung the conn forever
+		WriteTimeout:      60 * time.Second, // (#507 R294) org/policy have no streaming routes
 		IdleTimeout:       120 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body

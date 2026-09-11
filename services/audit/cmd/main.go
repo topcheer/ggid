@@ -261,6 +261,8 @@ func main() {
 		Addr:              cfg.HTTPAddr,
 		MaxHeaderBytes:    1 << 20,          // 1MB max headers
 		ReadHeaderTimeout: 10 * time.Second, // (#427 R220) slowloris: header read deadline
+		ReadTimeout:       30 * time.Second, // (#507 R294) no request timeouts: hung handlers hung the conn forever
+		WriteTimeout:      10 * time.Minute, // (#507 R294) generous bound: audit has SSE (/api/v1/audit/stream) - a short WriteTimeout would kill live streams; EventSource clients auto-reconnect when this fires
 		IdleTimeout:       120 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
