@@ -97,18 +97,41 @@ func NewSIEMForwarder() *SIEMForwarder {
 // SetCAPool configures the forwarder to use a custom CA certificate pool
 // for TLS connections to SIEM destinations. This allows connecting to SIEM
 // servers that use self-signed or private CA certificates.
+// swapClient replaces the shared client WHOLESALE under the lock instead
+// of mutating the live client/Transport. (#497 R285) mutators wrote
+// f.client.Transport and TLSClientConfig in place while unlocked reader
+// paths (ForwardEvent -> forwardWithRetry, health checks) were mid-flight
+// on the same client - a data race plus net/http's "Transport must not be
+// modified after first use". In-flight readers keep the old (immutable
+// from their view) client; new calls pick up the swap.
+func (f *SIEMForwarder) swapClient(tc *tls.Config) {
+	old, ok := f.client.Transport.(*http.Transport)
+	nt := &http.Transport{
+		DialContext: ssrfSafeDialContext,
+	}
+	if ok {
+		nt = old.Clone()
+	}
+	nt.TLSClientConfig = tc
+	nc := *f.client // shallow copy: Timeout, CheckRedirect shared read-only
+	nc.Transport = nt
+	f.client = &nc
+}
+
+// httpClient returns the current client snapshot under the read lock.
+func (f *SIEMForwarder) httpClient() *http.Client {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.client
+}
+
 func (f *SIEMForwarder) SetCAPool(pool *x509.CertPool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	transport, ok := f.client.Transport.(*http.Transport)
-	if !ok {
-		transport = &http.Transport{}
-		f.client.Transport = transport
-	}
-	transport.TLSClientConfig = &tls.Config{
+	f.swapClient(&tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    pool,
-	}
+	})
 }
 
 // SetTLSConfig configures custom TLS settings for SIEM connections.
@@ -146,12 +169,7 @@ func (f *SIEMForwarder) SetTLSConfig(enabled bool, clientCert, clientKey, caCert
 		tc.RootCAs = pool
 	}
 
-	transport, ok := f.client.Transport.(*http.Transport)
-	if !ok {
-		transport = &http.Transport{}
-		f.client.Transport = transport
-	}
-	transport.TLSClientConfig = tc
+	f.swapClient(tc)
 
 	return nil
 }
@@ -228,7 +246,7 @@ func (f *SIEMForwarder) forwardWithRetry(destName string, dest *SIEMDestination,
 		if dest.AuthToken != "" {
 			req.Header.Set("Authorization", "Bearer "+dest.AuthToken)
 		}
-		resp, err := f.client.Do(req)
+		resp, err := f.httpClient().Do(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -262,7 +280,7 @@ func (f *SIEMForwarder) HealthCheck(destName string) bool {
 	if !ok {
 		return false
 	}
-	resp, err := f.client.Get(dest.URL + "/health")
+	resp, err := f.httpClient().Get(dest.URL + "/health")
 	if err != nil {
 		return false
 	}

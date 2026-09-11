@@ -52,7 +52,14 @@ func (s *HTTPServer) handleJITElevate(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: Use the authenticated caller's user ID, not a body-supplied one.
 	req.UserID = userID.String()
 
-	dur, _ := time.ParseDuration(req.Duration)
+	// (#497 R285) parse error was discarded - garbage duration ("2 h",
+	// "45min") silently became the 4h default: a stored grant that differs
+	// from requester intent with no failure signal. Honest 400.
+	dur, derr := time.ParseDuration(req.Duration)
+	if derr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "duration must be a Go duration string (e.g. 90m, 2h)"})
+		return
+	}
 	if dur == 0 {
 		dur = 4 * time.Hour
 	}

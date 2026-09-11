@@ -11,23 +11,23 @@ import (
 
 // ABACPolicySet represents an importable/exportable set of ABAC policies.
 type ABACPolicySet struct {
-	ID        string         `json:"id"`
-	TenantID  string         `json:"tenant_id"`
-	Name      string         `json:"name"`
-	Version   string         `json:"version"`
-	Policies  []ABACPolicyItem `json:"policies"`
-	ExportedAt string        `json:"exported_at"`
+	ID         string           `json:"id"`
+	TenantID   string           `json:"tenant_id"`
+	Name       string           `json:"name"`
+	Version    string           `json:"version"`
+	Policies   []ABACPolicyItem `json:"policies"`
+	ExportedAt string           `json:"exported_at"`
 }
 
 type ABACPolicyItem struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Resource    string         `json:"resource"`
-	Action      string         `json:"action"`
-	Effect      string         `json:"effect"` // allow, deny
-	Conditions  map[string]any `json:"conditions"`
-	Priority    int            `json:"priority"`
-	Enabled     bool           `json:"enabled"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Resource   string         `json:"resource"`
+	Action     string         `json:"action"`
+	Effect     string         `json:"effect"` // allow, deny
+	Conditions map[string]any `json:"conditions"`
+	Priority   int            `json:"priority"`
+	Enabled    bool           `json:"enabled"`
 }
 
 var (
@@ -41,9 +41,9 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 	switch r.Method {
 	case http.MethodGet:
 		tenantID, tok := requireTenantHeader(w, r)
-	if !tok {
-		return
-	}
+		if !tok {
+			return
+		}
 		abacPolicyMu.RLock()
 		result := []*ABACPolicySet{}
 		for _, ps := range abacPolicies {
@@ -62,9 +62,16 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 	case http.MethodPost:
 		var ps ABACPolicySet
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&ps); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&ps); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		// (#497 R285) array cap: the policies are retained forever in the
+		// in-memory abacPolicies map with no eviction - a 1MB body packs
+		// ~30k minimal items per import request. Capped like the #494
+		// family; the un-evicted map itself is recorded as design debt.
+		if len(ps.Policies) > 500 {
+			writeJSONError(w, http.StatusBadRequest, "policies limited to 500 items per import")
 			return
 		}
 		if ps.Name == "" {
@@ -80,9 +87,9 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 		abacPolicies[ps.ID] = &ps
 		abacPolicyMu.Unlock()
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"status":          "imported",
-			"policy_set_id":   ps.ID,
-			"policies_count":  len(ps.Policies),
+			"status":         "imported",
+			"policy_set_id":  ps.ID,
+			"policies_count": len(ps.Policies),
 		})
 
 	default:

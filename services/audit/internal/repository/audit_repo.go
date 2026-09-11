@@ -2,8 +2,8 @@ package repository
 
 import (
 	"context"
-	stderrors "errors"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"strings"
 	"time"
@@ -361,6 +361,9 @@ func (r *AuditRepository) GetStats(ctx context.Context, tenantID uuid.UUID, sinc
 		tenantID, since,
 	).Scan(&stats.FailedLogins24h); err != nil {
 		return nil, fmt.Errorf("count failed logins: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return stats, nil

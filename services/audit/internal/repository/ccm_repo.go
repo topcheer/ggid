@@ -133,6 +133,9 @@ func (r *CCMRepository) ListLatest(ctx context.Context, tenantID uuid.UUID) ([]*
 		}
 		records = append(records, rec)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return records, nil
 }
 
@@ -149,6 +152,7 @@ func (r *CCMRepository) ListHistory(ctx context.Context, tenantID uuid.UUID, con
 		Next() bool
 		Close()
 		Scan(dest ...any) error
+		Err() error
 	}
 	var err error
 
@@ -177,6 +181,9 @@ func (r *CCMRepository) ListHistory(ctx context.Context, tenantID uuid.UUID, con
 			continue
 		}
 		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return records, nil
 }

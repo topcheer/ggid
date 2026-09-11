@@ -93,6 +93,9 @@ func (r *ComplianceMappingRepository) ListByFramework(ctx context.Context, tenan
 		}
 		results = append(results, m)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -124,6 +127,9 @@ func (r *ComplianceMappingRepository) ListAll(ctx context.Context, tenantID uuid
 			return nil, err
 		}
 		results = append(results, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return results, nil
 }

@@ -131,6 +131,9 @@ func (r *ThreatIntelRepository) ListSources(ctx context.Context, tenantID uuid.U
 		}
 		sources = append(sources, s)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return sources, nil
 }
 
@@ -258,6 +261,9 @@ func (r *ThreatIntelRepository) Stats(ctx context.Context, tenantID uuid.UUID) (
 			stats.ByType[t] = c
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	return stats, nil
 }
@@ -299,6 +305,9 @@ func (r *ThreatIntelRepository) ListEnabledSources(ctx context.Context) ([]Threa
 			return nil, err
 		}
 		sources = append(sources, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return sources, nil
 }

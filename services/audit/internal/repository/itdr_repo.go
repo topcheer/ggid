@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -184,6 +185,9 @@ func (r *ITDRRepository) ListDetections(ctx context.Context, f domain.DetectionF
 		}
 		detections = append(detections, d)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
 
 	return detections, total, nil
 }
@@ -248,6 +252,9 @@ func (r *ITDRRepository) GetStats(ctx context.Context, tenantID uuid.UUID, since
 		rows.Scan(&st, &cnt)
 		stats.ByStatus[st] = cnt
 	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("itdr stats: by-status query failed", "error", err)
+	}
 	rows.Close()
 
 	// By rule.
@@ -257,6 +264,9 @@ func (r *ITDRRepository) GetStats(ctx context.Context, tenantID uuid.UUID, since
 		var cnt int
 		rows.Scan(&rule, &cnt)
 		stats.ByRule[rule] = cnt
+	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("itdr stats: by-rule query failed", "error", err)
 	}
 	rows.Close()
 
