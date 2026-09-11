@@ -594,7 +594,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	if serr := rbac.EnsureSystemPermissions(r.Context(), rbac.NewPgxTx(tx)); serr != nil {
 		slog.Error("bootstrap: failed to ensure permission catalog", "error", serr)
 	}
-	// (#496 R281) was a per-key Exec loop (10-30 round trips per tenant
+	// (#493 R281) was a per-key Exec loop (10-30 round trips per tenant
 	// bootstrap); set-based UNNEST instead - direct copy of the identity
 	// twin fix (#449 R236 sa-100: clause order matters, UNNEST precedes
 	// the JOIN whose ON references u.pk).

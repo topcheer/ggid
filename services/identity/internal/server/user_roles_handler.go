@@ -226,7 +226,7 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 
 		// SECURITY: only delete roles within the caller's tenant.
 		// (#79 R36) The fail-closed tenant check guarantees callerTenantID != "".
-		// (#495 R281) parent-side check added: the grant arm (:164-172,
+		// (#492 R281) parent-side check added: the grant arm (:164-172,
 		// BOLA protection) verifies the USER belongs to the caller's
 		// tenant; the delete arm checked only the role - a caller could
 		// strip roles from a cross-tenant user_id (legacy/seed rows).

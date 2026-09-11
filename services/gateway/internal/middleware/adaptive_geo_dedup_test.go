@@ -144,7 +144,7 @@ func TestRequestDeduplicator_Delete(t *testing.T) {
 }
 
 func TestDedupMiddleware_CacheHit(t *testing.T) {
-	// (#494 R281) keys are tenant:user-scoped now - seed via a real first
+	// (#492 R281) keys are tenant:user-scoped now - seed via a real first
 	// request instead of a manually-Set bare key (the old test pinned the
 	// insecure cross-user-shareable contract).
 	d := NewRequestDeduplicator(5 * time.Minute)
@@ -184,7 +184,7 @@ func TestDedupMiddleware_CacheHit(t *testing.T) {
 	}
 }
 
-// (#494 R281) cross-user isolation: the same Idempotency-Key from a
+// (#492 R281) cross-user isolation: the same Idempotency-Key from a
 // different tenant/user must NOT hit the first user's cached response.
 func TestDedupMiddleware_CrossUserIsolation(t *testing.T) {
 	d := NewRequestDeduplicator(5 * time.Minute)

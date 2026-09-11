@@ -18,7 +18,7 @@ import (
 // backupCodesGenerateRequest is the body for POST /api/v1/auth/mfa/backup-codes/generate.
 type backupCodesGenerateRequest struct {
 	UserID string `json:"user_id"`
-	// (#495 R281) password re-auth: backup-code regeneration mints
+	// (#492 R281) password re-auth: backup-code regeneration mints
 	// single-use MFA-bypass credentials and returns them in plaintext -
 	// the exact threat model mfaDisable's KB-269 password gate defends
 	// (stolen session token), previously with zero re-auth here.
@@ -69,7 +69,7 @@ func (h *Handler) backupCodesGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (#495 R281) KB-269-family step-up: require password re-auth before
+	// (#492 R281) KB-269-family step-up: require password re-auth before
 	// minting new backup codes (mirror of mfaDisable in http.go:1516).
 	// A stolen session token must not be enough to obtain persistent
 	// MFA-bypass credentials.

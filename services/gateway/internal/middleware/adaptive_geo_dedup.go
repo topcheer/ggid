@@ -237,7 +237,7 @@ func DedupMiddleware(dedup *RequestDeduplicator) func(http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
-			// SECURITY (#494 R281): the bare header value was the WHOLE
+			// SECURITY (#492 R281): the bare header value was the WHOLE
 			// cache key - two tenants/users sending the same Idempotency-Key
 			// would share a cached response (cross-user data leak) the
 			// moment this middleware is wired. Scope it like coalesceKey
