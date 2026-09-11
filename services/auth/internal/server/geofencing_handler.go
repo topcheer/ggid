@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"log/slog"
 )
 
 // (#140 R57) ISO-3166 alpha-2 country codes and conservative region
@@ -119,18 +120,29 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "missing rule id")
 			return
 		}
-		geofenceStore.Lock()
-		rule, exists := geofenceStore.rules[ruleID]
-		if exists && rule.TenantID == tenantID {
-			delete(geofenceStore.rules, ruleID)
-		}
-		geofenceStore.Unlock()
-
-		// Delete from DB.
+		// (#502 R289) memory was deleted FIRST and the DB error discarded -
+		// the row survived in DB and the rule resurrected on restart.
+		// Order is now DB-first; memory only follows a successful delete.
+		dbDeleteOK := true
 		if h.pool != nil {
-			_, _ = h.pool.Exec(r.Context(),
+			_, derr := h.pool.Exec(r.Context(),
 				"DELETE FROM geofence_rules WHERE id = $1 AND tenant_id = $2",
 				ruleID, tenantID)
+			if derr != nil {
+				slog.Error("geofence delete: DB failed - keeping in-memory rule consistent", "error", derr)
+				dbDeleteOK = false
+			}
+		}
+		if dbDeleteOK {
+			geofenceStore.Lock()
+			rule, exists := geofenceStore.rules[ruleID]
+			if exists && rule.TenantID == tenantID {
+				delete(geofenceStore.rules, ruleID)
+			}
+			geofenceStore.Unlock()
+		} else {
+			writeError(w, http.StatusInternalServerError, "failed to delete geofence rule")
+			return
 		}
 
 		w.WriteHeader(http.StatusNoContent)

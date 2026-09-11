@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"log/slog"
 )
 
 // containsAdminScope checks if X-Scopes header contains platform:admin or tenant:admin.
@@ -212,8 +213,14 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 	// Active incidents count
 	activeIncidents := 0
 	if s.pool != nil {
-		_ = s.pool.QueryRow(r.Context(),
-			`SELECT COUNT(*) FROM audit_incidents WHERE status IN ('open', 'investigating')`).Scan(&activeIncidents)
+		// (#502 R289) error was discarded - a failed count reported ZERO
+		// open incidents on the global dashboard.
+		if aerr := s.pool.QueryRow(r.Context(),
+			`SELECT COUNT(*) FROM audit_incidents WHERE status IN ('open', 'investigating')`).Scan(&activeIncidents); aerr != nil {
+			slog.Warn("global dashboard: active-incident count failed", "error", aerr)
+			writeJSONError(w, http.StatusInternalServerError, "failed to count active incidents")
+			return
+		}
 	}
 
 	// Per-tenant threat summary

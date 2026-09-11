@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"log/slog"
 )
 
 // NIST 800-207 Zero-Trust posture dimensions.
@@ -22,7 +23,11 @@ func (s *HTTPServer) handleSecurityPosture(w http.ResponseWriter, r *http.Reques
 
 	tenantID := tenantIDFromRequest(r)
 
-	dimensions := s.calculatePostureDimensions(tenantID)
+	dimensions, cerr := s.calculatePostureDimensions(tenantID)
+	if cerr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to compute security posture")
+		return
+	}
 	overall := weightedScore(dimensions)
 	grade := scoreToGrade(overall)
 	recs := generateRecommendations(dimensions)
@@ -113,11 +118,11 @@ type postureDimensions struct {
 	Workload int `json:"workload_score"`
 }
 
-func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimensions {
+func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) (postureDimensions, error) {
 	d := postureDimensions{Identity: 100, Device: 100, Network: 100, Data: 100, Workload: 100}
 
 	if s.pool == nil {
-		return d
+		return d, nil
 	}
 	ctx, cancel := contextWithTimeout(5 * time.Second)
 	defer cancel()
@@ -134,7 +139,10 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 	var failedLogins, uniqueIPs int
 	var tamperIssues, openIncidents, highSeverityThreats int
 	_ = activeSessions // scanned for completeness; not used in scoring
-	_ = s.pool.QueryRow(ctx, `
+	// (#502 R289) the Scan error was discarded: a failed/timed-out query
+	// left every counter at zero, scoring the tenant a PERFECT posture and
+	// persisting that fabricated row to history (compliance false-comfort).
+	qerr := s.pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM users WHERE tenant_id = $1 AND deleted_at IS NULL),
 			(SELECT count(DISTINCT user_id) FROM mfa_devices WHERE tenant_id = $1 AND enabled=true),
@@ -149,6 +157,12 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 		tenantID).Scan(&totalUsers, &mfaUsers, &inactiveUsers, &activeSessions,
 		&revokedToday, &failedLogins, &uniqueIPs, &tamperIssues,
 		&openIncidents, &highSeverityThreats)
+	if qerr != nil {
+		// Refuse to fabricate: zero counters would score a PERFECT posture
+		// and persist that row to history.
+		slog.Warn("security posture query failed - refusing to fabricate a perfect score", "error", qerr)
+		return postureDimensions{}, qerr
+	}
 
 	// --- Identity dimension ---
 	if totalUsers > 0 {
@@ -174,7 +188,7 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) postureDimen
 	// --- Workload dimension ---
 	d.Workload = clampScore(100 - openIncidents*5 - highSeverityThreats*10)
 
-	return d
+	return d, nil
 }
 
 func weightedScore(d postureDimensions) int {

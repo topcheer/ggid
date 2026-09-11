@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"log/slog"
 )
 
 // BiometricTemplate stores an encrypted biometric template.
@@ -97,12 +98,23 @@ func (h *Handler) handleBiometricEnroll(w http.ResponseWriter, r *http.Request) 
 	biometricMu.Unlock()
 
 	// DB persistence
+	// (#502 R289) the Exec error was discarded: 201 "enrolled" while the
+	// factor lived only in memory and vanished on restart. On failure the
+	// in-memory entry is compensated away before the honest 500.
 	if h.pool != nil {
-		_, _ = h.pool.Exec(r.Context(), `
+		_, derr := h.pool.Exec(r.Context(), `
 			INSERT INTO auth_biometrics (id, user_id, template_hash, device_id, algorithm, enabled)
 			VALUES ($1, $2, $3, $4, $5, true)
 			ON CONFLICT (id) DO UPDATE SET template_hash = $3`,
 			tmpl.ID, tmpl.UserID, tmpl.TemplateEnc, tmpl.DeviceType, "AES-GCM")
+		if derr != nil {
+			slog.Error("biometric enroll: DB persist failed - compensating memory entry", "error", derr)
+			biometricMu.Lock()
+			delete(biometrics, tmpl.ID)
+			biometricMu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to persist biometric enrollment")
+			return
+		}
 	} else if h.memMapRepo != nil {
 		h.memMapRepo.StoreJSON(r.Context(), "auth_biometric_json", tmpl.ID, map[string]any{
 			"id": tmpl.ID, "user_id": tmpl.UserID,

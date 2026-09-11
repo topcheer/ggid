@@ -144,6 +144,12 @@ func (s *HTTPServer) handleAlertWebhooks(w http.ResponseWriter, r *http.Request)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+			// (#502 R289) a DB delete failure previously fell through to the
+			// in-memory fallback: 204 with the DB row alive, or a 404 "not
+			// found" that conflated delete-failure with nonexistence.
+			slog.Error("alert webhook delete: DB failed", "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete webhook")
+			return
 		}
 		// In-memory fallback: filter by id AND tenant
 		globalAlertWebhooks.mu.Lock()

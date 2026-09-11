@@ -368,6 +368,13 @@ func (h *HTTPHandler) sbTargets(w http.ResponseWriter, r *http.Request, tc *ggid
 		if t.TTLSeconds == 0 {
 			t.TTLSeconds = 3600
 		}
+		// (#501 R289) SECURITY: bound the TTL (mirrors sdjwt_handler R40):
+		// there was no upper bound, so an admin could mint "short-lived"
+		// dynamic credentials with ttl_seconds up to 2^31-1 (~68 years).
+		if t.TTLSeconds < 1 || t.TTLSeconds > 86400 {
+			writeJSONError(w, http.StatusBadRequest, "ttl_seconds must be between 1 and 86400")
+			return
+		}
 		t.Enabled = true
 		if h.secretBrokerRepo != nil {
 			if err := h.secretBrokerRepo.CreateTarget(r.Context(), &t); err != nil {
@@ -417,6 +424,12 @@ func (h *HTTPHandler) sbTargetByID(w http.ResponseWriter, r *http.Request, tc *g
 		}
 		if t.TTLSeconds == 0 {
 			t.TTLSeconds = 3600
+		}
+		// (#501 R289) same bound as create - the update path had the
+		// identical unbounded-TTL hole.
+		if t.TTLSeconds < 1 || t.TTLSeconds > 86400 {
+			writeJSONError(w, http.StatusBadRequest, "ttl_seconds must be between 1 and 86400")
+			return
 		}
 		t.ID = id
 		if tc != nil {

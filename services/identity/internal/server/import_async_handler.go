@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -72,6 +73,15 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 		}
 
 		records, err = parseRecords(data, format)
+		if err != nil {
+			// (#501 R289) filename said one thing, bytes say another:
+			// retry once with the sniffed format before failing.
+			if alt := sniffFormat(data); alt != format {
+				if r2, e2 := parseRecords(data, alt); e2 == nil {
+					records, format, err = r2, alt, nil
+				}
+			}
+		}
 		if err != nil {
 			slog.Warn("import validation error", "error", err)
 			writeJSONError(w, http.StatusBadRequest, "invalid import request")
@@ -233,11 +243,25 @@ func (h *HTTPHandler) handleImportAsyncList(w http.ResponseWriter, r *http.Reque
 }
 
 // detectFormat infers the file format from the filename extension.
+// (#501 R289) filenames are client-controlled; a JSON payload named .csv
+// misroutes into the CSV parser. The caller falls back to sniffing the
+// actual bytes when the suffix-derived parse fails.
 func detectFormat(filename string) string {
 	if strings.HasSuffix(strings.ToLower(filename), ".csv") {
 		return "csv"
 	}
 	return "json"
+}
+
+// sniffFormat looks at the payload bytes: JSON imports are either a JSON
+// array/object or our {"users": [...]} envelope; anything else with commas
+// and newlines is treated as CSV by the parser anyway.
+func sniffFormat(data []byte) string {
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		return "json"
+	}
+	return "csv"
 }
 
 // parseRecords parses user records from JSON or CSV data.

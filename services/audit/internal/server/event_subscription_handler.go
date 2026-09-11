@@ -111,7 +111,12 @@ func (s *HTTPServer) handleEventSubscription(w http.ResponseWriter, r *http.Requ
 				writeJSONError(w, http.StatusNotFound, "subscription not found")
 				return
 			}
-			_ = s.memMapRepo2.DeleteJSON(r.Context(), "audit_event_subscriptions", id)
+			// (#502 R289) the delete error was discarded and 204 was written
+			// unconditionally - a failed unsubscribe kept delivering events.
+			if derr := s.memMapRepo2.DeleteJSON(r.Context(), "audit_event_subscriptions", id); derr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete subscription")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return

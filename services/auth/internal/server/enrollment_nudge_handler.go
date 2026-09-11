@@ -132,6 +132,11 @@ func (h *Handler) handleEnrollmentDismiss(w http.ResponseWriter, r *http.Request
 	if days <= 0 {
 		days = 7
 	}
+	// (#501 R289) upper-bound the dismissal: days=2^31-1 would suppress
+	// the nudge indefinitely via AddDate overflow; cap at one year.
+	if days > 365 {
+		days = 365
+	}
 
 	// Ensure the nudge row exists first.
 	if h.enrollmentNudgeRepo != nil {

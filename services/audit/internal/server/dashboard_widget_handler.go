@@ -86,7 +86,13 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 		if s.memMapRepo2 != nil {
 			// (#459 R251) predicate read: rows are filtered by dashboard_id
 			// in SQL now (was: full-table scan + Go-side match).
-			rows, _ := s.memMapRepo2.ListJSONByColumn(r.Context(), "dashboard_widgets", "dashboard_id", dashboardID, 1000)
+			// (#502 R289) error was discarded - a failed read surfaced as
+			// 200 with an empty widget list.
+			rows, lerr := s.memMapRepo2.ListJSONByColumn(r.Context(), "dashboard_widgets", "dashboard_id", dashboardID, 1000)
+			if lerr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list widgets")
+				return
+			}
 			for _, row := range rows {
 				if amGetString(row, "dashboard_id") != dashboardID {
 					continue // belt-and-suspenders: SQL already filtered
@@ -109,7 +115,12 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if s.memMapRepo2 != nil {
-			s.memMapRepo2.DeleteJSON(r.Context(), "dashboard_widgets", widgetID)
+			// (#502 R289) the delete error was ignored and 204 written
+			// unconditionally.
+			if derr := s.memMapRepo2.DeleteJSON(r.Context(), "dashboard_widgets", widgetID); derr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete widget")
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 
