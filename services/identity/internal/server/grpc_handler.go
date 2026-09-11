@@ -138,17 +138,31 @@ func (h *IdentityGRPCHandler) GetUser(ctx context.Context, req *identityv1.GetUs
 	return domainToPbUser(user), nil
 }
 
-func (h *IdentityGRPCHandler) ListUsers(ctx context.Context, req *identityv1.ListUsersRequest) (*identityv1.ListUsersResponse, error) {
-	pageSize := int(req.GetPageSize())
-	if pageSize <= 0 {
+// (#513 R298) clamp gRPC list pagination to the same bounds as the HTTP
+// twin (user_search_handler.go: n<=100, offset<=100000).
+func clampListBounds(pageSize, offset int) (int, int) {
+	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 50
 	}
+	if offset < 0 || offset > 100000 {
+		offset = 0
+	}
+	return pageSize, offset
+}
+
+func (h *IdentityGRPCHandler) ListUsers(ctx context.Context, req *identityv1.ListUsersRequest) (*identityv1.ListUsersResponse, error) {
+	pageSize := int(req.GetPageSize())
 	offset := 0
 	if req.GetPageToken() != "" {
 		if v, err := strconv.Atoi(req.GetPageToken()); err == nil {
 			offset = v
 		}
 	}
+	// (#513 R298) mirror the HTTP twin bounds (user_search_handler.go:
+	// n<=100, offset<=100000). The repo layer clamps LIMIT anyway, but a
+	// negative pageToken reached SQL as a negative OFFSET ("OFFSET must not
+	// be negative" -> 500) and huge offsets forced skip-scans.
+	pageSize, offset = clampListBounds(pageSize, offset)
 
 	filter := &domain.ListUsersFilter{
 		TenantID: tenantFromContextOrEnv(ctx),

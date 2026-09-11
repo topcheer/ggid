@@ -1816,6 +1816,12 @@ func (h *Handler) passwordHistory(w http.ResponseWriter, r *http.Request) {
 
 // lockoutPolicy handles GET/PUT /api/v1/auth/lockout-policy.
 // Configures the account lockout threshold and duration.
+// (#513 R298) login-velocity twin bounds (#168 R67) applied to the
+// password-policy hot-update path: 0 < d <= 168h.
+func validLockDuration(d time.Duration) bool {
+	return d > 0 && d <= 168*time.Hour
+}
+
 func (h *Handler) lockoutPolicy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1847,6 +1853,14 @@ func (h *Handler) lockoutPolicy(w http.ResponseWriter, r *http.Request) {
 			d, err := time.ParseDuration(*req.LockDuration)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "invalid lock_duration format (e.g. '15m', '1h')")
+				return
+			}
+			// (#513 R298) mirror the login-velocity twin (#168 R67): a
+			// negative duration flowed into locked_until = NOW() + negative
+			// -> past timestamp -> lockout check never true (fail-open);
+			// 100000h was a de-facto permanent lock.
+			if !validLockDuration(d) {
+				writeError(w, http.StatusBadRequest, "lock_duration out of range (must be > 0 and <= 168h)")
 				return
 			}
 			policy.LockDuration = d

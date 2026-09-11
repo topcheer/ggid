@@ -60,6 +60,14 @@ func (s *HTTPServer) handleJITElevate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "duration must be a Go duration string (e.g. 90m, 2h)"})
 		return
 	}
+	if dur < 0 {
+		// (#513 R298) mirror the request-path clamp (jit_handler.go:99):
+		// negative durations passed all three gates below and reached the
+		// approve side (which does not revalidate) as an already-expired
+		// ACTIVE grant.
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "duration must be positive"})
+		return
+	}
 	if dur == 0 {
 		dur = 4 * time.Hour
 	}

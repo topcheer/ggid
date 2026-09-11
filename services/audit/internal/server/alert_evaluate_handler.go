@@ -13,6 +13,17 @@ import (
 // POST /api/v1/audit/alerts/evaluate — manually trigger alert rule evaluation.
 // Body: {"rule_id": "...", "time_range": "1h", "tenant_id": "..."}
 // Returns triggered alerts with details.
+// (#513 R298) mirror the ITDR twin bound (itdr_handler.go: d <= 168h):
+// "876000h" used to pass and forced a ~100-year full-history scan per
+// request. Invalid/out-of-range falls back to 1h like the twin.
+func parseEvalWindow(s string) time.Duration {
+	dur, err := time.ParseDuration(s)
+	if err != nil || dur <= 0 || dur > 168*time.Hour {
+		return time.Hour
+	}
+	return dur
+}
+
 func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -39,10 +50,7 @@ func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request)
 	if req.TimeRange == "" {
 		req.TimeRange = "1h"
 	}
-	dur, err := time.ParseDuration(req.TimeRange)
-	if err != nil || dur <= 0 {
-		dur = time.Hour
-	}
+	dur := parseEvalWindow(req.TimeRange)
 
 	since := time.Now().UTC().Add(-dur)
 	var triggered []map[string]any
