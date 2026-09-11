@@ -41,12 +41,23 @@ func (h *Handler) handleTerminationReasons(w http.ResponseWriter, r *http.Reques
 	fromStr := r.URL.Query().Get("from")
 	toStr := r.URL.Query().Get("to")
 
+	// (#495 R283) parse errors were discarded - a garbage from=/to=
+	// silently became a zero time, which the filter below treats as
+	// "no bound" (filter bypass). Honest 400 instead.
 	var fromTime, toTime time.Time
 	if fromStr != "" {
-		fromTime, _ = time.Parse(time.RFC3339, fromStr)
+		var perr error
+		if fromTime, perr = time.Parse(time.RFC3339, fromStr); perr != nil {
+			writeError(w, http.StatusBadRequest, "from must be RFC3339")
+			return
+		}
 	}
 	if toStr != "" {
-		toTime, _ = time.Parse(time.RFC3339, toStr)
+		var perr error
+		if toTime, perr = time.Parse(time.RFC3339, toStr); perr != nil {
+			writeError(w, http.StatusBadRequest, "to must be RFC3339")
+			return
+		}
 	}
 
 	terminationStore.RLock()
@@ -76,10 +87,10 @@ func (h *Handler) handleTerminationReasons(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_terminations":   total,
-		"reason_distribution":  reasonCounts,
-		"reason_percentage":    reasonPct,
-		"entries":              filtered,
+		"total_terminations":  total,
+		"reason_distribution": reasonCounts,
+		"reason_percentage":   reasonPct,
+		"entries":             filtered,
 		"pie_chart_data": func() []map[string]any {
 			data := []map[string]any{}
 			for reason, count := range reasonCounts {

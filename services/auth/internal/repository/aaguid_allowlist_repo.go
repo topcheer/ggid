@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,12 +14,12 @@ import (
 
 // AAGUIDRecord represents an approved authenticator entry persisted in PostgreSQL.
 type AAGUIDRecord struct {
-	AAGUID      string     `json:"aaguid"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Status      string     `json:"status"` // approved | denied | deprecated
-	AddedBy     string     `json:"added_by"`
-	AddedAt     time.Time  `json:"added_at"`
+	AAGUID      string    `json:"aaguid"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Status      string    `json:"status"` // approved | denied | deprecated
+	AddedBy     string    `json:"added_by"`
+	AddedAt     time.Time `json:"added_at"`
 }
 
 // AAGUID status constants.
@@ -99,9 +101,16 @@ func (r *AAGUIDAllowlistRepository) List(ctx context.Context) ([]*AAGUIDRecord, 
 	for rows.Next() {
 		var rec AAGUIDRecord
 		if err := rows.Scan(&rec.AAGUID, &rec.Name, &rec.Description, &rec.Status, &rec.AddedBy, &rec.AddedAt); err != nil {
+			// (#495 R283) bad row was swallowed silently AND the loop-end
+			// error was never checked - a security allowlist could return
+			// partially with no signal at all.
+			slog.Warn("aaguid allowlist: row scan failed", "error", err)
 			continue
 		}
 		records = append(records, &rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list aaguid allowlist: %w", err)
 	}
 	return records, nil
 }

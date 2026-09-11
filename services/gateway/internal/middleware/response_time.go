@@ -51,15 +51,12 @@ func ResponseTimeMiddleware(tracker *ResponseTimeTracker) func(http.Handler) htt
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			rw := &responseTimeWriter{ResponseWriter: w, status: http.StatusOK}
+			rw := &responseTimeWriter{ResponseWriter: w, status: http.StatusOK, started: start}
 
 			next.ServeHTTP(rw, r)
 
 			elapsed := time.Since(start)
 			ms := float64(elapsed.Microseconds()) / 1000.0
-
-			// Set response header
-			w.Header().Set("X-Response-Time", fmt.Sprintf("%.3fms", ms))
 
 			// Record in Prometheus
 			responseTimeHist.WithLabelValues(r.Method, r.URL.Path, strconv.Itoa(rw.status)).Observe(elapsed.Seconds())
@@ -105,18 +102,34 @@ func (t *ResponseTimeTracker) Percentiles() (p50, p99 float64) {
 	return sorted[p50Idx], sorted[p99Idx]
 }
 
-// responseTimeWriter captures the status code.
+// responseTimeWriter captures the status code and stamps the latency
+// header BEFORE the response commits (headers set after WriteHeader are
+// silently dropped).
 type responseTimeWriter struct {
 	http.ResponseWriter
-	status int
+	status  int
+	started time.Time
 }
 
 func (w *responseTimeWriter) WriteHeader(code int) {
 	w.status = code
+	// (#495 R283) the header was previously set on the OUTSIDE writer
+	// after next.ServeHTTP returned - the response was already committed,
+	// so X-Response-Time was a silent dead write, never sent. Stamp it
+	// here, just before the status line goes out.
+	if !w.started.IsZero() {
+		w.Header().Set("X-Response-Time", fmt.Sprintf("%.3fms", float64(time.Since(w.started).Microseconds())/1000.0))
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *responseTimeWriter) Write(b []byte) (int, error) {
+	// (#495 R283) handlers that never call WriteHeader get an implicit
+	// 200 on first Write - stamp the header there too (once, guarded by
+	// started zero-check reused as sentinel below).
+	if w.status == http.StatusOK && w.Header().Get("X-Response-Time") == "" {
+		w.Header().Set("X-Response-Time", fmt.Sprintf("%.3fms", float64(time.Since(w.started).Microseconds())/1000.0))
+	}
 	return w.ResponseWriter.Write(b)
 }
 

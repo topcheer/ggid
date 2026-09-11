@@ -57,6 +57,11 @@ func (r *PermissionRepository) ListByTenant(ctx context.Context, tenantID uuid.U
 		}
 		perms = append(perms, p)
 	}
+	// (#495 R283) rows.Err(): a dropped connection mid-iteration ended the
+	// loop silently - a TRUNCATED permission list returned as complete.
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return perms, nil
 }
 
@@ -79,6 +84,11 @@ func (r *PermissionRepository) FindByResourceAction(ctx context.Context, tenantI
 			return nil, err
 		}
 		perms = append(perms, p)
+	}
+	// (#495 R283) rows.Err(): a dropped connection mid-iteration ended the
+	// loop silently - a TRUNCATED permission list returned as complete.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return perms, nil
 }

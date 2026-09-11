@@ -95,6 +95,9 @@ func (r *RoleRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID, l
 		}
 		roles = append(roles, role)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
 	return roles, nil
 }
 
@@ -148,6 +151,9 @@ func (r *RoleRepository) GetAncestorChain(ctx context.Context, roleID uuid.UUID)
 			return nil, err
 		}
 		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("role ids: %w", err)
 	}
 	return ids, nil
 }
@@ -218,6 +224,9 @@ func (r *RoleRepository) GetRolePermissionsByRole(ctx context.Context, roleIDs [
 		}
 		result[roleID] = append(result[roleID], p)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("role permissions map: %w", err)
+	}
 	return result, nil
 }
 
@@ -242,6 +251,9 @@ func (r *RoleRepository) GetRolePermissions(ctx context.Context, roleIDs []uuid.
 			return nil, err
 		}
 		perms = append(perms, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("permissions: %w", err)
 	}
 	return perms, nil
 }

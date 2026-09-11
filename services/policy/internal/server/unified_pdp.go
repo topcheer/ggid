@@ -117,6 +117,10 @@ func (r *pdpRepo) ListDecisions(ctx context.Context, tenantID uuid.UUID, limit, 
 		m["created_at"] = createdAt
 		result = append(result, m)
 	}
+	// (#495 R283) truncated decision log was returned as complete.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list decisions: %w", err)
+	}
 	return result, nil
 }
 
