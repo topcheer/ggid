@@ -105,6 +105,17 @@ func (s *ExportService) ExportEvents(ctx context.Context, events []domain.AuditE
 		truncated = true
 	}
 
+	// (#512 R297) validate the export format BEFORE it flows into the
+	// output filename: format is interpolated into the filename and the
+	// O_CREATE below used to run BEFORE the format whitelist switch
+	// rejected it - a format containing path separators escaped outputDir
+	// via filepath.Join and wrote a file before the default branch fired.
+	switch format {
+	case ExportCSV, ExportJSON, ExportParquet:
+	default:
+		return nil, fmt.Errorf("unsupported export format: %s", format)
+	}
+
 	// Generate output file.
 	filename := fmt.Sprintf("audit_export_%s_%d.%s", filter.TenantID, time.Now().Unix(), format)
 	filePath := filepath.Join(s.outputDir, filename)
