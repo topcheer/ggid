@@ -1912,7 +1912,15 @@ func (h *Handler) handleWebAuthnListCredentials(w http.ResponseWriter, r *http.R
 	}
 	// Get tenant from context, or fallback to X-Tenant-ID header
 	tc, err := ggidtenant.FromContext(r.Context())
-	tenantID := tc.TenantID
+	// (#493 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
+	// returns (nil, err) when absent, so the documented X-Tenant-ID fallback
+	// was dead code behind a nil-deref panic (recovered as a 500).
+	var tenantID uuid.UUID
+	if err != nil || tc == nil {
+		tenantID = uuid.Nil
+	} else {
+		tenantID = tc.TenantID
+	}
 	if err != nil || tenantID == uuid.Nil {
 		// Fallback to X-Tenant-ID header (set by gateway)
 		tenantID, _ = uuid.Parse(r.Header.Get("X-Tenant-ID"))
@@ -1980,7 +1988,15 @@ func (h *Handler) handleWebAuthnDeleteCredential(w http.ResponseWriter, r *http.
 	}
 	// Get tenant from context, or fallback to X-Tenant-ID header
 	tc, err := ggidtenant.FromContext(r.Context())
-	tenantID := tc.TenantID
+	// (#493 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
+	// returns (nil, err) when absent, so the documented X-Tenant-ID fallback
+	// was dead code behind a nil-deref panic (recovered as a 500).
+	var tenantID uuid.UUID
+	if err != nil || tc == nil {
+		tenantID = uuid.Nil
+	} else {
+		tenantID = tc.TenantID
+	}
 	if err != nil || tenantID == uuid.Nil {
 		tenantID, _ = uuid.Parse(r.Header.Get("X-Tenant-ID"))
 	}

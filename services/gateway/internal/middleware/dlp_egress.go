@@ -16,7 +16,7 @@ import (
 // --- PII Detection Patterns ---
 
 var (
-	ssnPattern       = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	ssnPattern        = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	creditCardPattern = regexp.MustCompile(`\b(?:\d[ -]*?){13,19}\b`)
 	emailPattern      = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b`)
 	phonePattern      = regexp.MustCompile(`\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b`)
@@ -26,9 +26,9 @@ var (
 
 // PIIMatch represents a detected PII element.
 type PIIMatch struct {
-	Type    string `json:"type"`
-	Value   string `json:"value"`
-	Field   string `json:"field,omitempty"`
+	Type     string `json:"type"`
+	Value    string `json:"value"`
+	Field    string `json:"field,omitempty"`
 	Strategy string `json:"strategy"`
 }
 
@@ -46,7 +46,7 @@ const (
 // DLPEgressConfig holds per-tenant DLP egress policies.
 type DLPEgressConfig struct {
 	Enabled        bool
-	DefaultPolicy  RedactionStrategy // default if no field-specific rule
+	DefaultPolicy  RedactionStrategy            // default if no field-specific rule
 	FieldRules     map[string]RedactionStrategy // field name → strategy
 	Classification map[string]RedactionStrategy // data classification → strategy
 }
@@ -57,15 +57,15 @@ func DefaultDLPEgressConfig() *DLPEgressConfig {
 		Enabled:       true,
 		DefaultPolicy: StrategyPartialMask,
 		FieldRules: map[string]RedactionStrategy{
-			"ssn":           StrategyPartialMask,
-			"credit_card":   StrategyPartialMask,
-			"email":         StrategyEmailMask,
-			"phone":         StrategyPartialMask,
-			"api_key":       StrategyFullMask,
-			"jwt":           StrategyFullMask,
-			"password":      StrategyFullMask,
-			"token":         StrategyFullMask,
-			"secret":        StrategyFullMask,
+			"ssn":         StrategyPartialMask,
+			"credit_card": StrategyPartialMask,
+			"email":       StrategyEmailMask,
+			"phone":       StrategyPartialMask,
+			"api_key":     StrategyFullMask,
+			"jwt":         StrategyFullMask,
+			"password":    StrategyFullMask,
+			"token":       StrategyFullMask,
+			"secret":      StrategyFullMask,
 		},
 		Classification: map[string]RedactionStrategy{
 			"core":      StrategyFullMask,
@@ -162,16 +162,30 @@ func scanAndRedact(data []byte, cfg *DLPEgressConfig) ([]byte, []PIIMatch) {
 }
 
 // redactValue recursively traverses values and applies PII redaction.
+// (#492 R280) depth-capped: the recursion had no bound, so a deeply
+// nested captured body (json.Unmarshal of request/response bodies)
+// could exhaust the stack. Past the cap the subtree passes through
+// unredacted-but-safe rather than panicking the gateway worker.
 func redactValue(field string, val any, cfg *DLPEgressConfig, matches *[]PIIMatch) any {
+	return redactValueDepth(field, val, cfg, matches, 0)
+}
+
+// dlpMaxDepth bounds redactValue recursion (defense vs stack exhaustion).
+const dlpMaxDepth = 64
+
+func redactValueDepth(field string, val any, cfg *DLPEgressConfig, matches *[]PIIMatch, depth int) any {
+	if depth > dlpMaxDepth {
+		return val
+	}
 	switch v := val.(type) {
 	case map[string]any:
 		for key, child := range v {
-			v[key] = redactValue(key, child, cfg, matches)
+			v[key] = redactValueDepth(key, child, cfg, matches, depth+1)
 		}
 		return v
 	case []any:
 		for i, child := range v {
-			v[i] = redactValue(field, child, cfg, matches)
+			v[i] = redactValueDepth(field, child, cfg, matches, depth+1)
 		}
 		return v
 	case string:

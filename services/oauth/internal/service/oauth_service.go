@@ -2062,7 +2062,33 @@ func (e externalJWKSEntry) selectKey(kid string) (*rsa.PublicKey, bool) {
 var (
 	externalJWKSCacheMu sync.RWMutex
 	externalJWKSCache   = map[string]externalJWKSEntry{}
-	externalJWKSClient  = &http.Client{Timeout: 10 * time.Second}
+	// (#492 R280) SSRF guard: DCR validates jwks_uri scheme only, so an
+	// http://internal-ip style URI reaches this fetch unguarded (the
+	// webhook engine blocks private IPs at dial time; this client did
+	// not). Dial-level guard mirrors it - loopback/private/link-local
+	// destinations fail closed.
+	externalJWKSClient = &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, _ := net.SplitHostPort(addr)
+				if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
+					return nil, fmt.Errorf("jwks fetch SSRF blocked: localhost")
+				}
+				ips, err := net.LookupIP(host)
+				if err != nil {
+					return nil, err
+				}
+				for _, ip := range ips {
+					if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+						return nil, fmt.Errorf("jwks fetch SSRF blocked: %s", ip)
+					}
+				}
+				var d net.Dialer
+				return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			},
+		},
+	}
 )
 
 func (s *OAuthService) fetchExternalIssuerKey(ctx context.Context, issuer, clientID string, tenantID uuid.UUID, header map[string]any) (any, error) {
