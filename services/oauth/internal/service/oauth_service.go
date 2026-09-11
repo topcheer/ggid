@@ -2062,7 +2062,7 @@ func (e externalJWKSEntry) selectKey(kid string) (*rsa.PublicKey, bool) {
 var (
 	externalJWKSCacheMu sync.RWMutex
 	externalJWKSCache   = map[string]externalJWKSEntry{}
-	// (#492 R280) SSRF guard: DCR validates jwks_uri scheme only, so an
+	// (#491 R280) SSRF guard: DCR validates jwks_uri scheme only, so an
 	// http://internal-ip style URI reaches this fetch unguarded (the
 	// webhook engine blocks private IPs at dial time; this client did
 	// not). Dial-level guard mirrors it - loopback/private/link-local

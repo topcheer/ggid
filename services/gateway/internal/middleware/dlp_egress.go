@@ -162,7 +162,7 @@ func scanAndRedact(data []byte, cfg *DLPEgressConfig) ([]byte, []PIIMatch) {
 }
 
 // redactValue recursively traverses values and applies PII redaction.
-// (#492 R280) depth-capped: the recursion had no bound, so a deeply
+// (#491 R280) depth-capped: the recursion had no bound, so a deeply
 // nested captured body (json.Unmarshal of request/response bodies)
 // could exhaust the stack. Past the cap the subtree passes through
 // unredacted-but-safe rather than panicking the gateway worker.

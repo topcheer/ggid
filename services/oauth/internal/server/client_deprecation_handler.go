@@ -47,7 +47,7 @@ func handleClientDeprecation(w http.ResponseWriter, r *http.Request) {
 			DeprecationNotice: req.DeprecationNotice, MarkedAt: time.Now().UTC(),
 		}
 		if req.SunsetDate != "" {
-			// (#492 R280) parse error was discarded - a garbage sunset date
+			// (#491 R280) parse error was discarded - a garbage sunset date
 			// became a zero-time pointer (sunset year 0001) stored and
 			// echoed verbatim. Honest 400.
 			t, perr := time.Parse(time.RFC3339, req.SunsetDate)

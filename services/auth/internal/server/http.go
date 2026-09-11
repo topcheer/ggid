@@ -1912,7 +1912,7 @@ func (h *Handler) handleWebAuthnListCredentials(w http.ResponseWriter, r *http.R
 	}
 	// Get tenant from context, or fallback to X-Tenant-ID header
 	tc, err := ggidtenant.FromContext(r.Context())
-	// (#493 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
+	// (#491 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
 	// returns (nil, err) when absent, so the documented X-Tenant-ID fallback
 	// was dead code behind a nil-deref panic (recovered as a 500).
 	var tenantID uuid.UUID
@@ -1988,7 +1988,7 @@ func (h *Handler) handleWebAuthnDeleteCredential(w http.ResponseWriter, r *http.
 	}
 	// Get tenant from context, or fallback to X-Tenant-ID header
 	tc, err := ggidtenant.FromContext(r.Context())
-	// (#493 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
+	// (#491 R280) tc.TenantID dereferenced BEFORE the err check: FromContext
 	// returns (nil, err) when absent, so the documented X-Tenant-ID fallback
 	// was dead code behind a nil-deref panic (recovered as a 500).
 	var tenantID uuid.UUID

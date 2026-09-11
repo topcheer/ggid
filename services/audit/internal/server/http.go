@@ -1885,7 +1885,7 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 			// Use shared client with no-redirect policy for connection reuse.
 			resp, err := noRedirectClient.Post(webhookURL, "application/json", strings.NewReader(string(payload)))
 			if err != nil {
-				// (#493 R280) POST failures (endpoint down, DNS, TLS) were
+				// (#491 R280) POST failures (endpoint down, DNS, TLS) were
 				// dropped forever on the security-alert dispatch path - no
 				// log, no metric, no retry. At minimum an operator signal.
 				slog.Error("audit webhook dispatch failed", "url", webhookURL, "error", err)
@@ -1929,7 +1929,7 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 			defer cancel()
 			rows, err := s.pool.Query(qctx, query, args...)
 			if err != nil {
-				// (#493 R280) a DB outage silently disabled ALL per-tenant
+				// (#491 R280) a DB outage silently disabled ALL per-tenant
 				// webhook delivery with zero operator signal.
 				slog.Error("audit tenant-webhook query failed", "error", err)
 				return
@@ -1938,7 +1938,7 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 			for rows.Next() {
 				var whURL, whSecret string
 				if err := rows.Scan(&whURL, &whSecret); err != nil {
-					// (#493 R280) per-row scan errors were invisible too.
+					// (#491 R280) per-row scan errors were invisible too.
 					slog.Warn("audit tenant-webhook row scan failed", "error", err)
 					continue
 				}
