@@ -1,10 +1,15 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
 func TestGenerateDynamicCredential_Format(t *testing.T) {
@@ -78,5 +83,31 @@ func TestSecretTargetDefaults(t *testing.T) {
 	targets, _ := repo.ListTargets(nil, uuid.Nil)
 	if len(targets) != 0 {
 		t.Error("nil pool should return empty list")
+	}
+}
+
+// (#502 R289) pins the TTL bound on BOTH the create and update paths: the
+// cap fires BEFORE any store access, so a nil repo still yields the honest
+// 400 instead of reaching the store-unavailable 503.
+func TestSecretTargetTTLCapBothPaths(t *testing.T) {
+	h := &HTTPHandler{}
+	tc := &ggidtenant.Context{TenantID: uuid.New()}
+
+	// Create path: POST with an over-cap TTL must 400.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/secret-broker/targets",
+		strings.NewReader(`{"name":"t","type":"vault","ttl_seconds":99999999}`))
+	rr := httptest.NewRecorder()
+	h.sbTargets(rr, req, tc)
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("create: expected 400 for over-cap ttl_seconds, got %d (%s)", rr.Code, rr.Body.String())
+	}
+
+	// Update path: PUT with a negative TTL must 400 the same way.
+	req2 := httptest.NewRequest(http.MethodPut, "/api/v1/secret-broker/targets/"+uuid.New().String(),
+		strings.NewReader(`{"name":"t","type":"vault","ttl_seconds":-5}`))
+	rr2 := httptest.NewRecorder()
+	h.sbTargetByID(rr2, req2, tc)
+	if rr2.Code != http.StatusBadRequest {
+		t.Errorf("update: expected 400 for negative ttl_seconds, got %d (%s)", rr2.Code, rr2.Body.String())
 	}
 }
