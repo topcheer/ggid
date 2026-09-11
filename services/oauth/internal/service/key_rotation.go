@@ -105,14 +105,18 @@ func (r *RotatingKeyProvider) RotateKey() error {
 		return fmt.Errorf("generate new signing key: %w", err)
 	}
 
-	// Demote current to previous.
+	// (#498 R286) the key ID is computed BEFORE any state mutation and all
+	// four assignments happen contiguously - a panic between the demotion
+	// and the promotion previously clobbered r.previous (grace-period key
+	// lost while its tokens were still circulating) with no rollback.
+	newID := generateKeyID(newKey)
+
+	// Demote current to previous, then promote the new key.
 	r.previous = r.current
 	r.previousID = r.currentID
 	r.rotatedAt = time.Now()
-
-	// Set new current.
 	r.current = newKey
-	r.currentID = generateKeyID(newKey)
+	r.currentID = newID
 
 	slog.Info("JWT signing key rotated",
 		"new_kid", r.currentID,
@@ -190,18 +194,24 @@ func (r *RotatingKeyProvider) StartRotationTicker(interval time.Duration) func()
 	done := make(chan struct{})
 	var stopOnce sync.Once
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("goroutine panic", "location", "key rotation ticker", "error", r)
-			}
-		}()
+		// (#498 R286) recover moved INSIDE the loop: the top-level recover
+		// let a single iteration panic kill the goroutine permanently -
+		// rotation silently stopped forever (one error log, no more
+		// rotations, no more cleanups) while the service kept running.
 		for {
 			select {
 			case <-ticker.C:
-				if err := r.RotateKey(); err != nil {
-					slog.Error("scheduled key rotation failed", "error", err)
-				}
-				r.CleanupExpired()
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							slog.Error("key rotation tick panicked (loop continues)", "error", rec)
+						}
+					}()
+					if err := r.RotateKey(); err != nil {
+						slog.Error("scheduled key rotation failed", "error", err)
+					}
+					r.CleanupExpired()
+				}()
 			case <-done:
 				ticker.Stop()
 				return
@@ -240,30 +250,18 @@ func (r *RotatingKeyProvider) StartAutoRotation(checkInterval, maxAge time.Durat
 	done := make(chan struct{})
 	var stopOnce sync.Once
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("goroutine panic", "location", "auto key rotation", "error", r)
-			}
-		}()
+		// (#498 R286) same as the scheduled ticker: per-iteration recover.
 		for {
 			select {
 			case <-ticker.C:
-				age := r.KeyAge()
-				if age > maxAge {
-					oldKid := r.KeyID()
-					if err := r.RotateKey(); err != nil {
-						slog.Error("auto key rotation failed", "error", err, "key_age", age.String())
-						continue
-					}
-					newKid := r.KeyID()
-					slog.Info("auto key rotation completed",
-						"old_kid", oldKid, "new_kid", newKid,
-						"key_age", age.String(), "max_age", maxAge.String())
-					if auditFn != nil {
-						auditFn(oldKid, newKid)
-					}
-				}
-				r.CleanupExpired()
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							slog.Error("auto key rotation tick panicked (loop continues)", "error", rec)
+						}
+					}()
+					r.autoRotateTick(maxAge, auditFn)
+				}()
 			case <-done:
 				ticker.Stop()
 				return
@@ -271,6 +269,27 @@ func (r *RotatingKeyProvider) StartAutoRotation(checkInterval, maxAge time.Durat
 		}
 	}()
 	return func() { stopOnce.Do(func() { close(done) }) }
+}
+
+// autoRotateTick is one iteration of the auto-rotation loop, extracted so
+// the per-iteration recover in StartAutoRotation guards exactly this body.
+func (r *RotatingKeyProvider) autoRotateTick(maxAge time.Duration, auditFn func(old, new string)) {
+	age := r.KeyAge()
+	if age > maxAge {
+		oldKid := r.KeyID()
+		if err := r.RotateKey(); err != nil {
+			slog.Error("auto key rotation failed", "error", err, "key_age", age.String())
+			return
+		}
+		newKid := r.KeyID()
+		slog.Info("auto key rotation completed",
+			"old_kid", oldKid, "new_kid", newKid,
+			"key_age", age.String(), "max_age", maxAge.String())
+		if auditFn != nil {
+			auditFn(oldKid, newKid)
+		}
+	}
+	r.CleanupExpired()
 }
 
 // ResolveKeyByID returns the private key matching the given kid, checking both

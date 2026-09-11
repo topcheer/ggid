@@ -64,16 +64,22 @@ func (h *Handler) publishAuditEventFull(
 	h.auditPublisher.PublishAsync(event)
 }
 
-// clientIPFromRequest extracts the real client IP from X-Forwarded-For or falls back to RemoteAddr.
+// clientIPFromRequest extracts the real client IP for audit attribution.
+// (#498 R286) was taking the FIRST XFF entry - the client-controlled
+// leftmost value - so audit IP attribution was spoofable. Now gated on a
+// trusted TCP peer and resolving the RIGHTMOST entry (same semantics as
+// clientIP in http.go / gateway #123 R51).
 func clientIPFromRequest(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take the first IP in the chain
-		for i := 0; i < len(xff); i++ {
-			if xff[i] == ',' {
-				return strings.TrimSpace(xff[:i])
+	if isTrustedProxyPeer(strings.Split(r.RemoteAddr, ":")[0]) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if ip != "" {
+					return ip
+				}
 			}
 		}
-		return strings.TrimSpace(xff)
 	}
 	if r.RemoteAddr != "" {
 		// Strip port

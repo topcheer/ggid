@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -2426,22 +2427,52 @@ func httpStatusToCode(status int) string {
 	}
 }
 
+// (#498 R286) mirror of the gateway #123 R51 fix: proxy headers were read
+// raw with X-Real-IP honored unconditionally and XFF taking the LEFTMOST
+// (client-controlled) entry - rotating those headers minted a fresh
+// password-reset cooldown key per request (rate-limit bypass family) and
+// fed attacker-chosen IPs into login risk assessment. Headers are now
+// honored only when the TCP peer is a trusted proxy, and XFF resolves to
+// the RIGHTMOST entry (added by the last trusted proxy).
 func clientIP(r *http.Request) string {
-	// SECURITY: prefer X-Real-IP (set by trusted proxy/gateway) over
-	// X-Forwarded-For (client-spoofable).
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.SplitN(xff, ",", 2)
-		return strings.TrimSpace(parts[0])
-	}
-	// Use net.SplitHostPort to correctly handle both IPv4 and IPv6
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	if isTrustedProxyPeer(host) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if ip != "" {
+					return ip
+				}
+			}
+		}
+		if xri := r.Header.Get("X-Real-IP"); xri != "" {
+			return xri
+		}
 	}
 	return host
+}
+
+// isTrustedProxyPeer reports whether the TCP peer is a private-network
+// address (our gateway/deployment overlays). Same prefix set as the
+// gateway's isTrustedProxy.
+func isTrustedProxyPeer(host string) bool {
+	if strings.HasPrefix(host, "10.") || strings.HasPrefix(host, "192.168.") {
+		return true
+	}
+	if strings.HasPrefix(host, "172.") {
+		parts := strings.Split(host, ".")
+		if len(parts) >= 2 {
+			octet, _ := strconv.Atoi(parts[1])
+			if octet >= 16 && octet <= 31 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // --- Social Login ---
