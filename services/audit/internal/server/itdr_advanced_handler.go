@@ -236,14 +236,32 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		parts := strings.Split(r.URL.Path, "/")
 		id := parts[len(parts)-1]
 		if s.compositeRepo != nil {
-			s.compositeRepo.Delete(r.Context(), id)
+			// (#541 W2 R312) the Delete error was discarded and 204 was
+			// emitted unconditionally - a failed (or never-existing) delete
+			// fabricated success (same family as #502 R289's dashboard/
+			// subscription/webhook legs).
+			if err := s.compositeRepo.Delete(r.Context(), id); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to delete composite rule")
+				return
+			}
 		} else {
 			compositeRulesMu.Lock()
+			if _, ok := compositeRules[id]; !ok {
+				compositeRulesMu.Unlock()
+				writeJSONError(w, http.StatusNotFound, "composite rule not found")
+				return
+			}
 			delete(compositeRules, id)
 			compositeRulesMu.Unlock()
 		}
 		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	// (#541 W1 R312) no-default switch fell through for PATCH/OPTIONS/TRACE
+	// writing nothing - net/http then answers 200 with an empty body (silent
+	// fabricated success). Mirror the package 405 canon (dashboard_widget,
+	// anomaly_detection, retention_policy, compliance_config).
+	writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 // handleITDRIncidents returns active security incidents.
@@ -319,7 +337,10 @@ func (s *HTTPServer) handleITDRPlaybooks(w http.ResponseWriter, r *http.Request)
 		playbooks[pb.ID] = &pb
 		playbooksMu.Unlock()
 		writeJSON2(w, http.StatusCreated, pb)
+		return
 	}
+	// (#541 W1 R312) same no-default fix as the composite switch above.
+	writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 // handleITDRKillChainSummary returns aggregate kill chain stage data for the dashboard.

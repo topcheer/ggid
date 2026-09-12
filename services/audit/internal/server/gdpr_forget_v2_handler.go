@@ -74,7 +74,14 @@ func (s *HTTPServer) handleGDPRForgetV2(w http.ResponseWriter, r *http.Request) 
 		forgetRecordsMu.Lock()
 		forgetRecords = append(forgetRecords, record)
 		forgetRecordsMu.Unlock()
-		writeJSON(w, http.StatusAccepted, record)
+		// (#542 R312) honest failure: no worker/goroutine/DB write ever
+		// consumes forgetRecords (the pending->completed lifecycle does not
+		// exist) - the old 202 Accepted fabricated acceptance for an erasure
+		// that was silently dropped forever. Per the fabricated-success canon
+		// (no real path -> 501), answer 501 until the erasure executor lands;
+		// the in-memory record stays for the GET listing, labeled as recorded
+		// but NOT processed.
+		writeJSONError(w, http.StatusNotImplemented, "gdpr forget executor not implemented; request recorded but will not be processed")
 
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/v1/audit/gdpr-forget") {

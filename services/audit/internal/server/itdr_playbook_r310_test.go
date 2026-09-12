@@ -63,3 +63,31 @@ func TestDashboardWidgets_IDShapeGate_R310(t *testing.T) {
 		t.Fatalf("empty dashboard id must answer 400, got %d (#534 B3 R310)", rr.Code)
 	}
 }
+
+// (#541 R312) both ITDR switches had no default case - PATCH fell through
+// writing nothing (net/http answers 200 empty = fabricated success); the
+// composite DELETE discarded the repo error and always emitted 204.
+func TestITDRMethodGuardAndHonestDelete_R312(t *testing.T) {
+	s := &HTTPServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/audit/itdr/composite-rules", s.handleITDRComposite)
+	mux.HandleFunc("/api/v1/audit/itdr/playbooks", s.handleITDRPlaybooks)
+
+	// PATCH on both routes -> 405 (was: empty 200).
+	for _, path := range []string{"/api/v1/audit/itdr/composite-rules", "/api/v1/audit/itdr/playbooks"} {
+		req := httptest.NewRequest(http.MethodPatch, path, nil)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("PATCH %s must be 405, got %d (#541 R312)", path, rr.Code)
+		}
+	}
+
+	// DELETE on the in-memory arm for a missing id -> 404 (was: 204).
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/audit/itdr/composite-rules/nope", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("DELETE missing composite rule must be 404, got %d (#541 R312)", rr.Code)
+	}
+}
