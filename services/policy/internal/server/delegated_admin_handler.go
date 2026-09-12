@@ -67,6 +67,19 @@ func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, "expiry_hours exceeds maximum of 720 (30 days)")
 			return
 		}
+		// (#520 R302) mirror delegation_handler (#494 R282): array cap 100
+		// with per-element non-empty check - delegated_admin is the unmigrated
+		// half of that fix.
+		if len(req.Permissions) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "permissions exceeds maximum of 100")
+			return
+		}
+		for _, p := range req.Permissions {
+			if p == "" {
+				writeJSONError(w, http.StatusBadRequest, "empty permission in permissions")
+				return
+			}
+		}
 		now := time.Now().UTC()
 		da := &DelegatedAdmin{
 			ID: uuid.New().String(), TenantID: callerTenant(r),

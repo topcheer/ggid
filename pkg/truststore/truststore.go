@@ -235,8 +235,14 @@ func (s *MemoryStore) ListCertificates() []*Certificate {
 	defer s.mu2.RUnlock()
 	result := make([]*Certificate, 0, len(s.cert))
 	for _, c := range s.cert {
-		c.DaysToExpiry = int(time.Until(c.ExpiryDate).Hours() / 24)
-		result = append(result, c)
+		// (#519 R302) copy before computing: writing DaysToExpiry on the
+		// shared *Certificate under RLock is a data race (RWMutex read locks
+		// do not exclude each other); two concurrent list/get callers raced
+		// on the same field. Certificate is all value fields, so a shallow
+		// copy fully detaches it.
+		cp := *c
+		cp.DaysToExpiry = int(time.Until(c.ExpiryDate).Hours() / 24)
+		result = append(result, &cp)
 	}
 	return result
 }
@@ -249,8 +255,11 @@ func (s *MemoryStore) GetCertificate(id string) (*Certificate, error) {
 	if !ok {
 		return nil, fmt.Errorf("certificate with id %s not found", id)
 	}
-	c.DaysToExpiry = int(time.Until(c.ExpiryDate).Hours() / 24)
-	return c, nil
+	// (#519 R302) same race shape as ListCertificates: return a copy, not
+	// the shared pointer with a mutated field.
+	cp := *c
+	cp.DaysToExpiry = int(time.Until(c.ExpiryDate).Hours() / 24)
+	return &cp, nil
 }
 
 // --- Helpers ---

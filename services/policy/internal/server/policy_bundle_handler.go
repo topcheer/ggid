@@ -25,9 +25,29 @@ func (s *HTTPServer) handleBundles(w http.ResponseWriter, r *http.Request) {
 			Version   string   `json:"version"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		// (#520 R302) mirror the twin policy_set_evaluate_handler
+		// (#487 R276): count <= 100, per-element non-empty and <= 64 chars
+		// - this path persisted caller arrays verbatim.
+		if len(req.PolicyIDs) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "policy_ids exceeds maximum of 100")
+			return
+		}
+		for _, pid := range req.PolicyIDs {
+			if pid == "" || len(pid) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "invalid policy id in policy_ids")
+				return
+			}
+		}
+		if len(req.Name) > 256 {
+			writeJSONError(w, http.StatusBadRequest, "name exceeds maximum length of 256")
+			return
+		}
+		if len(req.Version) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "version exceeds maximum length of 64")
 			return
 		}
 		b := &PolicyBundle{
