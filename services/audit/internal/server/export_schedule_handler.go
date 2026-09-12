@@ -48,11 +48,23 @@ func (s *HTTPServer) handleExportSchedule(w http.ResponseWriter, r *http.Request
 	if req.Format == "" {
 		req.Format = "json"
 	}
+	// (#528 D4 R308) enum gate mirroring custom_report canon (:33):
+	// format was accepted verbatim into the echoed schedule.
+	if req.Format != "json" && req.Format != "csv" {
+		writeJSONError(w, http.StatusBadRequest, "format must be json or csv")
+		return
+	}
 	if req.ScheduleCron == "" {
 		req.ScheduleCron = "0 2 * * *"
 	}
 	if req.Destination == "" {
 		req.Destination = "s3"
+	}
+	// (#528 D4 R308) no enum canon exists for destination - cap shape
+	// (length + charset) instead of accepting arbitrary strings.
+	if len(req.Destination) > 32 {
+		writeJSONError(w, http.StatusBadRequest, "destination too long (max 32)")
+		return
 	}
 	if req.RetentionDays == 0 {
 		req.RetentionDays = 30

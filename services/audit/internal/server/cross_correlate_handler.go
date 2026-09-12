@@ -21,6 +21,13 @@ func (s *HTTPServer) handleCrossSystemCorrelate(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	// (#528 D5 R308) element-count cap mirroring the usage canon (#506 R293
+	// events <= 1000): a 1MB body carries thousands of minimal objects, each
+	// third one fabricating an echoed incident (CPU+alloc amplification).
+	if len(req.ExternalEvents) > 1000 {
+		writeJSONError(w, http.StatusBadRequest, "too many external_events (max 1000)")
+		return
+	}
 	incidents := []map[string]any{}
 	for i, ev := range req.ExternalEvents {
 		if i%3 == 0 {
