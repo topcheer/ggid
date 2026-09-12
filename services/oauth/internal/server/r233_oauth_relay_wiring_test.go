@@ -6,6 +6,8 @@ package server
 // wildcard root that would swallow them.
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -42,4 +44,32 @@ func whitelistCovers(wl []string, path string) bool {
 		}
 	}
 	return false
+}
+
+// (#563 R321) the envoy yaml's claimed second layer is real: whitelisted
+// (envoy-direct) prefixes must strip client identity headers server-side.
+func TestStripClientIdentityHeaders_R321(t *testing.T) {
+	var seen string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Get("X-User-ID")
+		w.WriteHeader(http.StatusOK)
+	})
+	h := stripClientIdentityHeaders(next)
+
+	req := httptest.NewRequest(http.MethodGet, "/oauth/consent", nil)
+	req.Header.Set("X-User-ID", "spoofed-victim-id")
+	req.Header.Set("X-Tenant-ID", "spoofed-tenant")
+	req.Header.Set("X-Scopes", "admin")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if seen != "" {
+		t.Fatalf("X-User-ID survived the strip on whitelisted path: %q (#563 R321)", seen)
+	}
+	// Non-whitelisted (relay-gated) paths must NOT be stripped.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/clients", nil)
+	req2.Header.Set("X-User-ID", "gateway-set-id")
+	h.ServeHTTP(httptest.NewRecorder(), req2)
+	if seen != "gateway-set-id" {
+		t.Fatalf("relay-gated path wrongly stripped: %q (#563 R321)", seen)
+	}
 }
