@@ -112,6 +112,21 @@ func (m *HookManager) ExecuteHooks(ctx context.Context, event HookEvent, payload
 	return nil
 }
 
+// authWebhookHTTPClient (#557 R319) is the reused webhook client: pool
+// keyed by host, SSRF-safe dialer, bounded redirects.
+var authWebhookHTTPClient = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		DialContext: ssrfSafeDialContext,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		return nil
+	},
+}
+
 func (m *HookManager) callWebhook(ctx context.Context, hook *AuthHook, payload *HookPayload) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -128,18 +143,10 @@ func (m *HookManager) callWebhook(ctx context.Context, hook *AuthHook, payload *
 	}
 
 	// SSRF protection: block private/loopback/link-local addresses and pin resolved IP.
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			DialContext: ssrfSafeDialContext,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return fmt.Errorf("too many redirects")
-			}
-			return nil
-		},
-	}
+	// (#557 R319) shared package-level client: a fresh Client+Transport per
+	// call dropped keep-alive on the login hot path (TCP/TLS churn, TIME_WAIT
+	// accumulation). The SSRF dial guard and redirect cap are unchanged.
+	client := authWebhookHTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("webhook call: %w", err)

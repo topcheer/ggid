@@ -28,7 +28,13 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 
 	var parentPath string
 	if dept.ParentID != nil {
-		err := r.db.QueryRow(ctx, `SELECT path::text FROM departments WHERE id = $1`, dept.ParentID).Scan(&parentPath)
+		// (#556 R319) the parent lookup used to be tenant/org-blind: a
+		// tenant-A org admin could graft a department under tenant-B's
+		// subtree (path contamination + cross-tenant UpdatePathPrefix
+		// writes). The parent must live in the SAME org as the new
+		// department - mirroring restructure_handler's same-org rule and
+		// the sibling org_repo parent-lookup tenant bind.
+		err := r.db.QueryRow(ctx, `SELECT path::text FROM departments WHERE id = $1 AND org_id = $2`, dept.ParentID, dept.OrgID).Scan(&parentPath)
 		if err != nil {
 			return mapErr(err, "department (parent)", dept.ParentID.String())
 		}

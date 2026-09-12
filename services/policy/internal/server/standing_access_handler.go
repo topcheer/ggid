@@ -49,17 +49,21 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 	var access []map[string]any
 	privilegedKeywords := []string{"admin", "write", "delete", "manage", "*"}
 
+	// (#557 R319) one batched fetch instead of GetRolePermissions per role -
+	// up to 100 sequential round-trips per report; the #191 R75 batch helper
+	// groups by tenant under the hood.
+	permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), roles)
+	if err != nil {
+		// (#474(C) R271) bare continue dropped the role from the
+		// report - understating standing privilege during an outage
+		// is the dangerous direction for a security report. Fail
+		// honest rather than emit an incomplete report.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "permissions store unavailable"})
+		return
+	}
+
 	for _, role := range roles {
-		// Get permissions for this role
-		perms, err := s.roleSvc.GetRolePermissions(r.Context(), role.ID)
-		if err != nil {
-			// (#474(C) R271) bare continue dropped the role from the
-			// report - understating standing privilege during an outage
-			// is the dangerous direction for a security report. Fail
-			// honest rather than emit an incomplete report.
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "permissions store unavailable"})
-			return
-		}
+		perms := permsByRole[role.ID]
 
 		// Identify privileged permissions
 		var privilegedPerms []string

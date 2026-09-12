@@ -199,6 +199,18 @@ func NewAlertWebhook(url, secret string) *AlertWebhookSender {
 	return &AlertWebhookSender{url: url, secret: secret}
 }
 
+// alertHTTPClient (#557 R319) is the reused alert-delivery client: SSRF-safe
+// dialer, redirects answered by the last response (no follow).
+var alertHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		DialContext: ssrfSafeDialContext,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (w *AlertWebhookSender) Post(ctx context.Context, payload []byte) error {
 	if w.url == "" {
 		return fmt.Errorf("empty endpoint")
@@ -213,15 +225,9 @@ func (w *AlertWebhookSender) Post(ctx context.Context, payload []byte) error {
 		mac.Write(payload)
 		req.Header.Set("X-GGID-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext: ssrfSafeDialContext,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	// (#557 R319) reused package-level client - a fresh Client+Transport
+	// per alert dropped keep-alive and amplified under alert storms.
+	client := alertHTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
