@@ -58,6 +58,7 @@ func GRPCInternalAuthStream(cfg InternalAuthConfig) grpc.StreamServerInterceptor
 	}
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if len(cfg.Secret) == 0 {
+			warnEmptyInternalAuthSecret("GRPCInternalAuthStream")
 			return handler(srv, ss)
 		}
 		md, ok := metadata.FromIncomingContext(ss.Context())
@@ -100,6 +101,7 @@ func GRPCInternalAuthUnary(cfg InternalAuthConfig) grpc.UnaryServerInterceptor {
 	}
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if len(cfg.Secret) == 0 {
+			warnEmptyInternalAuthSecret("GRPCInternalAuthUnary")
 			return handler(ctx, req)
 		}
 		md, ok := metadata.FromIncomingContext(ctx)

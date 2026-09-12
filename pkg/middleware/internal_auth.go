@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,6 +96,7 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 
 			// If no secret configured, allow (dev mode without InternalAuth).
 			if len(cfg.Secret) == 0 {
+				warnEmptyInternalAuthSecret("InternalAuth")
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -259,6 +261,7 @@ func DefaultWhitelist() []string {
 // gateway being the only ingress.
 func InternalAuthPaths(cfg InternalAuthConfig, paths ...string) func(http.Handler) http.Handler {
 	if len(cfg.Secret) == 0 {
+		warnEmptyInternalAuthSecret("InternalAuthPaths")
 		return func(next http.Handler) http.Handler { return next }
 	}
 	authMW := InternalAuth(cfg)
@@ -277,9 +280,22 @@ func InternalAuthPaths(cfg InternalAuthConfig, paths ...string) func(http.Handle
 
 // InternalAuthPathOnly applies InternalAuth only to paths containing "/internal/".
 // All other paths (public APIs, healthz, metrics) pass without any auth check.
-// If no secret is configured, it is a complete no-op (dev mode).
+// warnEmptyInternalAuthSecret makes the empty-secret fail-open path loud
+// instead of silent (#545 R314): the dev-allow semantics stay (tests pin
+// them, internal_auth_test.go Secret:nil), but a production misconfiguration
+// now leaves a single visible WARNING in the log - mirroring the dev-secret
+// WARNING above. One line per process, whichever site trips first.
+var warnEmptyInternalAuthSecretOnce sync.Once
+
+func warnEmptyInternalAuthSecret(site string) {
+	warnEmptyInternalAuthSecretOnce.Do(func() {
+		log.Printf("WARNING: %s running WITHOUT internal auth (empty GGID_INTERNAL_SECRET) - requests are unauthenticated", site)
+	})
+}
+
 func InternalAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 	if len(cfg.Secret) == 0 {
+		warnEmptyInternalAuthSecret("InternalAuthPathOnly")
 		return func(next http.Handler) http.Handler { return next }
 	}
 	authMW := InternalAuth(cfg)
@@ -339,6 +355,7 @@ func RelayAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 		cfg.Secret = LoadInternalSecret()
 	}
 	if len(cfg.Secret) == 0 {
+		warnEmptyInternalAuthSecret("RelayAuthPathOnly")
 		return func(next http.Handler) http.Handler { return next }
 	}
 	if cfg.ReplayWindow <= 0 {
