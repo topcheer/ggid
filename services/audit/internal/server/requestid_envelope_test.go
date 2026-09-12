@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +49,21 @@ func TestWriteJSONErrorR_OmitsWhenAbsent(t *testing.T) {
 	errObj := env["error"].(map[string]any)
 	if _, present := errObj["request_id"]; present {
 		t.Fatalf("request_id must be omitted when header absent, got %v", errObj["request_id"])
+	}
+}
+
+// (#554 E5 R318) the raw header is clamped before entering the envelope:
+// a control-char id is replaced by a regenerated UUID instead of echoed.
+func TestWriteJSONErrorR_ClampsRawRequestID_R318(t *testing.T) {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/audit/events", nil)
+	r.Header.Set("X-Request-ID", "bad\x01id\n")
+	writeJSONErrorR(w, r, http.StatusBadRequest, "boom")
+	body := w.Body.String()
+	if strings.Contains(body, "bad\\x01") || strings.Contains(body, "bad\\n") {
+		t.Fatalf("raw crafted id echoed into envelope (#554 E5 R318): %s", body)
+	}
+	if !strings.Contains(body, "req-") && !regexp.MustCompile(`"request_id":"[0-9a-f-]{36}"`).MatchString(body) {
+		t.Fatalf("expected a regenerated UUID request_id in envelope (#554 E5 R318): %s", body)
 	}
 }

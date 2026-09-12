@@ -117,6 +117,14 @@ func SecurityHeaders(next http.Handler) http.Handler {
 // token. Raw echo let crafted values flow into response headers/context/
 // error envelopes; net/http's write-time validation turns those into
 // aborted responses (client-triggerable) instead of sanitized ones.
+// SanitizeRequestID is the exported form of sanitizeRequestID (#554 R318):
+// raw header echoes in error envelopes (oauth fallback, audit
+// writeJSONErrorR, gateway audit events) needed the same clamp without
+// going through the mounted middleware chain.
+func SanitizeRequestID(id string) string {
+	return sanitizeRequestID(id)
+}
+
 func sanitizeRequestID(id string) string {
 	if len(id) == 0 || len(id) > 128 {
 		return uuid.New().String()

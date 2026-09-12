@@ -3,8 +3,6 @@ package middleware
 import (
 	"context"
 	"net/http"
-
-	"github.com/google/uuid"
 )
 
 // RequestIDContextKey is the context key for request IDs.
@@ -15,10 +13,10 @@ type RequestIDContextKey struct{}
 // added to the response headers.
 func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestID := r.Header.Get("X-Request-ID")
-		if requestID == "" {
-			requestID = uuid.New().String()
-		}
+		// (#554 E6 R318) this second copy used to echo the raw header;
+		// aligned to the package sanitize rule (test-only callers today -
+		// deletion is blocked by an in-flight dirty test file).
+		requestID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 		w.Header().Set("X-Request-ID", requestID)
 		ctx := context.WithValue(r.Context(), RequestIDContextKey{}, requestID)
 		next.ServeHTTP(w, r.WithContext(ctx))

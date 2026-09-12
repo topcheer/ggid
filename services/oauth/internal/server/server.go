@@ -3687,7 +3687,13 @@ func writeJSONError(w http.ResponseWriter, r *http.Request, status int, msg stri
 	// gateway-injected X-Request-ID covers proxied paths).
 	id := middleware.FromContext(r.Context())
 	if id == "" {
-		id = r.Header.Get("X-Request-ID")
+		// (#554 E4 R318) raw header echo on chain-escaping routes - clamp
+		// with the same printable-ASCII/128-byte rule as the mounted
+		// middleware (bad values regenerate, they are not reflected);
+		// absent stays absent so the plain-envelope path is kept.
+		if v := r.Header.Get("X-Request-ID"); v != "" {
+			id = middleware.SanitizeRequestID(v)
+		}
 	}
 	if id != "" {
 		w.Header().Set("X-Request-ID", id)

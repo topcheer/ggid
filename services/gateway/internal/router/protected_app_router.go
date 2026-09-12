@@ -546,7 +546,9 @@ func (r *ProtectedAppRouter) logAccess(app *ProtectedApp, req *http.Request, sta
 			UserID:     userID,
 			ClientIP:   req.RemoteAddr,
 			UserAgent:  req.UserAgent(),
-			RequestID:  req.Header.Get("X-Request-ID"),
+			// (#554 E5 R318) clamp before persisting into app_access_logs -
+			// the raw header used to ride verbatim into the audit store.
+			RequestID: middleware.SanitizeRequestID(req.Header.Get("X-Request-ID")),
 		}
 		_ = r.auditPub.Publish(event)
 	}

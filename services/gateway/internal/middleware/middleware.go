@@ -50,6 +50,12 @@ const (
 // a short printable-ASCII token (#469 leg c). Anything else (control
 // characters, newlines, oversized values) is replaced with a fresh UUID so
 // logs/audit trails cannot be forged or polluted via the header.
+// SanitizeRequestID is the exported form (#554 R318): the protected-app
+// audit router needs the clamp at read time, outside this middleware.
+func SanitizeRequestID(id string) string {
+	return sanitizeRequestID(id)
+}
+
 func sanitizeRequestID(id string) string {
 	if len(id) == 0 || len(id) > 128 {
 		return uuid.New().String()

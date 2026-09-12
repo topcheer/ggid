@@ -21,6 +21,7 @@ import (
 
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/httputil"
+	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/services/audit/internal/compliance"
 	"github.com/ggid/ggid/services/audit/internal/domain"
 	"github.com/ggid/ggid/services/audit/internal/repository"
@@ -2501,7 +2502,14 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 // writeJSONErrorR is the request-correlated form (#460): the error envelope
 // carries request_id from the gateway-injected X-Request-ID header.
 func writeJSONErrorR(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	errors.WriteSimpleAPIErrorReqID(w, status, httpStatusToCode(status), msg, r.Header.Get("X-Request-ID"))
+	// (#554 E5 R318) clamp the raw header before it enters the envelope -
+	// same printable-ASCII/128-byte rule as the mounted middleware. Empty
+	// stays empty so the omit-when-absent contract (#460 R262) holds.
+	rid := ""
+	if v := r.Header.Get("X-Request-ID"); v != "" {
+		rid = pkgmiddleware.SanitizeRequestID(v)
+	}
+	errors.WriteSimpleAPIErrorReqID(w, status, httpStatusToCode(status), msg, rid)
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {
