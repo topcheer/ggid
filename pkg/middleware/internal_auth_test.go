@@ -1,12 +1,16 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -197,5 +201,26 @@ func TestInternalAuth_GatewayIdentityRejected(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("reserved gateway identity must be denied even with a valid signature, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// (#545 R314) the empty-secret fail-open branches now WARN once per process
+// instead of passing through silently. Pin both halves: the warning fires
+// (visible misconfig diagnostics) and warn-once really means once.
+func TestInternalAuth_EmptySecretWarnsOnce(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	warnEmptyInternalAuthSecret("test-site-A")
+	warnEmptyInternalAuthSecret("test-site-B")
+	warnEmptyInternalAuthSecret("test-site-A")
+
+	out := buf.String()
+	if !strings.Contains(out, "test-site-A") || !strings.Contains(out, "WITHOUT internal auth") {
+		t.Fatalf("expected a visible WARNING for the empty-secret site, got %q (#545 R314)", out)
+	}
+	if strings.Count(out, "WARNING") != 1 {
+		t.Fatalf("warn-once violated: %d warnings logged (#545 R314)", strings.Count(out, "WARNING"))
 	}
 }
