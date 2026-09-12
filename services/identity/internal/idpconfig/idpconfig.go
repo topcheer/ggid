@@ -25,8 +25,8 @@ const (
 
 // TenantIdPConfig represents per-tenant IdP configuration.
 type TenantIdPConfig struct {
-	ID         uuid.UUID  `json:"id"`
-	TenantID   uuid.UUID  `json:"tenant_id"`
+	ID         uuid.UUID `json:"id"`
+	TenantID   uuid.UUID `json:"tenant_id"`
 	IdPType    IdPType   `json:"idp_type"`
 	Name       string    `json:"name"`
 	ConfigJSON string    `json:"config_json"` // protocol-specific config
@@ -139,11 +139,19 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 }
 
 // validateIdPTenant ensures the config belongs to the caller's tenant.
+// (#546 A3 R316) fail-closed: the old guard only checked tenancy when a
+// tenant context was PRESENT (err == nil && TenantID != Nil) - a missing
+// or Nil tenant ctx skipped the ownership check entirely and the bare-id
+// update/delete proceeded (fail-open for direct-cluster calls that omit
+// X-Tenant-ID). Mutations now require a real tenant context, matching the
+// SQL-layer canon (role_repo.go WHERE id=$1 AND tenant_id=$2).
 func validateIdPTenant(ctx context.Context, cfg *TenantIdPConfig) error {
-	if tc, err := ggidtenant.FromContext(ctx); err == nil && tc.TenantID != uuid.Nil {
-		if cfg.TenantID != tc.TenantID {
-			return fmt.Errorf("IdP config not found")
-		}
+	tc, err := ggidtenant.FromContext(ctx)
+	if err != nil || tc.TenantID == uuid.Nil {
+		return fmt.Errorf("tenant context required for IdP config access")
+	}
+	if cfg.TenantID != tc.TenantID {
+		return fmt.Errorf("IdP config not found")
 	}
 	return nil
 }

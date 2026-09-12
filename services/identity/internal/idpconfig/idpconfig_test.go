@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -84,7 +85,9 @@ func TestList_ByTenant(t *testing.T) {
 func TestUpdate_Success(t *testing.T) {
 	svc := newTestSvc()
 	cfg, _ := svc.Create(context.Background(), uuid.New(), IdPTypeSAML, "Original", "{}")
-	updated, err := svc.Update(context.Background(), cfg.ID, "Renamed", `{"updated":true}`, false)
+	// (#546 A3 R316) mutations now require a tenant context (fail-closed).
+	tenantCtx := ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: cfg.TenantID})
+	updated, err := svc.Update(tenantCtx, cfg.ID, "Renamed", `{"updated":true}`, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -100,12 +103,45 @@ func TestUpdate_Success(t *testing.T) {
 func TestDelete_Success(t *testing.T) {
 	svc := newTestSvc()
 	cfg, _ := svc.Create(context.Background(), uuid.New(), IdPTypeOIDC, "Test", "{}")
-	err := svc.Delete(context.Background(), cfg.ID)
+	// (#546 A3 R316) fail-closed: delete requires the tenant context.
+	err := svc.Delete(ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: cfg.TenantID}), cfg.ID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	_, err = svc.Get(context.Background(), cfg.ID)
 	if err == nil {
 		t.Fatal("expected error after delete")
+	}
+}
+
+// (#546 A3 R316) the ownership guard used to skip the check entirely when
+// the tenant context was missing or Nil - direct-cluster calls omitting
+// X-Tenant-ID could update/delete any tenant's config by bare id. Pin the
+// fail-closed semantics on all three arms.
+func TestIdPTenantGuard_FailClosed_R316(t *testing.T) {
+	svc := newTestSvc()
+	cfg, _ := svc.Create(context.Background(), uuid.New(), IdPTypeSAML, "Orig", "{}")
+	tenantCtx := ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: cfg.TenantID})
+
+	// No tenant ctx at all -> rejected.
+	if _, err := svc.Update(context.Background(), cfg.ID, "X", "{}", true); err == nil {
+		t.Fatal("Update without tenant ctx must fail (#546 A3 R316)")
+	}
+	if err := svc.Delete(context.Background(), cfg.ID); err == nil {
+		t.Fatal("Delete without tenant ctx must fail (#546 A3 R316)")
+	}
+
+	// Wrong tenant -> rejected (ownership).
+	other := ggidtenant.WithContext(context.Background(), &ggidtenant.Context{TenantID: uuid.New()})
+	if _, err := svc.Update(other, cfg.ID, "X", "{}", true); err == nil {
+		t.Fatal("Update cross-tenant must fail (#546 A3 R316)")
+	}
+	if err := svc.Delete(other, cfg.ID); err == nil {
+		t.Fatal("Delete cross-tenant must fail (#546 A3 R316)")
+	}
+
+	// Right tenant still passes and the config survives.
+	if _, err := svc.Get(tenantCtx, cfg.ID); err != nil {
+		t.Fatalf("Get with matching tenant must pass, got %v (#546 A3 R316)", err)
 	}
 }
