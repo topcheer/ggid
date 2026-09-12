@@ -145,6 +145,17 @@ func (h *Handler) handleThrottleStatus(w http.ResponseWriter, r *http.Request) {
 			throttleTracker.states[req.UserID] = state
 		}
 
+		// (#544 V2 R313) the switch below covers only reset/fail/"" with no
+		// default - an unknown action was a no-op but still got the PG
+		// write-through + 200 (fabricated success, #541 W1 family). Reject
+		// up front instead.
+		switch req.Action {
+		case "reset", "fail", "":
+		default:
+			writeError(w, http.StatusBadRequest, "unsupported action (reset|fail)")
+			return
+		}
+
 		switch req.Action {
 		case "reset":
 			state.IsThrottled = false

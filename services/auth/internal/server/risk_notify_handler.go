@@ -50,8 +50,12 @@ func (h *Handler) handleRiskNotify(w http.ResponseWriter, r *http.Request) {
 		severity = "critical"
 		message = "Multiple failed login attempts detected"
 	default:
-		severity = "low"
-		message = "Security event detected"
+		// (#544 V1 R313) the old default arm mapped any unknown value to
+		// severity "low" + a generic message and answered 200 sent - a
+		// typo'd or garbage event_type was silently accepted as a valid
+		// generic notification (classification validation absent).
+		writeError(w, http.StatusBadRequest, "unsupported event_type (new_device|impossible_travel|brute_force)")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "user_id": req.UserID, "event_type": req.EventType, "channel": channel, "severity": severity, "message": message, "timestamp": time.Now().UTC().Format(time.RFC3339)})
 }

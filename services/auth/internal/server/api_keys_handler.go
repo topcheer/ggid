@@ -40,8 +40,7 @@ func (r *APIKeyRecord) toAPIKey() APIKey {
 }
 
 // handleAPIKeys handles GET/POST /api/v1/auth/api-keys and sub-paths.
-func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
-	// All API key operations require a DB pool.
+func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) { // All API key operations require a DB pool.
 	if h.pool == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not available")
 		return
@@ -167,9 +166,12 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 		var expiresAt *time.Time
 		if req.ExpiresAt != "" {
-			t, perr := time.Parse(time.RFC3339, req.ExpiresAt)
-			if perr != nil {
-				writeError(w, http.StatusBadRequest, "invalid expires_at format, expected RFC3339")
+			// (#544 V4 R313) expired or zero timestamps used to be minted and
+			// persisted as born-dead keys; the #528 canon window caps at 3650
+			// days (cleanup_inactive/attestation/retention handlers).
+			t, msg := validateAPIKeyExpiry(req.ExpiresAt, time.Now().UTC())
+			if msg != "" {
+				writeError(w, http.StatusBadRequest, msg)
 				return
 			}
 			expiresAt = &t
@@ -339,4 +341,21 @@ func callerHasScope(callerScopes []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// validateAPIKeyExpiry parses and validates an API-key expires_at against
+// the #528 canon window (#544 V4 R313): must be RFC3339, in the future, and
+// at most 3650 days out. Returns the parsed time, or a rejection message.
+func validateAPIKeyExpiry(s string, now time.Time) (time.Time, string) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, "invalid expires_at format, expected RFC3339"
+	}
+	if !t.After(now) {
+		return time.Time{}, "expires_at must be in the future"
+	}
+	if t.After(now.Add(3650 * 24 * time.Hour)) {
+		return time.Time{}, "expires_at exceeds the 3650-day maximum"
+	}
+	return t, ""
 }
