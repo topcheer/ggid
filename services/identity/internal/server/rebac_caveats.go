@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -55,24 +56,34 @@ func evaluateCaveatCondition(key string, expected any, ctx map[string]any) bool 
 		return nowStr >= startStr && nowStr <= endStr
 
 	case "ip_range":
+		// (#525 R305) real CIDR semantics via net.ParseCIDR, failing CLOSED:
+		// the old TrimSuffix(network, "0") prefix hack over-matched
+		// (10.1.1.20/24 matched .2/.200-.229 but missed .3) and
+		// under-matched (/8 prefixes), and an unevaluable caveat allowed.
 		cidr, _ := expected.(string)
-		ip, _ := ctx["ip"].(string)
-		if cidr == "" || ip == "" {
-			return true // can't evaluate → allow
+		ipStr, _ := ctx["ip"].(string)
+		if cidr == "" || ipStr == "" {
+			return false // can't evaluate -> deny (was allow)
 		}
-		// Simple prefix match for common CIDRs (10.x, 192.168.x, 172.16-31.x)
-		parts := strings.Split(cidr, "/")
-		network := parts[0]
-		return strings.HasPrefix(ip, strings.TrimSuffix(network, "0"))
+		_, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return false // malformed CIDR -> deny (was allow)
+		}
+		ip := net.ParseIP(ipStr)
+		if ip == nil {
+			return false
+		}
+		return ipNet.Contains(ip)
 
 	case "expires_at":
 		expStr, _ := expected.(string)
 		if expStr == "" {
-			return true
+			return false
 		}
 		expTime, err := time.Parse(time.RFC3339, expStr)
 		if err != nil {
-			return true // can't parse → allow
+			return false // malformed expiry -> deny: a bad timestamp must
+			// never become a never-expiring grant (was allow)
 		}
 		return now.Before(expTime)
 

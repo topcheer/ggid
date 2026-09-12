@@ -800,7 +800,8 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 	rows, err := s.pool.Query(ctx, `
 		SELECT data FROM conditional_access_store
 		WHERE tenant_id = $1::uuid AND (data->>'enabled')::bool = true
-		ORDER BY (data->>'priority')::int ASC NULLS LAST`, tenantID.String())
+		ORDER BY (data->>'priority')::int ASC NULLS LAST
+		LIMIT 200`, tenantID.String())
 	if err != nil {
 		// (#210 R82) the policy store is unreadable. Degrade to allow BUT
 		// loudly: the users-table lookups on this same pool fail the login

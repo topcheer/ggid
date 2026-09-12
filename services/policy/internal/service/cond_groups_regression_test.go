@@ -40,11 +40,12 @@ func TestCondGroupRegression_EmptyGroup(t *testing.T) {
 		t.Error("empty OR group should be vacuously false")
 	}
 
-	// Empty NOT group → true (nothing to negate)
+	// (#525 R305) empty NOT group -> false: an unevaluable NOT used to
+	// be a vacuous allow; now fails closed like evalLeaf's default.
 	group = &ConditionGroup{Op: OpNot}
 	result = EvalConditionGroup(context.Background(), group, map[string]any{})
-	if !result {
-		t.Error("empty NOT group should be true")
+	if result {
+		t.Error("empty NOT group should fail closed (false)")
 	}
 }
 
@@ -145,7 +146,8 @@ func TestCondGroupRegression_NilGroup(t *testing.T) {
 	}
 }
 
-// TestCondGroupRegression_UnknownOperator verifies unknown operator returns true (default).
+// TestCondGroupRegression_UnknownOperator verifies unknown operator fails closed
+// (#525 R305: previously pinned to true - a vacuous allow diverging from evalLeaf).
 func TestCondGroupRegression_UnknownOperator(t *testing.T) {
 	group := &ConditionGroup{
 		Op: "UNKNOWN",
@@ -154,7 +156,7 @@ func TestCondGroupRegression_UnknownOperator(t *testing.T) {
 		},
 	}
 	result := EvalConditionGroup(context.Background(), group, map[string]any{"x": 1})
-	if !result {
-		t.Error("unknown operator should default to true")
+	if result {
+		t.Error("unknown operator should fail closed (false)")
 	}
 }

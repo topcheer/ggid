@@ -17,8 +17,8 @@ const (
 
 // ConditionGroup represents a nested AND/OR/NOT condition tree.
 type ConditionGroup struct {
-	Op         ConditionOp      // AND, OR, NOT
-	Conditions []LeafCondition  // leaf conditions at this level
+	Op         ConditionOp       // AND, OR, NOT
+	Conditions []LeafCondition   // leaf conditions at this level
 	Children   []*ConditionGroup // nested groups
 }
 
@@ -68,11 +68,17 @@ func EvalConditionGroup(ctx context.Context, group *ConditionGroup, attrs map[st
 	case OpNot:
 		// NOT applies to the single child/leaf
 		if len(all) == 0 {
-			return true
+			// (#525 R305) fail closed to mirror evalLeaf's default: an empty
+			// NOT used to evaluate true (vacuous allow).
+			return false
 		}
 		return !all[0]
 	default:
-		return true
+		// (#525 R305) unknown operator fails closed, mirroring evalLeaf's
+		// default: an unknown group operator used to allow the whole group.
+		// Only reachable if groups ever deserialize from JSON - the ABAC
+		// handler builds Op from code constants today.
+		return false
 	}
 }
 
