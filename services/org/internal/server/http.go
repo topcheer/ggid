@@ -1421,7 +1421,13 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 			matched = append(matched, m.ID)
 		}
 	}
-	removed, _ := s.memberSvc.RemoveByIDs(r.Context(), matched)
+	removed, err := s.memberSvc.RemoveByIDs(r.Context(), matched)
+	if err != nil {
+		// (#549 V4 R316) the wholesale repo failure used to be swallowed
+		// (`removed, _ :=`) and still answered 200 "completed".
+		writeJSONError(w, http.StatusInternalServerError, "bulk remove failed")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "completed",
