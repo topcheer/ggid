@@ -1,9 +1,14 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
 
 func TestConsentRepo_NilPool(t *testing.T) {
@@ -54,5 +59,27 @@ func TestConsentRepo_WithdrawNilPool(t *testing.T) {
 	repo := newConsentRepo(nil)
 	if err := repo.Withdraw(nil, uuid.New(), uuid.New(), "user request"); err != nil {
 		t.Errorf("nil pool Withdraw should not error: %v", err)
+	}
+}
+
+// (#531 R311) scope elements are shape-gated (1..256, mirroring the purpose
+// cap and the oauth-side FilterSafeScopes canon intent) - oversized or empty
+// scope strings used to flow verbatim into the echoed record.
+func TestConsentRegistry_ScopeShapeGate_R311(t *testing.T) {
+	h := &HTTPHandler{}
+	post := func(body string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/consent-registry", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-ID", "user-1")
+		req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{TenantID: uuid.New()}))
+		rr := httptest.NewRecorder()
+		h.handleConsentRegistry(rr, req)
+		return rr.Code
+	}
+	if got := post(`{"user_id":"user-1","purpose":"analytics","scopes":["ok",""]}`); got != http.StatusBadRequest {
+		t.Fatalf("empty scope must answer 400, got %d (#531 R311)", got)
+	}
+	if got := post(`{"user_id":"user-1","purpose":"analytics","scopes":["` + strings.Repeat("s", 257) + `"]}`); got != http.StatusBadRequest {
+		t.Fatalf("overlong scope must answer 400, got %d (#531 R311)", got)
 	}
 }

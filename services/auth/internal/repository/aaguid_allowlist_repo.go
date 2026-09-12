@@ -83,15 +83,20 @@ func (r *AAGUIDAllowlistRepository) Remove(ctx context.Context, aaguid string) e
 	return err
 }
 
-// List returns all allowlist entries.
+// List returns all allowlist entries (bounded; see below).
 func (r *AAGUIDAllowlistRepository) List(ctx context.Context) ([]*AAGUIDRecord, error) {
 	if r.pool == nil {
 		return []*AAGUIDRecord{}, nil
 	}
+	// (#532 R311) unbounded SELECT on the admin allowlist table - sibling
+	// canon in the same package (break_glass_repo :85, cae :104) uses
+	// LIMIT $2. Capped here at 500 with an honest bound; a paginated List
+	// signature can replace it when a consumer needs the full table.
 	rows, err := r.pool.Query(ctx, `
 		SELECT aaguid, name, description, status, added_by, added_at
 		FROM webauthn_aaguid_allowlist
-		ORDER BY added_at DESC`)
+		ORDER BY added_at DESC
+		LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}

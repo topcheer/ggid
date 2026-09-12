@@ -29,6 +29,9 @@ type OAuth21AuditResult struct {
 	NonCompliantClients  []NonCompliantClient `json:"non_compliant_clients"`
 	RemediationActions   []string             `json:"remediation_actions"`
 	TotalClientsAudited  int                  `json:"total_clients_audited"`
+	// (#532 R311) honest truncation signal: the audit reads the first
+	// 1000 clients; true when more exist beyond the page.
+	Truncated bool `json:"truncated"`
 }
 
 func handleOAuth21Audit(oauthSvc *service.OAuthService) http.HandlerFunc {
@@ -38,11 +41,16 @@ func handleOAuth21Audit(oauthSvc *service.OAuthService) http.HandlerFunc {
 			return
 		}
 
-		clients, _, err := oauthSvc.ListClients(r.Context(), 1000, 0)
+		clients, total, err := oauthSvc.ListClients(r.Context(), 1000, 0)
 		if err != nil {
 			writeInternalError(w, "OAuth21Audit", err)
 			return
 		}
+		// (#532 R311) the total was discarded: with more than 1000 clients
+		// the audit silently reports a green picture over a truncated page.
+		// Surface an honest truncation signal instead of fabricating total
+		// compliance. The recompute-cache leg of the issue stays open.
+		truncated := total > len(clients)
 
 		var nonCompliantClients []NonCompliantClient
 		var remediationActions []string
@@ -142,6 +150,7 @@ func handleOAuth21Audit(oauthSvc *service.OAuthService) http.HandlerFunc {
 		result := OAuth21AuditResult{
 			ComplianceChecklist:  complianceChecklist,
 			OverallCompliancePct: overallPct,
+			Truncated:            truncated,
 			NonCompliantClients:  nonCompliantClients,
 			RemediationActions:   remediationActions,
 			TotalClientsAudited:  len(clients),

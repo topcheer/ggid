@@ -262,6 +262,17 @@ func (h *HTTPHandler) handleConsentRegistry(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "too many scopes (max 100)")
 			return
 		}
+		// (#531 R311) element shape gate mirroring the purpose cap: an
+		// oversized scope string flowed verbatim into the echoed record (and
+		// the TEXT column) - the sibling oauth canon (client_scope
+		// FilterSafeScopes) cannot be reused here (different service), so a
+		// per-element length cap is the honest equivalent for this family.
+		for _, sc := range req.Scopes {
+			if sc == "" || len(sc) > 256 {
+				writeJSONError(w, http.StatusBadRequest, "each scope must be 1..256 characters")
+				return
+			}
+		}
 		// Caller may only grant consent for themselves.
 		if req.UserID != callerUser {
 			writeJSONError(w, http.StatusForbidden, "cannot grant consent for other users")
@@ -273,7 +284,13 @@ func (h *HTTPHandler) handleConsentRegistry(w http.ResponseWriter, r *http.Reque
 			PolicyVersion: "1.0", GrantedAt: time.Now().UTC(),
 		}
 		if h.consentRepo != nil {
-			h.consentRepo.Grant(r.Context(), c)
+			// (#531 R311) the Grant error was ignored: a failed persist still
+			// answered 201 with the in-memory record (fabricated success,
+			// #53 family cousin) - the same repo returns errors elsewhere.
+			if err := h.consentRepo.Grant(r.Context(), c); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist consent")
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, c)
 
