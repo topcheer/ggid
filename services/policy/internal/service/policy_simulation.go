@@ -152,10 +152,14 @@ func (ps *PolicySimulator) SimulateBatch(ctx context.Context, policyID uuid.UUID
 	for _, req := range requests {
 		decision, _, err := ps.SimulatePolicy(ctx, policyID, req)
 		if err != nil {
+			slog.Error("policy batch simulation item failed", "error", err)
 			results = append(results, SimulationDecision{
-				Request:     req,
-				Allowed:     false,
-				Reason:      fmt.Sprintf("simulation error: %v", err),
+				Request: req,
+				Allowed: false,
+				// (#553 follow-up R318) same class as the :97 leg the main fix
+				// landed: Reason is serialized to /simulate/batch clients - raw
+				// err used to ride %v; log server-side, keep it generic.
+				Reason:      "simulation error",
 				EvaluatedAt: time.Now(),
 			})
 			continue
