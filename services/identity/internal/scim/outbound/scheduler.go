@@ -231,8 +231,12 @@ func (s *Scheduler) syncTarget(ctx context.Context, sched *SyncSchedule) error {
 			// Determine operation: create or update.
 			// For simplicity, we try create first; if user exists (409), we update.
 			op := OpCreateUser
-			logEntry, err := s.client.Execute(ctx, sched.TargetName, op, user)
-			if err != nil && logEntry != nil && logEntry.Error != "" {
+			// (#536 S1 R315) the guard used to require err != nil AND
+			// logEntry != nil AND logEntry.Error != "" - a failed push with a
+			// nil logEntry or an empty Error string fell through to synced++
+			// (failed counted as synced). Any error now takes the retry path.
+			_, err := s.client.Execute(ctx, sched.TargetName, op, user)
+			if err != nil {
 				// Try update if create failed (user might already exist)
 				_, updateErr := s.client.Execute(ctx, sched.TargetName, OpUpdateUser, user)
 				if updateErr != nil {

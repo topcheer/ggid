@@ -92,7 +92,11 @@ func (p *RetentionPolicy) Apply(ctx context.Context, deleter EventDeleter) (*Res
 
 	remaining, err := deleter.Count(ctx)
 	if err != nil {
-		return result, nil // non-fatal
+		// (#536 S3 R315) still non-fatal, but no longer silent: the old
+		// swallow left result.Remaining at zero - a wrong "everything is
+		// gone" stat with zero diagnostics.
+		slog.Warn("retention: post-run count failed, Remaining not populated", "error", err)
+		return result, nil
 	}
 	result.Remaining = remaining
 

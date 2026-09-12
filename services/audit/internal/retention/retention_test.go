@@ -172,3 +172,26 @@ func TestNewDaysPolicy(t *testing.T) {
 		t.Fatalf("expected 30 days, got %v", p.MaxAge)
 	}
 }
+
+// (#536 S3 R315) the final post-run Count failure stays non-fatal (nil
+// error) - but it now logs a WARNING instead of silently leaving Remaining
+// at zero. Pin the non-fatal half; the warning is human-visible diagnostics.
+func TestApply_FinalCountErrorStaysNonFatal_R315(t *testing.T) {
+	deleter := &mockDeleter{
+		events:   []time.Time{time.Now().Add(-48 * time.Hour)},
+		countErr: errors.New("count exploded"),
+	}
+	// Age-only policy: the failing Count is only reached at the final
+	// remaining-stats step (MaxEvents==0 skips the phase-2 Count).
+	p := RetentionPolicy{TenantID: uuid.MustParse("00000000-0000-0000-0000-000000000001"), MaxAge: 24 * time.Hour, MaxEvents: 0, Enabled: true}
+	result, err := p.Apply(context.Background(), deleter)
+	if err != nil {
+		t.Fatalf("final Count error must stay non-fatal, got %v (#536 S3 R315)", err)
+	}
+	if result.DeletedByAge == 0 {
+		t.Fatalf("age phase must have deleted the expired event (#536 S3 R315)")
+	}
+	if result.Remaining != 0 {
+		t.Fatalf("Remaining must stay zero when the count fails, got %d (#536 S3 R315)", result.Remaining)
+	}
+}
