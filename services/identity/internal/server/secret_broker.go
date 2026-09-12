@@ -358,9 +358,14 @@ func (h *HTTPHandler) sbTargets(w http.ResponseWriter, r *http.Request, tc *ggid
 			writeJSONError(w, http.StatusBadRequest, "invalid body")
 			return
 		}
-		if tc != nil {
-			t.TenantID = tc.TenantID
+		// (#526 R304) fail closed - the conditional overwrite let a nil tc
+		// persist the body tenant_id verbatim; mirrors the dlp_handler/jit/
+		// rate_limit tenant-context canon (never persist a caller tenant).
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
 		}
+		t.TenantID = tc.TenantID
 		if t.Name == "" || t.Type == "" {
 			writeJSONError(w, http.StatusBadRequest, "name and type required")
 			return
@@ -432,9 +437,13 @@ func (h *HTTPHandler) sbTargetByID(w http.ResponseWriter, r *http.Request, tc *g
 			return
 		}
 		t.ID = id
-		if tc != nil {
-			t.TenantID = tc.TenantID
+		// (#526 R304) fail closed on the PUT arm as well - same conditional
+		// overwrite hole as the POST arm above.
+		if tc == nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required")
+			return
 		}
+		t.TenantID = tc.TenantID
 		if h.secretBrokerRepo == nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "secret broker store unavailable")
 			return
