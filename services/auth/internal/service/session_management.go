@@ -72,7 +72,15 @@ func (sm *SessionManagement) EnforceSessionLimit(ctx context.Context, tenantID, 
 			}
 		}
 		if oldest != nil {
-			_ = sm.sessionService.Revoke(ctx, oldest.ID)
+			// (#522 T5 R306) eviction failure was silently ignored while the
+			// local slice still dropped the session - the user kept max+1 live
+			// sessions with the cap failing silently. Log the divergence; the
+			// local view keeps its behavior (the authoritative session stays
+			// until it is actually revoked).
+			if rerr := sm.sessionService.Revoke(ctx, oldest.ID); rerr != nil {
+				slog.Warn("MaxSessions eviction revoke failed - session stays live",
+					"error", rerr, "session_id", oldest.ID)
+			}
 			// Remove from active list.
 			active[oldestIdx] = active[len(active)-1]
 			active = active[:len(active)-1]

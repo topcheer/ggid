@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 	"time"
 
@@ -376,5 +377,37 @@ func TestAccessRequest_IsExpired(t *testing.T) {
 	}
 	if req3.IsExpired() {
 		t.Fatal("approved request should not be considered expired")
+	}
+}
+
+// failingUpdateStore delegates to the memory store but fails every Update
+// (#522 T4 R306): the expiry path must still answer ErrFailedPrecondition
+// from the in-memory state instead of panicking or swallowing - the persist
+// divergence is logged, and the API contract stays stable.
+type failingUpdateStore struct {
+	*MemoryAccessRequestStore
+	updateErr error
+}
+
+func (f *failingUpdateStore) Update(ctx context.Context, req *domain.AccessRequest) error {
+	return f.updateErr
+}
+func TestAccessRequest_ExpiredPersistFailureStillAnswersExpired_R306(t *testing.T) {
+	mem := NewMemoryAccessRequestStore()
+	svc := NewAccessRequestService(&failingUpdateStore{MemoryAccessRequestStore: mem, updateErr: stderrors.New("db down")})
+	ctx := context.Background()
+
+	created, err := svc.CreateAccessRequest(ctx, uuid.New(), uuid.New(),
+		domain.ResourceTypeRole, "role-x", "reason")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// Same-package: force the row into the expired window.
+	mem.requests[created.ID].ExpiresAt = time.Now().Add(-time.Minute)
+
+	_, err = svc.ApproveAccessRequest(ctx, created.ID, uuid.New())
+	ge, ok := errors.AsGGIDError(err)
+	if !ok || ge.Code != errors.ErrFailedPrecondition {
+		t.Fatalf("expired request must answer failed_precondition even when the persist fails, got %v", err)
 	}
 }

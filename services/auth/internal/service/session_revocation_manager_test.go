@@ -91,3 +91,25 @@ func TestRevokeUser_SuccessReportsAttempted(t *testing.T) {
 		t.Errorf("RefreshRevoked should be 1 (attempted) on success, got %d", result.RefreshRevoked)
 	}
 }
+
+// (#522 T1 R306) the total-failure error must keep BOTH store errors
+// wrapped (errors.Join) so callers can errors.Is to classify - the old
+// %v flattening destroyed the types.
+func TestRevokeUser_TotalFailurePreservesWrappedErrors_R306(t *testing.T) {
+	sessionErr := errors.New("sessions db down")
+	refreshErr := errors.New("refresh db down")
+	sess := &failSessionRepo{revokeErr: sessionErr}
+	refr := &failRefreshRepo{err: refreshErr}
+	mgr := NewSessionRevocationManager(sess, refr, ggidauth.NewJTIBlocklist(nil), nil, nil)
+
+	_, err := mgr.RevokeUser(context.Background(), uuid.New(), uuid.New(), "password_change")
+	if err == nil {
+		t.Fatal("total failure must return an error")
+	}
+	if !errors.Is(err, sessionErr) {
+		t.Fatalf("sessions store error must stay wrapped for errors.Is (got %v)", err)
+	}
+	if !errors.Is(err, refreshErr) {
+		t.Fatalf("refresh store error must stay wrapped for errors.Is (got %v)", err)
+	}
+}

@@ -283,7 +283,9 @@ func handleDPoPTokenVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	proof, err := service.ValidateDPoPProofForToken(req.DPoPProof, r.Method, verifyURI, req.AccessToken)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "invalid DPoP proof: " + err.Error()})
+		// (#522 T6 R306) fixed message - jose library parse/validation internals
+		// were echoed to the client (forgery-debugging aid).
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"is_bound": true, "valid": false, "error": "invalid DPoP proof"})
 		return
 	}
 	// (#225 R89) single-use proof within the freshness window.

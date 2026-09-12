@@ -744,7 +744,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if len(details) > 0 {
 				registry := NewRARRegistry()
 				if err := registry.ValidateDetails(details, clientID); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
+					// (#522 T7 R306) fixed message - RAR validation internals were
+					// echoed verbatim; detail goes to the server log.
+					slog.Warn("authorization_details validation failed", "error", err, "client_id", clientID)
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "authorization_details failed validation"})
 					return
 				}
 			}
@@ -761,7 +764,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				if len(details) > 0 {
 					registry := NewRARRegistry()
 					if err := registry.ValidateDetails(details, clientID); err != nil {
-						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": err.Error()})
+						// (#522 T7 R306) fixed message on the form-body branch too.
+						slog.Warn("authorization_details validation failed", "error", err, "client_id", clientID)
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "authorization_details failed validation"})
 						return
 					}
 				}

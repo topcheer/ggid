@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -94,7 +95,14 @@ func (s *AccessRequestService) ApproveAccessRequest(
 
 	if req.IsExpired() {
 		req.Status = domain.AccessRequestExpired
-		_ = s.store.Update(ctx, req)
+		// (#522 T4 R306) the persist error was silently dropped: the API
+		// answered "expired" while the DB row stayed pending and kept being
+		// served to other readers. Log the divergence; keep the expired
+		// answer (the in-memory state is authoritative for this call).
+		if uerr := s.store.Update(ctx, req); uerr != nil {
+			slog.Warn("access-request expiry persist failed - row remains pending",
+				"error", uerr, "request_id", req.ID)
+		}
 		return nil, errors.New(errors.ErrFailedPrecondition, "request has expired")
 	}
 
@@ -136,7 +144,14 @@ func (s *AccessRequestService) DenyAccessRequest(
 
 	if req.IsExpired() {
 		req.Status = domain.AccessRequestExpired
-		_ = s.store.Update(ctx, req)
+		// (#522 T4 R306) the persist error was silently dropped: the API
+		// answered "expired" while the DB row stayed pending and kept being
+		// served to other readers. Log the divergence; keep the expired
+		// answer (the in-memory state is authoritative for this call).
+		if uerr := s.store.Update(ctx, req); uerr != nil {
+			slog.Warn("access-request expiry persist failed - row remains pending",
+				"error", uerr, "request_id", req.ID)
+		}
 		return nil, errors.New(errors.ErrFailedPrecondition, "request has expired")
 	}
 
@@ -209,7 +224,7 @@ func (s *AccessRequestService) CheckExpiredRequests(ctx context.Context) (int, e
 
 // MemoryAccessRequestStore is a thread-safe in-memory implementation.
 type MemoryAccessRequestStore struct {
-	mu      sync.RWMutex
+	mu       sync.RWMutex
 	requests map[uuid.UUID]*domain.AccessRequest
 }
 

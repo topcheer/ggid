@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -133,7 +134,10 @@ func (m *SessionRevocationManager) RevokeUser(ctx context.Context, tenantID, use
 	// and the caller (password-change / posture-drop containment path)
 	// must not mistake the result for success.
 	if sessionsErr != nil && refreshErr != nil {
-		return result, fmt.Errorf("session revocation failed: sessions: %v, refresh: %v", sessionsErr, refreshErr)
+		// (#522 T1 R306) errors.Join keeps both store errors wrapped so
+		// callers can errors.As/Is to classify retryable vs internal on the
+		// total-failure path (the old %v flattening destroyed the types).
+		return result, fmt.Errorf("session revocation failed: %w", stderrors.Join(sessionsErr, refreshErr))
 	}
 
 	// 5. Publish audit event.
