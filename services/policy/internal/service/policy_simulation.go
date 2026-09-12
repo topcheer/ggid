@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -12,24 +13,24 @@ import (
 
 // SimulationRequest is a sample request for policy simulation.
 type SimulationRequest struct {
-	UserID       uuid.UUID        `json:"user_id"`
-	TenantID     uuid.UUID        `json:"tenant_id"`
-	ResourceType string           `json:"resource_type"`
-	Action       string           `json:"action"`
-	Resource     string           `json:"resource"`
-	Conditions   map[string]any   `json:"conditions,omitempty"`
+	UserID       uuid.UUID      `json:"user_id"`
+	TenantID     uuid.UUID      `json:"tenant_id"`
+	ResourceType string         `json:"resource_type"`
+	Action       string         `json:"action"`
+	Resource     string         `json:"resource"`
+	Conditions   map[string]any `json:"conditions,omitempty"`
 }
 
 // SimulationDecision is the result of a single simulation.
 type SimulationDecision struct {
-	Request       SimulationRequest `json:"request"`
-	Allowed       bool              `json:"allowed"`
-	Reason        string            `json:"reason"`
-	MatchedBy     string            `json:"matched_by"`
-	MatchedRules  []string          `json:"matched_rules"`
-	MissedRules   []string          `json:"missed_rules"`
-	EvaluatedAt   time.Time         `json:"evaluated_at"`
-	Duration      time.Duration     `json:"duration"`
+	Request      SimulationRequest `json:"request"`
+	Allowed      bool              `json:"allowed"`
+	Reason       string            `json:"reason"`
+	MatchedBy    string            `json:"matched_by"`
+	MatchedRules []string          `json:"matched_rules"`
+	MissedRules  []string          `json:"missed_rules"`
+	EvaluatedAt  time.Time         `json:"evaluated_at"`
+	Duration     time.Duration     `json:"duration"`
 }
 
 // SimulationTrace shows the step-by-step evaluation of a request.
@@ -39,25 +40,25 @@ type SimulationTrace struct {
 
 // TraceStep is a single step in the evaluation trace.
 type TraceStep struct {
-	RuleID    string `json:"rule_id"`
-	RuleName  string `json:"rule_name"`
-	Effect    string `json:"effect"` // allow | deny
-	Matched   bool   `json:"matched"`
-	Reason    string `json:"reason"`
+	RuleID   string `json:"rule_id"`
+	RuleName string `json:"rule_name"`
+	Effect   string `json:"effect"` // allow | deny
+	Matched  bool   `json:"matched"`
+	Reason   string `json:"reason"`
 }
 
 // ImpactAnalysis summarizes the potential impact of a policy change.
 type ImpactAnalysis struct {
-	AffectedUsersCount int                `json:"affected_users_count"`
-	TotalRequests      int                `json:"total_requests"`
-	AllowedCount       int                `json:"allowed_count"`
-	DeniedCount        int                `json:"denied_count"`
-	ChangeCount        int                `json:"change_count"` // requests that flipped from allow->deny or deny->allow
+	AffectedUsersCount int `json:"affected_users_count"`
+	TotalRequests      int `json:"total_requests"`
+	AllowedCount       int `json:"allowed_count"`
+	DeniedCount        int `json:"denied_count"`
+	ChangeCount        int `json:"change_count"` // requests that flipped from allow->deny or deny->allow
 }
 
 // PolicySimulator simulates policy evaluation against sample requests.
 type PolicySimulator struct {
-	mu       sync.RWMutex
+	mu        sync.RWMutex
 	evaluator *Evaluator
 	results   map[string]*SimulationDecision // keyed by request hash
 }
@@ -94,7 +95,11 @@ func (ps *PolicySimulator) SimulatePolicy(ctx context.Context, policyID uuid.UUI
 		dr, err := ps.evaluator.EvaluateDryRun(ctx, checkReq)
 		if err != nil {
 			allowed = false
-			reason = fmt.Sprintf("evaluation error: %v", err)
+			// (#553 E2 R318) Reason is serialized to /policies/simulate
+			// clients - the raw evaluator/store error used to ride %v
+			// into it; log the detail server-side instead.
+			slog.Error("policy simulation evaluation failed", "error", err)
+			reason = "evaluation error"
 			matchedBy = "error"
 		} else {
 			allowed = dr.Allowed
@@ -148,9 +153,9 @@ func (ps *PolicySimulator) SimulateBatch(ctx context.Context, policyID uuid.UUID
 		decision, _, err := ps.SimulatePolicy(ctx, policyID, req)
 		if err != nil {
 			results = append(results, SimulationDecision{
-				Request: req,
-				Allowed: false,
-				Reason:  fmt.Sprintf("simulation error: %v", err),
+				Request:     req,
+				Allowed:     false,
+				Reason:      fmt.Sprintf("simulation error: %v", err),
 				EvaluatedAt: time.Now(),
 			})
 			continue

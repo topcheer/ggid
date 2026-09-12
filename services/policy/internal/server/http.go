@@ -2021,7 +2021,12 @@ func (s *HTTPServer) handlePolicyImport(w http.ResponseWriter, r *http.Request) 
 			Conditions:  p.Conditions,
 		})
 		if err != nil {
-			errors = append(errors, fmt.Sprintf("policy %q: %v", p.Name, err))
+			// (#553 E1 R318) raw pgx/driver detail (SQLSTATE, constraint
+			// names, SQL fragments) used to ride the %v straight into the
+			// client-visible errors slice; keep the name for correlation,
+			// log the detail server-side.
+			slog.Error("policy bulk import item failed", "policy", p.Name, "error", err)
+			errors = append(errors, fmt.Sprintf("policy %q: failed to import", p.Name))
 		} else {
 			imported++
 		}
