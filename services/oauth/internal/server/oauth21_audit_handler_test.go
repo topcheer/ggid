@@ -18,6 +18,9 @@ import (
 
 type testClientRepo struct {
 	clients []*domain.OAuthClient
+	// totalOverride (#532 R311): non-zero = report this total from
+	// ListClients instead of len(clients) (truncation signal tests).
+	totalOverride int
 }
 
 func (m *testClientRepo) CreateClient(_ context.Context, _ *domain.OAuthClient) error { return nil }
@@ -39,6 +42,11 @@ func (m *testClientRepo) GetClientByID(_ context.Context, _ uuid.UUID, clientID 
 	return nil, nil
 }
 func (m *testClientRepo) ListClients(_ context.Context, _ uuid.UUID, _, _ int) ([]*domain.OAuthClient, int, error) {
+	// totalOverride (#532 R311): when set, report a total larger than the
+	// returned page - mirrors the >1000-client truncation the audit must signal.
+	if m.totalOverride != 0 {
+		return m.clients, m.totalOverride, nil
+	}
 	return m.clients, len(m.clients), nil
 }
 func (m *testClientRepo) UpdateClient(_ context.Context, _ uuid.UUID, _ string, client *domain.OAuthClient) (*domain.OAuthClient, error) {
@@ -305,5 +313,50 @@ func TestHandleOAuth21Audit_MixedCompliance(t *testing.T) {
 	}
 	if result.NonCompliantClients[0].ClientID != "c-bad" {
 		t.Fatalf("expected c-bad non-compliant, got %s", result.NonCompliantClients[0].ClientID)
+	}
+}
+
+// (#532 R311) the ListClients total was discarded: with more clients than
+// the audit page the report must carry truncated:true instead of a silent
+// green picture; exact-page reads stay truncated:false.
+func TestHandleOAuth21Audit_TruncationSignal_R311(t *testing.T) {
+	clients := []*domain.OAuthClient{{
+		ClientID: "c-trunc", Name: "Trunc App", Type: domain.ClientTypeConfidential,
+		GrantTypes:              []string{"authorization_code"},
+		RedirectURIs:            []string{"https://t.example.com/cb"},
+		TokenEndpointAuthMethod: "client_secret_basic", RequirePKCE: true,
+	}}
+	svc := newTestOAuthService(clients)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/oauth/stats/oauth-2-1-audit", handleOAuth21Audit(svc))
+	get := func() OAuth21AuditResult {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, newTestRequest(http.MethodGet, "/api/v1/oauth/stats/oauth-2-1-audit", nil))
+		var res OAuth21AuditResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		return res
+	}
+	// Exact page: no truncation.
+	if res := get(); res.Truncated {
+		t.Fatalf("exact-page audit must not be truncated (#532 R311)")
+	}
+	// Rebuild the service with a repo reporting 1500 total over a
+	// 1-client page -> truncated:true.
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("/api/v1/oauth/stats/oauth-2-1-audit", handleOAuth21Audit(service.NewOAuthService(
+		&testClientRepo{clients: clients, totalOverride: 1500},
+		&testCodeRepo{}, &testTokenRepo{}, testKeyProvider{},
+		"https://test.example.com",
+	)))
+	rec := httptest.NewRecorder()
+	mux2.ServeHTTP(rec, newTestRequest(http.MethodGet, "/api/v1/oauth/stats/oauth-2-1-audit", nil))
+	var res2 OAuth21AuditResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res2); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !res2.Truncated {
+		t.Fatalf("1500-over-1 audit must signal truncated:true (#532 R311)")
 	}
 }
