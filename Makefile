@@ -26,15 +26,15 @@ help:
 	@echo "  clean        Clean build artifacts"
 
 proto:
-	@for svc in identity auth oauth policy org audit; do \\
-		echo "Generating proto for $$svc..."; \\
-		buf generate $(PROTO_DIR)/$$svc/v1; \\
+	@for svc in identity auth oauth policy org audit; do \
+		echo "Generating proto for $$svc..."; \
+		buf generate $(PROTO_DIR)/$$svc/v1; \
 	done
 
 build:
-	@for svc in gateway identity auth oauth policy org audit; do \\
-		echo "Building $$svc..."; \\
-		cd services/$$svc && go build -o bin/$$svc ./cmd/ && cd $(GGID_ROOT); \\
+	@for svc in gateway identity auth oauth policy org audit; do \
+		echo "Building $$svc..."; \
+		cd services/$$svc && go build -o bin/$$svc ./cmd/ && cd $(GGID_ROOT); \
 	done
 
 cli:
