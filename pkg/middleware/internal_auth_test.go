@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -208,6 +209,10 @@ func TestInternalAuth_GatewayIdentityRejected(t *testing.T) {
 // instead of passing through silently. Pin both halves: the warning fires
 // (visible misconfig diagnostics) and warn-once really means once.
 func TestInternalAuth_EmptySecretWarnsOnce(t *testing.T) {
+	// Reset the process-wide once: earlier tests in this package (e.g.
+	// NilSecretAllows) legitimately trip the same warn path and would have
+	// consumed it already.
+	warnEmptyInternalAuthSecretOnce = sync.Once{}
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
