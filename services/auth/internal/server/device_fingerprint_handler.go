@@ -34,6 +34,17 @@ var (
 // gateway-set X-User-ID (JWT-derived, stripped from clients), falling back
 // to the JWT sub. Fail-closed: without an authenticated identity the
 // register/list endpoints refuse rather than trusting body/query user_id.
+// isBoundedDeviceFPAdmin (#566 F1 R322) reports whether the caller is a
+// tenant:admin querying ANOTHER user without platform:admin - the #454
+// R242 bounded mode. Legacy in-memory entries carry no tenant attribution,
+// so bounded queries must not serve them.
+func (h *Handler) isBoundedDeviceFPAdmin(r *http.Request, targetUserID string) bool {
+	callerID, _ := h.deviceFPCaller(r)
+	return targetUserID != callerID &&
+		hasAuthScope(r.Header.Get("X-Scopes"), "tenant:admin") &&
+		!hasAuthScope(r.Header.Get("X-Scopes"), "platform:admin")
+}
+
 func (h *Handler) deviceFPCaller(r *http.Request) (string, bool) {
 	if uid := r.Header.Get("X-User-ID"); uid != "" {
 		return uid, true
@@ -225,8 +236,17 @@ func (h *Handler) handleDeviceFingerprint(w http.ResponseWriter, r *http.Request
 
 		deviceFPRegistryMu.RLock()
 		var devices []*DeviceFingerprint
+		// (#566 F1 R322) same #454 R242 semantics as the PG arm above: an
+		// admin querying ANOTHER user without platform:admin is bounded to
+		// their own tenant - and legacy in-memory entries carry no tenant
+		// attribution (struct has no TenantID), so NONE of them can prove
+		// membership. The fallback used to filter only fp.UserID, leaking
+		// cross-tenant device lists in the memMapRepo-nil / PG-miss mode.
+		// Skip every row for bounded queries (legacy = platform-admin-only,
+		// mirroring the PG arm's unattributed-row rule).
+		bounded := h.isBoundedDeviceFPAdmin(r, userID)
 		for _, fp := range deviceFPRegistry {
-			if fp.UserID == userID {
+			if fp.UserID == userID && !bounded {
 				devices = append(devices, fp)
 			}
 		}

@@ -42,6 +42,10 @@ func (m *mockRepo) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*domai
 	return nil, m.getErr
 }
 
+func (m *mockRepo) CountByActions(_ context.Context, _ uuid.UUID, _ []string, _ string, _ time.Time) (int, error) {
+	return 0, nil // unused by server tests (#565 F5 R322 interface addition)
+}
+
 func (m *mockRepo) List(_ context.Context, _ domain.ListFilter, _, _ int) ([]*domain.AuditEvent, int, error) {
 	if m.listErr != nil {
 		return nil, 0, m.listErr

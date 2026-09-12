@@ -153,9 +153,30 @@ func (r *AuthMethodPolicyRepository) CheckMethodAllowed(ctx context.Context, ten
 	if r.pool == nil {
 		return true, ""
 	}
+	// (#565 F6 R322) batch: the loop below used to issue one
+	// GetByTenantAndGroup point query per group on the login hot path;
+	// fetch all matching rows in a single ANY($2) query instead.
+	groupSet := make(map[string]*AuthMethodPolicy, len(groups))
+	if len(groups) > 0 {
+		rows, qerr := r.pool.Query(ctx, `
+			SELECT id, tenant_id, group_id, required_methods, forbidden_methods, priority, created_at, updated_at
+			FROM auth_method_policies
+			WHERE tenant_id = $1 AND group_id = ANY($2)
+			ORDER BY priority DESC`,
+			tenantID, groups,
+		)
+		if qerr == nil {
+			for rows.Next() {
+				if p, serr := scanAuthMethodPolicyRow(rows); serr == nil && p != nil {
+					groupSet[p.GroupID] = p
+				}
+			}
+			rows.Close()
+		}
+	}
 	for _, groupID := range groups {
-		p, err := r.GetByTenantAndGroup(ctx, tenantID, groupID)
-		if err != nil || p == nil {
+		p := groupSet[groupID]
+		if p == nil {
 			continue
 		}
 		// Check forbidden list first.

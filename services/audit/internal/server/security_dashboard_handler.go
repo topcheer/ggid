@@ -48,13 +48,13 @@ func (s *HTTPServer) handleSecurityDashboard(w http.ResponseWriter, r *http.Requ
 			})
 			return
 		}
-		// Try multiple action names used across services for failed logins
+		// (#565 F5 R322) single aggregate query for the failure counts.
+		// The old per-action ListEvents loop issued 2 queries per action
+		// (~8 sequential per dashboard GET) AND double-counted overlapping
+		// names via LIKE '%action%' ("login" also matched "user.login").
 		totalFailed := 0
-		for _, actionName := range []string{"login", "user.login", "token_issued"} {
-			filter := domain.ListFilter{TenantID: tenantID, Action: actionName, Result: "failure", StartTime: &since}
-			if _, count, err := s.svc.ListEvents(ctx, filter, 1, 1); err == nil {
-				totalFailed += count
-			}
+		if c, err := s.svc.CountEventsByActions(ctx, tenantID, []string{"login", "user.login", "token_issued"}, "failure", since); err == nil {
+			totalFailed = c
 		}
 		// Also count total events for activity
 		totalFilter := domain.ListFilter{TenantID: tenantID, StartTime: &since}

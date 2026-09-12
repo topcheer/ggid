@@ -35,6 +35,10 @@ func (r *hashChainTestRepo) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID
 	}
 	return nil, nil
 }
+func (r *hashChainTestRepo) CountByActions(_ context.Context, _ uuid.UUID, _ []string, _ string, _ time.Time) (int, error) {
+	return 0, nil // unused by hash-chain tests (#565 F5 R322 interface addition)
+}
+
 func (r *hashChainTestRepo) List(_ context.Context, filter domain.ListFilter, limit, offset int) ([]*domain.AuditEvent, int, error) {
 	var result []*domain.AuditEvent
 	for _, e := range r.events {

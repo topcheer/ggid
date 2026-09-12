@@ -23,6 +23,9 @@ type AuditRepo interface {
 	Insert(ctx context.Context, e *domain.AuditEvent) error
 	GetByID(ctx context.Context, tenantID, id uuid.UUID) (*domain.AuditEvent, error)
 	List(ctx context.Context, filter domain.ListFilter, limit, offset int) ([]*domain.AuditEvent, int, error)
+	// CountByActions (#565 F5 R322): single-query action-set counter for the
+	// security dashboard (replaces the per-action ListEvents loop).
+	CountByActions(ctx context.Context, tenantID uuid.UUID, actions []string, result string, since time.Time) (int, error)
 	GetStats(ctx context.Context, tenantID uuid.UUID, since time.Time) (*domain.Stats, error)
 	DeleteOlderThan(ctx context.Context, tenantID uuid.UUID, before time.Time) (int64, error)
 	// GetBoundaryEventID returns the newest event ID older than 'before' for
@@ -93,6 +96,15 @@ func (s *AuditService) ListEvents(ctx context.Context, filter domain.ListFilter,
 		return nil, 0, errors.Wrap(errors.ErrInternal, "list audit events", err)
 	}
 	return events, total, nil
+}
+
+// CountEventsByActions (#565 F5 R322) sums failure counts for an exact
+// action-name set in one query (see repository.CountByActions).
+func (s *AuditService) CountEventsByActions(ctx context.Context, tenantID uuid.UUID, actions []string, result string, since time.Time) (int, error) {
+	if tenantID == uuid.Nil {
+		return 0, errors.InvalidArgument("tenant_id is required")
+	}
+	return s.repo.CountByActions(ctx, tenantID, actions, result, since)
 }
 
 // InsertEvent directly inserts an audit event (for testing or synchronous use).

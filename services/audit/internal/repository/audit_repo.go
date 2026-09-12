@@ -169,6 +169,23 @@ func ptrStr(s *string) string {
 }
 
 // List returns audit events matching the filter with pagination.
+// CountByActions (#565 F5 R322) counts events for an exact set of action
+// names in ONE query - the security dashboard used to loop ListEvents per
+// action (2 queries each, and LIKE '%action%' semantics double-counted
+// overlapping names such as "login" vs "user.login"). Exact ANY() match.
+func (r *AuditRepository) CountByActions(ctx context.Context, tenantID uuid.UUID, actions []string, result string, since time.Time) (int, error) {
+	var total int
+	err := r.db.QueryRow(ctx, `
+		SELECT count(*) FROM audit_events
+		WHERE tenant_id = $1 AND action = ANY($2) AND result = $3 AND created_at >= $4`,
+		tenantID, actions, result, since,
+	).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("count audit events by actions: %w", err)
+	}
+	return total, nil
+}
+
 func (r *AuditRepository) List(ctx context.Context, filter domain.ListFilter, limit, offset int) ([]*domain.AuditEvent, int, error) {
 	where := "WHERE tenant_id = $1"
 	args := []any{filter.TenantID}

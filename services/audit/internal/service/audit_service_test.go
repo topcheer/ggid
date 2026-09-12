@@ -42,6 +42,10 @@ func (m *mockAuditRepo) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*
 	return nil, errors.New("not found")
 }
 
+func (m *mockAuditRepo) CountByActions(_ context.Context, _ uuid.UUID, actions []string, _ string, _ time.Time) (int, error) {
+	return len(actions) * 7, nil // deterministic: 7 per action (#565 F5 R322)
+}
+
 func (m *mockAuditRepo) List(_ context.Context, filter domain.ListFilter, limit, offset int) ([]*domain.AuditEvent, int, error) {
 	if m.listErr != nil {
 		return nil, 0, m.listErr
@@ -540,5 +544,19 @@ func TestListEvents_InvalidPage(t *testing.T) {
 	_, _, err := svc.ListEvents(context.Background(), domain.ListFilter{TenantID: uuid.New()}, -1, 0)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+// (#565 F5 R322) CountEventsByActions replaces the dashboard's per-action
+// ListEvents loop: nil tenant rejects, valid tenant returns the single-query
+// aggregate in one repo call.
+func TestCountEventsByActions_R322(t *testing.T) {
+	svc := NewAuditService(&mockAuditRepo{})
+	if _, err := svc.CountEventsByActions(t.Context(), uuid.Nil, []string{"login"}, "failure", time.Now()); err == nil {
+		t.Fatal("nil tenant accepted (#565 F5 R322)")
+	}
+	got, err := svc.CountEventsByActions(t.Context(), uuid.New(), []string{"a", "b", "c"}, "failure", time.Now())
+	if err != nil || got != 21 {
+		t.Fatalf("got %d err %v want 21 (#565 F5 R322)", got, err)
 	}
 }

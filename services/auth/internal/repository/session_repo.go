@@ -2,9 +2,9 @@ package repository
 
 import (
 	"context"
-	stderrors "errors"
 	"database/sql"
 	"encoding/json"
+	stderrors "errors"
 	"log/slog"
 	"time"
 
@@ -89,7 +89,9 @@ func (r *SessionRepository) ListByUser(ctx context.Context, tenantID, userID uui
 		       expires_at, revoked_at, created_at, metadata
 		FROM sessions
 		WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
-		ORDER BY created_at DESC`,
+		  AND expires_at > now()
+		ORDER BY created_at DESC
+		LIMIT 200`,
 		tenantID, userID,
 	)
 	if err != nil {

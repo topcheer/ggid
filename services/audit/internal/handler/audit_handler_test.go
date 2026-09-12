@@ -44,6 +44,10 @@ func (m *mockAuditRepo) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (*
 	return nil, errors.New("not found")
 }
 
+func (m *mockAuditRepo) CountByActions(_ context.Context, _ uuid.UUID, _ []string, _ string, _ time.Time) (int, error) {
+	return 0, nil // unused by handler tests (#565 F5 R322 interface addition)
+}
+
 func (m *mockAuditRepo) List(_ context.Context, filter domain.ListFilter, limit, offset int) ([]*domain.AuditEvent, int, error) {
 	if m.listErr != nil {
 		return nil, 0, m.listErr
