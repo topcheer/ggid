@@ -5,8 +5,10 @@ import (
 	stderrors "errors"
 	"time"
 
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -64,7 +66,16 @@ func (r *AuthMethodPolicyRepository) Create(ctx context.Context, p *AuthMethodPo
 		VALUES ($1, $2, $3, $4, $5, $6)`,
 		p.ID, p.TenantID, p.GroupID, p.RequiredMethods, p.ForbiddenMethods, p.Priority,
 	)
-	return err
+	if err != nil {
+		// (#522 R303) translate the unique-violation to a typed error so the
+		// handler classifies by code, not by substring matching driver text.
+		var pgErr *pgconn.PgError
+		if stderrors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ggiderrors.AlreadyExists("auth method policy", p.GroupID)
+		}
+		return err
+	}
+	return nil
 }
 
 // ListByTenant returns all policies for a tenant, ordered by priority descending.

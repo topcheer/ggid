@@ -103,7 +103,10 @@ func (h *Handler) createAuthMethodPolicy(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err := h.authMethodPolicyRepo.Create(r.Context(), policy); err != nil {
-		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
+		// (#522 R303) typed classification: the repo translates PG 23505 to a
+		// typed already_exists error - substring matching driver text breaks
+		// silently on wording drift.
+		if policyConflict(err) {
 			errors.WriteSimpleAPIError(w, http.StatusConflict, "CONFLICT", "policy already exists for this group")
 			return
 		}
@@ -111,6 +114,13 @@ func (h *Handler) createAuthMethodPolicy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusCreated, policy)
+}
+
+// policyConflict reports whether err is the typed already-exists error
+// (pkg/errors AsGGIDError unwraps chains via errors.As).
+func policyConflict(err error) bool {
+	ggErr, ok := errors.AsGGIDError(err)
+	return ok && ggErr.Code == errors.ErrAlreadyExists
 }
 
 func (h *Handler) updateAuthMethodPolicy(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, idStr string) {

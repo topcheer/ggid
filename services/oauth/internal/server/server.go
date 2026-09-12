@@ -409,6 +409,13 @@ const consentListSQL = `
 	WHERE (tenant_id=$1 OR tenant_id='00000000-0000-0000-0000-000000000000') AND user_id=$2::text
 	ORDER BY granted_at DESC LIMIT 200`
 
+// clientNotFound reports whether err is the typed not-found error
+// (pkg/errors AsGGIDError unwraps chains via errors.As).
+func clientNotFound(err error) bool {
+	ggErr, ok := pkgerros.AsGGIDError(err)
+	return ok && ggErr.Code == pkgerros.ErrNotFound
+}
+
 func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *service.RotatingKeyProvider, auditPub *audit.Publisher, trustValidator *TrustChainValidator, pool *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
@@ -2207,8 +2214,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		case http.MethodDelete:
 			if err := oauthSvc.DeleteClient(ctx, clientID); err != nil {
-				// Return 404 for not found, 500 for other errors
-				if strings.Contains(err.Error(), "not found") {
+				// (#522 R303) typed classification - the service/repo return typed
+				// not_found errors (oauth_service.go:340, pg_repo.go NotFound);
+				// substring matching breaks on wording drift. Mirrors :1402/:3888.
+				if clientNotFound(err) {
 					writeJSON(w, http.StatusNotFound, map[string]any{
 						"error": map[string]string{"code": "not_found", "message": "client not found: " + clientID},
 					})

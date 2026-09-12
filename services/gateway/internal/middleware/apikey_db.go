@@ -168,7 +168,12 @@ func (v *DBAPIKeyValidator) Validate(ctx context.Context, key string) (string, s
 				slog.Error("apikey last_used_at update panic", "key_id", keyID, "error", r)
 			}
 		}()
-		v.pool.Exec(context.Background(),
+		// (#521 R303) mirror scim_token_middleware.go:111 - a bare
+		// context.Background() with no deadline parks indefinitely under pool
+		// saturation and accumulates without bound; cap it at 5s.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		v.pool.Exec(ctx,
 			`UPDATE api_keys SET last_used_at = NOW() WHERE id = $1`,
 			keyID)
 	}()
