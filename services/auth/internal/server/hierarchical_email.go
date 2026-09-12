@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log"
 	"net"
 	"net/smtp"
@@ -106,8 +107,10 @@ func sendViaSMTP(cfg EmailConfig, msg EmailMessage) error {
 		auth = smtp.PlainAuth("", cfg.Username, cfg.APIKey, cfg.Host)
 	}
 
+	// (#567 R323) header sanitation + escaped body (renderEmailBody used
+	// to interpolate Template/Subject into HTML unescaped).
 	body := fmt.Sprintf("To: %s\r\nFrom: %s\r\nSubject: %s\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
-		msg.To, cfg.From, msg.Subject, renderEmailBody(msg))
+		sanitizeEmailHeader(msg.To), sanitizeEmailHeader(cfg.From), sanitizeEmailHeader(msg.Subject), renderEmailBody(msg))
 
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.Dial("tcp", addr)
@@ -128,9 +131,9 @@ func sendViaSMTP(cfg EmailConfig, msg EmailMessage) error {
 
 func renderEmailBody(msg EmailMessage) string {
 	if msg.Template != "" {
-		return fmt.Sprintf("<p>%s</p>", msg.Template)
+		return fmt.Sprintf("<p>%s</p>", html.EscapeString(msg.Template))
 	}
-	return fmt.Sprintf("<p>%s</p>", msg.Subject)
+	return fmt.Sprintf("<p>%s</p>", html.EscapeString(msg.Subject))
 }
 
 // IsEmailConfigured checks whether email provider is available at any scope.

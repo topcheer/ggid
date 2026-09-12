@@ -100,12 +100,25 @@ func (r *emailRepo) LogEmail(ctx context.Context, to, subject, template, status,
 		to, subject, template, status, errMsg, time.Now().UTC())
 }
 
+// sanitizeEmailHeader (#567 R323) removes CR/LF per RFC 5322 - mirrors
+// pkg/email sanitizeHeader, applied to every header built inline here.
+func sanitizeEmailHeader(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	return s
+}
+
 // SendEmail sends via SMTP (with retry). Returns error if all retries fail.
 func (r *emailRepo) SendEmail(ctx context.Context, msg *EmailMessage) error {
 	cfg := r.snapshot() // one consistent view for the whole send+retry
 	body := r.renderTemplate(msg)
+	// (#567 R323) RFC822 header sanitation (pkg/email sender.go
+	// sanitizeHeader pattern): From/To/Subject all reach the wire as raw
+	// headers - CRLF in any of them enables header injection (Bcc
+	// smuggling) and Rcpt command-line pollution.
 	fullMsg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
-		cfg.From, msg.To, msg.Subject, body)
+		sanitizeEmailHeader(cfg.From), sanitizeEmailHeader(msg.To), sanitizeEmailHeader(msg.Subject), body)
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -304,6 +317,13 @@ func (h *Handler) handleEmailTest(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.To == "" {
 		writeError(w, http.StatusBadRequest, "to address required")
+		return
+	}
+	// (#567 R323) the test endpoint used to feed req.To straight into the
+	// SMTP headers with only a non-empty check - same validateEmail the
+	// registration path applies.
+	if !validateEmail(req.To) {
+		writeError(w, http.StatusBadRequest, "invalid to address")
 		return
 	}
 	if h.emailRepo != nil {
