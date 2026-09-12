@@ -164,6 +164,19 @@ func (r *identityPolicyMapRepo) List(ctx context.Context, table string) ([]map[s
 	return result, nil
 }
 
+// DeleteWithTenant (#524 R304) tenant-scoped delete, mirroring the
+// StoreWithTenant canon (#259 R105): the old bare Delete removed the row
+// with that id in ANY tenant - a DID deactivation deleted other tenants'
+// rows. Legacy rows written by plain Store have tenant_id NULL and are
+// not matched (RowsAffected 0) - re-registration rebinds them.
+func (r *identityPolicyMapRepo) DeleteWithTenant(ctx context.Context, table, id string, tenantID uuid.UUID) error {
+	if r.pool == nil || !validTable(table) {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND tenant_id = $2`, table), id, tenantID)
+	return err
+}
+
 func (r *identityPolicyMapRepo) Delete(ctx context.Context, table, id string) error {
 	if r.pool == nil || !validTable(table) {
 		return nil

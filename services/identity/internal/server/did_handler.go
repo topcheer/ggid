@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/service"
 )
 
@@ -100,7 +101,15 @@ func (h *HTTPHandler) handleDIDRegister(w http.ResponseWriter, r *http.Request) 
 	}
 	didActiveCache.Store(req.DID, true)
 	if h.identityPolicyMap != nil {
-		h.identityPolicyMap.Store(r.Context(), "identity_did_registry", req.DID, map[string]any{"active": true})
+		// (#524 R304) tenant-bound write (StoreWithTenant canon #259 R105):
+		// the old plain Store left tenant_id NULL, which the tenant-scoped
+		// delete below cannot match.
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil {
+			writeJSONError(w, http.StatusBadRequest, "tenant context required")
+			return
+		}
+		h.identityPolicyMap.StoreWithTenant(r.Context(), "identity_did_registry", req.DID, tc.TenantID, map[string]any{"active": true})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -120,7 +129,13 @@ func (h *HTTPHandler) handleDIDDeactivate(w http.ResponseWriter, r *http.Request
 	did := parts[len(parts)-1]
 	didActiveCache.Delete(did)
 	if h.identityPolicyMap != nil {
-		h.identityPolicyMap.Delete(r.Context(), "identity_did_registry", did)
+		// (#524 R304) tenant-scoped delete: bare Delete crossed tenants.
+		tc, terr := ggidtenant.FromContext(r.Context())
+		if terr != nil {
+			writeJSONError(w, http.StatusBadRequest, "tenant context required")
+			return
+		}
+		h.identityPolicyMap.DeleteWithTenant(r.Context(), "identity_did_registry", did, tc.TenantID)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "deactivated", "did": did})

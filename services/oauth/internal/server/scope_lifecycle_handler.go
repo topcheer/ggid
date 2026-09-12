@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,6 +31,13 @@ type ScopeLifecycleRequest struct {
 var scopeLifecycleStore sync.Map
 
 func handleScopeLifecycle(w http.ResponseWriter, r *http.Request) {
+	// (#523 R304) admin gate, mirroring the sibling client_onboarding
+	// handler's first-line canon - mutating POSTs previously required no
+	// admin scope at all.
+	if r.Method == http.MethodPost && !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req ScopeLifecycleRequest
@@ -49,6 +57,30 @@ func handleScopeLifecycle(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RiskLevel == "" {
 			req.RiskLevel = "medium"
+		}
+		// (#523 R304) validate the trust metadata a caller can now only set
+		// as an admin: scope must be a sane two-segment shape (catalog
+		// filtering would defeat the registry's purpose - it records NEW
+		// scopes), risk level must be a known enum, approver entries sane.
+		if len(req.RequestedScope) > 128 || !strings.Contains(req.RequestedScope, ":") {
+			writeJSONError(w, r, http.StatusBadRequest, "requested_scope must be a two-segment scope (e.g. users:read)")
+			return
+		}
+		switch req.RiskLevel {
+		case "low", "medium", "high":
+		default:
+			writeJSONError(w, r, http.StatusBadRequest, "risk_level must be low, medium, or high")
+			return
+		}
+		if len(req.ApproverChain) > 20 {
+			writeJSONError(w, r, http.StatusBadRequest, "approver_chain exceeds maximum of 20 entries")
+			return
+		}
+		for _, a := range req.ApproverChain {
+			if a == "" || len(a) > 64 {
+				writeJSONError(w, r, http.StatusBadRequest, "invalid approver entry in approver_chain")
+				return
+			}
 		}
 		if req.AutoExpireDays == 0 {
 			req.AutoExpireDays = 90
