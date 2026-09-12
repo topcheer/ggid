@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ggid/ggid/pkg/httputil"
 	"github.com/ggid/ggid/pkg/middleware"
 	"log/slog"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 
@@ -388,12 +388,10 @@ func (h *IdentityGRPCHandler) UnlinkExternalIdentity(ctx context.Context, req *i
 // --- helpers ---
 
 func defaultTenantID() uuid.UUID {
-	// Configured via GGID_TENANT_ID (preferred) or DEFAULT_TENANT_ID;
+	// Configured via the canonical GGID_DEFAULT_TENANT_ID (legacy
+	// GGID_TENANT_ID/DEFAULT_TENANT_ID kept as logged fallback, #517 R301);
 	// uuid.Nil when unset — never a hardcoded tenant UUID.
-	s := os.Getenv("GGID_TENANT_ID")
-	if s == "" {
-		s = os.Getenv("DEFAULT_TENANT_ID")
-	}
+	s := httputil.DefaultTenantIDFromEnv()
 	id, err := uuid.Parse(s)
 	if err != nil {
 		return uuid.Nil

@@ -3,11 +3,11 @@ package server
 import (
 	"context"
 	"fmt"
+	"github.com/ggid/ggid/pkg/httputil"
 	"github.com/ggid/ggid/pkg/middleware"
 	"log/slog"
 	"net"
 	"net/mail"
-	"os"
 
 	authv1 "github.com/ggid/ggid/api/gen/auth/v1"
 	"github.com/ggid/ggid/services/auth/internal/domain"
@@ -161,10 +161,9 @@ func domainToPbSessionInfo(s *domain.Session) *authv1.SessionInfo {
 }
 
 func defaultAuthTenantID() uuid.UUID {
-	s := os.Getenv("GGID_TENANT_ID")
-	if s == "" {
-		s = os.Getenv("DEFAULT_TENANT_ID") // backward compat
-	}
+	// (#517 R301) canonical GGID_DEFAULT_TENANT_ID first; legacy
+	// GGID_TENANT_ID/DEFAULT_TENANT_ID kept as logged fallback.
+	s := httputil.DefaultTenantIDFromEnv()
 	if s == "" {
 		// Query first tenant from DB at call time if available
 		return uuid.Nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ggid/ggid/pkg/httputil"
 	"github.com/ggid/ggid/pkg/middleware"
 	"log"
 	"log/slog"
@@ -221,10 +222,9 @@ func tenantIDFromContext(ctx context.Context) uuid.UUID {
 // defaultOAuthTenantID returns the tenant ID from environment, mirroring
 // the auth service's defaultAuthTenantID pattern.
 func defaultOAuthTenantID() uuid.UUID {
-	s := os.Getenv("GGID_TENANT_ID")
-	if s == "" {
-		s = os.Getenv("DEFAULT_TENANT_ID") // backward compat
-	}
+	// (#517 R301) canonical GGID_DEFAULT_TENANT_ID first; legacy
+	// GGID_TENANT_ID/DEFAULT_TENANT_ID kept as logged fallback.
+	s := httputil.DefaultTenantIDFromEnv()
 	if s == "" {
 		return uuid.Nil
 	}

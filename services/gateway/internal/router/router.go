@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	ggidhttputil "github.com/ggid/ggid/pkg/httputil"
 	pkgmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/posture"
 	"github.com/ggid/ggid/pkg/shutdown"
@@ -524,8 +525,10 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Not a valid UUID — reject to prevent script injection
 			return ""
 		}
-		// Default fallback (configurable via env, no hardcoded tenant)
-		if tid := os.Getenv("GGID_DEFAULT_TENANT_ID"); tid != "" {
+		// Default fallback (configurable via env, no hardcoded tenant).
+		// (#517 R301) canonical name first, legacy names kept as logged fallback
+		// so the gateway-documented GGID_DEFAULT_TENANT_ID now reaches backends.
+		if tid := ggidhttputil.DefaultTenantIDFromEnv(); tid != "" {
 			return tid
 		}
 		return ""
