@@ -139,12 +139,14 @@ func (s *OAuthService) CreateAuthorizationCode(ctx context.Context, req *Authori
 		// SECURITY: Cap in-memory stateStore size to prevent memory DoS.
 		// Each entry is small (~100 bytes) but an attacker can generate
 		// millions of authorize requests. 100k entries = ~10MB cap.
-		stateCount := 0
-		stateStore.Range(func(_, _ any) bool { stateCount++; return stateCount < 100001 })
-		if stateCount >= 100000 {
+		// (#529 C1 R307) O(1) atomic counter instead of the O(n) Range
+		// count - the count-then-Store gap was an unbounded collective
+		// overshoot and a per-request 100k-iteration scan near cap.
+		if stateCount.Load() >= 100000 {
 			return "", errors.Internal("state store full, try again", fmt.Errorf("stateStore size limit reached"))
 		}
 		stateStore.Store(stateKey, time.Now().Add(stateTTL))
+		stateCount.Add(1)
 	}
 
 	return plaintextCode, nil

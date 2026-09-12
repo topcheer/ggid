@@ -37,6 +37,14 @@ func (h *HTTPHandler) handleAttest(ctx context.Context, userID uuid.UUID, w http
 	if req.ExpiryDays <= 0 {
 		req.ExpiryDays = 30
 	}
+	// (#528 D2 R307) mirror the retention canon (30..3650): unbounded
+	// ExpiryDays overflowed int64 nanoseconds at ~106,751 days (wrapping
+	// negative = expires in the past) and produced 274-year attestations
+	// at 100k days - both persisted via the tenant-bound map write.
+	if req.ExpiryDays > 3650 {
+		writeJSONError(w, http.StatusBadRequest, "expiry_days must be between 1 and 3650")
+		return
+	}
 	now := time.Now().UTC()
 	a := &Attestation{
 		ID: uuid.New().String(), UserID: userID.String(),

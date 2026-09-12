@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
@@ -1368,6 +1369,16 @@ func (s *OAuthService) IssueSAMLToken(tenantID uuid.UUID, nameID, email, display
 var revokedTokens sync.Map
 var stateStore sync.Map // stateKey -> expiry time
 
+// (#529 C1 R307) size of stateStore maintained as an atomic counter at the
+// three mutation sites (Store / sweeper Delete / ValidateState
+// LoadAndDelete) instead of the per-request O(n) Range count: the old
+// unsynchronized count-then-Store was a TOCTOU (concurrent authorize
+// requests collectively overshot the cap) and burned up to 100k
+// iterations per request on the oauth hot path when the store was near
+// cap. Remaining race window (Load pass then Store) is bounded by
+// GOMAXPROCS, not unbounded collective overshoot.
+var stateCount atomic.Int64
+
 // init starts a background goroutine that periodically sweeps expired entries
 // from the in-memory stateStore, revokedTokens, and deviceCodeStore.
 func init() {
@@ -1384,6 +1395,7 @@ func startExpiredEntryReaper() {
 		stateStore.Range(func(k, v any) bool {
 			if exp, ok := v.(time.Time); ok && now.After(exp) {
 				stateStore.Delete(k)
+				stateCount.Add(-1) // (#529 C1 R307)
 			}
 			return true
 		})
@@ -1478,6 +1490,7 @@ func (s *OAuthService) ValidateState(clientID, state string) bool {
 	if !ok {
 		return false // state not found (unknown, expired, or replayed)
 	}
+	stateCount.Add(-1) // (#529 C1 R307) consumed via LoadAndDelete
 	expiry, ok := val.(time.Time)
 	if !ok || time.Now().After(expiry) {
 		return false // expired - already removed atomically
