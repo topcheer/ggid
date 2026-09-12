@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -40,6 +41,12 @@ func HostValidation(cfg HostValidationConfig) func(http.Handler) http.Handler {
 
 			host := strings.ToLower(r.Host)
 			if host == "" {
+				// (#562 R321) emit-on-reject: the reject used to be silent
+				// (zero slog in this file) - now host violations leave a
+				// server-side trace even before the access log entry.
+				slog.Warn("host validation reject: missing Host header",
+					"remote_addr", r.RemoteAddr,
+					"request_id", r.Header.Get("X-Request-ID"))
 				WriteError(w, r, http.StatusBadRequest, "bad_request", "missing Host header")
 				return
 			}
@@ -67,6 +74,11 @@ func HostValidation(cfg HostValidationConfig) func(http.Handler) http.Handler {
 				}
 			}
 
+			// (#562 R321) emit-on-reject (see missing-Host arm above).
+			slog.Warn("host validation reject: Host not allowed",
+				"host", host,
+				"remote_addr", r.RemoteAddr,
+				"request_id", r.Header.Get("X-Request-ID"))
 			WriteError(w, r, http.StatusForbidden, "permission_denied", "Host not allowed")
 		})
 	}

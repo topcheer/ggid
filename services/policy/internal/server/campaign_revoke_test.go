@@ -47,3 +47,16 @@ func TestCampaignItem_Struct(t *testing.T) {
 		t.Error("user_id and role_id must not be empty")
 	}
 }
+
+// (#564 R321) the conditional UPDATE with 0 rows surfaces as
+// ErrCampaignNotActive so the handler can 409 instead of faking 200.
+func TestCampaignRepo_ErrCampaignNotActive_Sentinel(t *testing.T) {
+	if ErrCampaignNotActive == nil || ErrCampaignNotActive.Error() != "campaign not active" {
+		t.Fatal("ErrCampaignNotActive sentinel missing (#564 R321)")
+	}
+	// pool==nil must NOT report success (used to return nil).
+	r := &CampaignRepo{pool: nil}
+	if err := r.Submit(t.Context(), "id", "tid", "approve", ""); err == nil {
+		t.Fatal("Submit on nil pool returned nil - no-op success lie (#564 R321)")
+	}
+}

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -287,6 +288,14 @@ func (s *HTTPServer) submitReviewCampaign(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if err := s.campaignRepo.Submit(r.Context(), campaignID, tid, req.Decision, req.Notes); err != nil {
+			// (#564 R321) the conditional UPDATE matched 0 rows = the
+			// campaign completed concurrently; faking a completed 200 and
+			// running executeCampaignRevoke on the stale struct double-
+			// executes revokes. Honest 409 instead.
+			if errors.Is(err, ErrCampaignNotActive) {
+				writeJSONError(w, http.StatusConflict, "campaign already completed")
+				return
+			}
 			writeJSONError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}

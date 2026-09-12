@@ -1002,7 +1002,6 @@ func (gw *Gateway) Handler() http.Handler {
 	handler = middleware.TenantResolver(gw.cfg.DomainSuffix)(handler)
 	handler = middleware.BotDetect(handler)
 	handler = middleware.ContentTypeValidator(handler)
-	handler = middleware.RequestLogger(logger)(handler)
 	// (#347 R162) APIMetering moved INSIDE buildAuthChain (after JWTAuth):
 	// out here it ran pre-auth and keyed every record (401s included) off
 	// the client-forgeable X-Tenant-ID header.
@@ -1013,6 +1012,14 @@ func (gw *Gateway) Handler() http.Handler {
 	// allowing unlimited OPTIONS-based DoS.
 	handler = gw.rateLimiter.Middleware(handler)
 	handler = middleware.HostValidation(gw.hostValidationConfig())(handler)
+	// (#562 R321) RequestLogger moved OUTSIDE HostValidation/RateLimiter
+	// (used to sit between ContentTypeValidator and Gzip, i.e. INSIDE the
+	// reject layers in execution order): every 400/403 HostValidation and
+	// 429 RateLimiter short-circuit bypassed the access logger - host
+	// access-control violations and rate-limit blocks were invisible
+	// server-side (no access-log, no metrics). Execution order is now
+	// SecurityHeaders -> RequestLogger -> HostValidation -> RateLimiter.
+	handler = middleware.RequestLogger(logger)(handler)
 	handler = middleware.SecurityHeadersConfigurable(middleware.DefaultSecurityHeadersConfig())(handler)
 	// Shutdown: return 503 during graceful drain so k8s/load balancer
 	// stops sending traffic before the process exits.

@@ -301,14 +301,14 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
-		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(stripClientIdentityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			// (#338 R148) the login/consent HTML pages are renderable on the
 			// direct port - deny framing outright (clickjacking of the IdP
 			// credential/consent submission) beyond SecurityHeaders' DENY.
 			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 			protectedHandler.ServeHTTP(w, r)
-		})))),
+		}))))),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
@@ -3836,6 +3836,31 @@ func validateConsentToken(token, clientID, userID, scope string) bool {
 var oauthRelayWhitelist = []string{
 	"/healthz", "/health", "/metrics", "/readyz",
 	"/oauth/", "/.well-known/", "/saml/",
+}
+
+// stripClientIdentityHeaders (#563 R321) implements the second defense layer
+// the envoy config comment already claims exists ("oauth itself also strips
+// them on whitelisted paths" - it did not). On envoy/nginx-direct whitelisted
+// paths the ONLY legitimate setter of identity headers is the gateway relay,
+// which does not serve these prefixes; a client-supplied X-User-ID used to be
+// trusted verbatim by /oauth/authorize + /oauth/consent
+// (extractUserIDForConsent) = identity forgery on any entry that bypasses the
+// envoy strip (direct :9005, second LB, route drift). Strip them server-side.
+func stripClientIdentityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, p := range oauthRelayWhitelist {
+			if strings.HasPrefix(r.URL.Path, p) {
+				r.Header.Del("X-User-ID")
+				r.Header.Del("X-User-Email")
+				r.Header.Del("X-User-Roles")
+				r.Header.Del("X-Tenant-ID")
+				r.Header.Del("X-Role")
+				r.Header.Del("X-Scopes")
+				break
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Dynamic Client Registration (RFC 7591)

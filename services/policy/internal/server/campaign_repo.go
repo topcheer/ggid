@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -67,17 +68,31 @@ func (r *CampaignRepo) GetByID(ctx context.Context, id, tenantID string) (*Revie
 	return scanCampaignRow(row)
 }
 
+// ErrCampaignNotActive is returned by Submit when the conditional UPDATE
+// matched 0 rows (#564 R321): the campaign was completed concurrently
+// between the handler's Get and Submit - the caller must NOT fake a
+// completed 200 or run revoke side effects on the stale struct.
+var ErrCampaignNotActive = errors.New("campaign not active")
+
 func (r *CampaignRepo) Submit(ctx context.Context, id, tenantID, decision, notes string) error {
 	if r.pool == nil {
-		return nil
+		// (#564 R321) a zero-persistence no-op reported as success is a
+		// lie the handler used to convert into a fake completed 200.
+		return errors.New("campaign store unavailable")
 	}
 	cid, _ := uuid.Parse(id)
 	tid, _ := uuid.Parse(tenantID)
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE iga_campaigns SET status = 'completed', decision = $3, notes = $4, submitted_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = 'active'
 	`, cid, tid, decision, notes)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrCampaignNotActive
+	}
+	return nil
 }
 
 // --- Helpers ---

@@ -1,8 +1,11 @@
 package middleware
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +60,7 @@ func TestHostValidation_EmptyAllowlist_C22(t *testing.T) {
 
 func TestHostValidation_PortStripping_C22(t *testing.T) {
 	h := HostValidation(HostValidationConfig{
-		AllowedHosts:      []string{"api.example.com"},
+		AllowedHosts:       []string{"api.example.com"},
 		AllowPortStripping: true,
 	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
@@ -75,7 +78,7 @@ func TestHostValidation_PortStripping_C22(t *testing.T) {
 
 func TestHostValidation_PortNotAllowed_C22(t *testing.T) {
 	h := HostValidation(HostValidationConfig{
-		AllowedHosts:      []string{"api.example.com"},
+		AllowedHosts:       []string{"api.example.com"},
 		AllowPortStripping: true,
 		AllowedPorts:       []string{"443"},
 	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +97,7 @@ func TestHostValidation_PortNotAllowed_C22(t *testing.T) {
 
 func TestHostValidation_PortAllowed_C22(t *testing.T) {
 	h := HostValidation(HostValidationConfig{
-		AllowedHosts:      []string{"api.example.com"},
+		AllowedHosts:       []string{"api.example.com"},
 		AllowPortStripping: true,
 		AllowedPorts:       []string{"443", "8080"},
 	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,5 +128,24 @@ func TestHostValidation_CaseInsensitive_C22(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != 200 {
 		t.Errorf("expected 200 case-insensitive match, got %d", rr.Code)
+	}
+}
+
+// (#562 R321) reject arms emit slog traces - the reject used to be silent
+// (zero slog in the file). Capture via slog default handler swap.
+func TestHostValidation_RejectsLog_R321(t *testing.T) {
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(orig)
+
+	h := HostValidation(HostValidationConfig{AllowedHosts: []string{"ok.example.com"}})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("disallowed host reached downstream (#562 R321)")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "http://evil.example.com/x", nil)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if !strings.Contains(buf.String(), "Host not allowed") {
+		t.Fatalf("reject emitted no trace: %q (#562 R321)", buf.String())
 	}
 }
