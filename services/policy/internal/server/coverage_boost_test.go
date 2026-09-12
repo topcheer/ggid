@@ -71,6 +71,17 @@ func (m *testRoleRepo) GetByID(_ context.Context, id uuid.UUID, tenantID uuid.UU
 	return nil, pkgerrors.NotFound("role", id.String())
 }
 
+// (#540 B4 R313) batched variant mirroring the real repo.
+func (m *testRoleRepo) GetByIDs(_ context.Context, ids []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID]bool, error) {
+	owned := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		if r, ok := m.roles[id]; ok && r.TenantID == tenantID {
+			owned[id] = true
+		}
+	}
+	return owned, nil
+}
+
 func (m *testRoleRepo) ListByTenant(_ context.Context, tid uuid.UUID, limit, offset int) ([]*domain.Role, error) {
 	if m.listErr != nil {
 		return nil, m.listErr
