@@ -117,8 +117,9 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "value too long")
 			return
 		}
-		// SECURITY: Only allow operating on own account (admin override via scope already enforced by gateway).
-		// Non-admin callers cannot inject arbitrary user_id.
+		// SECURITY (#538 V1 R311): same narrowing as the GET arm - vault
+		// rows carry no tenant binding, so cross-user WRITES are
+		// platform:admin only (any tenant's tenant:admin used to pass).
 		reqUserID := req.UserID
 		if reqUserID != authenticatedUserID {
 			// Check if caller has admin scope (exact match, not substring)
@@ -126,7 +127,7 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 			isAdmin := false
 			for _, sc := range scopes {
 				sc = strings.TrimSpace(sc)
-				if sc == "platform:admin" || sc == "tenant:admin" {
+				if sc == "platform:admin" {
 					isAdmin = true
 					break
 				}
@@ -200,15 +201,19 @@ func (h *Handler) handleCredentialVault(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "key and user_id required")
 			return
 		}
-		// SECURITY: Only allow operating on own account (admin override via scope already enforced by gateway).
-		// Non-admin callers cannot inject arbitrary user_id.
+		// SECURITY: Only allow operating on own account. (#538 V1 R311)
+		// Cross-user access was granted to ANY tenant's tenant:admin, but
+		// the vault rows carry NO tenant binding (neither the auth_credential_vault
+		// table nor the memMap key include tenant_id), so a tenant:admin cannot
+		// be tenant-scoped here - a tenant-A admin could read tenant-B users'
+		// plaintext credentials. Cross-user access is now platform:admin only.
 		if userID != authenticatedUserID {
 			// Check if caller has admin scope (exact match, not substring)
 			scopes := strings.Split(r.Header.Get("X-Scopes"), ",")
 			isAdmin := false
 			for _, sc := range scopes {
 				sc = strings.TrimSpace(sc)
-				if sc == "platform:admin" || sc == "tenant:admin" {
+				if sc == "platform:admin" {
 					isAdmin = true
 					break
 				}

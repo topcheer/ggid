@@ -152,7 +152,11 @@ func (h *Handler) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
 				})
 				continue
 			}
-			if !isPlatformAdmin && callerTenant != "" && sess.TenantID != "" && sess.TenantID != callerTenant {
+			// (#538 V2 R311) a session with an EMPTY TenantID used to bypass
+			// this check entirely (tenant admin could revoke it + blacklist
+			// its JTI). Un-tenanted sessions are now platform-admin-only to
+			// revoke: their ownership cannot be established.
+			if !isPlatformAdmin && callerTenant != "" && (sess.TenantID == "" || sess.TenantID != callerTenant) {
 				failed = append(failed, map[string]string{
 					"session_id": sid,
 					"error":      "cross-tenant revocation denied",
