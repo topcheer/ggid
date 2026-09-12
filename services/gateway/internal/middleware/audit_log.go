@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,9 +57,9 @@ func NewNATSAuditPublisher(nc NATSConn, subject string) *NATSAuditPublisher {
 // Publish sends an audit event as JSON to the NATS subject.
 func (p *NATSAuditPublisher) Publish(event *AuditEvent) error {
 	if p.nc == nil {
-		p.mu.Lock()
-		p.dropped++
-		p.mu.Unlock()
+		// (#547 R315) atomic instead of a full mutex per audit event -
+		// the nc==nil no-op branch used to lock on EVERY publish.
+		atomic.AddInt64(&p.dropped, 1)
 		return nil // no-op when NATS is not configured
 	}
 	data, err := json.Marshal(event)
@@ -66,9 +67,7 @@ func (p *NATSAuditPublisher) Publish(event *AuditEvent) error {
 		return err
 	}
 	if err := p.nc.Publish(p.subject, data); err != nil {
-		p.mu.Lock()
-		p.dropped++
-		p.mu.Unlock()
+		atomic.AddInt64(&p.dropped, 1)
 		return err
 	}
 	return nil
@@ -76,9 +75,7 @@ func (p *NATSAuditPublisher) Publish(event *AuditEvent) error {
 
 // DroppedCount returns the number of events that failed to publish.
 func (p *NATSAuditPublisher) DroppedCount() int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.dropped
+	return atomic.LoadInt64(&p.dropped)
 }
 
 // noopAuditPublisher drops all events silently.

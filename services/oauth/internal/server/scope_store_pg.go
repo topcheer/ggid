@@ -50,7 +50,7 @@ func (s *pgScopeStore) Get(ctx context.Context, name string) (*CustomScope, erro
 
 func (s *pgScopeStore) List(ctx context.Context) ([]*CustomScope, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, description, attributes, required, created_at, updated_at FROM custom_scopes ORDER BY created_at`,
+		`SELECT id, name, description, attributes, required, created_at, updated_at FROM custom_scopes ORDER BY created_at LIMIT 500`, // (#547 R315) was unbounded full-table into the list response
 	)
 	if err != nil {
 		return nil, err

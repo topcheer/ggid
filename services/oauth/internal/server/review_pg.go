@@ -60,7 +60,7 @@ func (s *pgReviewStore) Get(ctx context.Context, id string) (*AgentReview, bool)
 }
 
 func (s *pgReviewStore) ListByAgent(ctx context.Context, agentID string) ([]*AgentReview, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, agent_id, reviewer, scopes_reviewed, decision, comment, timestamp FROM agent_reviews WHERE agent_id = $1 ORDER BY timestamp DESC`, agentID)
+	rows, err := s.pool.Query(ctx, `SELECT id, agent_id, reviewer, scopes_reviewed, decision, comment, timestamp FROM agent_reviews WHERE agent_id = $1 ORDER BY timestamp DESC LIMIT 500`, agentID) // (#547 R315) was unbounded per-agent growth into the response
 	if err != nil {
 		return nil, err
 	}
