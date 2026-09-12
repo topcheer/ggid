@@ -48,6 +48,18 @@ func (m *mockRoleRepo) GetByID(_ context.Context, id uuid.UUID, tenantID uuid.UU
 	}
 	return nil, errors.NotFound("role", id.String())
 }
+
+// (#540 B4 R313) batched variant mirroring the real repo: derived from the
+// seeded roles map so the skip-not-error semantics stay testable.
+func (m *mockRoleRepo) GetByIDs(_ context.Context, ids []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID]bool, error) {
+	owned := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		if r, ok := m.roles[id]; ok && r.TenantID == tenantID {
+			owned[id] = true
+		}
+	}
+	return owned, nil
+}
 func (m *mockRoleRepo) ListByTenant(_ context.Context, tid uuid.UUID, limit, offset int) ([]*domain.Role, error) {
 	if m.listErr != nil {
 		return nil, m.listErr

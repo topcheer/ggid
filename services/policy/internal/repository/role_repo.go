@@ -56,6 +56,29 @@ func (r *RoleRepository) GetByID(ctx context.Context, id uuid.UUID, tenantID uui
 	return role, nil
 }
 
+// GetByIDs returns the set of role ids among ids that belong to tenantID
+// in a single query (#540 B4 R313 - ListUserRoles N+1 fix).
+func (r *RoleRepository) GetByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID]bool, error) {
+	if len(ids) == 0 {
+		return map[uuid.UUID]bool{}, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT id FROM roles WHERE id = ANY($1) AND tenant_id = $2`, ids, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owned := make(map[uuid.UUID]bool, len(ids))
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		owned[id] = true
+	}
+	return owned, rows.Err()
+}
+
 // GetByKey retrieves a role by tenant + key.
 func (r *RoleRepository) GetByKey(ctx context.Context, tenantID uuid.UUID, key string) (*domain.Role, error) {
 	role := &domain.Role{}

@@ -31,6 +31,11 @@ func WithTenantContext(ctx context.Context, tenantID uuid.UUID) context.Context 
 type RoleRepo interface {
 	Create(ctx context.Context, role *domain.Role) error
 	GetByID(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) (*domain.Role, error)
+	// (#540 B4 R313) batched tenant-membership check: returns the set of
+	// role ids among the given ids that belong to tenantID - replaces the
+	// sequential GetByID loop in ListUserRoles (one round-trip, same
+	// skip-not-error semantics).
+	GetByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID]bool, error)
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Role, error)
 	Update(ctx context.Context, role *domain.Role, tenantID uuid.UUID) error
 	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
@@ -431,13 +436,23 @@ func (s *RoleService) ListUserRoles(ctx context.Context, userID uuid.UUID) ([]*d
 	if tenantID == uuid.Nil {
 		return allRoles, nil // internal/admin callers without tenant context
 	}
+	// (#540 B4 R313) the loop below issued one GetByID per user role (N+1,
+	// live via gRPC ListUserRoles role_handler.go:184); a single batched
+	// membership query serves. Skip-not-error semantics preserved: roles
+	// outside the tenant are silently filtered, exactly as before.
+	roleIDs := make([]uuid.UUID, 0, len(allRoles))
+	for _, ur := range allRoles {
+		roleIDs = append(roleIDs, ur.RoleID)
+	}
+	owned, err := s.roleRepo.GetByIDs(ctx, roleIDs, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	filtered := make([]*domain.UserRole, 0, len(allRoles))
 	for _, ur := range allRoles {
-		role, err := s.roleRepo.GetByID(ctx, ur.RoleID, tenantID)
-		if err != nil || role.TenantID != tenantID {
-			continue
+		if owned[ur.RoleID] {
+			filtered = append(filtered, ur)
 		}
-		filtered = append(filtered, ur)
 	}
 	return filtered, nil
 }
