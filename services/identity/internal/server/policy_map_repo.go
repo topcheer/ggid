@@ -177,14 +177,6 @@ func (r *identityPolicyMapRepo) DeleteWithTenant(ctx context.Context, table, id 
 	return err
 }
 
-func (r *identityPolicyMapRepo) Delete(ctx context.Context, table, id string) error {
-	if r.pool == nil || !validTable(table) {
-		return nil
-	}
-	_, err := r.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, table), id)
-	return err
-}
-
 func (r *identityPolicyMapRepo) Get(ctx context.Context, table, id string) (map[string]any, error) {
 	if r.pool == nil || !validTable(table) {
 		return map[string]any{}, nil
