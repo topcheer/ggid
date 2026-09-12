@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+// maxDeadLettersPerWebhook caps per-webhook dead-letter retention (#547 B3b
+// R316): entries accumulated unboundedly before.
+const maxDeadLettersPerWebhook = 100
+
+// appendDeadLetter appends with retention trim (#547 B3b R316): the most
+// recent maxDeadLettersPerWebhook entries are kept.
+func appendDeadLetter(entries []DeadLetterEntry, e DeadLetterEntry) []DeadLetterEntry {
+	entries = append(entries, e)
+	if len(entries) > maxDeadLettersPerWebhook {
+		entries = entries[len(entries)-maxDeadLettersPerWebhook:]
+	}
+	return entries
+}
+
 type AlertWebhook struct {
 	URL        string   `json:"url"`
 	Secret     string   `json:"secret"`
@@ -111,7 +125,9 @@ func (s *AlertWebhookService) DeliverAlert(name string, alert []byte) error {
 	s.mu.Lock()
 	stats.Failed++
 	stats.DeadLettered++
-	s.deadLetters[name] = append(s.deadLetters[name], DeadLetterEntry{
+	// (#547 B3b R316) deadLetters accumulated unboundedly per webhook -
+	// retain the most recent entries (slice-trim ring semantics).
+	s.deadLetters[name] = appendDeadLetter(s.deadLetters[name], DeadLetterEntry{
 		Alert:     alert,
 		Error:     lastErr.Error(),
 		Attempts:  maxRetries + 1,

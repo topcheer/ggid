@@ -85,3 +85,33 @@ func TestABACEvaluate_MethodNotAllowed(t *testing.T) {
 		t.Fatalf("expected 405, got %d", w.Code)
 	}
 }
+
+// (#547 B1 R316) valid regexes keep matching through the compile cache and
+// invalid ones stay rejected on EVERY evaluation (not cached as anything).
+func TestABACEvaluate_RegexCache_Semantics_R316(t *testing.T) {
+	body := `{"attributes":{"email":"user@example.com"},"conditions":[{"field":"email","operator":"regex","value":"^user@example\\.com$"}]}`
+	for i := 0; i < 3; i++ { // second+ hits exercise the sync.Map fast path
+		w := abacEval(t, body)
+		if w.Code != 200 {
+			t.Fatalf("eval %d: %d (#547 B1 R316)", i, w.Code)
+		}
+		var resp struct {
+			Matched bool `json:"matched"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !resp.Matched {
+			t.Fatalf("eval %d: cached compile must still match (err=%v body=%s) (#547 B1 R316)", i, err, w.Body.String())
+		}
+	}
+	// Invalid pattern: rejected every time, never cached as valid.
+	for i := 0; i < 2; i++ {
+		w := abacEval(t, `{"attributes":{"email":"a@b.c"},"conditions":[{"field":"email","operator":"regex","value":"("}]}`)
+		var resp struct {
+			MatchedRules []struct {
+				InvalidRegex bool `json:"invalid_regex"`
+			} `json:"matched_rules"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.MatchedRules) != 1 || !resp.MatchedRules[0].InvalidRegex {
+			t.Fatalf("invalid pattern must stay annotated on every eval (iter %d, body=%s) (#547 B1 R316)", i, w.Body.String())
+		}
+	}
+}

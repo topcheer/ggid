@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,5 +60,24 @@ func TestAlertWebhook_SignConsistent(t *testing.T) {
 	sig2 := w.Sign(payload)
 	if sig1 != sig2 {
 		t.Error("same payload should produce same signature")
+	}
+}
+
+// (#547 B3b R316) dead-letter retention is capped: appending past
+// maxDeadLettersPerWebhook keeps the MOST RECENT entries.
+func TestAppendDeadLetter_CapKeepsRecent_R316(t *testing.T) {
+	var entries []DeadLetterEntry
+	for i := 0; i < maxDeadLettersPerWebhook+37; i++ {
+		entries = appendDeadLetter(entries, DeadLetterEntry{Error: fmt.Sprintf("err-%d", i), Attempts: i})
+	}
+	if len(entries) != maxDeadLettersPerWebhook {
+		t.Fatalf("retention cap broken: %d entries, want %d (#547 B3b R316)", len(entries), maxDeadLettersPerWebhook)
+	}
+	// Oldest 37 dropped -> first retained is err-37.
+	if entries[0].Error != "err-37" {
+		t.Fatalf("must keep the MOST RECENT entries, first=%q (#547 B3b R316)", entries[0].Error)
+	}
+	if entries[len(entries)-1].Error != fmt.Sprintf("err-%d", maxDeadLettersPerWebhook+36) {
+		t.Fatal("newest entry must be last (#547 B3b R316)")
 	}
 }

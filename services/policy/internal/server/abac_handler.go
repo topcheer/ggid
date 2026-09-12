@@ -5,7 +5,27 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 )
+
+// abacRegexCache caches compiled regexes for ABAC rule conditions (#547 B1
+// R316): the handler used to recompile the pattern per request per regex
+// condition. The rule set is admin-bounded, so the cache grows with the
+// configured rules only. Invalid patterns are NOT cached - the #59 R29
+// rejection semantics stay live per evaluation.
+var abacRegexCache sync.Map // map[string]*regexp.Regexp
+
+func compileABACRegex(pattern string) (*regexp.Regexp, error) {
+	if v, ok := abacRegexCache.Load(pattern); ok {
+		return v.(*regexp.Regexp), nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	abacRegexCache.Store(pattern, re)
+	return re, nil
+}
 
 // POST /api/v1/policies/abac/evaluate
 func (s *HTTPServer) handleABACEvaluate(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +92,7 @@ func (s *HTTPServer) handleABACEvaluate(w http.ResponseWriter, r *http.Request) 
 			case "regex":
 				if s1, ok := actual.(string); ok {
 					if s2, ok := cond.Value.(string); ok {
-						if re, cErr := regexp.Compile(s2); cErr == nil {
+						if re, cErr := compileABACRegex(s2); cErr == nil {
 							matchedResult = re.MatchString(s1)
 						} else {
 							// (#59 R29) Surface the invalid pattern instead of a
