@@ -8,9 +8,9 @@ import (
 type PolicyVersionStatus string
 
 const (
-	PolicyVersionDraft     PolicyVersionStatus = "draft"
-	PolicyVersionActive    PolicyVersionStatus = "active"
-	PolicyVersionArchived  PolicyVersionStatus = "archived"
+	PolicyVersionDraft      PolicyVersionStatus = "draft"
+	PolicyVersionActive     PolicyVersionStatus = "active"
+	PolicyVersionArchived   PolicyVersionStatus = "archived"
 	PolicyVersionRolledBack PolicyVersionStatus = "rolled_back"
 )
 
@@ -73,7 +73,14 @@ func (s *PolicyVersioningService) GetVersion(policyID, versionID string) *Policy
 func (s *PolicyVersioningService) ListVersions(policyID string) []PolicyVersion {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.versions[policyID]
+	// (#550 C1 R317) copy under the read lock: returning the internal
+	// slice alias let RollbackVersion/CreateVersion appends write the
+	// shared backing array while callers iterated unlocked (-race).
+	// Canon: pkg/crypto/field_encryption.go #99 R43.
+	versions := s.versions[policyID]
+	out := make([]PolicyVersion, len(versions))
+	copy(out, versions)
+	return out
 }
 
 func (s *PolicyVersioningService) RollbackVersion(policyID, versionID string) (*PolicyVersion, error) {

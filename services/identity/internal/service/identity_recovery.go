@@ -155,7 +155,11 @@ func (s *IdentityRecoveryService) CancelRecovery(requestID string) error {
 func (s *IdentityRecoveryService) GetRecoveryAuditTrail() []RecoveryAuditEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.audit
+	// (#550 C2 R317) copy under the read lock: the internal slice alias
+	// raced with appendAudit writes (shared backing array).
+	out := make([]RecoveryAuditEntry, len(s.audit))
+	copy(out, s.audit)
+	return out
 }
 
 func (s *IdentityRecoveryService) CleanupExpired() int {
