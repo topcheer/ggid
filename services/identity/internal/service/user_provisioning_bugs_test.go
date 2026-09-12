@@ -3,18 +3,17 @@ package service
 import (
 	"testing"
 	"time"
-
 )
 
 // BUG 1: UserProvisioningService has no tenant isolation
 func TestUserProvisioning_NoTenantIsolation_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Provision a user with no tenant information
 	userData := map[string]any{
-		"username": "testuser",
-		"email":    "test@example.com",
+		"username":  "testuser",
+		"email":     "test@example.com",
 		"tenant_id": "tenant1",
 	}
 
@@ -39,7 +38,7 @@ t.Skip("known bug — see test name")
 
 // BUG 2: ProvisionUser doesn't validate required fields
 func TestProvisionUser_Validation_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Try to provision with empty data
@@ -60,16 +59,16 @@ t.Skip("known bug — see test name")
 
 // BUG 3: ProvisionUser with field mapping doesn't validate mapped fields
 func TestProvisionUser_FieldMapping_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Set up a rule with field mapping
 	rule := ProvisioningRule{
 		Source: SourceSCIM,
 		FieldMapping: map[string]string{
-			"userName":  "username",
-			"emails":    "email",
-			"name":      "display_name",
+			"userName": "username",
+			"emails":   "email",
+			"name":     "display_name",
 		},
 		DefaultValues: map[string]any{
 			"locale": "en",
@@ -96,7 +95,7 @@ t.Skip("known bug — see test name")
 
 // BUG 4: SyncUser doesn't actually sync with any external source
 func TestSyncUser_NoActualSync_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Provision a user
@@ -129,7 +128,7 @@ t.Skip("known bug — see test name")
 
 // BUG 5: DeprovisionUser doesn't cascade to dependent systems
 func TestDeprovisionUser_NoCascade_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Provision a user
@@ -172,7 +171,7 @@ t.Skip("known bug — see test name")
 
 // BUG 6: Audit trail doesn't include tenant information
 func TestAuditTrail_NoTenantInfo_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Provision users from different "tenants"
@@ -192,7 +191,7 @@ t.Skip("known bug — see test name")
 
 // BUG 7: Multiple sources can provision same user without conflict
 func TestProvisionUser_MultipleSources_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Provision same user from HR
@@ -218,7 +217,7 @@ t.Skip("known bug — see test name")
 
 // BUG 8: SetRule can be called multiple times for same source
 func TestSetRule_Overwrite_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewUserProvisioningService()
 
 	// Set initial rule
@@ -243,4 +242,22 @@ t.Skip("known bug — see test name")
 	// BUG: Rule is silently overwritten
 	// There's no warning or check if the rule is in use
 	// This could affect ongoing provisioning operations
+}
+
+// (#560 R320) audit trail is capped (identity_recovery twin pattern) and
+// GetAuditTrail returns a copy, not the backing slice.
+func TestUserProvisioning_AuditCapAndCopy_R320(t *testing.T) {
+	svc := NewUserProvisioningService()
+	for i := 0; i < maxProvisioningAuditEntries+50; i++ {
+		svc.appendAudit(ProvisioningAuditEntry{Action: "provision", UserID: "u"})
+	}
+	if got := len(svc.GetAuditTrail()); got != maxProvisioningAuditEntries {
+		t.Fatalf("audit cap: got %d want %d (#560 R320)", got, maxProvisioningAuditEntries)
+	}
+	// Copy semantics: mutating the returned slice must not touch the internal one.
+	trail := svc.GetAuditTrail()
+	trail[0].Action = "tampered"
+	if svc.GetAuditTrail()[0].Action == "tampered" {
+		t.Fatal("GetAuditTrail returned the backing slice - lock-escape mutation (#560 R320)")
+	}
 }

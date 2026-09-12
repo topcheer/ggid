@@ -101,10 +101,36 @@ func (s *HTTPServer) handleExportsV2(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", "attachment; filename="+matchedJob.Name+".csv")
+		// (#561 F4 R320) job.Name is client-supplied and used to ride
+		// verbatim into the Content-Disposition value - parameter
+		// confusion ("; filename*=...", quote tricks) for proxies and
+		// browser filename parsing. Keep a conservative charset, cap
+		// length, quote per RFC 6266.
+		w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeExportFilename(matchedJob.Name)+`.csv"`)
 		w.WriteHeader(http.StatusOK)
 
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// sanitizeExportFilename (#561 F4 R320) keeps only a conservative
+// filename charset, caps the length, and falls back to "export" when
+// nothing survives - the raw client-supplied name used to reach the
+// Content-Disposition header value verbatim.
+func sanitizeExportFilename(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		}
+		if b.Len() >= 128 {
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return "export"
+	}
+	return b.String()
 }

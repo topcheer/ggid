@@ -73,3 +73,18 @@ func TestCrossCorrelate_ExternalEventsCap_R308(t *testing.T) {
 		}
 	}
 }
+
+// (#561 F4 R320) the download Content-Disposition filename is sanitized to
+// a conservative charset - parameter-injection characters never reach the
+// header value.
+func TestExportDownload_FilenameSanitized_R320(t *testing.T) {
+	if got := sanitizeExportFilename(`a"; filename="x.exe; size=9`); strings.ContainsAny(got, `";=`) {
+		t.Fatalf("sanitize left unsafe chars: %q (#561 F4 R320)", got)
+	}
+	if got := sanitizeExportFilename("非常长的文件名"); got != "export" {
+		t.Fatalf("non-ASCII fallback: got %q want export (#561 F4 R320)", got)
+	}
+	if got := sanitizeExportFilename("quarterly_report-2026.Q3"); got != "quarterly_report-2026.Q3" {
+		t.Fatalf("benign name mangled: got %q (#561 F4 R320)", got)
+	}
+}
