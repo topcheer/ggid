@@ -29,6 +29,7 @@ func roleBindingServer94(t *testing.T) *HTTPServer {
 		service.NewTeamService(&mockTeamRepo{teams: make(map[uuid.UUID]*domain.Team)}),
 		service.NewMembershipService(&mockMemberRepo{members: make(map[uuid.UUID]*domain.Membership)}),
 		service.NewTenantService(&mockTenantRepo{tenants: make(map[uuid.UUID]*domain.Tenant)}),
+		"", // no NATS in tests (#543 W5 R314)
 	)
 }
 

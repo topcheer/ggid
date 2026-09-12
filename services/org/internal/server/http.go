@@ -12,7 +12,6 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,9 +36,15 @@ type HTTPServer struct {
 }
 
 // NewHTTPServer creates a new Org Service HTTP server.
-func NewHTTPServer(orgSvc *service.OrgService, deptSvc *service.DeptService, teamSvc *service.TeamService, memberSvc *service.MembershipService, tenantSvc *service.TenantService) *HTTPServer {
+// natsURL comes from the single config source (cfg.NATSURL in cmd/main):
+// before #543 W5 (R314) this constructor read os.Getenv("NATS_URL")
+// directly with NO default, while the main path used cfg.NATSURL with a
+// default - one env var, two opposite semantics (the HTTP publisher
+// silently disabled while main dialed its default). Empty string disables
+// the publisher (best-effort, same as before).
+func NewHTTPServer(orgSvc *service.OrgService, deptSvc *service.DeptService, teamSvc *service.TeamService, memberSvc *service.MembershipService, tenantSvc *service.TenantService, natsURL string) *HTTPServer {
 	s := &HTTPServer{orgSvc: orgSvc, deptSvc: deptSvc, teamSvc: teamSvc, memberSvc: memberSvc, tenantSvc: tenantSvc}
-	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+	if natsURL != "" {
 		if pub, err := audit.NewPublisher(context.Background(), natsURL); err == nil {
 			s.auditPublisher = pub
 			log.Println("Org: audit publisher connected to NATS")

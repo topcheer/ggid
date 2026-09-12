@@ -143,7 +143,7 @@ func main() {
 		w.Write([]byte("ready"))
 	})
 	// REST API endpoints
-	httpAPI := httpserver.NewHTTPServer(orgSvc, deptSvc, teamSvc, memberSvc, tenantSvc)
+	httpAPI := httpserver.NewHTTPServer(orgSvc, deptSvc, teamSvc, memberSvc, tenantSvc, cfg.NATSURL)
 	httpAPI.RegisterRoutes(mux)
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
