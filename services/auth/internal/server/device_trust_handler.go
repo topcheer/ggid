@@ -33,6 +33,13 @@ func (h *Handler) handleDeviceTrustScore(w http.ResponseWriter, r *http.Request)
 	}
 	deviceID := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/devices/")
 	deviceID = strings.TrimSuffix(deviceID, "/trust-score")
+	// (#534 B4 R310) device ids are free-form string keys - but an empty id
+	// is malformed (400) and an UNKNOWN id must not answer a fabricated
+	// all-zeros trust record (the #53 echo family): 404 instead.
+	if deviceID == "" {
+		writeError(w, http.StatusBadRequest, "device id is required")
+		return
+	}
 	// Try PG first.
 	if h.memMapRepo != nil {
 		// (#458 R248 perf) the read pulled EVERY row (ListJSON full scan,
@@ -44,11 +51,9 @@ func (h *Handler) handleDeviceTrustScore(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"device_id": deviceID, "trust_score": 0,
-		"managed": false, "encrypted": false,
-		"compliant_os": false, "jailbreak": false,
-	})
+	// (#534 B4 R310) unknown device: honest 404, was a fabricated 200
+	// default ({trust_score:0, managed:false,...}).
+	writeError(w, http.StatusNotFound, "device not found")
 }
 
 func (h *Handler) handleDeviceReport(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +69,11 @@ func (h *Handler) handleDeviceReport(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/devices/")
 	deviceID = strings.TrimSuffix(deviceID, "/report")
+	// (#534 B4 R310) symmetric malformed-path gate.
+	if deviceID == "" {
+		writeError(w, http.StatusBadRequest, "device id is required")
+		return
+	}
 	var req struct {
 		Managed     bool `json:"managed"`
 		Encrypted   bool `json:"encrypted"`

@@ -107,6 +107,25 @@ func validateCompositeRule(rule *CompositeRule) string {
 	return ""
 }
 
+// validatePlaybook (#535 R310) mirrors validateCompositeRule for the
+// playbook write path: steps cap, action whitelist, delay bounds.
+func validatePlaybook(pb *Playbook) string {
+	if len(pb.Steps) > 100 {
+		return "steps must be at most 100"
+	}
+	for _, st := range pb.Steps {
+		switch st.Action {
+		case "isolate_user", "revoke_sessions", "notify_soc", "disable_account":
+		default:
+			return "step action must be one of isolate_user, revoke_sessions, notify_soc, disable_account"
+		}
+		if st.Delay < 0 || st.Delay > 86400 {
+			return "step delay_seconds must be between 0 and 86400"
+		}
+	}
+	return ""
+}
+
 func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -283,6 +302,14 @@ func (s *HTTPServer) handleITDRPlaybooks(w http.ResponseWriter, r *http.Request)
 		}
 		if pb.Name == "" || pb.Trigger == "" {
 			writeJSONError(w, http.StatusBadRequest, "name and trigger required")
+			return
+		}
+		// (#535 R310) mirror validateCompositeRule: the playbook write path
+		// previously accepted any Steps payload - no count cap, no Action
+		// whitelist, no Delay bounds (the sibling composite rules enforce
+		// range + severity + actions on the same file).
+		if v := validatePlaybook(&pb); v != "" {
+			writeJSONError(w, http.StatusBadRequest, v)
 			return
 		}
 		pb.ID = uuid.New().String()

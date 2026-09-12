@@ -31,6 +31,13 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 	}
 	dashboardID := parts[0]
 	widgetID := r.URL.Query().Get("widget_id")
+	// (#534 B3 R310) shape gate: dashboard/widget ids are free-form string
+	// keys (not uuids), but empty or overlong ids must answer 400 instead of
+	// flowing into StoreJSON/list predicates.
+	if dashboardID == "" || len(dashboardID) > 128 || widgetID != "" && len(widgetID) > 128 {
+		writeJSONError(w, http.StatusBadRequest, "invalid dashboard or widget id")
+		return
+	}
 
 	switch r.Method {
 	case http.MethodPost:

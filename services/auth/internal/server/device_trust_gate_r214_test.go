@@ -48,3 +48,23 @@ func TestDeviceTrustAdminGate(t *testing.T) {
 		t.Fatalf("platform:admin trust-score must pass the gate (#458)")
 	}
 }
+
+// (#534 B4 R310) malformed path (empty device id) answers 400; an unknown
+// device answers an honest 404 instead of a fabricated all-zeros trust
+// record (the #53 echo family).
+func TestDeviceTrust_MalformedAndUnknown_R310(t *testing.T) {
+	h := &Handler{}
+	get := func(path string) int {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Scopes", "platform:admin")
+		rr := httptest.NewRecorder()
+		h.handleDeviceTrustScore(rr, req)
+		return rr.Code
+	}
+	if got := get("/api/v1/auth/devices//trust-score"); got != http.StatusBadRequest {
+		t.Fatalf("empty device id must answer 400, got %d (#534 B4 R310)", got)
+	}
+	if got := get("/api/v1/auth/devices/no-such-device/trust-score"); got != http.StatusNotFound {
+		t.Fatalf("unknown device must answer 404, got %d (#534 B4 R310)", got)
+	}
+}
