@@ -23,7 +23,6 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 			Tags     map[string]string `json:"tags"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
@@ -31,6 +30,19 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 		if req.Resource == "" || len(req.Tags) == 0 {
 			writeJSONError(w, http.StatusBadRequest, "resource and tags required")
 			return
+		}
+		// (#552 C6 R318) element caps mirroring the webhook-events canon
+		// (provisioning_webhooks_handler 32/64): a 1MB body could otherwise
+		// stuff ~50k pairs into the shared policy store.
+		if len(req.Resource) > 256 || len(req.Tags) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "resource too long or too many tags (max 256 chars, 64 tags)")
+			return
+		}
+		for k, v := range req.Tags {
+			if len(k) > 64 || len(v) > 256 {
+				writeJSONError(w, http.StatusBadRequest, "tag keys max 64 chars, values max 256 chars")
+				return
+			}
 		}
 		tag := &ResourceTag{ID: uuid.New().String(), Resource: req.Resource, Tags: req.Tags, CreatedAt: time.Now().UTC()}
 		if s.policyMap != nil {

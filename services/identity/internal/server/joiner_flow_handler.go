@@ -90,6 +90,32 @@ func (h *HTTPHandler) handleJoinerFlow(w http.ResponseWriter, r *http.Request) {
 		if len(req.AutoProvisionApps) == 0 {
 			req.AutoProvisionApps = []string{"email", "slack"}
 		}
+		// (#552 C8e R318) slice + element caps (webhook-events canon); the
+		// 1MB body cap alone allowed tens of thousands of entries.
+		if len(req.RoleTemplates) > 32 || len(req.AutoProvisionApps) > 32 {
+			writeJSONError(w, http.StatusBadRequest, "too many role templates or apps (max 32 each)")
+			return
+		}
+		for _, t := range req.RoleTemplates {
+			if len(t) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "role template name too long (max 64 chars)")
+				return
+			}
+		}
+		for _, a := range req.AutoProvisionApps {
+			if len(a) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "app name too long (max 64 chars)")
+				return
+			}
+		}
+		// (#552 C8e R318) StartDate used to be a raw client string while
+		// CreatedAt in the same record is server-generated RFC3339.
+		if _, pErr := time.Parse("2006-01-02", req.StartDate); pErr != nil {
+			if _, pErr2 := time.Parse(time.RFC3339, req.StartDate); pErr2 != nil {
+				writeJSONError(w, http.StatusBadRequest, "start_date must be YYYY-MM-DD or RFC3339")
+				return
+			}
+		}
 		tasks := []PreboardingTask{
 			{TaskID: "t-1", Title: "Create identity account", Category: "identity", Required: true, Completed: false},
 			{TaskID: "t-2", Title: "Provision hardware", Category: "hardware", Required: true, Completed: false},

@@ -254,6 +254,17 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			if req.Type == "" {
 				req.Type = "anomaly"
 			}
+			// (#552 C7 R318) Type used to persist any non-empty string while
+			// the sibling Severity field above has an allowlist - arbitrary
+			// type strings corrupt incident classification. "other" is the
+			// escape hatch so exotic-but-legitimate classifications keep a
+			// valid home instead of being rejected.
+			switch req.Type {
+			case "anomaly", "phishing", "malware", "unauthorized_access", "data_leak", "policy_violation", "account_compromise", "other":
+			default:
+				writeJSONError(w, http.StatusBadRequest, "type must be anomaly/phishing/malware/unauthorized_access/data_leak/policy_violation/account_compromise/other")
+				return
+			}
 			inc := &SecurityIncident{
 				ID: uuid.New().String(), TenantID: tenantIDStr,
 				Severity: req.Severity, Type: req.Type, Title: req.Title,

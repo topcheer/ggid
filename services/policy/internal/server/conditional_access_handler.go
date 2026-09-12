@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -82,6 +83,12 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		callerTenantID := tenantIDFromHeader(r)
 		if callerTenantID == uuid.Nil {
 			writeJSONError(w, http.StatusBadRequest, "tenant_id is required")
+			return
+		}
+		// (#552 C8c R318) priority drives login-time evaluation ordering;
+		// the sibling main-policy path enforces int32 (policy_service.go).
+		if req.Priority < math.MinInt32 || req.Priority > math.MaxInt32 {
+			writeJSONError(w, http.StatusBadRequest, "priority out of int32 range")
 			return
 		}
 		p := &ConditionalAccessPolicy{
