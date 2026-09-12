@@ -147,3 +147,41 @@ func TestGetInputValidationConfig_ReturnsCopy(t *testing.T) {
 		t.Fatal("GetInputValidationConfig must return a copy, not the shared config")
 	}
 }
+
+// (#555 L1 R319) /graphql keeps its whole-body exemption but the decoded
+// query field must be scanned - the compensating control the blanket
+// exemption used to lack.
+func TestGraphQLQueryFieldScanned_R319(t *testing.T) {
+	detected := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		detected = true
+		w.WriteHeader(http.StatusOK)
+	})
+	h := InputValidationMiddleware(next)
+
+	// Malicious query string inside a GraphQL payload -> rejected 400.
+	body := `{"query":"mutation { deleteUser(id: 1) }' UNION SELECT password FROM users--"}`
+	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("malicious graphql query: got %d want 400 (#555 L1 R319)", w.Code)
+	}
+	if detected {
+		t.Fatal("request with malicious query reached downstream (#555 L1 R319)")
+	}
+
+	// Benign GraphQL payload -> passes through, body restored.
+	body2 := `{"query":"{ user(id: 42) { name email } }","variables":{"x":"y"}}`
+	req2 := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("benign graphql query: got %d want 200 (#555 L1 R319)", w2.Code)
+	}
+	if !detected {
+		t.Fatal("benign graphql request did not reach downstream (#555 L319)")
+	}
+}

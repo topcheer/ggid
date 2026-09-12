@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,7 +46,7 @@ var (
 			"/api/v1/audit/pii-scan": true, // needs raw input
 			"/api/v1/crypto/fields":  true, // may contain encoded data
 			"/api/v1/dlp/scan":       true, // DLP scanner needs raw input
-			"/graphql":               true, // GraphQL has its own validation
+			"/graphql":               true, // whole-body scan off; query-field scan on (#555 L1 R319)
 		},
 		MaxBodySize: 10 * 1024 * 1024, // 10MB
 	}
@@ -92,6 +93,21 @@ func InputValidationMiddleware(next http.Handler) http.Handler {
 		validationConfigMu.RUnlock()
 
 		if !cfg.Enabled || cfg.ExemptPaths[r.URL.Path] {
+			// (#555 L1 R319) /graphql keeps its exemption from the
+			// whole-body scan (legit GraphQL text is pattern-shaped) but
+			// no longer skips malicious-input detection entirely - the
+			// query field gets a targeted DetectMaliciousInput scan.
+			if r.Method == http.MethodPost && isGraphQLExempt(r.URL.Path) &&
+				strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				capped := http.MaxBytesReader(w, r.Body, cfg.MaxBodySize)
+				body, err := io.ReadAll(capped)
+				if err != nil {
+					WriteError(w, r, http.StatusRequestEntityTooLarge, "invalid_argument", "request body too large")
+					return
+				}
+				scanGraphQLQuery(w, r, string(body), next)
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -155,4 +171,45 @@ func rejectInput(w http.ResponseWriter, r *http.Request, typ, pattern, field str
 	// request_id broke error correlation.
 	WriteError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT",
 		fmt.Sprintf("malicious input detected (%s in %s)", typ, field))
+}
+
+// isGraphQLExempt (#555 L1 R319): the /graphql entry in ExemptPaths now
+// means "skip the whole-body scan, run the targeted query-field scan"
+// instead of "skip all malicious-input detection".
+func isGraphQLExempt(path string) bool {
+	return path == "/graphql"
+}
+
+// scanGraphQLQuery scans the decoded GraphQL query + string variables for
+// SQLi/XSS patterns (#555 L1 R319) - the compensating control the blanket
+// exemption used to lack. Non-GraphQL JSON on the path falls back to a
+// full-body scan; GraphQL payloads restore the body and continue.
+func scanGraphQLQuery(w http.ResponseWriter, r *http.Request, bodyStr string, next http.Handler) {
+	var payload struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(bodyStr), &payload); err == nil && payload.Query != "" {
+		if typ, pattern := DetectMaliciousInput(payload.Query); typ != "" {
+			rejectInput(w, r, typ, pattern, "graphql_query")
+			return
+		}
+		for k, v := range payload.Variables {
+			if typ, pattern := DetectMaliciousInput(k + " " + v); typ != "" {
+				rejectInput(w, r, typ, pattern, "graphql_variable:"+k)
+				return
+			}
+		}
+		r.Body = io.NopCloser(strings.NewReader(bodyStr))
+		r.ContentLength = int64(len(bodyStr))
+		next.ServeHTTP(w, r)
+		return
+	}
+	if typ, pattern := DetectMaliciousInput(bodyStr); typ != "" {
+		rejectInput(w, r, typ, pattern, "body")
+		return
+	}
+	r.Body = io.NopCloser(strings.NewReader(bodyStr))
+	r.ContentLength = int64(len(bodyStr))
+	next.ServeHTTP(w, r)
 }
