@@ -317,6 +317,12 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// (#534 A1 R309) parse gate mirroring the handleEventByID canon -
+		// malformed ids must answer 400, not 500 after a DB round-trip.
+		if _, err := uuid.Parse(parts[0]); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid incident ID")
+			return
+		}
 		// Try DB first, then memMapRepo
 		inc, dbErr := s.incidentGetFromDB(r, parts[0])
 		if dbErr != nil {

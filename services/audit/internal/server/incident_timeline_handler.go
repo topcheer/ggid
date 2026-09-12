@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // GET /api/v1/audit/incidents/{id}/timeline
@@ -23,6 +25,12 @@ func (s *HTTPServer) handleIncidentTimeline(w http.ResponseWriter, r *http.Reque
 	incidentID = strings.TrimSuffix(incidentID, "/timeline")
 	if incidentID == "" {
 		writeJSONError(w, http.StatusBadRequest, "incident_id required")
+		return
+	}
+	// (#534 A1 R309) mirror the handleEventByID canon (http.go:488-494):
+	// malformed ids answered 500 after a wasted DB round-trip.
+	if _, err := uuid.Parse(incidentID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid incident ID")
 		return
 	}
 

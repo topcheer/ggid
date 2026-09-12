@@ -86,7 +86,9 @@ func (h *HTTPHandler) handleSCIMTokens(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "failed to revoke token")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+		// (#534 B1 R309) DELETE canon is 204 (secret_broker.go:469,
+		// p0_handlers.go:458, crypto_fields_handler.go:61) - was 200+body.
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeJSONError(w, http.StatusNotFound, "not found")
 	}

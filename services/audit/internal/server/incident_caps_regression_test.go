@@ -49,3 +49,15 @@ func TestIncidentTimestamps_RoundTrip(t *testing.T) {
 		t.Errorf("resolved_at lost in round-trip: got %v want %v (#119)", back.ResolvedAt, resolved)
 	}
 }
+
+// (#534 A1 R309) malformed incident IDs must answer 400 at the parse gate
+// (handleEventByID canon) instead of a wasted DB round-trip and a 500.
+func TestIncidentTimeline_MalformedIDRejected_R309(t *testing.T) {
+	s := &HTTPServer{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/incidents/not-a-uuid/timeline", nil)
+	rr := httptest.NewRecorder()
+	s.handleIncidentTimeline(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("malformed incident id must answer 400, got %d (#534 A1 R309)", rr.Code)
+	}
+}

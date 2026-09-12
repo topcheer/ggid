@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -295,4 +296,23 @@ func splitNewlines(data string) []string {
 		lines = append(lines, data[start:])
 	}
 	return lines
+}
+
+// (#529 C2 R309) doneCh was created once in the constructor and closed on
+// both Start exit paths; Start->Stop->Start (or double Start) closed an
+// already-closed channel -> panic outside any recover. Each Start now owns
+// a fresh channel guarded by a per-cycle once.
+func TestSIEMForwarder_StartStopStartNoPanic_R309(t *testing.T) {
+	f := NewSIEMForwarder(SIEMConfig{Endpoint: "http://127.0.0.1:1", Timeout: time.Second})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Start(ctx)
+	f.Stop()
+	f.Start(ctx) // used to double-close doneCh -> panic
+	f.Stop()
+	// A Stop before any further Start must be a nil-guarded no-op.
+	f.mu.Lock()
+	f.doneCh = nil
+	f.mu.Unlock()
+	f.Stop()
 }

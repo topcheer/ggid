@@ -109,11 +109,8 @@ func handleScopeDescription(w http.ResponseWriter, r *http.Request) {
 		}
 		scopeDescMu.Unlock()
 
-		writeJSON(w, http.StatusOK, map[string]any{
-			"scope_name": scopeName,
-			"lang":       lang,
-			"deleted":    true,
-		})
+		// (#534 B2 R309) DELETE canon is 204 - was 200+body.
+		w.WriteHeader(http.StatusNoContent)
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})

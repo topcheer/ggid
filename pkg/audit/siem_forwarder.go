@@ -138,6 +138,18 @@ func (f *SIEMForwarder) Forward(event Event) {
 // Start begins the periodic flush goroutine.
 // Call Stop() to cleanly shut down.
 func (f *SIEMForwarder) Start(ctx context.Context) {
+	// (#529 C2 R309) doneCh is created fresh per Start and its close is
+	// guarded by a per-cycle sync.Once: Start->Stop->Start (or a double
+	// Start) used to close an already-closed channel - panic inside the
+	// deferred func, outside any recover, process crash. The channel is
+	// captured locally so a later Start never races the earlier cycle's
+	// closure.
+	done := make(chan struct{})
+	var closeOnce sync.Once
+	closeDone := func() { closeOnce.Do(func() { close(done) }) }
+	f.mu.Lock()
+	f.doneCh = done
+	f.mu.Unlock()
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -147,13 +159,13 @@ func (f *SIEMForwarder) Start(ctx context.Context) {
 						if r2 := recover(); r2 != nil {
 							f.logger.Error("SIEM start second panic — giving up", "error", r2)
 						}
-						close(f.doneCh)
+						closeDone()
 					}()
 					f.runFlushLoop(ctx)
 				}()
 				return
 			}
-			close(f.doneCh)
+			closeDone()
 		}()
 		f.runFlushLoop(ctx)
 	}()
@@ -184,8 +196,16 @@ func (f *SIEMForwarder) Stop() {
 	f.stopOnce.Do(func() {
 		close(f.stopCh)
 	})
+	// (#529 C2 R309) read the current cycle's channel under the mutex;
+	// nil-guard covers a Stop before any Start.
+	f.mu.Lock()
+	done := f.doneCh
+	f.mu.Unlock()
+	if done == nil {
+		return
+	}
 	select {
-	case <-f.doneCh:
+	case <-done:
 	case <-time.After(5 * time.Second):
 	}
 }
