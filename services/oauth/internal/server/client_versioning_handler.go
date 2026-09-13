@@ -13,6 +13,13 @@ import (
 // versionCache provides test/dev fallback when no DB is available.
 var versionCache sync.Map // clientID → []ClientVersion
 
+// (#625 R43) version numbering is count-then-insert (no DB unique
+// constraint on the uuid key) and the cache append is load->append->store:
+// two concurrent POSTs for one client produced duplicate version numbers
+// and lost cache updates. One mutex serializes the whole allocate+persist
+// window per process.
+var clientVersionMu sync.Mutex
+
 type ClientVersion struct {
 	Version   int            `json:"version"`
 	Config    map[string]any `json:"config"`
@@ -67,6 +74,8 @@ func handleClientVersioning(w http.ResponseWriter, r *http.Request) {
 		}
 
 		versionNum := 1
+		clientVersionMu.Lock()
+		defer clientVersionMu.Unlock()
 		if mapRepoVar != nil {
 			// (#474(B) R271) the List error was swallowed: on outage
 			// count=0 silently RESET version numbering to 1 - the Save

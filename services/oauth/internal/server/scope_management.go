@@ -40,6 +40,13 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 			return
 		}
+		// (#625 R43) no uniqueness check existed: re-POSTing an existing
+		// scope silently overwrote its description/required/attributes
+		// (last-writer-wins) while answering 201 created.
+		if _, loaded := scopeCache.LoadOrStore(scope.Name, &scope); loaded {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "scope already exists", "scope": scope.Name})
+			return
+		}
 		scope.ID = uuid.New().String()
 		now := time.Now().UTC()
 		scope.CreatedAt = now
@@ -50,8 +57,7 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 				"attributes": scope.Attributes, "required": scope.Required,
 			})
 		}
-		scopeCache.Store(scope.Name, &scope)
-		writeJSON(w, http.StatusCreated, scope)
+		writeJSON(w, http.StatusCreated, scope) // (#625 R43) cached by LoadOrStore above
 	case http.MethodGet:
 		var scopes []*CustomScope
 		if mapRepoVar != nil {
