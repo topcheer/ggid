@@ -55,8 +55,15 @@ func loadBinding(jti string) (*DeviceBinding, bool) {
 	}
 	b := v.(*DeviceBinding)
 	if time.Since(b.BoundAt) > bindingTTL {
-		bindingCache.Delete(jti)
-		bindingCacheLen.Add(-1)
+		// (#584 R28 sa-55) two concurrent requests hitting the SAME
+		// expired jti used to Delete (second call a no-op) + Add(-1)
+		// unconditionally -> counter decremented twice for one removal;
+		// monotone drift permanently defeats the admission gate at :43.
+		// LoadAndDelete reports whether WE won the race; only the winner
+		// decrements.
+		if _, deleted := bindingCache.LoadAndDelete(jti); deleted {
+			bindingCacheLen.Add(-1)
+		}
 		return nil, false
 	}
 	return b, true
