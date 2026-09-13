@@ -87,7 +87,8 @@ func (r *AuthMethodPolicyRepository) ListByTenant(ctx context.Context, tenantID 
 		SELECT id, tenant_id, group_id, required_methods, forbidden_methods, priority, created_at, updated_at
 		FROM auth_method_policies
 		WHERE tenant_id = $1
-		ORDER BY priority DESC`,
+		ORDER BY priority DESC
+		LIMIT 1000`,
 		tenantID,
 	)
 	if err != nil {

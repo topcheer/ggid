@@ -105,7 +105,7 @@ func (r *pluginRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*PluginRec
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT id,tenant_id,name,version,author,description,wasm_path,wasm_hash,signature,config,hooks,enabled,max_memory_mb,timeout_ms,created_at,updated_at
-		FROM wasm_plugins WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID)
+		FROM wasm_plugins WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1000`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,10 +180,10 @@ func (r *pluginRepo) ListHookBindings(ctx context.Context, tenantID uuid.UUID, h
 	q := `SELECT id,tenant_id,plugin_id,hook_name,priority,enabled,created_at FROM wasm_plugin_hook_bindings WHERE tenant_id=$1 AND enabled=TRUE`
 	args := []any{tenantID}
 	if hookName != "" {
-		q += ` AND hook_name=$2 ORDER BY priority ASC`
+		q += ` AND hook_name=$2 ORDER BY priority ASC LIMIT 2000`
 		args = append(args, hookName)
 	} else {
-		q += ` ORDER BY priority ASC`
+		q += ` ORDER BY priority ASC LIMIT 2000`
 	}
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {

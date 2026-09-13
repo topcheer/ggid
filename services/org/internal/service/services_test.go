@@ -319,7 +319,7 @@ func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
 }
 
 // (#482(B) R273) batch arm mirrors summed per-member semantics.
-func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID) (int64, error) {
+func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.UUID) (int64, error) {
 	var n int64
 	for _, id := range ids {
 		if mem, ok := m.members[id]; ok {

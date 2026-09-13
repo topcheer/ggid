@@ -164,7 +164,7 @@ func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID) (int64, error) {
+func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.UUID) (int64, error) {
 	var n int64
 	for _, id := range ids {
 		delete(m.members, id)

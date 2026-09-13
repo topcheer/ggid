@@ -89,13 +89,17 @@ func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID) error {
 // Remove per member - up to ~1000 serial UPDATE round-trips per admin
 // request (bounded by the List cap). RowsAffected mirrors the summed
 // per-member semantics (already-removed ids count as 0).
-func (r *MembershipRepository) RemoveByIDs(ctx context.Context, ids []uuid.UUID) (int64, error) {
+func (r *MembershipRepository) RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	// (#572 R327) the old guard `tenant_id = ANY(SELECT tenant_id FROM
+	// memberships WHERE id = ANY($1))` compared the rows' own tenants to
+	// themselves (tautology - #56 R28 family); the caller tenant is now a
+	// bound parameter. Nil tenant matches nothing (fail-closed).
 	cmd, err := r.db.Exec(ctx,
-		`UPDATE memberships SET status = 'removed' WHERE id = ANY($1) AND tenant_id = ANY(SELECT tenant_id FROM memberships WHERE id = ANY($1))`,
-		ids)
+		`UPDATE memberships SET status = 'removed' WHERE id = ANY($1) AND tenant_id = $2`,
+		ids, tenantID)
 	if err != nil {
 		return 0, fmt.Errorf("remove memberships batch: %w", err)
 	}

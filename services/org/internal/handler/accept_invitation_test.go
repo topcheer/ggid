@@ -42,7 +42,7 @@ func (m *inviteMockRepo) Remove(_ context.Context, id uuid.UUID) error {
 	return status.Error(codes.NotFound, "membership not found")
 }
 
-func (m *inviteMockRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID) (int64, error) {
+func (m *inviteMockRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.UUID) (int64, error) {
 	var n int64
 	for _, id := range ids {
 		if mem, ok := m.members[id]; ok {

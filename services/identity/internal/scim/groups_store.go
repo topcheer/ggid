@@ -81,7 +81,8 @@ func dbListGroups(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (
 	if tenantID == uuid.Nil {
 		return nil, nil
 	}
-	query := `SELECT id, display_name FROM scim_groups WHERE tenant_id = $1 ORDER BY display_name`
+	// (#572 R327) cap: SCIM groups grow unbounded with IdP sync.
+	query := `SELECT id, display_name FROM scim_groups WHERE tenant_id = $1 ORDER BY display_name LIMIT 1000`
 	rows, err := pool.Query(ctx, query, tenantID)
 	if err != nil {
 		return nil, err

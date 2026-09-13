@@ -1421,7 +1421,7 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 			matched = append(matched, m.ID)
 		}
 	}
-	removed, err := s.memberSvc.RemoveByIDs(r.Context(), matched)
+	removed, err := s.memberSvc.RemoveByIDs(r.Context(), matched, tenantID)
 	if err != nil {
 		// (#549 V4 R316) the wholesale repo failure used to be swallowed
 		// (`removed, _ :=`) and still answered 200 "completed".
