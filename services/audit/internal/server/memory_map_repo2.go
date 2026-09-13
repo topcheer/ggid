@@ -117,35 +117,6 @@ func (r *auditMemoryMapRepo2) StoreJSON(ctx context.Context, table, id string, d
 	return err
 }
 
-func (r *auditMemoryMapRepo2) ListJSON(ctx context.Context, table string) ([]map[string]any, error) {
-	if r.pool == nil {
-		return []map[string]any{}, nil
-	}
-	if !isValidIdentifier(table) {
-		return nil, fmt.Errorf("invalid table name")
-	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC`, table))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []map[string]any
-	for rows.Next() {
-		var id string
-		var data []byte
-		var created time.Time
-		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
-		}
-		var m map[string]any
-		json.Unmarshal(data, &m)
-		m["id"] = id
-		m["created_at"] = created
-		result = append(result, m)
-	}
-	return result, nil
-}
-
 // ListJSONTenant (#166 R67) pushes the tenant predicate and the LIMIT into
 // SQL: ListJSON pulled EVERY tenant's rows (no WHERE, no LIMIT) and callers
 // filtered in Go - full-table wire transfer + N unmarshals per request.

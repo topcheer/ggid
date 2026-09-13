@@ -328,7 +328,6 @@ func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
 			Description *string `json:"description,omitempty"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
@@ -1194,7 +1193,6 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 			Priority    int      `json:"priority"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
@@ -1624,7 +1622,6 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 		var req struct {
 			PermissionIDs []string `json:"permission_ids"`
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -2265,7 +2262,6 @@ func (s *HTTPServer) handleDefaultAction(w http.ResponseWriter, r *http.Request)
 			DefaultAction string `json:"default_action"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
@@ -2337,7 +2333,6 @@ func (s *HTTPServer) handleTimeConditions(w http.ResponseWriter, r *http.Request
 			Timezone    string `json:"timezone"`     // "America/New_York"
 			Effect      string `json:"effect"`       // "allow" or "deny"
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")

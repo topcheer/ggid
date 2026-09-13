@@ -251,7 +251,7 @@ func (h *HTTPHandler) journeyCreate(w http.ResponseWriter, r *http.Request) {
 	switch j.Status {
 	case "draft", "active", "archived":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "status must be draft, active, or archived"})
+		writeJSONError(w, http.StatusBadRequest, "status must be draft, active, or archived") // (#618 R41) nested canon, mirrors PUT arm
 		return
 	}
 	j.CreatedAt = time.Now()

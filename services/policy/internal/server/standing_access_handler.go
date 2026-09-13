@@ -32,7 +32,7 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 	// (R259/#468 sibling convention); a genuinely empty tenant keeps the
 	// honest empty report.
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "role store unavailable"})
+		writeJSONError(w, http.StatusServiceUnavailable, "role store unavailable") // (#618 R41) nested canon
 		return
 	}
 	if len(roles) == 0 {
@@ -58,7 +58,7 @@ func (s *HTTPServer) handleStandingAccess(w http.ResponseWriter, r *http.Request
 		// report - understating standing privilege during an outage
 		// is the dangerous direction for a security report. Fail
 		// honest rather than emit an incomplete report.
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "permissions store unavailable"})
+		writeJSONError(w, http.StatusServiceUnavailable, "permissions store unavailable") // (#618 R41) nested canon
 		return
 	}
 
