@@ -57,7 +57,13 @@ func (s *HTTPServer) handleWebhookDelivery(w http.ResponseWriter, r *http.Reques
 		}
 		var result []map[string]any
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000) // (#166 R67)
+			rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000)
+			if err != nil {
+				// (#621 R42) error was dropped: DB fault fabricated an empty 200
+				// webhook deliveries list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load webhook deliveries")
+				return
+			}
 			for _, row := range rows {
 				if statusFilter != "all" && amGetString(row, "status") != statusFilter {
 					continue
@@ -91,7 +97,13 @@ func (s *HTTPServer) retryWebhookDelivery(w http.ResponseWriter, r *http.Request
 	}
 	retried := 0
 	if s.memMapRepo2 != nil {
-		rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000) // (#166 R67)
+		rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "webhook_deliveries", callerTenant, 1000)
+		if err != nil {
+			// (#621 R42) error was dropped: DB fault fabricated an empty 200
+			// webhook deliveries list.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load webhook deliveries")
+			return
+		}
 		for _, row := range rows {
 			if amGetString(row, "webhook_id") != webhookID {
 				continue

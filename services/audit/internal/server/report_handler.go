@@ -142,7 +142,13 @@ func (s *HTTPServer) handleReportDownload(w http.ResponseWriter, r *http.Request
 	tenantUUID, _ := resolveValidatedTenant(w, r)
 	tenantIDStr := tenantUUID.String()
 	if s.memMapRepo2 != nil {
-		rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_reports", tenantIDStr, 1000) // (#166 R67)
+		rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_reports", tenantIDStr, 1000)
+		if err != nil {
+			// (#621 R42) error was dropped: DB fault fabricated an empty 200
+			// reports list.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load reports")
+			return
+		}
 		for _, row := range rows {
 			if amGetString(row, "id") == reportID && amGetString(row, "tenant_id") == tenantIDStr {
 				report = mapToReport(row)

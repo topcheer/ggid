@@ -95,7 +95,13 @@ func (s *HTTPServer) handleEventSubscription(w http.ResponseWriter, r *http.Requ
 		}
 		// SECURITY: verify subscription belongs to caller's tenant
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_event_subscriptions", callerTenant, 1000) // (#166 R67)
+			rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_event_subscriptions", callerTenant, 1000)
+			if err != nil {
+				// (#621 R42) error was dropped: DB fault fabricated an empty 200
+				// subscriptions list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load subscriptions")
+				return
+			}
 			var found map[string]any
 			for _, row := range rows {
 				if amGetString(row, "id") == id {

@@ -39,7 +39,13 @@ func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Requ
 		tenantID := callerTenant
 		var result []*RetentionPolicy
 		if s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_retention_policies", tenantID, 1000) // (#166 R67)
+			rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_retention_policies", tenantID, 1000)
+			if err != nil {
+				// (#621 R42) error was dropped: DB fault fabricated an empty 200
+				// retention policies list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load retention policies")
+				return
+			}
 			for _, row := range rows {
 				if id != "" && amGetString(row, "id") != id {
 					continue

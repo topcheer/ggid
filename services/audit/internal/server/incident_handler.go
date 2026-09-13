@@ -346,7 +346,13 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if inc == nil && s.memMapRepo2 != nil {
-			rows, _ := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantIDStr, 1000) // (#166 R67)
+			rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_incidents", tenantIDStr, 1000)
+			if err != nil {
+				// (#621 R42) error was dropped: DB fault fabricated an empty 200
+				// incidents list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load incidents")
+				return
+			}
 			for _, row := range rows {
 				if amGetString(row, "id") == parts[0] {
 					inc = mapToIncident(row)
