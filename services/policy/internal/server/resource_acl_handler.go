@@ -23,6 +23,12 @@ type ResourceACL struct {
 func (s *HTTPServer) handleResourceACL(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#589 R30) sibling write paths all gate (http.go:249/:494);
+		// this minted persistent allow-ACLs for any authenticated member.
+		if !hasAdminScopeAny(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			TenantID      string `json:"tenant_id"`
 			ResourcePath  string `json:"resource_path"`

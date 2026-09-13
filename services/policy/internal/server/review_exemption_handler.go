@@ -26,6 +26,12 @@ var (
 func (s *HTTPServer) handleReviewExemptions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#589 R30) exemptions are governance records - admin-gated like
+		// sibling review paths; DELETE gated below.
+		if !hasAdminScopeAny(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			Role, Reason, ExemptedBy string
 			ExpiresAt                string
@@ -61,7 +67,13 @@ func (s *HTTPServer) handleReviewExemptions(w http.ResponseWriter, r *http.Reque
 		} else {
 			exp = time.Now().UTC().Add(90 * 24 * time.Hour)
 		}
-		e := &ReviewExemption{ID: "exm-" + time.Now().Format("20060102") + "-" + req.Role, Role: req.Role, Reason: req.Reason, ExemptedBy: req.ExemptedBy, ExpiresAt: exp, CreatedAt: time.Now().UTC()}
+		exemptedBy := req.ExemptedBy
+		// (#589 R30) identity from the gateway-verified JWT header, not
+		// the client-controlled body field.
+		if uid := r.Header.Get("X-User-ID"); uid != "" {
+			exemptedBy = uid
+		}
+		e := &ReviewExemption{ID: "exm-" + time.Now().Format("20060102") + "-" + req.Role, Role: req.Role, Reason: req.Reason, ExemptedBy: exemptedBy, ExpiresAt: exp, CreatedAt: time.Now().UTC()}
 		exemptMu.Lock()
 		exemptions[e.ID] = e
 		exemptMu.Unlock()
@@ -75,6 +87,10 @@ func (s *HTTPServer) handleReviewExemptions(w http.ResponseWriter, r *http.Reque
 		exemptMu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"exemptions": result, "count": len(result)})
 	case http.MethodDelete:
+		if !hasAdminScopeAny(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/policies/access-review-exemptions/")
 		if id == "" || id == r.URL.Path {
 			writeJSONError(w, http.StatusBadRequest, "id required")
