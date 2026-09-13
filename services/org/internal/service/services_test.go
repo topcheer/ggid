@@ -109,7 +109,7 @@ func (m *mockOrgRepo) Create(_ context.Context, org *domain.Organization) error 
 	return nil
 }
 
-func (m *mockOrgRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Organization, error) {
+func (m *mockOrgRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Organization, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
 	}
@@ -148,7 +148,7 @@ func (m *mockOrgRepo) Update(_ context.Context, org *domain.Organization) error 
 	return nil
 }
 
-func (m *mockOrgRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockOrgRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	if m.deleteErr != nil {
 		return m.deleteErr
 	}
@@ -299,7 +299,7 @@ func (m *mockMemberRepo) Create(_ context.Context, mem *domain.Membership) error
 	return nil
 }
 
-func (m *mockMemberRepo) Activate(_ context.Context, id uuid.UUID) error {
+func (m *mockMemberRepo) Activate(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	if m.activateErr != nil {
 		return m.activateErr
 	}
@@ -310,7 +310,7 @@ func (m *mockMemberRepo) Activate(_ context.Context, id uuid.UUID) error {
 	return errors.New("not found")
 }
 
-func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
+func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	if mem, ok := m.members[id]; ok {
 		mem.Status = domain.MembershipRemoved
 		return nil
@@ -330,7 +330,7 @@ func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.
 	return n, nil
 }
 
-func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membership, error) {
+func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Membership, error) {
 	if mem, ok := m.members[id]; ok {
 		return mem, nil
 	}
@@ -594,7 +594,7 @@ func TestOrgService_Delete(t *testing.T) {
 		TenantID: uuid.New(),
 		Name:     "ToDelete",
 	})
-	if err := svc.Delete(context.Background(), org.ID); err != nil {
+	if err := svc.Delete(context.Background(), org.ID, org.TenantID); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -757,12 +757,12 @@ func TestMembershipService_AcceptInvitation(t *testing.T) {
 		OrgID:    uuid.New(),
 	})
 
-	if err := svc.AcceptInvitation(context.Background(), mem.ID); err != nil {
+	if err := svc.AcceptInvitation(context.Background(), mem.ID, mem.TenantID); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
 	// Verify status changed
-	got, _ := repo.GetByID(context.Background(), mem.ID)
+	got, _ := repo.GetByID(context.Background(), mem.ID, nil)
 	if got.Status != domain.MembershipActive {
 		t.Errorf("expected status=active, got %s", got.Status)
 	}
@@ -778,11 +778,11 @@ func TestMembershipService_Remove(t *testing.T) {
 		OrgID:    uuid.New(),
 	})
 
-	if err := svc.Remove(context.Background(), mem.ID); err != nil {
+	if err := svc.Remove(context.Background(), mem.ID, mem.TenantID); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	got, _ := repo.GetByID(context.Background(), mem.ID)
+	got, _ := repo.GetByID(context.Background(), mem.ID, nil)
 	if got.Status != domain.MembershipRemoved {
 		t.Errorf("expected status=removed, got %s", got.Status)
 	}
@@ -807,17 +807,17 @@ func TestMembershipService_Lifecycle_InviteAcceptRemove(t *testing.T) {
 	}
 
 	// 2. Accept
-	if err := svc.AcceptInvitation(context.Background(), mem.ID); err != nil {
+	if err := svc.AcceptInvitation(context.Background(), mem.ID, mem.TenantID); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 
 	// 3. Remove
-	if err := svc.Remove(context.Background(), mem.ID); err != nil {
+	if err := svc.Remove(context.Background(), mem.ID, mem.TenantID); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 
 	// Verify final state
-	got, _ := repo.GetByID(context.Background(), mem.ID)
+	got, _ := repo.GetByID(context.Background(), mem.ID, nil)
 	if got.Status != domain.MembershipRemoved {
 		t.Errorf("expected removed, got %s", got.Status)
 	}
@@ -834,7 +834,7 @@ func TestDeptService_Update(t *testing.T) {
 func TestOrgService_Get(t *testing.T) {
 	id := uuid.New()
 	svc := NewOrgService(&mockOrgRepo{orgs: map[uuid.UUID]*domain.Organization{id: {ID: id, Name: "Test"}}})
-	_, err := svc.Get(context.Background(), id)
+	_, err := svc.Get(context.Background(), id, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1077,7 +1077,7 @@ func TestOrgService_Update_Error(t *testing.T) {
 func TestOrgService_Delete_Error(t *testing.T) {
 	repo := &mockOrgRepo{deleteErr: errors.New("db error")}
 	svc := NewOrgService(repo)
-	err := svc.Delete(context.Background(), uuid.New())
+	err := svc.Delete(context.Background(), uuid.New(), uuid.New())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1131,7 +1131,7 @@ func TestTeamService_Update_Error(t *testing.T) {
 func TestMembershipService_AcceptInvitation_Error(t *testing.T) {
 	repo := &mockMemberRepo{activateErr: errors.New("db error")}
 	svc := NewMembershipService(repo)
-	err := svc.AcceptInvitation(context.Background(), uuid.New())
+	err := svc.AcceptInvitation(context.Background(), uuid.New(), uuid.New())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1140,7 +1140,7 @@ func TestMembershipService_AcceptInvitation_Error(t *testing.T) {
 func TestMembershipService_Remove_Error(t *testing.T) {
 	// Remove on non-existent member returns error from mock
 	svc := NewMembershipService(&mockMemberRepo{members: map[uuid.UUID]*domain.Membership{}})
-	err := svc.Remove(context.Background(), uuid.New())
+	err := svc.Remove(context.Background(), uuid.New(), uuid.New())
 	if err == nil {
 		t.Fatal("expected error for non-existent member")
 	}

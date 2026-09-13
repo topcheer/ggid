@@ -88,6 +88,13 @@ func (s *HTTPServer) handleOrgTreeWithMembers(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// tenantPtr returns the caller tenant as a pointer for repo read pins
+// (#573 E1 R328 batch-2); nil-never, Nil uuid = unpinned validation load.
+func (s *HTTPServer) tenantPtr(r *http.Request) *uuid.UUID {
+	t := s.getTenantID(r)
+	return &t
+}
+
 func (s *HTTPServer) getTenantID(r *http.Request) uuid.UUID {
 	idStr := r.Header.Get("X-Tenant-ID")
 	if idStr == "" {
@@ -121,7 +128,7 @@ func (s *HTTPServer) checkOrgOwnership(w http.ResponseWriter, r *http.Request, o
 	if !ok {
 		return false
 	}
-	org, err := s.orgSvc.Get(r.Context(), orgID)
+	org, err := s.orgSvc.Get(r.Context(), orgID, s.tenantPtr(r))
 	if err != nil || org.TenantID != tid {
 		writeJSONError(w, http.StatusNotFound, "organization not found")
 		return false

@@ -12,7 +12,7 @@ import (
 	orgpb "github.com/ggid/ggid/api/gen/org/v1"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/ggid/ggid/services/org/internal/service"
-		"github.com/google/uuid"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -52,7 +52,7 @@ type fakeOrgRepo83 struct {
 }
 
 func (f *fakeOrgRepo83) Create(_ context.Context, o *domain.Organization) error { return nil }
-func (f *fakeOrgRepo83) GetByID(_ context.Context, id uuid.UUID) (*domain.Organization, error) {
+func (f *fakeOrgRepo83) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Organization, error) {
 	if o, ok := f.orgs[id]; ok {
 		return o, nil
 	}
@@ -64,8 +64,8 @@ func (f *fakeOrgRepo83) ListByTenant(_ context.Context, _ uuid.UUID, _, _ int) (
 func (f *fakeOrgRepo83) GetSubTree(_ context.Context, _, _ uuid.UUID) ([]*domain.Organization, error) {
 	return nil, nil
 }
-func (f *fakeOrgRepo83) Update(_ context.Context, o *domain.Organization) error { return nil }
-func (f *fakeOrgRepo83) Delete(_ context.Context, _ uuid.UUID) error            { return nil }
+func (f *fakeOrgRepo83) Update(_ context.Context, o *domain.Organization) error   { return nil }
+func (f *fakeOrgRepo83) Delete(_ context.Context, _ uuid.UUID, _ uuid.UUID) error { return nil }
 
 type notFound83 struct{}
 

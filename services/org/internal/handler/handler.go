@@ -56,7 +56,7 @@ func validateTenantFromMetadata(ctx context.Context, tenantID string) error {
 // validateOrgTenant fetches the org for an OrgID and validates its tenant
 // against the caller's metadata (for Dept/Team which have no TenantID field).
 func validateOrgTenant(ctx context.Context, orgSvc *service.OrgService, orgID uuid.UUID) error {
-	org, err := orgSvc.Get(ctx, orgID)
+	org, err := orgSvc.Get(ctx, orgID, nil)
 	if err != nil {
 		return toGRPCError(err)
 	}
@@ -271,7 +271,7 @@ func (h *OrgHandler) GetOrganization(ctx context.Context, req *pb.GetOrgRequest)
 	if err != nil {
 		return nil, err
 	}
-	org, err := h.svc.Get(ctx, id)
+	org, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -337,7 +337,7 @@ func (h *OrgHandler) UpdateOrganization(ctx context.Context, req *pb.UpdateOrgRe
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -366,7 +366,7 @@ func (h *OrgHandler) DeleteOrganization(ctx context.Context, req *pb.DeleteOrgRe
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -376,7 +376,7 @@ func (h *OrgHandler) DeleteOrganization(ctx context.Context, req *pb.DeleteOrgRe
 	if err := validateObjectTenant(ctx, existing.TenantID); err != nil {
 		return nil, err
 	}
-	if err := h.svc.Delete(ctx, id); err != nil {
+	if err := h.svc.Delete(ctx, id, existing.TenantID); err != nil {
 		return nil, toGRPCError(err)
 	}
 	return &pb.DeleteOrgResponse{}, nil
@@ -734,7 +734,7 @@ func (h *MembershipHandler) AcceptInvitation(ctx context.Context, req *pb.Accept
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -752,7 +752,7 @@ func (h *MembershipHandler) AcceptInvitation(ctx context.Context, req *pb.Accept
 	if caller == "" || caller != existing.UserID.String() {
 		return nil, status.Error(codes.PermissionDenied, "only the invited user may accept this invitation")
 	}
-	if err := h.svc.AcceptInvitation(ctx, id); err != nil {
+	if err := h.svc.AcceptInvitation(ctx, id, existing.TenantID); err != nil {
 		return nil, toGRPCError(err)
 	}
 	return &pb.Membership{Id: req.GetMembershipId()}, nil
@@ -763,7 +763,7 @@ func (h *MembershipHandler) RemoveMember(ctx context.Context, req *pb.RemoveMemb
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -773,7 +773,7 @@ func (h *MembershipHandler) RemoveMember(ctx context.Context, req *pb.RemoveMemb
 	if err := validateObjectTenant(ctx, existing.TenantID); err != nil {
 		return nil, err
 	}
-	if err := h.svc.Remove(ctx, id); err != nil {
+	if err := h.svc.Remove(ctx, id, existing.TenantID); err != nil {
 		return nil, toGRPCError(err)
 	}
 	return &pb.RemoveMemberResponse{}, nil

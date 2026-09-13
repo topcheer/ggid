@@ -26,7 +26,7 @@ func (m *inviteMockRepo) Create(_ context.Context, mem *domain.Membership) error
 	m.members[mem.ID] = mem
 	return nil
 }
-func (m *inviteMockRepo) Activate(_ context.Context, id uuid.UUID) error {
+func (m *inviteMockRepo) Activate(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	m.activate++
 	if mem, ok := m.members[id]; ok && mem.Status == domain.MembershipInvited {
 		mem.Status = domain.MembershipActive
@@ -34,7 +34,7 @@ func (m *inviteMockRepo) Activate(_ context.Context, id uuid.UUID) error {
 	}
 	return status.Error(codes.NotFound, "membership not found")
 }
-func (m *inviteMockRepo) Remove(_ context.Context, id uuid.UUID) error {
+func (m *inviteMockRepo) Remove(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	if mem, ok := m.members[id]; ok {
 		mem.Status = domain.MembershipRemoved
 		return nil
@@ -52,7 +52,7 @@ func (m *inviteMockRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.
 	}
 	return n, nil
 }
-func (m *inviteMockRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membership, error) {
+func (m *inviteMockRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Membership, error) {
 	if mem, ok := m.members[id]; ok {
 		return mem, nil
 	}

@@ -24,11 +24,11 @@ type TenantRepo interface {
 // OrgRepo provides organization tree persistence.
 type OrgRepo interface {
 	Create(ctx context.Context, org *domain.Organization) error
-	GetByID(ctx context.Context, id uuid.UUID) (*domain.Organization, error)
+	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Organization, error)
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Organization, error)
 	GetSubTree(ctx context.Context, tenantID, rootID uuid.UUID) ([]*domain.Organization, error)
 	Update(ctx context.Context, org *domain.Organization) error
-	Delete(ctx context.Context, id uuid.UUID) error
+	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
 }
 
 // DeptRepo provides department persistence.
@@ -56,10 +56,10 @@ type TeamRepo interface {
 // MemberRepo provides membership persistence.
 type MemberRepo interface {
 	Create(ctx context.Context, m *domain.Membership) error
-	Activate(ctx context.Context, id uuid.UUID) error
-	Remove(ctx context.Context, id uuid.UUID) error
+	Activate(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
+	Remove(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
 	RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error)
-	GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error)
+	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Membership, error)
 	List(ctx context.Context, filter repository.ListMembersFilter, limit, offset int) ([]*domain.Membership, error)
 	// ExistsForScope (#64 R31) invite dedup check.
 	ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error)
@@ -159,8 +159,8 @@ func (s *OrgService) Create(ctx context.Context, org *domain.Organization) (*dom
 	return org, nil
 }
 
-func (s *OrgService) Get(ctx context.Context, id uuid.UUID) (*domain.Organization, error) {
-	return s.repo.GetByID(ctx, id)
+func (s *OrgService) Get(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Organization, error) {
+	return s.repo.GetByID(ctx, id, tenantID)
 }
 
 func (s *OrgService) List(ctx context.Context, tenantID uuid.UUID, page, pageSize int) ([]*domain.Organization, error) {
@@ -185,8 +185,8 @@ func (s *OrgService) Update(ctx context.Context, org *domain.Organization) (*dom
 	return org, nil
 }
 
-func (s *OrgService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Delete(ctx, id)
+func (s *OrgService) Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	return s.repo.Delete(ctx, id, tenantID)
 }
 
 // --- DeptService ---
@@ -313,16 +313,18 @@ func (s *MembershipService) Invite(ctx context.Context, m *domain.Membership) (*
 }
 
 // Get retrieves a membership by ID (for tenant validation).
-func (s *MembershipService) Get(ctx context.Context, id uuid.UUID) (*domain.Membership, error) {
-	return s.repo.GetByID(ctx, id)
+func (s *MembershipService) Get(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Membership, error) {
+	return s.repo.GetByID(ctx, id, tenantID)
 }
 
-func (s *MembershipService) AcceptInvitation(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Activate(ctx, id)
+// (#573 E1 R328 batch-2) tenant bound through to Activate (row tenant,
+// verified by the caller's validateObjectTenant guard).
+func (s *MembershipService) AcceptInvitation(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	return s.repo.Activate(ctx, id, tenantID)
 }
 
-func (s *MembershipService) Remove(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Remove(ctx, id)
+func (s *MembershipService) Remove(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	return s.repo.Remove(ctx, id, tenantID)
 }
 
 func (s *MembershipService) RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error) {

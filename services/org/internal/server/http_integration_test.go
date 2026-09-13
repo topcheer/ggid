@@ -32,7 +32,7 @@ func (m *mockOrgRepo) Create(_ context.Context, org *domain.Organization) error 
 	m.orgs[org.ID] = org
 	return nil
 }
-func (m *mockOrgRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Organization, error) {
+func (m *mockOrgRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Organization, error) {
 	if o, ok := m.orgs[id]; ok {
 		return o, nil
 	}
@@ -54,7 +54,7 @@ func (m *mockOrgRepo) Update(_ context.Context, org *domain.Organization) error 
 	m.orgs[org.ID] = org
 	return nil
 }
-func (m *mockOrgRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockOrgRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.orgs, id)
 	return nil
 }
@@ -153,13 +153,13 @@ func (m *mockMemberRepo) Create(_ context.Context, mem *domain.Membership) error
 	m.members[mem.ID] = mem
 	return nil
 }
-func (m *mockMemberRepo) Activate(_ context.Context, id uuid.UUID) error {
+func (m *mockMemberRepo) Activate(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	if mem, ok := m.members[id]; ok {
 		mem.Status = domain.MembershipActive
 	}
 	return nil
 }
-func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID) error {
+func (m *mockMemberRepo) Remove(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.members, id)
 	return nil
 }
@@ -172,7 +172,7 @@ func (m *mockMemberRepo) RemoveByIDs(_ context.Context, ids []uuid.UUID, _ uuid.
 	}
 	return n, nil
 }
-func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Membership, error) {
+func (m *mockMemberRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Membership, error) {
 	if m, ok := m.members[id]; ok {
 		return m, nil
 	}

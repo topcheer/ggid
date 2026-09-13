@@ -56,7 +56,9 @@ func (r *OrgRepository) Create(ctx context.Context, org *domain.Organization) er
 		org.Path = label
 	}
 
-	_, err = r.db.Exec(ctx, `UPDATE organizations SET path = $2::ltree WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM organizations WHERE id = $1)`, org.ID, org.Path)
+	// (#573 E1 R328 batch-2) was a same-row tautological subquery (#56
+	// family); the row's own tenant (written by the INSERT above) is bound.
+	_, err = r.db.Exec(ctx, `UPDATE organizations SET path = $2::ltree WHERE id = $1 AND tenant_id = $3`, org.ID, org.Path, org.TenantID)
 	if err != nil {
 		return fmt.Errorf("update org path: %w", err)
 	}
@@ -64,13 +66,16 @@ func (r *OrgRepository) Create(ctx context.Context, org *domain.Organization) er
 }
 
 // GetByID retrieves an organization by ID.
-// SECURITY: Self-referencing tenant_id subquery ensures the record's own
-// tenant_id is used as filter, preventing cross-tenant BOLA on read paths.
-func (r *OrgRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Organization, error) {
+// (#573 E1 R328 batch-2) the old self-referencing tenant subquery was a
+// tautology (#56 family; the prior SECURITY comment claiming BOLA
+// protection was wrong). tenantID is now a bound parameter: a non-nil
+// caller tenant pins the read; nil = pre-guard validation load (gRPC
+// legacy no-metadata mode, guarded by validateObjectTenant upstream).
+func (r *OrgRepository) GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Organization, error) {
 	org := &domain.Organization{}
 	var metaBytes []byte
-	query := `SELECT id, tenant_id, parent_id, name, path::text, metadata, created_at, updated_at FROM organizations WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM organizations WHERE id = $1)`
-	err := r.db.QueryRow(ctx, query, id).Scan(
+	query := `SELECT id, tenant_id, parent_id, name, path::text, metadata, created_at, updated_at FROM organizations WHERE id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid)`
+	err := r.db.QueryRow(ctx, query, id, tenantID).Scan(
 		&org.ID, &org.TenantID, &org.ParentID, &org.Name, &org.Path, &metaBytes, &org.CreatedAt, &org.UpdatedAt,
 	)
 	if err != nil {
@@ -127,8 +132,10 @@ func (r *OrgRepository) GetSubTree(ctx context.Context, tenantID, rootID uuid.UU
 // Update modifies an organization.
 func (r *OrgRepository) Update(ctx context.Context, org *domain.Organization) error {
 	metaJSON, _ := json.Marshal(org.Metadata)
-	query := `UPDATE organizations SET name = $2, path = $3::ltree, metadata = $4, updated_at = NOW() WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM organizations WHERE id = $1) RETURNING updated_at`
-	err := r.db.QueryRow(ctx, query, org.ID, org.Name, org.Path, metaJSON).Scan(&org.UpdatedAt)
+	// (#573 E1 R328 batch-2) bind the loaded row's tenant explicitly
+	// (post-guard mutation; was a same-row tautological subquery).
+	query := `UPDATE organizations SET name = $2, path = $3::ltree, metadata = $4, updated_at = NOW() WHERE id = $1 AND tenant_id = $5 RETURNING updated_at`
+	err := r.db.QueryRow(ctx, query, org.ID, org.Name, org.Path, metaJSON, org.TenantID).Scan(&org.UpdatedAt)
 	if err != nil {
 		return mapErr(err, "organization", org.ID.String())
 	}
@@ -136,8 +143,10 @@ func (r *OrgRepository) Update(ctx context.Context, org *domain.Organization) er
 }
 
 // Delete removes an organization (cascade deletes children).
-func (r *OrgRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	cmd, err := r.db.Exec(ctx, `DELETE FROM organizations WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM organizations WHERE id = $1)`, id)
+// (#573 E1 R328 batch-2) caller tenant as strict bound parameter
+// (fail-closed on mismatch; was a same-row tautological subquery).
+func (r *OrgRepository) Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM organizations WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	if err != nil {
 		return fmt.Errorf("delete organization: %w", err)
 	}

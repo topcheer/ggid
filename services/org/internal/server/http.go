@@ -294,7 +294,7 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		org, err := s.orgSvc.Get(r.Context(), id)
+		org, err := s.orgSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -313,7 +313,7 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// SECURITY: verify org belongs to caller's tenant before delete (fail-closed)
-		org, err := s.orgSvc.Get(r.Context(), id)
+		org, err := s.orgSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -324,7 +324,7 @@ func (s *HTTPServer) handleOrgByID(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "organization not found")
 			return
 		}
-		if err := s.orgSvc.Delete(r.Context(), id); err != nil {
+		if err := s.orgSvc.Delete(r.Context(), id, s.getTenantID(r)); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -350,7 +350,7 @@ func (s *HTTPServer) updateOrg(w http.ResponseWriter, r *http.Request, id uuid.U
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	org, err := s.orgSvc.Get(r.Context(), id)
+	org, err := s.orgSvc.Get(r.Context(), id, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -512,7 +512,7 @@ func (s *HTTPServer) handleOrgAccessMatrix(w http.ResponseWriter, r *http.Reques
 	if !s.checkOrgOwnership(w, r, orgID) {
 		return
 	}
-	org, err := s.orgSvc.Get(r.Context(), orgID)
+	org, err := s.orgSvc.Get(r.Context(), orgID, s.tenantPtr(r))
 	if err != nil {
 		// Return 404 for not-found instead of leaking 500 to client
 		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("organization not found: %s", orgID))
@@ -655,7 +655,7 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 		if tid, ok := s.requireTenant(w, r); !ok {
 			return
 		} else {
-			parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID)
+			parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID, s.tenantPtr(r))
 			if err != nil || parentOrg.TenantID != tid {
 				writeJSONError(w, http.StatusNotFound, "department not found")
 				return
@@ -682,7 +682,7 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 		if tid, ok := s.requireTenant(w, r); !ok {
 			return
 		} else {
-			parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID)
+			parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID, s.tenantPtr(r))
 			if err != nil || parentOrg.TenantID != tid {
 				writeJSONError(w, http.StatusNotFound, "department not found")
 				return
@@ -815,7 +815,7 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 		if tid, ok := s.requireTenant(w, r); !ok {
 			return
 		} else {
-			parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID)
+			parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID, s.tenantPtr(r))
 			if err != nil || parentOrg.TenantID != tid {
 				writeJSONError(w, http.StatusNotFound, "team not found")
 				return
@@ -842,7 +842,7 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 		if tid, ok := s.requireTenant(w, r); !ok {
 			return
 		} else {
-			parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID)
+			parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID, s.tenantPtr(r))
 			if err != nil || parentOrg.TenantID != tid {
 				writeJSONError(w, http.StatusNotFound, "team not found")
 				return
@@ -958,7 +958,7 @@ func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.
 	if tid, ok := s.requireTenant(w, r); !ok {
 		return
 	} else {
-		parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID)
+		parentOrg, err := s.orgSvc.Get(r.Context(), dept.OrgID, s.tenantPtr(r))
 		if err != nil || parentOrg.TenantID != tid {
 			writeJSONError(w, http.StatusNotFound, "department not found")
 			return
@@ -991,7 +991,7 @@ func (s *HTTPServer) updateTeam(w http.ResponseWriter, r *http.Request, id uuid.
 	if tid, ok := s.requireTenant(w, r); !ok {
 		return
 	} else {
-		parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID)
+		parentOrg, err := s.orgSvc.Get(r.Context(), team.OrgID, s.tenantPtr(r))
 		if err != nil || parentOrg.TenantID != tid {
 			writeJSONError(w, http.StatusNotFound, "team not found")
 			return
@@ -1225,7 +1225,7 @@ func (s *HTTPServer) handleOrgMemberByID(w http.ResponseWriter, r *http.Request,
 
 	for _, m := range members {
 		if m.UserID == userID {
-			if err := s.memberSvc.Remove(r.Context(), m.ID); err != nil {
+			if err := s.memberSvc.Remove(r.Context(), m.ID, tenantID); err != nil {
 				writeServiceError(w, err)
 				return
 			}
@@ -1257,7 +1257,7 @@ func (s *HTTPServer) handleOrgStats(w http.ResponseWriter, r *http.Request, orgI
 
 	// Get org — with tenant-ownership check (R13: cross-tenant org
 	// metadata leak through stats)
-	org, err := s.orgSvc.Get(r.Context(), orgID)
+	org, err := s.orgSvc.Get(r.Context(), orgID, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return

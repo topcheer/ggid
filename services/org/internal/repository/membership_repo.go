@@ -56,12 +56,14 @@ func (r *MembershipRepository) ExistsForScope(ctx context.Context, m *domain.Mem
 }
 
 // Activate sets a membership status to active and records join time.
-func (r *MembershipRepository) Activate(ctx context.Context, id uuid.UUID) error {
+// (#573 E1 R328 batch-2) caller/row tenant as bound parameter (was a
+// same-row tautological subquery, #56 family).
+func (r *MembershipRepository) Activate(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
 	// (#64 R31) Previously RowsAffected was discarded: activating an
 	// already-removed/unknown membership silently "succeeded".
 	cmd, err := r.db.Exec(ctx,
-		`UPDATE memberships SET status = 'active', joined_at = $2 WHERE id = $1 AND status = 'invited' AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`,
-		id, time.Now())
+		`UPDATE memberships SET status = 'active', joined_at = $2 WHERE id = $1 AND status = 'invited' AND tenant_id = $3`,
+		id, time.Now(), tenantID)
 	if err != nil {
 		return fmt.Errorf("activate membership: %w", err)
 	}
@@ -72,9 +74,10 @@ func (r *MembershipRepository) Activate(ctx context.Context, id uuid.UUID) error
 }
 
 // Remove sets a membership status to removed.
-func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID) error {
+// (#573 E1 R328 batch-2) caller tenant as strict bound parameter.
+func (r *MembershipRepository) Remove(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
 	// (#64 R31) Same RowsAffected honesty as Activate.
-	cmd, err := r.db.Exec(ctx, `UPDATE memberships SET status = 'removed' WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`, id)
+	cmd, err := r.db.Exec(ctx, `UPDATE memberships SET status = 'removed' WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	if err != nil {
 		return fmt.Errorf("remove membership: %w", err)
 	}
@@ -108,11 +111,13 @@ func (r *MembershipRepository) RemoveByIDs(ctx context.Context, ids []uuid.UUID,
 
 // GetByID retrieves a membership by ID.
 // NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
-func (r *MembershipRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Membership, error) {
+// (#573 E1 R328 batch-2) tautology -> bound parameter. Non-nil caller
+// tenant pins the read; nil = pre-guard validation load (gRPC legacy mode).
+func (r *MembershipRepository) GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Membership, error) {
 	m := &domain.Membership{}
 	var metaBytes []byte
-	query := `SELECT id, user_id, tenant_id, org_id, dept_id, team_id, title, status, joined_at, metadata FROM memberships WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM memberships WHERE id = $1)`
-	err := r.db.QueryRow(ctx, query, id).Scan(
+	query := `SELECT id, user_id, tenant_id, org_id, dept_id, team_id, title, status, joined_at, metadata FROM memberships WHERE id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid)`
+	err := r.db.QueryRow(ctx, query, id, tenantID).Scan(
 		&m.ID, &m.UserID, &m.TenantID, &m.OrgID, &m.DeptID, &m.TeamID, &m.Title, &m.Status, &m.JoinedAt, &metaBytes,
 	)
 	if err != nil {
