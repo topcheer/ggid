@@ -29,3 +29,15 @@ func TestAnomalyRules_Bounds(t *testing.T) {
 		t.Fatalf("valid rule must pass, got %d", w.Code)
 	}
 }
+
+func TestSearch_LogicParamContract(t *testing.T) {
+	srv := newTestServer(nil, nil)
+	// (#596 C2 R32) logic used to accept ONLY lowercase "or" - "OR" silently
+	// AND-ed. Now case-insensitive, garbage is an honest 400.
+	if w := doRequest(srv, "GET", "/api/v1/audit/search?q=login+register&logic=OR&tenant_id="+testTenantID.String(), ""); w.Code != http.StatusOK {
+		t.Fatalf("uppercase OR must be accepted, got %d", w.Code)
+	}
+	if w := doRequest(srv, "GET", "/api/v1/audit/search?q=login+register&logic=xor&tenant_id="+testTenantID.String(), ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("garbage logic must 400, got %d", w.Code)
+	}
+}
