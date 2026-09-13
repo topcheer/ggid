@@ -44,6 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_org_role_bindings_org        ON org_role_bindings
 
 -- Tenant isolation RLS (mirrors 047/068 coverage for org-owned tables).
 ALTER TABLE org_role_bindings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_role_bindings FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON org_role_bindings;
 CREATE POLICY tenant_isolation ON org_role_bindings
     USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
