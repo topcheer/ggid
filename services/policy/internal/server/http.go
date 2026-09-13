@@ -1063,7 +1063,17 @@ func (s *HTTPServer) listPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	perms, err := s.roleSvc.ListPermissions(r.Context(), tenantID, 1, 100)
+	// (#592 R31) honor page/page_size like the listRoles sibling (previously
+	// hardcoded (1,100) and silently ignored paging params).
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 100
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page <= 0 {
+		page = 1
+	}
+	perms, err := s.roleSvc.ListPermissions(r.Context(), tenantID, page, pageSize)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1072,7 +1082,14 @@ func (s *HTTPServer) listPermissions(w http.ResponseWriter, r *http.Request) {
 	for i, p := range perms {
 		result[i] = permissionToJSON(p)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"permissions": result})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"permissions": result,
+		"total":       len(result),
+		"page":        page,
+		"page_size":   pageSize,
+		"next_offset": page * pageSize,
+		"has_more":    len(result) == pageSize,
+	})
 }
 
 // --- Policies ---
@@ -1308,7 +1325,18 @@ func (s *HTTPServer) listPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	policies, err := s.policySvc.ListPolicies(r.Context(), tenantID, 1, 50)
+	// (#592 R31) honor page/page_size like the listRoles sibling (previously
+	// hardcoded (1,50) and silently ignored paging params - clients paging
+	// past 50 got a silently truncated page 1 with no signal).
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 50
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page <= 0 {
+		page = 1
+	}
+	policies, err := s.policySvc.ListPolicies(r.Context(), tenantID, page, pageSize)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1317,7 +1345,14 @@ func (s *HTTPServer) listPolicies(w http.ResponseWriter, r *http.Request) {
 	for i, p := range policies {
 		result[i] = policyToJSON(p)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"policies": result})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"policies":    result,
+		"total":       len(result),
+		"page":        page,
+		"page_size":   pageSize,
+		"next_offset": page * pageSize,
+		"has_more":    len(result) == pageSize,
+	})
 }
 
 // --- Permission Check ---
