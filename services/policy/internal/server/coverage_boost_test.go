@@ -36,6 +36,11 @@ type testRoleRepo struct {
 }
 
 // (#191 R75) batched variant backed by the same rolePerms map.
+// (#632 R45) CountChildren joined service.RoleRepo (COUNT pushdown).
+func (m *testRoleRepo) CountChildren(_ context.Context, _ uuid.UUID, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 func (m *testRoleRepo) GetRolePermissionsByRole(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) (map[uuid.UUID][]*domain.Permission, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

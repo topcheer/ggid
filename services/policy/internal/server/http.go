@@ -459,12 +459,11 @@ func (s *HTTPServer) handleEffectivePermissions(w http.ResponseWriter, r *http.R
 	// Build hierarchy info
 	childCount := 0
 	if role.ParentRoleID != nil {
-		// Find all children of this role
-		allRoles, _ := s.roleSvc.ListRoles(r.Context(), role.TenantID, 1, 500)
-		for _, r2 := range allRoles {
-			if r2.ParentRoleID != nil && *r2.ParentRoleID == roleID {
-				childCount++
-			}
+		// (#632 R45) this materialized the tenant's full role list (up to
+		// the 200 pageSize cap) per role-detail request just to increment a
+		// counter - and silently miscounted past the cap. COUNT pushdown.
+		if n, cerr := s.roleSvc.CountChildRoles(r.Context(), roleID, role.TenantID); cerr == nil {
+			childCount = n
 		}
 	}
 

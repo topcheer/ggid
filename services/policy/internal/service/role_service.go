@@ -37,6 +37,7 @@ type RoleRepo interface {
 	// skip-not-error semantics).
 	GetByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (map[uuid.UUID]bool, error)
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Role, error)
+	CountChildren(ctx context.Context, parentID uuid.UUID, tenantID uuid.UUID) (int, error) // (#632 R45)
 	Update(ctx context.Context, role *domain.Role, tenantID uuid.UUID) error
 	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
 	GrantPermissions(ctx context.Context, roleID uuid.UUID, addIDs []uuid.UUID, conditions map[string]any) error
@@ -203,6 +204,12 @@ func (s *RoleService) ListRoles(ctx context.Context, tenantID uuid.UUID, page, p
 		offset = 100000
 	}
 	return s.roleRepo.ListByTenant(ctx, tenantID, pageSize, offset)
+}
+
+// CountChildRoles (#632 R45) COUNT pushdown - one indexed round-trip
+// instead of materializing the tenant's roles per role-detail request.
+func (s *RoleService) CountChildRoles(ctx context.Context, parentID, tenantID uuid.UUID) (int, error) {
+	return s.roleRepo.CountChildren(ctx, parentID, tenantID)
 }
 
 // UpdateRole updates a role's name, description, or parent.

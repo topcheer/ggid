@@ -124,6 +124,21 @@ func (r *RoleRepository) ListByTenant(ctx context.Context, tenantID uuid.UUID, l
 	return roles, nil
 }
 
+// CountChildren (#632 R45) COUNT pushdown for role child counts: the
+// handler used to materialize up to 200 full roles (ListRoles pageSize
+// cap) per role-detail request just to increment a counter - and miscount
+// past the cap.
+func (r *RoleRepository) CountChildren(ctx context.Context, parentID uuid.UUID, tenantID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM roles WHERE parent_role_id = $1 AND tenant_id = $2`,
+		parentID, tenantID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count child roles: %w", err)
+	}
+	return n, nil
+}
+
 // Update modifies a role's mutable fields.
 func (r *RoleRepository) Update(ctx context.Context, role *domain.Role, tenantID uuid.UUID) error {
 	query := `

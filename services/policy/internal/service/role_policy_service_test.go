@@ -110,6 +110,11 @@ func (m *mockRoleRepo) GetAncestorChain(_ context.Context, _ []uuid.UUID, _ uuid
 	return nil, nil
 }
 
+// (#632 R45) CountChildren joined the RoleRepo interface (COUNT pushdown).
+func (m *mockRoleRepo) CountChildren(_ context.Context, _ uuid.UUID, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 type mockPermRepo struct {
 	perms     map[uuid.UUID]*domain.Permission
 	createErr error
