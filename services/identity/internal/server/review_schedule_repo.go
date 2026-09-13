@@ -162,12 +162,15 @@ func (r *reviewScheduleRepo) ListDue(ctx context.Context, now time.Time) ([]*Rev
 }
 
 // MarkRun updates last_run_at and advances next_run_at after campaign creation.
-func (r *reviewScheduleRepo) MarkRun(ctx context.Context, id string, frequencyDays int) error {
+// (#573 E1 R328) the caller (RunDueSchedules loop) holds the schedule row
+// and passes its tenant explicitly (was a same-row tautological subquery).
+func (r *reviewScheduleRepo) MarkRun(ctx context.Context, id string, tenantID string, frequencyDays int) error {
 	now := time.Now().UTC()
 	nextRun := now.Add(time.Duration(frequencyDays) * 24 * time.Hour)
+	// tenant_id is UUID, the schedule row carries it as text - explicit cast.
 	_, err := r.pool.Exec(ctx,
-		`UPDATE review_schedules SET last_run_at = $2, next_run_at = $3 WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM review_schedules WHERE id = $1)`,
-		id, now, nextRun)
+		`UPDATE review_schedules SET last_run_at = $2, next_run_at = $3 WHERE id = $1 AND tenant_id = $4::uuid`,
+		id, now, nextRun, tenantID)
 	return err
 }
 
@@ -206,7 +209,7 @@ func (r *reviewScheduleRepo) RunDueSchedules(ctx context.Context, createCampaign
 			continue
 		}
 		// Campaign exists - now (and only now) mark the schedule as run.
-		if merr := r.MarkRun(ctx, s.ID, s.FrequencyDays); merr != nil {
+		if merr := r.MarkRun(ctx, s.ID, s.TenantID, s.FrequencyDays); merr != nil {
 			slog.Error("review schedule run: campaign created but MarkRun failed",
 				"schedule_id", s.ID, "error", merr)
 			failed++

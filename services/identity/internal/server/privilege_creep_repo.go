@@ -279,9 +279,11 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 }
 
 // ResolveAlert marks an alert as resolved.
-func (r *privilegeCreepRepo) ResolveAlert(ctx context.Context, alertID string) error {
+// (#573 E1 R328) currently uncalled (dead path) - hardened anyway for the
+// family-wide tautology sweep; the caller must pass the alert's tenant.
+func (r *privilegeCreepRepo) ResolveAlert(ctx context.Context, alertID string, tenantID uuid.UUID) error {
 	_, err := r.pool.Exec(ctx,
-		`UPDATE privilege_creep_alerts SET status = 'resolved' WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM privilege_creep_alerts WHERE id = $1)`, alertID)
+		`UPDATE privilege_creep_alerts SET status = 'resolved' WHERE id = $1 AND tenant_id = $2`, alertID, tenantID)
 	return err
 }
 

@@ -278,11 +278,13 @@ func (r *ThreatIntelRepository) DeleteExpired(ctx context.Context) (int64, error
 }
 
 // UpdateLastPoll records when a source was last polled.
-func (r *ThreatIntelRepository) UpdateLastPoll(ctx context.Context, sourceID uuid.UUID) error {
+// (#573 E1 R328) caller tenant as bound parameter (was a same-row
+// tautological subquery, #56 family).
+func (r *ThreatIntelRepository) UpdateLastPoll(ctx context.Context, sourceID, tenantID uuid.UUID) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE threat_intel_sources SET last_poll = now() WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM threat_intel_sources WHERE id = $1)`, sourceID)
+	_, err := r.pool.Exec(ctx, `UPDATE threat_intel_sources SET last_poll = now() WHERE id = $1 AND tenant_id = $2`, sourceID, tenantID)
 	return err
 }
 

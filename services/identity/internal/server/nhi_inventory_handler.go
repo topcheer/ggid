@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/google/uuid"
 	"net/http"
 	"strings"
 
@@ -69,7 +70,9 @@ func (h *HTTPHandler) handleNHIDecommission(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := parts[len(parts)-1]
-	result, dErr := nhiSvc.DecommissionNHI(id)
+	// (#573 E1 R328) tenant flows to the repo as a bound parameter.
+	tenantID, _ := uuid.Parse(r.Header.Get("X-Tenant-ID"))
+	result, dErr := nhiSvc.DecommissionNHI(tenantID, id)
 	if dErr != nil {
 		// (#488 R277) backend failure is a 500, not a 404.
 		writeJSONError(w, http.StatusInternalServerError, "decommission failed")

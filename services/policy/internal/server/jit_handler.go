@@ -405,7 +405,7 @@ func cleanupExpiredJIT(s *HTTPServer, ctx context.Context) {
 				continue // still status='active' -> retried next tick
 			}
 		}
-		if err := s.jitRepo.MarkExpired(ctx, jitReq.ID); err != nil {
+		if err := s.jitRepo.MarkExpired(ctx, jitReq.ID, jitReq.TenantID); err != nil {
 			log.Printf("JIT expiry cleanup: MarkExpired %s error: %v", jitReq.ID, err)
 			continue
 		}

@@ -84,11 +84,13 @@ func (r *NHILifecyclePGRepo) List(ctx context.Context, tenantID uuid.UUID) ([]ma
 }
 
 // Decommission marks an NHI as decommissioned.
-func (r *NHILifecyclePGRepo) Decommission(ctx context.Context, id string) error {
+func (r *NHILifecyclePGRepo) Decommission(ctx context.Context, tenantID uuid.UUID, id string) error {
 	if r.pool == nil {
 		return nil
 	}
 	// SECURITY: tenant_id scoping via subquery — prevents cross-tenant decommission.
-	_, err := r.pool.Exec(ctx, `UPDATE nhi_identities SET status = 'decommissioned' WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM nhi_identities WHERE id = $1)`, id)
+	// (#573 E1 R328) caller tenant as bound parameter (was a same-row
+	// tautological subquery mislabeled as a SECURITY guard).
+	_, err := r.pool.Exec(ctx, `UPDATE nhi_identities SET status = 'decommissioned' WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	return err
 }

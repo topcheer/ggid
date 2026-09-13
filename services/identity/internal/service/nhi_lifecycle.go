@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // NHIPersistenceBackend is the interface for NHI storage.
@@ -11,7 +13,7 @@ type NHIPersistenceBackend interface {
 	Register(ctx context.Context, id, name, nhiType, status string) error
 	List(ctx context.Context) ([]NHIIdentity, error)
 	Get(ctx context.Context, id string) (*NHIIdentity, error)
-	Decommission(ctx context.Context, id string) error
+	Decommission(ctx context.Context, tenantID uuid.UUID, id string) error
 }
 
 // NHIInMemoryBackend is a simple in-memory implementation for tests.
@@ -26,7 +28,7 @@ func (b *NHIInMemoryBackend) List(ctx context.Context) ([]NHIIdentity, error) {
 func (b *NHIInMemoryBackend) Get(ctx context.Context, id string) (*NHIIdentity, error) {
 	return nil, nil
 }
-func (b *NHIInMemoryBackend) Decommission(ctx context.Context, id string) error {
+func (b *NHIInMemoryBackend) Decommission(ctx context.Context, _ uuid.UUID, id string) error {
 	return nil
 }
 
@@ -93,11 +95,11 @@ func (s *NHILifecycleService) DetectOrphans(thresholdDays int) []NHIOrphan {
 	return orphans
 }
 
-func (s *NHILifecycleService) DecommissionNHI(id string) (*DecommissionResult, error) {
+func (s *NHILifecycleService) DecommissionNHI(tenantID uuid.UUID, id string) (*DecommissionResult, error) {
 	// (#488 R277) the error was fully swallowed and the nil result mapped
 	// to 404 "not found" upstream - a real backend failure (DB down,
 	// conflict) was misreported as absence. Propagate it.
-	if err := s.backend.Decommission(context.Background(), id); err != nil {
+	if err := s.backend.Decommission(context.Background(), tenantID, id); err != nil {
 		return nil, err
 	}
 	// (#306 R125) the previous body fabricated TokensRevoked:1/Audited:true

@@ -193,11 +193,14 @@ func (r *JITRequestRepository) ListExpired(ctx context.Context) ([]*JITRequest, 
 	return result, nil
 }
 
-func (r *JITRequestRepository) MarkExpired(ctx context.Context, id uuid.UUID) error {
+// (#573 E1 R328) the old tenant subquery compared the row to itself
+// (tautology, #56 family); the caller holds the verified request and passes
+// its tenant explicitly.
+func (r *JITRequestRepository) MarkExpired(ctx context.Context, id, tenantID uuid.UUID) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE jit_requests SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'active' AND tenant_id = (SELECT tenant_id FROM jit_requests WHERE id = $1)`, id)
+	_, err := r.pool.Exec(ctx, `UPDATE jit_requests SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'active' AND tenant_id = $2`, id, tenantID)
 	return err
 }
 

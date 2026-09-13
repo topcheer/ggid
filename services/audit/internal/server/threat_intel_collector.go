@@ -90,7 +90,7 @@ func (c *IntelCollector) collect(ctx context.Context) {
 		for _, ind := range indicators {
 			c.repo.UpsertIndicator(ctx, &ind)
 		}
-		c.repo.UpdateLastPoll(ctx, src.ID)
+		c.repo.UpdateLastPoll(ctx, src.ID, src.TenantID)
 		slog.Info("threat intel collected", "source", src.Name, "count", len(indicators))
 	}
 }
