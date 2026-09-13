@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ggid/ggid/services/mcp/internal/client"
@@ -250,5 +251,22 @@ func TestHealthz(t *testing.T) {
 	}
 	if resp["status"] != "ok" {
 		t.Errorf("expected status ok, got %v", resp["status"])
+	}
+}
+
+// (#598 R33) request bodies were decoded with zero cap - ReadTimeout bounds
+// time not bytes. The 4MB MaxBytesReader must surface as the JSON-RPC parse
+// error, never a memory bomb.
+func TestHandleMCP_OversizedBodyRejected(t *testing.T) {
+	s := newTestServer(t)
+	big := []byte(`{"method":"test","params":{"pad":"` + strings.Repeat("a", 5<<20) + `"}}`)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(big))
+	rr := httptest.NewRecorder()
+	s.handleMCP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("JSON-RPC transport is 200 even on error, got %d", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "-32700") {
+		t.Fatalf("oversized body must surface as parse error -32700, got %s", rr.Body.String())
 	}
 }
