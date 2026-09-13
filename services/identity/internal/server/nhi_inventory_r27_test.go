@@ -65,14 +65,25 @@ func TestNHIInventory_TenantAndScopeContract(t *testing.T) {
 func TestNHIOrphans_TenantRequired(t *testing.T) {
 	h := &HTTPHandler{nhiPGRepo: newNHIPGRepo(nil)}
 
+	// (#580 R28 sa-53) admin scope gate now precedes the tenant check,
+	// mirroring inventory/decommission.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/nhi/orphans", nil)
 	w := httptest.NewRecorder()
 	h.handleNHIOrphans(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 without X-Tenant-ID, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without admin scope, got %d: %s", w.Code, w.Body.String())
+	}
+
+	reqT := httptest.NewRequest(http.MethodGet, "/api/v1/identity/nhi/orphans", nil)
+	reqT.Header.Set("X-Scopes", "platform:admin")
+	wT := httptest.NewRecorder()
+	h.handleNHIOrphans(wT, reqT)
+	if wT.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without X-Tenant-ID (scoped), got %d: %s", wT.Code, wT.Body.String())
 	}
 
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/identity/nhi/orphans", nil)
+	req2.Header.Set("X-Scopes", "platform:admin")
 	req2.Header.Set("X-Tenant-ID", uuid.New().String())
 	w2 := httptest.NewRecorder()
 	h.handleNHIOrphans(w2, req2)

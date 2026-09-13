@@ -64,6 +64,12 @@ func (h *HTTPHandler) handleNHIOrphans(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#580 R28 sa-53) siblings (inventory/decommission) are admin-gated;
+	// the stale-NHI enumeration surface must not be the open one.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tenantID, ok := nhiTenant(w, r)
 	if !ok {
 		return
