@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 )
 
 type PolicyVersioningConfig struct {
@@ -23,11 +24,17 @@ var globalPolicyVersioningConfig = &PolicyVersioningConfig{
 	DiffFormat:                "unified",
 }
 
+// (#624 R43) unsynchronized pointer swap vs concurrent GET read - same
+// family as #561/#607/#153; atomic.Pointer per repo canon.
+var policyVersioningConfigP atomic.Pointer[PolicyVersioningConfig]
+
+func init() { policyVersioningConfigP.Store(globalPolicyVersioningConfig) }
+
 func (s *HTTPServer) handlePolicyVersioningConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalPolicyVersioningConfig)
+		json.NewEncoder(w).Encode(policyVersioningConfigP.Load()) // (#624 R43)
 	case http.MethodPut:
 		var cfg PolicyVersioningConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -39,7 +46,7 @@ func (s *HTTPServer) handlePolicyVersioningConfig(w http.ResponseWriter, r *http
 			writeJSONError(w, http.StatusBadRequest, "max_versions_per_policy must be at least 1")
 			return
 		}
-		globalPolicyVersioningConfig = &cfg
+		policyVersioningConfigP.Store(&cfg) // (#624 R43)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)

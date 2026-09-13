@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 )
 
 type DelegationConfig struct {
@@ -25,6 +26,12 @@ var globalDelegationConfig = &DelegationConfig{
 	CascadeRevokeOnDelegatorDisable: true,
 }
 
+// (#624 R43) unsynchronized pointer swap vs concurrent GET read - same
+// family as #561/#607/#153; atomic.Pointer per repo canon.
+var delegationConfigP atomic.Pointer[DelegationConfig]
+
+func init() { delegationConfigP.Store(globalDelegationConfig) }
+
 func (s *HTTPServer) handleDelegationConfig(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: PUT modifies a global singleton config affecting all tenants.
 	// Require platform:admin scope, same as handleDefaultAction.
@@ -41,7 +48,7 @@ func (s *HTTPServer) handleDelegationConfig(w http.ResponseWriter, r *http.Reque
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(globalDelegationConfig)
+		json.NewEncoder(w).Encode(delegationConfigP.Load()) // (#624 R43)
 	case http.MethodPut:
 		var cfg DelegationConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -54,7 +61,7 @@ func (s *HTTPServer) handleDelegationConfig(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "max_delegation_depth must be at least 1")
 			return
 		}
-		globalDelegationConfig = &cfg
+		delegationConfigP.Store(&cfg) // (#624 R43)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(cfg)
