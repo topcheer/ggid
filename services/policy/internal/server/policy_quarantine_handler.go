@@ -46,10 +46,21 @@ func (s *HTTPServer) handlePolicyQuarantine(w http.ResponseWriter, r *http.Reque
 	var req QuarantineRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		req = QuarantineRequest{Reason: "manual quarantine", DurationHours: 24}
+		// (#551 C3 R32) decode failure must not silently substitute a
+		// default request - the caller's intent is unknowable.
+		writeJSONError(w, http.StatusBadRequest, "invalid quarantine request body")
+		return
 	}
 	if req.DurationHours == 0 {
 		req.DurationHours = 24
+	}
+	// (#551 C3 R32) family canon (sdjwt #90 R40, tap #268 R109,
+	// access_request #471 R264): bounded window, reject the rest. Negative
+	// used to produce an already-past AutoReenableAt (quarantine control
+	// bypass); huge values wrap int64 nanos negative to the same effect.
+	if req.DurationHours < 1 || req.DurationHours > 720 {
+		writeJSONError(w, http.StatusBadRequest, "duration_hours must be between 1 and 720")
+		return
 	}
 	if req.Reason == "" {
 		req.Reason = "security hold"

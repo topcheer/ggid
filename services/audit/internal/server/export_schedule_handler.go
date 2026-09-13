@@ -69,6 +69,13 @@ func (s *HTTPServer) handleExportSchedule(w http.ResponseWriter, r *http.Request
 	if req.RetentionDays == 0 {
 		req.RetentionDays = 30
 	}
+	// (#551 C8a R32) canon siblings enforce 30..3650 (retention_policy_handler
+	// :90/:154, audit http.go:1466) - the export schedule leg only defaulted
+	// on ==0 with no bounds.
+	if req.RetentionDays < 30 || req.RetentionDays > 3650 {
+		writeJSONError(w, http.StatusBadRequest, "retention_days must be between 30 and 3650")
+		return
+	}
 
 	now := time.Now().UTC()
 	sched := ExportSchedule{

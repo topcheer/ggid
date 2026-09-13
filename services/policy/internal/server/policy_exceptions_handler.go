@@ -57,8 +57,34 @@ func (s *HTTPServer) handlePolicyExceptions(w http.ResponseWriter, r *http.Reque
 		if req.RiskOverrideLevel == "" {
 			req.RiskOverrideLevel = "medium"
 		}
+		// (#551 C5 R32) an exception is a security-control exemption; the
+		// level was accepted verbatim with no allowlist.
+		switch req.RiskOverrideLevel {
+		case "low", "medium", "high", "critical":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "risk_override_level must be low|medium|high|critical")
+			return
+		}
 		if req.ExpiresAt == "" {
 			req.ExpiresAt = time.Now().Add(72 * time.Hour).UTC().Format(time.RFC3339)
+		}
+		// (#551 C5 R32) ExpiresAt was persisted VERBATIM with zero parsing:
+		// "1999-01-01" or garbage left the exemption's expiry semantics
+		// undefined (permanent exception or consumer-side silent failure).
+		expT, err := time.Parse(time.RFC3339, req.ExpiresAt)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "expires_at must be RFC3339")
+			return
+		}
+		now0 := time.Now().UTC()
+		if !expT.After(now0) {
+			writeJSONError(w, http.StatusBadRequest, "expires_at must be in the future")
+			return
+		}
+		// #528 canon horizon: 1..3650 days.
+		if expT.After(now0.Add(3650 * 24 * time.Hour)) {
+			writeJSONError(w, http.StatusBadRequest, "expires_at horizon capped at 3650 days")
+			return
 		}
 		now := time.Now().UTC()
 		exc := PolicyException{
