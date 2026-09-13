@@ -10,13 +10,40 @@ import (
 func TestOrgServer_AccessMatrix(t *testing.T) {
 	mux := newTestOrgMux()
 
-	t.Run("GET returns access matrix", func(t *testing.T) {
+	// (#576 R27) access-matrix used to answer ANY org UUID with a
+	// fabricated formula grid before any gate. New contract mirrors the
+	// #372 R179 teams-export pins: unauthenticated -> 403, gated caller
+	// -> honest EMPTY matrix (no store exists yet), bad uuid -> 400.
+	t.Run("GET without tenant is denied", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/access-matrix", nil)
-		req.Header.Set("X-Tenant-ID", "550e8400-e29b-41d4-a716-446655440000")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 without verified tenant, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("GET with bad org uuid is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/not-a-uuid/access-matrix", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unparsable org id, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("GET with tenant returns honest empty matrix", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/access-matrix", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		body := rr.Body.String()
+		if strings.Contains(body, "Engineering") {
+			t.Fatalf("fabricated department data must be gone, got: %s", body)
 		}
 	})
 

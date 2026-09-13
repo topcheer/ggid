@@ -3,22 +3,47 @@ package httpserver
 import (
 	"net/http"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // GET /api/v1/organizations/{id}/access-matrix
+// (#576 R27) was: dispatched before the sibling gates in
+// handleOrgRoleBindings and answered any org UUID with a fabricated grid
+// (cells formula, no DB). Now gate-first per the #372 R179 convention
+// (requireTenant + checkOrgOwnership + uuid.Parse) and honest: no real
+// access-matrix store exists, so an authorized caller gets an empty
+// matrix instead of invented numbers.
 func (s *HTTPServer) handleAccessMatrix(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed"); return
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
+	// Gate first: parse + ownership before anything else.
+	orgID := pathSegment(r, 3)
+	orgUID, err := uuid.Parse(orgID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid organization id")
+		return
+	}
+	if !s.checkOrgOwnership(w, r, orgUID) {
+		return
+	}
+	// No backing store exists for the access matrix; return an honest
+	// empty shape rather than fabricated cells (#576, #53 exemplar).
+	writeJSON(w, http.StatusOK, map[string]any{
+		"org_id":      orgUID.String(),
+		"departments": []string{},
+		"roles":       []string{},
+		"grid":        []map[string]any{},
+	})
+}
+
+// pathSegment returns the n-th '/'-delimited segment of a trimmed path.
+func pathSegment(r *http.Request, n int) string {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	orgID := ""; if len(parts) >= 4 { orgID = parts[3] }
-	depts := []string{"Engineering", "Sales", "Marketing", "Operations"}
-	roles := []string{"admin", "manager", "developer", "viewer"}
-	grid := make([]map[string]any, len(depts))
-	for i, d := range depts {
-		cells := make(map[string]int)
-		for _, role := range roles { cells[role] = (i + 1) * (len(role) % 5 + 2) }
-		grid[i] = map[string]any{"department": d, "cells": cells}
+	if len(parts) > n {
+		return parts[n]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"org_id": orgID, "departments": depts, "roles": roles, "grid": grid})
+	return ""
 }

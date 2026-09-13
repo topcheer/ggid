@@ -4,25 +4,30 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
-	"strings"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // GET /api/v1/organizations/{id}/access-report?format=csv|json
-// Lists users with roles, last login, access level, risk flags.
+// (#576 R27) was: answered any org UUID with five hardcoded demo users
+// (fixed timestamps, fabricated risk flags) before any gate. Now:
+// requireTenant + checkOrgOwnership + uuid.Parse first, honest empty
+// report (no real store), and Content-Disposition built from the PARSED
+// uuid (was: raw path segment interpolated into the header).
 func (s *HTTPServer) handleAccessReport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
-	// Extract orgID from path
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	orgID := ""
-	if len(parts) >= 4 {
-		orgID = parts[3]
+	// Gate first: parse + ownership before anything else.
+	orgUID, err := uuid.Parse(pathSegment(r, 3))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid organization id")
+		return
 	}
-	if orgID == "" {
-		writeJSONError(w, http.StatusBadRequest, "organization id required")
+	if !s.checkOrgOwnership(w, r, orgUID) {
 		return
 	}
 
@@ -31,7 +36,8 @@ func (s *HTTPServer) handleAccessReport(w http.ResponseWriter, r *http.Request) 
 		format = "json"
 	}
 
-	// Build access report data
+	// No backing store exists for the access report; serve an honest
+	// empty report instead of demo rows (#576, #53 exemplar).
 	type AccessEntry struct {
 		UserID      string `json:"user_id"`
 		Username    string `json:"username"`
@@ -41,18 +47,11 @@ func (s *HTTPServer) handleAccessReport(w http.ResponseWriter, r *http.Request) 
 		AccessLevel string `json:"access_level"`
 		RiskFlag    string `json:"risk_flag"`
 	}
-
-	entries := []AccessEntry{
-		{"u-001", "admin", "admin@example.com", "admin,auditor", "2026-07-12T08:00:00Z", "privileged", "high: SoD violation (admin+auditor)"},
-		{"u-002", "jsmith", "jsmith@example.com", "developer", "2026-07-12T07:30:00Z", "standard", "none"},
-		{"u-003", "mlee", "mlee@example.com", "viewer", "2026-07-01T10:00:00Z", "read-only", "medium: inactive 11 days"},
-		{"u-004", "bwang", "bwang@example.com", "manager,compliance", "2026-07-11T14:00:00Z", "privileged", "none"},
-		{"u-005", "system", "system@example.com", "service-account", "2026-07-12T08:05:00Z", "system", "low: no MFA"},
-	}
+	entries := []AccessEntry{}
 
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=access-report-%s.csv", orgID))
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=access-report-%s.csv", orgUID.String()))
 		writer := csv.NewWriter(w)
 		writer.Write([]string{"user_id", "username", "email", "roles", "last_login", "access_level", "risk_flag"})
 		for _, e := range entries {
@@ -62,19 +61,11 @@ func (s *HTTPServer) handleAccessReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// JSON format
-	riskCount := 0
-	for _, e := range entries {
-		if e.RiskFlag != "none" {
-			riskCount++
-		}
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"org_id":         orgID,
-		"generated_at":   "2026-07-12T08:10:00Z",
-		"total_users":    len(entries),
-		"flagged_users":  riskCount,
-		"entries":        entries,
+		"org_id":        orgUID.String(),
+		"generated_at":  time.Now().UTC().Format(time.RFC3339),
+		"total_users":   len(entries),
+		"flagged_users": 0,
+		"entries":       entries,
 	})
 }

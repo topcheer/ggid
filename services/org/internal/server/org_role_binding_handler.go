@@ -71,10 +71,9 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 		s.handleOrgMembers(w, r, orgUID)
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/access-matrix") {
-		s.handleAccessMatrix(w, r)
-		return
-	}
+	// (#576 R27) a second access-matrix suffix dispatch here was
+	// unreachable (entry already returned on the same suffix at the top
+	// of this handler) - R41 merge residue, removed.
 
 	// Extract org_id from path
 	pathStr := strings.Trim(r.URL.Path, "/")
