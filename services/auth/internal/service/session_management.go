@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
@@ -59,31 +60,24 @@ func (sm *SessionManagement) EnforceSessionLimit(ctx context.Context, tenantID, 
 	}
 
 	// Revoke oldest sessions that exceed the limit.
-	// Sort by CreatedAt (oldest first would be revoked).
+	// (#590 R30) sort once by CreatedAt instead of an O(excess*n) re-scan
+	// per eviction on the login path; the first `excess` entries are the
+	// oldest, identical to the old one-at-a-time selection.
 	excess := len(active) - sm.config.SessionTimeout.MaxSessions
-	for i := 0; i < excess; i++ {
-		// Find the oldest session.
-		var oldest *domain.Session
-		var oldestIdx int
-		for j, s := range active {
-			if oldest == nil || s.CreatedAt.Before(oldest.CreatedAt) {
-				oldest = s
-				oldestIdx = j
-			}
-		}
-		if oldest != nil {
+	if excess > 0 {
+		sort.Slice(active, func(i, j int) bool {
+			return active[i].CreatedAt.Before(active[j].CreatedAt)
+		})
+		for _, victim := range active[:excess] {
 			// (#522 T5 R306) eviction failure was silently ignored while the
 			// local slice still dropped the session - the user kept max+1 live
 			// sessions with the cap failing silently. Log the divergence; the
 			// local view keeps its behavior (the authoritative session stays
 			// until it is actually revoked).
-			if rerr := sm.sessionService.Revoke(ctx, oldest.ID); rerr != nil {
+			if rerr := sm.sessionService.Revoke(ctx, victim.ID); rerr != nil {
 				slog.Warn("MaxSessions eviction revoke failed - session stays live",
-					"error", rerr, "session_id", oldest.ID)
+					"error", rerr, "session_id", victim.ID)
 			}
-			// Remove from active list.
-			active[oldestIdx] = active[len(active)-1]
-			active = active[:len(active)-1]
 		}
 	}
 
@@ -234,29 +228,23 @@ func (s *AuthService) EnforceSessionLimit(ctx context.Context, tenantID, userID 
 		return nil
 	}
 
-	// Revoke oldest sessions exceeding the limit.
+	// Revoke oldest sessions exceeding the limit (#590 R30: sort once
+	// instead of O(excess*n) re-scans on the login path).
 	excess := len(active) - s.cfg.SessionTimeout.MaxSessions
-	for i := 0; i < excess; i++ {
-		var oldest *domain.Session
-		var oldestIdx int
-		for j, sess := range active {
-			if oldest == nil || sess.CreatedAt.Before(oldest.CreatedAt) {
-				oldest = sess
-				oldestIdx = j
-			}
-		}
-		if oldest != nil {
+	if excess > 0 {
+		sort.Slice(active, func(i, j int) bool {
+			return active[i].CreatedAt.Before(active[j].CreatedAt)
+		})
+		for _, victim := range active[:excess] {
 			// (#205 R80) MaxSessions enforcement is a security policy -
 			// failures must surface, not silently void the limit.
-			if err := s.sessionService.Revoke(ctx, oldest.ID); err != nil {
+			if err := s.sessionService.Revoke(ctx, victim.ID); err != nil {
 				slog.Error("enforce_session_limit: session revoke failed - limit NOT enforced",
-					"session_id", oldest.ID, "error", err)
-			} else if err := s.tokenService.RevokeAllForSession(ctx, oldest.ID); err != nil {
+					"session_id", victim.ID, "error", err)
+			} else if err := s.tokenService.RevokeAllForSession(ctx, victim.ID); err != nil {
 				slog.Error("enforce_session_limit: refresh token revocation failed",
-					"session_id", oldest.ID, "error", err)
+					"session_id", victim.ID, "error", err)
 			}
-			active[oldestIdx] = active[len(active)-1]
-			active = active[:len(active)-1]
 		}
 	}
 

@@ -1707,7 +1707,11 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 	if tenantIDStr != "" && (headerTenant == "" || tenantIDStr == headerTenant) && s.pool != nil {
 		if tenantID, err := uuid.Parse(tenantIDStr); err == nil {
 			countsByWindow := map[int]map[string]int{}
-			for _, rule := range s.getAnomalyRules(r.Context()) {
+			// (#590 R30) fetch once: each getAnomalyRules call is a full
+			// LIMIT 1000 read + per-row unmarshal; the second loop used to
+			// repeat it verbatim in the same request.
+			rules := s.getAnomalyRules(r.Context())
+			for _, rule := range rules {
 				windowMins := amGetInt(rule, "window_minutes")
 				if _, done := countsByWindow[windowMins]; done {
 					continue
@@ -1731,7 +1735,7 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 				}
 				rows.Close()
 			}
-			for _, rule := range s.getAnomalyRules(r.Context()) {
+			for _, rule := range rules {
 				action, _ := rule["action"].(string)
 				threshold := amGetInt(rule, "threshold")
 				windowMins := amGetInt(rule, "window_minutes")

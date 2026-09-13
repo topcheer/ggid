@@ -71,12 +71,23 @@ func (s *usageStoreType) Add(batch []UsageRecord) {
 	}
 }
 
-// snapshot returns a copy of the current records for safe iteration.
-func (s *usageStoreType) snapshot() []UsageRecord {
+// snapshotFiltered returns a copy of only the records matching the tenant
+// filter and cutoff (#590 R30): the old snapshot() copied up to maxSize
+// (100000) records wholesale under RLock - a tens-of-MB copy per GET that
+// also blocked ingest Add() in exactly the degraded mode it serves.
+func (s *usageStoreType) snapshotFiltered(tenantID string, cutoff time.Time) []UsageRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]UsageRecord, len(s.records))
-	copy(out, s.records)
+	out := make([]UsageRecord, 0, len(s.records)/8+1)
+	for _, rec := range s.records {
+		if rec.Timestamp.Before(cutoff) {
+			continue
+		}
+		if tenantID != "" && rec.TenantID != tenantID {
+			continue
+		}
+		out = append(out, rec)
+	}
 	return out
 }
 
@@ -290,13 +301,7 @@ func (s *HTTPServer) handleUsageQuery(w http.ResponseWriter, r *http.Request) {
 	aggregates := make(map[aggKey]*EndpointUsage)
 	tenantCounts := make(map[string]*UsageSummary)
 
-	for _, rec := range usageStore.snapshot() {
-		if rec.Timestamp.Before(cutoff) {
-			continue
-		}
-		if tenantID != "" && rec.TenantID != tenantID {
-			continue
-		}
+	for _, rec := range usageStore.snapshotFiltered(tenantID, cutoff) {
 
 		key := aggKey{rec.TenantID, rec.Path, rec.Method}
 		if _, ok := aggregates[key]; !ok {

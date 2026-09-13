@@ -111,13 +111,21 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 
 	issues := []TamperIssue{}
 	totalVerified, unhashed, redacted := 0, 0, 0
+	// (#590 R30) cumulative row budget: per-tenant limit x up to 50 tenants
+	// previously allowed one synchronous request to load and HMAC-recompute
+	// up to 2.5M rows. The budget caps TOTAL rows across tenants.
+	budget := limit
 
 	for _, tenantID := range tenantIDs {
+		if budget <= 0 {
+			break
+		}
 		evs, err := s.loadChainEvents(r, tenantID, limit)
 		if err != nil {
 			slog.Error("tamper-check: load events failed", "tenant", tenantID, "error", err)
 			continue
 		}
+		budget -= len(evs)
 		v, u, rd, tenantIssues := verifyEventChain(evs)
 		totalVerified += v
 		unhashed += u
