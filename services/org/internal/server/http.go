@@ -1642,6 +1642,15 @@ func (s *HTTPServer) handleMemberExport(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#596 C1 R32) whitelist, not silent-degrade-to-CSV: 'JSON' (uppercase),
+	// typos, or garbage used to serve a CSV attachment with 200 - a client
+	// expecting JSON silently got a file download. Canon: audit http.go
+	// export format whitelist. Validated before the ownership gate because
+	// it is pure input validation (reveals nothing about the org).
+	if format := r.URL.Query().Get("format"); format != "" && format != "csv" && format != "json" {
+		writeJSONError(w, http.StatusBadRequest, "format must be csv or json")
+		return
+	}
 
 	// SECURITY: verify org belongs to caller's tenant + use verified tenant ID
 	if !s.checkOrgOwnership(w, r, orgID) {
