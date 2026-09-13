@@ -1,0 +1,71 @@
+package httpserver
+
+// (#614 R39) this handler was the only zero-tenant-gate mutation file in
+// the audit mux: cross-tenant read (GET) and cross-tenant delete. Pins the
+// gate, the scoped read, and the ownership-checked delete.
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestScheduleCollect_TenantGated(t *testing.T) {
+	s := &HTTPServer{}
+	// no tenant header, no platform scope -> 403 on every method
+	for _, m := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		w := httptest.NewRecorder()
+		s.handleScheduleCollect(w, httptest.NewRequest(m, "/api/v1/audit/compliance/schedule-collect", nil))
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s without tenant must 403, got %d", m, w.Code)
+		}
+	}
+}
+
+func TestScheduleCollect_CrossTenantIsolated(t *testing.T) {
+	s := &HTTPServer{}
+	mk := func(tenant string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/schedule-collect",
+			bytes.NewReader([]byte(`{"framework":"soc2","frequency":"weekly"}`)))
+		req.Header.Set("X-Tenant-ID", tenant)
+		w := httptest.NewRecorder()
+		s.handleScheduleCollect(w, req)
+		return w
+	}
+	if w := mk("11111111-1111-1111-1111-111111111111"); w.Code != http.StatusCreated {
+		t.Fatalf("tenant A create must 201, got %d", w.Code)
+	}
+	if w := mk("22222222-2222-2222-2222-222222222222"); w.Code != http.StatusCreated {
+		t.Fatalf("tenant B create must 201, got %d", w.Code)
+	}
+
+	// tenant A lists: sees only its own
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/schedule-collect", nil)
+	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	w := httptest.NewRecorder()
+	s.handleScheduleCollect(w, req)
+	if w.Code != http.StatusOK || bytes.Count(w.Body.Bytes(), []byte("11111111-1111-1111-1111-111111111111")) != 1 {
+		t.Fatalf("tenant A must see exactly 1 own schedule: %s", w.Body.String())
+	}
+
+	// tenant A deletes tenant B's schedule id -> must fail
+	collectScheduleStore.RLock()
+	var bid string
+	for id, sched := range collectScheduleStore.schedules {
+		if sched.TenantID == "22222222-2222-2222-2222-222222222222" {
+			bid = id
+		}
+	}
+	collectScheduleStore.RUnlock()
+	if bid == "" {
+		t.Fatal("setup: tenant B schedule missing")
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/api/v1/audit/compliance/schedule-collect?id="+bid, nil)
+	del.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	w = httptest.NewRecorder()
+	s.handleScheduleCollect(w, del)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant delete must 404, got %d", w.Code)
+	}
+}

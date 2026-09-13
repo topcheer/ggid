@@ -13,6 +13,7 @@ import (
 // collectSchedule defines a recurring evidence collection schedule.
 type collectSchedule struct {
 	ID         string   `json:"id"`
+	TenantID   string   `json:"tenant_id,omitempty"` // (#614 R39) owner; empty = platform-seeded legacy
 	Framework  string   `json:"framework"`
 	Frequency  string   `json:"frequency"` // daily, weekly, monthly
 	ControlIDs []string `json:"control_ids"`
@@ -32,6 +33,17 @@ var collectScheduleStore = struct {
 // GET  /api/v1/audit/compliance/schedule-collect — list schedules
 // DELETE /api/v1/audit/compliance/schedule-collect?id=X — delete a schedule
 func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Request) {
+	// (#614 R39) zero-tenant-gate outlier (siblings correlation_rules /
+	// alert_config / evidence_package all gate): caller tenant required
+	// (platform:admin bypass), stamped on write, filtered on read,
+	// delete ownership-checked.
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
+	if callerTenant == "" && !isPlatform {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
@@ -71,6 +83,7 @@ func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Reques
 
 		sched := &collectSchedule{
 			ID:         uuid.New().String(),
+			TenantID:   callerTenant,
 			Framework:  req.Framework,
 			Frequency:  req.Frequency,
 			ControlIDs: req.ControlIDs,
@@ -90,6 +103,10 @@ func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Reques
 		collectScheduleStore.RLock()
 		result := []*collectSchedule{}
 		for _, sched := range collectScheduleStore.schedules {
+			// (#614 R39) tenant-scoped read; platform admin sees all.
+			if !isPlatform && sched.TenantID != callerTenant {
+				continue
+			}
 			result = append(result, sched)
 		}
 		collectScheduleStore.RUnlock()
@@ -113,7 +130,11 @@ func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Reques
 		}
 
 		collectScheduleStore.Lock()
-		_, exists := collectScheduleStore.schedules[id]
+		sched, exists := collectScheduleStore.schedules[id]
+		// (#614 R39) cross-tenant delete must 404, not delete.
+		if exists && !isPlatform && sched.TenantID != callerTenant {
+			exists = false
+		}
 		if exists {
 			delete(collectScheduleStore.schedules, id)
 		}
