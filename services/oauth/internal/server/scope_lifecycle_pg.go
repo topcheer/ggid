@@ -59,7 +59,7 @@ func (s *pgScopeLifecycleStore) Get(ctx context.Context, scopeID string) (*Scope
 }
 
 func (s *pgScopeLifecycleStore) List(ctx context.Context) ([]*ScopeLifecycle, error) {
-	rows, err := s.pool.Query(ctx, `SELECT scope_id, requested_scope, requester, approver_chain, status, risk_level, auto_expire_days, created_at FROM scope_lifecycle ORDER BY created_at DESC`)
+	rows, err := s.pool.Query(ctx, `SELECT scope_id, requested_scope, requester, approver_chain, status, risk_level, auto_expire_days, created_at FROM scope_lifecycle ORDER BY created_at DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}

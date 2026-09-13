@@ -34,9 +34,21 @@ func (s *HTTPServer) handleCertify(w http.ResponseWriter, r *http.Request) {
 			Comment    string `json:"comment"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		// (#606 R36) decision is free text persisted + echoed back - the
+		// #561 F5 access-review-config enum canon applies to reviewer
+		// decisions too. Comment capped (no unbounded text into the store).
+		switch req.Decision {
+		case "approve", "revoke", "exempt", "":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "decision must be approve|revoke|exempt")
+			return
+		}
+		if len(req.Comment) > 2000 {
+			writeJSONError(w, http.StatusBadRequest, "comment too long (max 2000)")
 			return
 		}
 		cert := &Certification{

@@ -362,6 +362,16 @@ func (h *HTTPHandler) jmlCreateRule(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "name and trigger are required")
 		return
 	}
+	// (#606 R36) Conditions had no shape caps - a rule could carry an
+	// arbitrarily wide map into the matcher (1MB body was the only bound).
+	if len(req.Conditions) > 32 {
+		writeJSONError(w, http.StatusBadRequest, "conditions support at most 32 entries")
+		return
+	}
+	if len(req.Actions) > 16 {
+		writeJSONError(w, http.StatusBadRequest, "actions support at most 16 entries")
+		return
+	}
 	rule := LifecycleRule{
 		TenantID:   tc.TenantID.String(),
 		Name:       req.Name,

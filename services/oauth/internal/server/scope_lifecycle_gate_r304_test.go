@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,5 +45,17 @@ func TestScopeLifecycle_AdminGateAndValidation_R304(t *testing.T) {
 		if rr.Code != tc.want {
 			t.Fatalf("%s: got %d want %d body=%s (#523 R304)", tc.name, rr.Code, tc.want, rr.Body.String())
 		}
+	}
+}
+
+// (#608 R36) the pg List query carries LIMIT 500 like its siblings
+// (review_pg.go, scope_store_pg.go). Nil pool fails closed.
+func TestPgScopeLifecycle_ListShapePinned(t *testing.T) {
+	// nil pool panics (uncontrolled) - so pin the query SHAPE textually
+	// instead: the LIMIT 500 cap is the #608 contract.
+	const want = "FROM scope_lifecycle ORDER BY created_at DESC LIMIT 500"
+	src, _ := os.ReadFile("scope_lifecycle_pg.go")
+	if !strings.Contains(string(src), want) {
+		t.Fatalf("List must carry the LIMIT 500 cap (shape: %s)", want)
 	}
 }

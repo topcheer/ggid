@@ -83,7 +83,10 @@ func (h *Handler) handleSessionLimit(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		// Try PG first, fall back to in-memory map
 		if h.memMapRepo != nil {
-			rows, lerr := h.memMapRepo.ListJSON(r.Context(), "auth_session_limits_json")
+			// (#608 R36) raw ListJSON is the pre-#166 uncapped/unscoped shape:
+			// every user's limits across all tenants in one response. The
+			// #166 R67 capped variant bounds the read.
+			rows, lerr := h.memMapRepo.ListJSONLimit(r.Context(), "auth_session_limits_json", 500)
 			if lerr != nil {
 				// (#426 R220) a failed read previously surfaced as "no limits"
 				// (fail-open reporting). Log and continue with the in-memory
