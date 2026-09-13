@@ -241,7 +241,7 @@ Additionally, GGID has **14 consent-related API endpoints** scattered across ser
 | `GET /api/v1/oauth/consents/dashboard` | `oauth/server.go:1601` | **Mock** | DB-backed |
 | `GET /api/v1/oauth/consent/analytics` | `oauth/server.go:1937` | **Mock** | DB-backed |
 | `GET /api/v1/oauth/consent/config` | `oauth/server.go:1654` | **Mock** | DB-backed |
-| `GET /api/v1/oauth/consents/history` | `oauth/server.go:1889` | **Mock** | DB-backed |
+| `GET /api/v1/oauth/consents/history` | `oauth/server.go:1889` | DB-backed (consent_records, d769784fa #53批3) | ~~Mock~~ fixed |
 | OAuth ConsentStore | `oauth/service/consent.go:35` | **In-memory** | DB-backed |
 
 ### New Endpoints Required
