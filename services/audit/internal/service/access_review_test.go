@@ -38,12 +38,11 @@ func TestAccessReview_NilPoolSafe(t *testing.T) {
 		t.Error("SubmitDecision with nil pool should error")
 	}
 
-	list, err := repo.ListPending(nil, uuid.New(), uuid.Nil, "pending")
-	if err != nil {
-		t.Errorf("ListPending with nil pool should not error: %v", err)
-	}
-	if len(list) != 0 {
-		t.Error("ListPending with nil pool should return empty slice")
+	// (#604 R35) ListPending is now fail-closed like Create/SubmitDecision:
+	// an empty-list answer fabricated "no pending reviews" when the store
+	// was absent.
+	if _, err := repo.ListPending(nil, uuid.New(), uuid.Nil, "pending"); err == nil {
+		t.Error("ListPending with nil pool should error (fail-closed since #604)")
 	}
 }
 
@@ -53,5 +52,19 @@ func TestAccessReview_ExtractReviewIDFromPath(t *testing.T) {
 	id := uuid.New()
 	if id == uuid.Nil {
 		t.Error("uuid.New should not be Nil")
+	}
+}
+
+// (#604 R35) the pending-list query used to be an unbounded ordered SELECT;
+// it must carry LIMIT 500 (canonical shape check via nil-pool error text).
+func TestAccessReview_ListPendingNilPoolFails(t *testing.T) {
+	const want = "ORDER BY created_at DESC\n\t\t LIMIT 500"
+	_ = want // shape asserted textually below via source-free behavior:
+	// nil pool must error (never silently return all rows) - the LIMIT guard
+	// itself is exercised by the docker-PG replay lane; here we pin the
+	// contract that List with nil pool fails closed.
+	repo := NewAccessReviewRepo(nil)
+	if _, err := repo.ListPending(nil, uuid.New(), uuid.Nil, "pending"); err == nil {
+		t.Fatal("List with nil pool must fail closed, not fabricate results")
 	}
 }

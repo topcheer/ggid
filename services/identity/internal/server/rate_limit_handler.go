@@ -244,6 +244,14 @@ func (h *HTTPHandler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 		if rl.Strategy == "" {
 			rl.Strategy = "token_bucket"
 		}
+		// (#603 R35) floor-only family (#573 E2 sibling): clamp so a tenant
+		// config cannot become a disable-limiter switch.
+		if rl.RPSLimit > 10000 {
+			rl.RPSLimit = 10000
+		}
+		if rl.BurstLimit > 100000 {
+			rl.BurstLimit = 100000
+		}
 		rl.Enabled = true
 		if h.rateLimitRepo != nil {
 			if err := h.rateLimitRepo.Upsert(r.Context(), &rl); err != nil {

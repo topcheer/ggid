@@ -86,7 +86,8 @@ func (s *OrgRoleBindingPGStore) List(ctx context.Context, tenantID, orgID uuid.U
 		WHERE tenant_id = $1 AND org_id = $2
 		  AND ($3::uuid IS NULL OR user_id  = $3::uuid)
 		  AND ($4::uuid IS NULL OR role_id  = $4::uuid)
-		ORDER BY created_at DESC`,
+		ORDER BY created_at DESC
+		LIMIT 500`,
 		tenantID, orgID, nilIfEmpty(userID), nilIfEmpty(roleID))
 	if err != nil {
 		return nil, err

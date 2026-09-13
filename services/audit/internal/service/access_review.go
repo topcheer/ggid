@@ -82,7 +82,9 @@ func (repo *AccessReviewRepo) SubmitDecision(ctx context.Context, tenantID, revi
 // When status is non-empty, filters by that status (default: "pending").
 func (repo *AccessReviewRepo) ListPending(ctx context.Context, tenantID uuid.UUID, managerID uuid.UUID, status string) ([]*AccessReview, error) {
 	if repo.pool == nil {
-		return []*AccessReview{}, nil
+		// (#604 R35) fail-closed like Create/SubmitDecision: an empty-list
+		// answer fabricates "no pending reviews" when the store is absent.
+		return nil, fmt.Errorf("access review store unavailable")
 	}
 	if status == "" {
 		status = "pending"
@@ -93,7 +95,8 @@ func (repo *AccessReviewRepo) ListPending(ctx context.Context, tenantID uuid.UUI
 		`SELECT id, tenant_id, manager_id, user_id, roles, status, decision, created_at, reviewed_at
 		 FROM access_reviews
 		 WHERE tenant_id = $1 AND status = $2 AND ($3::uuid = '00000000-0000-0000-0000-000000000000' OR manager_id = $3)
-		 ORDER BY created_at DESC`,
+		 ORDER BY created_at DESC
+		 LIMIT 500`,
 		tenantID, status, managerID)
 	if err != nil {
 		return nil, fmt.Errorf("list access reviews: %w", err)

@@ -180,7 +180,11 @@ func totpMatchedStep(secret, code string) (int64, bool) {
 	cur := now.Unix() / 30
 	for _, off := range []int64{-1, 0, 1} {
 		c, err := totp.GenerateCodeCustom(secret, now.Add(time.Duration(off*30)*time.Second), opts)
-		if err == nil && c == code && subtle.ConstantTimeCompare([]byte(c), []byte(code)) == 1 {
+		// (#605 R35) the old `c == code && CTC(...)` short-circuited: Go string
+		// equality early-exits on first mismatch, so the constant-time
+		// compare was dead code. CTC alone is both the comparison and
+		// the timing guard.
+		if err == nil && subtle.ConstantTimeCompare([]byte(c), []byte(code)) == 1 {
 			return cur + off, true
 		}
 	}

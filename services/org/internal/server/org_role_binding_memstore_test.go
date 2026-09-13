@@ -131,3 +131,15 @@ func TestOrgRoleBinding_NonUUIDInputsAre400(t *testing.T) {
 		t.Fatalf("non-uuid binding_id must 400, got %d: %s", rr2.Code, rr2.Body.String())
 	}
 }
+
+// (#604 R35) DB siblings carry LIMIT/OFFSET; this ordered list carried no
+// cap until this round. Degraded read (nil pool -> empty, by explicit
+// design at the store) stays non-error - pinned so the design intent is
+// explicit rather than accidental.
+func TestOrgRoleBindingStore_ListNilPoolDegradedEmpty(t *testing.T) {
+	s := NewOrgRoleBindingPGStore(nil)
+	out, err := s.List(context.Background(), uuid.New(), uuid.New(), "", "")
+	if err != nil || len(out) != 0 {
+		t.Fatalf("degraded read must be honest empty, got err=%v len=%d", err, len(out))
+	}
+}

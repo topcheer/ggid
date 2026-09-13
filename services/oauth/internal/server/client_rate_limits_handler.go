@@ -58,7 +58,6 @@ func handleClientRateLimits(w http.ResponseWriter, r *http.Request) {
 			DailyQuota     int `json:"daily_quota"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			return
@@ -71,6 +70,18 @@ func handleClientRateLimits(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.DailyQuota <= 0 {
 			req.DailyQuota = 50000
+		}
+		// (#603 R35) floor-only family (#573 E2 sibling): huge values turn
+		// the limiter config into a disable-limiter switch per client.
+		// Clamp to sane ceilings.
+		if req.RequestsPerMin > 100000 {
+			req.RequestsPerMin = 100000
+		}
+		if req.Burst > 10000 {
+			req.Burst = 10000
+		}
+		if req.DailyQuota > 10000000 {
+			req.DailyQuota = 10000000
 		}
 
 		cfg := &clientRateLimitConfig{

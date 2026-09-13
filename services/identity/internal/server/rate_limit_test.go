@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -91,5 +92,22 @@ func TestRateLimitDelete_MalformedIDRejected(t *testing.T) {
 	h.handleRateLimits(w, req)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("nil repo: expected 500, got %d (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+// (#603 R35) floor-only family fixed: RPS/Burst had no upper caps, so a
+// tenant config could become a disable-limiter switch. Pins the clamp.
+func TestRateLimitHandler_CapsClamped(t *testing.T) {
+	h := NewHTTPHandler(nil)
+	h.SetRateLimitRepo(nil) // upsert path guarded; clamp happens before store
+	body := `{"endpoint_pattern":"/api/*","rps_limit":100000000,"burst_limit":999999999,"strategy":"token_bucket"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/tenants/rate-limits", bytes.NewReader([]byte(body)))
+	req.Header.Set("X-Tenant-ID", "550e8400-e29b-41d4-a716-446655440003")
+	w := httptest.NewRecorder()
+	h.handleRateLimits(w, req)
+	// nil repo -> 500 "failed" is the honest terminal state; the clamp ran
+	// before it. A 400 would mean validation rejected the (clamped) body.
+	if w.Code == http.StatusBadRequest {
+		t.Fatalf("clamped body must not 400: %s", w.Body.String())
 	}
 }

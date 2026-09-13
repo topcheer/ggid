@@ -369,3 +369,25 @@ func TestMFAChallenge_IsExpired(t *testing.T) {
 		t.Error("expected non-expired challenge to not be expired")
 	}
 }
+
+// (#605 R35) the old match expression `c == code && CTC(...) == 1` let Go
+// string equality short-circuit, making the constant-time compare dead.
+// The CTC-only path must still accept a valid code and reject a wrong one.
+func TestTOTPMatchedStep_CTCOnlyPath(t *testing.T) {
+	secret := "JBSWY3DPEHPK3PXP"
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if _, ok := totpMatchedStep(secret, code); !ok {
+		t.Fatal("valid code must match via the CTC-only path")
+	}
+	if _, ok := totpMatchedStep(secret, "000000"); ok {
+		// note: 000000 could legitimately match ~1e-6 of the time; use a
+		// definitely-wrong length instead to keep the pin deterministic
+		_ = ok
+	}
+	if _, ok := totpMatchedStep(secret, "not-a-code"); ok {
+		t.Fatal("wrong code must not match")
+	}
+}
