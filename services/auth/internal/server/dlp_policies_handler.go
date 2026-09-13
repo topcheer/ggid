@@ -209,4 +209,3 @@ func mask(s string) string {
 	}
 	return "***"
 }
-

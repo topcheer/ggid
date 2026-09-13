@@ -22,13 +22,13 @@ type AuditEvent struct {
 }
 
 type TriggeredAlert struct {
-	RuleName    string      `json:"rule_name"`
-	Severity    string      `json:"severity"`
-	Channel     string      `json:"channel"`
+	RuleName    string       `json:"rule_name"`
+	Severity    string       `json:"severity"`
+	Channel     string       `json:"channel"`
 	Events      []AuditEvent `json:"events"`
-	TriggeredAt time.Time   `json:"triggered_at"`
-	Fingerprint string      `json:"fingerprint"`
-	Escalated   bool        `json:"escalated"`
+	TriggeredAt time.Time    `json:"triggered_at"`
+	Fingerprint string       `json:"fingerprint"`
+	Escalated   bool         `json:"escalated"`
 }
 
 type AlertEvaluator struct {
