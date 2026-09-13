@@ -170,11 +170,11 @@ func TestParseFilter_NestedParens(t *testing.T) {
 
 func TestParseFilter_InvalidInput(t *testing.T) {
 	cases := []string{
-		`eq "value"`,      // starts with operator
-		`userName eq`,      // missing value
-		`userName pr "v"`,  // pr with value
+		`eq "value"`,         // starts with operator
+		`userName eq`,        // missing value
+		`userName pr "v"`,    // pr with value
 		`userName bogus "v"`, // invalid operator
-		`userName eq `,     // missing value
+		`userName eq `,       // missing value
 	}
 	for _, c := range cases {
 		_, err := ParseFilter(c)
@@ -215,7 +215,7 @@ func TestEvaluate_SimpleEq(t *testing.T) {
 	}{
 		{`userName eq "john"`, true},
 		{`userName eq "jane"`, false},
-		{`userName eq "JOHN"`, true},  // case-insensitive
+		{`userName eq "JOHN"`, true}, // case-insensitive
 		{`active eq true`, true},
 		{`active eq false`, false},
 		{`userName pr`, true},

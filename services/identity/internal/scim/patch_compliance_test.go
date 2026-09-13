@@ -166,7 +166,7 @@ func TestSCIMPatchCompliance_RemoveFromNestedArray(t *testing.T) {
 // add, replace, and remove operations in a single PATCH request.
 func TestSCIMPatchCompliance_MultiOperationSequence(t *testing.T) {
 	attrs := map[string]any{
-		"userName":   "mwilson",
+		"userName":    "mwilson",
 		"displayName": "Mike Wilson",
 		"active":      true,
 		"emails": []any{
@@ -314,7 +314,7 @@ func TestSCIMPatchCompliance_URNColonNotationNested(t *testing.T) {
 		"userName": "nesteduser",
 		entSchema: map[string]any{
 			"manager": map[string]any{
-				"value":      "mgr-001",
+				"value":       "mgr-001",
 				"displayName": "Old Manager",
 			},
 		},
@@ -361,7 +361,7 @@ func TestSCIMPatchCompliance_EnterpriseManagerUpdate(t *testing.T) {
 		entSchema: map[string]any{
 			"department": "Engineering",
 			"manager": map[string]any{
-				"value":      "old-manager-id",
+				"value":       "old-manager-id",
 				"displayName": "Old Boss",
 			},
 		},
@@ -372,7 +372,7 @@ func TestSCIMPatchCompliance_EnterpriseManagerUpdate(t *testing.T) {
 		entSchema: map[string]any{
 			"department": "Engineering",
 			"manager": map[string]any{
-				"value":      "new-manager-id",
+				"value":       "new-manager-id",
 				"displayName": "New Boss",
 			},
 		},

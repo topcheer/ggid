@@ -163,10 +163,10 @@ func TestParseAttrList_Empty(t *testing.T) {
 
 func TestApplyAttributeFilter_NoFilter(t *testing.T) {
 	u := SCIMUser{
-		ID:        "123",
-		UserName:  "john",
-		Emails:    []SCIMEmail{{Value: "john@test.com"}},
-		Active:    true,
+		ID:       "123",
+		UserName: "john",
+		Emails:   []SCIMEmail{{Value: "john@test.com"}},
+		Active:   true,
 	}
 	result := applyAttributeFilter(u, "", "")
 	if result.UserName != "john" {
@@ -179,10 +179,10 @@ func TestApplyAttributeFilter_NoFilter(t *testing.T) {
 
 func TestApplyAttributeFilter_Whitelist(t *testing.T) {
 	u := SCIMUser{
-		ID:         "123",
-		UserName:   "john",
+		ID:          "123",
+		UserName:    "john",
 		DisplayName: "John Doe",
-		Emails:     []SCIMEmail{{Value: "john@test.com"}},
+		Emails:      []SCIMEmail{{Value: "john@test.com"}},
 	}
 	result := applyAttributeFilter(u, "userName", "")
 	// userName, id, schemas always kept
@@ -199,9 +199,9 @@ func TestApplyAttributeFilter_Whitelist(t *testing.T) {
 
 func TestApplyAttributeFilter_Exclude(t *testing.T) {
 	u := SCIMUser{
-		ID:        "123",
-		UserName:  "john",
-		Emails:    []SCIMEmail{{Value: "john@test.com"}},
+		ID:       "123",
+		UserName: "john",
+		Emails:   []SCIMEmail{{Value: "john@test.com"}},
 	}
 	result := applyAttributeFilter(u, "", "emails")
 	if result.UserName != "john" {
@@ -214,10 +214,10 @@ func TestApplyAttributeFilter_Exclude(t *testing.T) {
 
 func TestApplyAttributeFilter_Multiple(t *testing.T) {
 	u := SCIMUser{
-		ID:         "123",
-		UserName:   "john",
-		DisplayName: "John Doe",
-		Emails:     []SCIMEmail{{Value: "john@test.com"}},
+		ID:           "123",
+		UserName:     "john",
+		DisplayName:  "John Doe",
+		Emails:       []SCIMEmail{{Value: "john@test.com"}},
 		PhoneNumbers: []SCIMPhone{{Value: "555-1234"}},
 	}
 	// Include userName and emails, exclude everything else
@@ -253,10 +253,10 @@ func TestApplyAttributeFilter_AlwaysKeepsRequired(t *testing.T) {
 
 func TestScimUserToAttrs(t *testing.T) {
 	u := SCIMUser{
-		ID:        "123",
-		UserName:  "john",
-		Emails:    []SCIMEmail{{Value: "john@test.com", Type: "work", Primary: true}},
-		Active:    true,
+		ID:       "123",
+		UserName: "john",
+		Emails:   []SCIMEmail{{Value: "john@test.com", Type: "work", Primary: true}},
+		Active:   true,
 	}
 	attrs := scimUserToAttrs(u)
 	if attrs["id"] != "123" {

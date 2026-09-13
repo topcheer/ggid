@@ -3,8 +3,8 @@
 package scim
 
 import (
-	"log/slog"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )

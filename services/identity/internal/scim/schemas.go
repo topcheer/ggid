@@ -12,10 +12,10 @@ import (
 
 // Schema URNs (RFC 7643 §3.3, §4.5).
 const (
-	userSchemaURN       = "urn:ietf:params:scim:schemas:core:2.0:User"
-	groupSchemaURN      = "urn:ietf:params:scim:schemas:core:2.0:Group"
-	entUserSchemaURN    = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
-	schemaResourceURN   = "urn:ietf:params:scim:schemas:core:2.0:Schema"
+	userSchemaURN     = "urn:ietf:params:scim:schemas:core:2.0:User"
+	groupSchemaURN    = "urn:ietf:params:scim:schemas:core:2.0:Group"
+	entUserSchemaURN  = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+	schemaResourceURN = "urn:ietf:params:scim:schemas:core:2.0:Schema"
 )
 
 type schemaAttribute struct {
