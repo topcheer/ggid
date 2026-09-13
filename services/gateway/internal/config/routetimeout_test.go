@@ -97,3 +97,24 @@ func TestDefault_HasRouteConfigs(t *testing.T) {
 		t.Error("expected non-zero Read timeout for /api/v1/auth")
 	}
 }
+
+// (#591 F4 R31) UPSTREAM_TIMEOUT previously appended "s" unconditionally:
+// "60s" parsed as "60ss" and SILENTLY fell back to 30s. Pin all three input
+// forms now accepted + the invalid-input fallback.
+func TestUpstreamTimeout_EnvForms(t *testing.T) {
+	cases := []struct {
+		env  string
+		want time.Duration
+	}{
+		{"60", 60 * time.Second},
+		{"60s", 60 * time.Second},
+		{"1m30s", 90 * time.Second},
+		{"garbage", 30 * time.Second},
+	}
+	for _, c := range cases {
+		t.Setenv("UPSTREAM_TIMEOUT", c.env)
+		if got := Default().UpstreamTimeout; got != c.want {
+			t.Fatalf("UPSTREAM_TIMEOUT=%q: want %v, got %v", c.env, c.want, got)
+		}
+	}
+}
