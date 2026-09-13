@@ -27,12 +27,19 @@ import (
 
 // HTTPServer exposes the Org Service as a REST API.
 type HTTPServer struct {
-	orgSvc         *service.OrgService
-	deptSvc        *service.DeptService
-	teamSvc        *service.TeamService
-	memberSvc      *service.MembershipService
-	tenantSvc      *service.TenantService
-	auditPublisher *audit.Publisher
+	orgSvc           *service.OrgService
+	deptSvc          *service.DeptService
+	teamSvc          *service.TeamService
+	memberSvc        *service.MembershipService
+	tenantSvc        *service.TenantService
+	auditPublisher   *audit.Publisher
+	roleBindingStore OrgRoleBindingStore // (#578 R27) durable org role bindings (nil = unwired)
+}
+
+// SetRoleBindingStore injects the durable role-binding store (PG-backed
+// in production; migration 069). Test doubles use the same seam.
+func (s *HTTPServer) SetRoleBindingStore(st OrgRoleBindingStore) {
+	s.roleBindingStore = st
 }
 
 // NewHTTPServer creates a new Org Service HTTP server.

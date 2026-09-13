@@ -23,7 +23,7 @@ func roleBindingServer94(t *testing.T) *HTTPServer {
 	orgs := map[uuid.UUID]*domain.Organization{
 		orgID: {ID: orgID, TenantID: tenant, Name: "org-1", CreatedAt: time.Now(), UpdatedAt: time.Now()},
 	}
-	return NewHTTPServer(
+	s := NewHTTPServer(
 		service.NewOrgService(&mockOrgRepo{orgs: orgs}),
 		service.NewDeptService(&mockDeptRepo{depts: make(map[uuid.UUID]*domain.Department)}),
 		service.NewTeamService(&mockTeamRepo{teams: make(map[uuid.UUID]*domain.Team)}),
@@ -31,6 +31,8 @@ func roleBindingServer94(t *testing.T) *HTTPServer {
 		service.NewTenantService(&mockTenantRepo{tenants: make(map[uuid.UUID]*domain.Tenant)}),
 		"", // no NATS in tests (#543 W5 R314)
 	)
+	s.SetRoleBindingStore(newRoleBindingMemStore()) // (#578 R27) durable store seam test double
+	return s
 }
 
 func TestOrgRoleBinding_WriteRequiresAdminScope(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +19,8 @@ type OrgRoleBinding struct {
 	CreatedBy string    `json:"created_by,omitempty"`
 }
 
-var orgRoleBindings sync.Map // key: binding ID, value: *OrgRoleBinding
+// (#578 R27) the process-local sync.Map store was replaced by the
+// OrgRoleBindingStore seam (PG in production, migration 069).
 
 // POST /api/v1/organizations/{id}/role-bindings — bind role to user at org level.
 // GET /api/v1/organizations/{id}/role-bindings — list org role bindings.
@@ -139,55 +139,57 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 			UserID: req.UserID, RoleID: req.RoleID,
 			CreatedBy: req.CreatedBy, CreatedAt: time.Now().UTC(),
 		}
-		orgRoleBindings.Store(binding.ID, binding)
+		// (#578 R27) durable store (069); unwired backend fails honestly
+		// instead of a vanishing 201 (R278 convention).
+		tid := s.getTenantID(r) // verified non-Nil by checkOrgOwnership above
+		if s.roleBindingStore == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "role binding store unavailable")
+			return
+		}
+		if err := s.roleBindingStore.Create(r.Context(), tid, orgUUID, binding); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to persist role binding")
+			return
+		}
 		writeJSON(w, http.StatusCreated, binding)
 
 	case http.MethodGet:
 		userID := r.URL.Query().Get("user_id")
 		roleID := r.URL.Query().Get("role_id")
 
+		tid := s.getTenantID(r) // verified non-Nil by checkOrgOwnership above
 		result := []*OrgRoleBinding{}
-		orgRoleBindings.Range(func(key, value any) bool {
-			b := value.(*OrgRoleBinding)
-			if b.OrgID != orgID {
-				return true
+		if s.roleBindingStore != nil {
+			var err error
+			result, err = s.roleBindingStore.List(r.Context(), tid, orgUUID, userID, roleID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to list role bindings")
+				return
 			}
-			if userID != "" && b.UserID != userID {
-				return true
-			}
-			if roleID != "" && b.RoleID != roleID {
-				return true
-			}
-			result = append(result, b)
-			return true
-		})
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"bindings": result, "count": len(result)})
 
 	case http.MethodDelete:
+		// (#360 R170 heritage) the binding must belong to THIS org or the
+		// delete is a 404. The old Load->verify->CompareAndDelete dance on
+		// the global map became an atomic SQL predicate: DELETE ... WHERE
+		// id AND tenant_id AND org_id; zero rows affected = 404 with the
+		// record (if any) untouched.
 		bindingID := r.URL.Query().Get("binding_id")
 		if bindingID == "" {
 			writeJSONError(w, http.StatusBadRequest, "binding_id is required")
 			return
 		}
-		// (#360 R170) SECURITY: verify binding belongs to this org BEFORE
-		// delete. The old LoadAndDelete-then-check sequence DESTROYED the
-		// record from the global map even when the OrgID check then 404'd -
-		// a same-tenant admin could delete ANOTHER org's binding by ID.
-		// Load -> verify -> CompareAndDelete: the pointer-value comparison
-		// closes the race window atomically (POST always stores a fresh
-		// pointer, no ABA).
-		val, ok := orgRoleBindings.Load(bindingID)
-		if !ok {
-			writeJSONError(w, http.StatusNotFound, "binding not found")
+		tid := s.getTenantID(r) // verified non-Nil by checkOrgOwnership above
+		if s.roleBindingStore == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "role binding store unavailable")
 			return
 		}
-		b := val.(*OrgRoleBinding)
-		if b.OrgID != orgID {
-			writeJSONError(w, http.StatusNotFound, "binding not found")
+		deleted, err := s.roleBindingStore.Delete(r.Context(), tid, orgUUID, bindingID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete role binding")
 			return
 		}
-		if !orgRoleBindings.CompareAndDelete(bindingID, val) {
-			// Raced: another request deleted it first.
+		if !deleted {
 			writeJSONError(w, http.StatusNotFound, "binding not found")
 			return
 		}

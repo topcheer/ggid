@@ -144,6 +144,13 @@ func main() {
 	})
 	// REST API endpoints
 	httpAPI := httpserver.NewHTTPServer(orgSvc, deptSvc, teamSvc, memberSvc, tenantSvc, cfg.NATSURL)
+	// (#578 R27) org role bindings leave the process-local sync.Map for a
+	// real table (migration 069); unwired store fails writes with 503.
+	rbStore := httpserver.NewOrgRoleBindingPGStore(db)
+	if err := rbStore.EnsureSchema(context.Background()); err != nil {
+		log.Printf("Org role binding schema ensure error (non-fatal): %v", err)
+	}
+	httpAPI.SetRoleBindingStore(rbStore)
 	httpAPI.RegisterRoutes(mux)
 
 	mwSecret, mwPrevSecret := middleware.LoadInternalSecrets()
