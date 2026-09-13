@@ -204,6 +204,9 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 
 	// Create the OAuth service with rotating key provider.
 	oauthSvc := service.NewOAuthService(clientRepo, codeRepo, tokenRepo, kp, cfg.Issuer)
+	// (#591 F1 R31) configurable access-token lifetime - keeps oauth grants
+	// aligned with auth's access_token_ttl instead of a hardcoded 15m fork.
+	oauthSvc.SetAccessTokenTTL(cfg.AccessTokenTTL)
 
 	// Inject DB pool for user profile queries (access token claims).
 	if pool != nil {

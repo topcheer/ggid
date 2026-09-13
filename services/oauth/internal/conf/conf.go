@@ -20,11 +20,12 @@ type Config struct {
 	Database DBConfig `yaml:"database"`
 
 	// OAuth/OIDC configuration
-	Issuer         string `yaml:"issuer"`           // e.g. https://auth.ggid.dev
-	PrivateKeyPath string `yaml:"private_key_path"` // RSA private key for signing
-	PublicKeyPath  string `yaml:"public_key_path"`  // RSA public key for JWKS
-	CodeTTL        time.Duration `yaml:"code_ttl"`   // authorization code lifetime
-	RequirePKCE    bool `yaml:"require_pkce"`        // force PKCE for all authorization_code flows
+	Issuer         string        `yaml:"issuer"`           // e.g. https://auth.ggid.dev
+	PrivateKeyPath string        `yaml:"private_key_path"` // RSA private key for signing
+	PublicKeyPath  string        `yaml:"public_key_path"`  // RSA public key for JWKS
+	CodeTTL        time.Duration `yaml:"code_ttl"`         // authorization code lifetime
+	AccessTokenTTL time.Duration `yaml:"access_token_ttl"` // (#591 F1 R31) access-token lifetime; aligns oauth grants with auth's configurable access_token_ttl (both default 15m)
+	RequirePKCE    bool          `yaml:"require_pkce"`     // force PKCE for all authorization_code flows
 }
 
 // DBConfig holds database connection parameters.
@@ -45,6 +46,7 @@ func Default() *Config {
 	cfg.PrivateKeyPath = "configs/rsa_private.pem"
 	cfg.PublicKeyPath = "configs/rsa_public.pem"
 	cfg.CodeTTL = 10 * time.Minute
+	cfg.AccessTokenTTL = 15 * time.Minute
 	cfg.Database.URL = "postgres://ggid:ggid@localhost:5432/ggid?sslmode=disable"
 	cfg.Database.MaxConns = 20
 	cfg.Database.MinConns = 2

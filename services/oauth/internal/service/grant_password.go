@@ -203,7 +203,7 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	scopeStr = normalizeAdminScope(scopeStr)
 
 	now := time.Now()
-	expiresAt := now.Add(15 * time.Minute)
+	expiresAt := now.Add(s.accessTokenLifetime())
 
 	claimsMap := jwt.MapClaims{
 		"iss":         s.issuer,

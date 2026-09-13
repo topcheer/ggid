@@ -2,6 +2,7 @@
 package config
 
 import (
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -52,7 +53,16 @@ type Config struct {
 func Default() *Config {
 	upstreamTimeout := 30 * time.Second
 	if v := os.Getenv("UPSTREAM_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v + "s"); err == nil {
+		// (#591 F4 R31) accept both bare numbers (legacy seconds semantics)
+		// and full durations ("60s", "1h30m"); the old unconditional v+"s"
+		// made "60s" parse as "60ss" and silently fall back to 30s.
+		d, err1 := time.ParseDuration(v)
+		if err1 != nil {
+			d, err1 = time.ParseDuration(v + "s")
+		}
+		if err1 != nil {
+			log.Printf("[config] UPSTREAM_TIMEOUT=%q is not a valid duration (e.g. 60 or 60s or 1m30s); falling back to 30s", v)
+		} else {
 			upstreamTimeout = d
 		}
 	}

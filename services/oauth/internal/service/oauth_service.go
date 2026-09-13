@@ -48,6 +48,7 @@ type OAuthService struct {
 	pool               PoolQuerier         // optional DB pool for user profile queries
 	tokenFamilyStore   TokenFamilyStore    // optional: RFC 6749 §10.4 family registry
 	introspectionCache *IntrospectionCache // (#302 R123) hot-path introspection cache
+	accessTokenTTL     time.Duration       // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -158,6 +159,23 @@ func (s *OAuthService) IssueAuthTicket(ctx context.Context, tenantID, userID uui
 		return "", fmt.Errorf("store ticket: %w", err)
 	}
 	return ticket, nil
+}
+
+// accessTokenLifetime (#591 F1 R31) is the configured access-token TTL; the
+// zero value falls back to the historical 15m so existing tests/wiring are
+// unchanged until cmd/main wires conf.
+func (s *OAuthService) accessTokenLifetime() time.Duration {
+	if s.accessTokenTTL > 0 {
+		return s.accessTokenTTL
+	}
+	return 15 * time.Minute
+}
+
+// SetAccessTokenTTL wires the configured access-token lifetime (#591 F1).
+func (s *OAuthService) SetAccessTokenTTL(d time.Duration) {
+	if d > 0 {
+		s.accessTokenTTL = d
+	}
 }
 
 // SetPool wires a DB pool for user profile queries (used in access token claims).
@@ -906,7 +924,7 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 // authorization scopes; permissions/roles are application-level attributes.
 func (s *OAuthService) issueAccessTokenWithAMR(userID, tenantID uuid.UUID, audience, scope string, amr []string, acr string, authTime time.Time, userAttrs map[string]string) (string, int, error) {
 	now := time.Now()
-	expiresAt := now.Add(15 * time.Minute)
+	expiresAt := now.Add(s.accessTokenLifetime())
 
 	// Fetch fine-grained permissions and roles from DB for separate claims.
 	permissions, permErr := s.fetchUserPermissions(context.Background(), tenantID, userID)
@@ -1140,7 +1158,7 @@ func (s *OAuthService) exchangeTokenInternal(ctx context.Context, req *RFC8693Ex
 
 	// 7. Issue the exchanged token.
 	now := time.Now()
-	expiresAt := now.Add(15 * time.Minute)
+	expiresAt := now.Add(s.accessTokenLifetime())
 	scopeStr := strings.Join(req.Scope, " ")
 
 	// SECURITY: Carry forward permissions from the subject token, but only

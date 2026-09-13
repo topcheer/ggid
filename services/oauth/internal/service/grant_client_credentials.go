@@ -4,15 +4,16 @@ package service
 // Extracted from oauth_service.go.
 
 import (
-	"fmt"
 	"context"
+	"fmt"
 	"time"
 
-	"github.com/ggid/ggid/pkg/errors"
-	"github.com/google/uuid"
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/errors"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
+
 func (s *OAuthService) ClientCredentials(ctx context.Context, req *ClientCredentialsRequest) (*TokenResponse, error) {
 	// 1. Look up the client.
 	client, err := s.clientRepo.GetClientByID(ctx, req.TenantID, req.ClientID)
@@ -68,7 +69,7 @@ func (s *OAuthService) ClientCredentials(ctx context.Context, req *ClientCredent
 // the client's configured permissions directly.
 func (s *OAuthService) issueClientAccessToken(tenantID uuid.UUID, audience, clientID, scope string, permissions []string) (string, int, error) {
 	now := time.Now()
-	expiresAt := now.Add(15 * time.Minute)
+	expiresAt := now.Add(s.accessTokenLifetime())
 
 	claimsMap := jwt.MapClaims{
 		"iss":         s.issuer,
