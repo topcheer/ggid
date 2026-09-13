@@ -111,10 +111,20 @@ func (s *HTTPServer) createRoleRequest(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) listRoleRequests(w http.ResponseWriter, r *http.Request) {
 	userFilter := r.URL.Query().Get("user_id")
 	statusFilter := r.URL.Query().Get("status")
+	// (#630 R45) the list had NO tenant predicate: any authenticated member
+	// of any tenant could enumerate every tenant's role requests (user ids,
+	// role ids, justification, approval chains). The doc comment promised
+	// "filter by tenant_id" - it never existed. Mirror rbac_handler canon:
+	// caller tenant from the verified header; platform:admin sees all.
+	tenantFilter := callerTenant(r)
+	platformWide := isPlatformAdminHeader(r)
 
 	roleRequestStore.RLock()
 	result := []*roleRequest{}
 	for _, rr := range roleRequestStore.requests {
+		if !platformWide && rr.TenantID != tenantFilter {
+			continue
+		}
 		if userFilter != "" && rr.UserID != userFilter {
 			continue
 		}
@@ -137,17 +147,28 @@ func (s *HTTPServer) approveRoleRequest(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	// (#630 R45) approve had NO gate at all while sibling handlers
+	// (review_exemption #589) require hasAdminScopeAny - any authenticated
+	// user could flip any tenant's pending request to approved with a
+	// self-reported approver_id as the governance record.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	// (#630 R45) reviewer identity is the gateway-verified user, never a
+	// body self-report (#589 canon).
+	approver := r.Header.Get("X-User-ID")
+	if approver == "" {
+		writeJSONError(w, http.StatusForbidden, "user context required")
+		return
+	}
+
 	var body struct {
-		ApproverID string `json:"approver_id"`
-		Comment    string `json:"comment"`
+		Comment string `json:"comment"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if body.ApproverID == "" {
-		writeJSONError(w, http.StatusBadRequest, "approver_id is required")
 		return
 	}
 
@@ -163,39 +184,33 @@ func (s *HTTPServer) approveRoleRequest(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("request already %s", rr.Status))
 		return
 	}
+	// (#630 R45) tenant:admin may only decide their own tenant's requests;
+	// platform:admin is exempt.
+	if !isPlatformAdminHeader(r) && rr.TenantID != callerTenant(r) {
+		roleRequestStore.Unlock()
+		writeJSONError(w, http.StatusNotFound, "role request not found")
+		return
+	}
 	// (#480(A) R273) approve flipped status with no role-existence check -
 	// approved records referencing ghost role_ids surface in the list as a
-	// compliance-record hallucination. UUID-shaped RoleIDs are verified
-	// against the real role store before approval.
+	// compliance-record hallucination. (#632 R45) the check materialized up
+	// to 1000 full roles INSIDE the global lock (and misjudged 404 past
+	// 1000 roles); the GetRole point query does it in one round-trip.
 	if rid, uerr := uuid.Parse(rr.RoleID); uerr == nil && s.roleSvc != nil {
-		var tenantUUID uuid.UUID
-		if t, terr := uuid.Parse(rr.TenantID); terr == nil {
-			tenantUUID = t
-		}
-		roles, lerr := s.roleSvc.ListRoles(r.Context(), tenantUUID, 1, 1000)
-		if lerr == nil {
-			found := false
-			for _, ro := range roles {
-				if ro.ID == rid {
-					found = true
-					break
-				}
-			}
-			if !found {
-				roleRequestStore.Unlock()
-				writeJSONError(w, http.StatusNotFound, "role not found")
-				return
-			}
+		if _, gerr := s.roleSvc.GetRole(r.Context(), rid); gerr != nil {
+			roleRequestStore.Unlock()
+			writeJSONError(w, http.StatusNotFound, "role not found")
+			return
 		}
 	}
 	rr.Status = "approved"
-	rr.ReviewedBy = body.ApproverID
+	rr.ReviewedBy = approver
 	rr.ReviewedAt = time.Now().UTC().Format(time.RFC3339)
 	rr.ReviewComment = body.Comment
 	// Update approval chain
 	for i := range rr.ApprovalChain {
 		rr.ApprovalChain[i]["status"] = "approved"
-		rr.ApprovalChain[i]["approved_by"] = body.ApproverID
+		rr.ApprovalChain[i]["approved_by"] = approver
 	}
 	roleRequestStore.Unlock()
 
@@ -208,17 +223,25 @@ func (s *HTTPServer) rejectRoleRequest(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	// (#630 R45) same gates as approve: admin scope + verified reviewer +
+	// tenant ownership (was: any authenticated user, self-reported id,
+	// any tenant).
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	approver := r.Header.Get("X-User-ID")
+	if approver == "" {
+		writeJSONError(w, http.StatusForbidden, "user context required")
+		return
+	}
+
 	var body struct {
-		ApproverID string `json:"approver_id"`
-		Comment    string `json:"comment"`
+		Comment string `json:"comment"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if body.ApproverID == "" {
-		writeJSONError(w, http.StatusBadRequest, "approver_id is required")
 		return
 	}
 
@@ -234,8 +257,13 @@ func (s *HTTPServer) rejectRoleRequest(w http.ResponseWriter, r *http.Request, r
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("request already %s", rr.Status))
 		return
 	}
+	if !isPlatformAdminHeader(r) && rr.TenantID != callerTenant(r) {
+		roleRequestStore.Unlock()
+		writeJSONError(w, http.StatusNotFound, "role request not found")
+		return
+	}
 	rr.Status = "rejected"
-	rr.ReviewedBy = body.ApproverID
+	rr.ReviewedBy = approver
 	rr.ReviewedAt = time.Now().UTC().Format(time.RFC3339)
 	rr.ReviewComment = body.Comment
 	for i := range rr.ApprovalChain {

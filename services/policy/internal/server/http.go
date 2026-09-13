@@ -2817,3 +2817,14 @@ func requireTenantHeader(w http.ResponseWriter, r *http.Request) (string, bool) 
 // (direct access bypassing the gateway) the record is written with an
 // empty tenant, which the fail-closed list paths render invisible.
 func callerTenant(r *http.Request) string { return r.Header.Get("X-Tenant-ID") }
+
+// isPlatformAdminHeader (#630 R45) exact-match platform:admin check on the
+// gateway-verified X-Scopes header, mirroring hasAdminScopeAny's parsing.
+func isPlatformAdminHeader(r *http.Request) bool {
+	for _, s := range strings.Split(r.Header.Get("X-Scopes"), ",") {
+		if strings.TrimSpace(s) == "platform:admin" {
+			return true
+		}
+	}
+	return false
+}
