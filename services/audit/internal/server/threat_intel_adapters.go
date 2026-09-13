@@ -32,10 +32,10 @@ func getAdapter(sourceType string) IntelAdapter {
 
 // AbuseIPDBAdapter fetches IP reputation from AbuseIPDB.
 type AbuseIPDBAdapter struct {
-	APIKey     string
-	SourceID   uuid.UUID
-	TenantID   uuid.UUID
-	Endpoint   string
+	APIKey   string
+	SourceID uuid.UUID
+	TenantID uuid.UUID
+	Endpoint string
 }
 
 func (a *AbuseIPDBAdapter) SourceType() string { return "ip" }
@@ -70,9 +70,9 @@ func (a *AbuseIPDBAdapter) Fetch(ctx context.Context, client *http.Client) ([]re
 
 	var body struct {
 		Data []struct {
-			IPAddress          string `json:"ipAddress"`
-			AbuseConfidenceScore int  `json:"abuseConfidenceScore"`
-			CountryCode        string `json:"countryCode"`
+			IPAddress            string `json:"ipAddress"`
+			AbuseConfidenceScore int    `json:"abuseConfidenceScore"`
+			CountryCode          string `json:"countryCode"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
@@ -106,10 +106,10 @@ func (a *AbuseIPDBAdapter) Fetch(ctx context.Context, client *http.Client) ([]re
 
 // OTXAdapter fetches indicators from AlienVault OTX.
 type OTXAdapter struct {
-	APIKey    string
-	SourceID  uuid.UUID
-	TenantID  uuid.UUID
-	Endpoint  string
+	APIKey   string
+	SourceID uuid.UUID
+	TenantID uuid.UUID
+	Endpoint string
 }
 
 func (o *OTXAdapter) SourceType() string { return "domain" }

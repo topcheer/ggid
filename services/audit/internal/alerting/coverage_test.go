@@ -21,9 +21,9 @@ func TestEvaluate2_NotifierError(t *testing.T) {
 	n := &mockNotifier2{err: errors.New("send failed")}
 	engine := NewAlertEngine(n)
 	engine.AddRule(&AlertRule{
-		ID:       "r-err",
-		TenantID: "t1",
-		Enabled:  true,
+		ID:        "r-err",
+		TenantID:  "t1",
+		Enabled:   true,
 		Condition: AlertCondition{Field: "action", Operator: "eq", Value: "login"},
 		Threshold: 1,
 		Window:    time.Hour,

@@ -114,19 +114,19 @@ func (s *HTTPServer) handleComplianceAutoScore(w http.ResponseWriter, r *http.Re
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"framework":     framework,
-		"score":         score,
-		"grade":         grade,
+		"framework":      framework,
+		"score":          score,
+		"grade":          grade,
 		"total_controls": len(controls),
-		"status_counts": statusCounts,
+		"status_counts":  statusCounts,
 		"weight_summary": map[string]int{
 			"total":   totalWeight,
 			"met":     metWeight,
 			"partial": partialWeight,
 			"missing": missingWeight,
 		},
-		"controls":       controls,
-		"critical_gaps":  criticalGaps,
-		"scored_at":      fmt.Sprintf("%d", totalWeight+metWeight)[:0] + "auto",
+		"controls":      controls,
+		"critical_gaps": criticalGaps,
+		"scored_at":     fmt.Sprintf("%d", totalWeight+metWeight)[:0] + "auto",
 	})
 }

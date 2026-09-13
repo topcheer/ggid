@@ -33,7 +33,7 @@ type AuditEvent struct {
 	ActorType    ActorType      `json:"actor_type"`
 	ActorID      *uuid.UUID     `json:"actor_id,omitempty"`
 	ActorName    string         `json:"actor_name,omitempty"`
-	Action       string         `json:"action"`                 // e.g. "user.login", "role.assign"
+	Action       string         `json:"action"` // e.g. "user.login", "role.assign"
 	ResourceType string         `json:"resource_type,omitempty"`
 	ResourceID   *uuid.UUID     `json:"resource_id,omitempty"`
 	ResourceName string         `json:"resource_name,omitempty"`
@@ -42,8 +42,8 @@ type AuditEvent struct {
 	UserAgent    string         `json:"user_agent,omitempty"`
 	RequestID    string         `json:"request_id,omitempty"`
 	Metadata     map[string]any `json:"metadata,omitempty"`
-	Hash         string         `json:"hash,omitempty"`         // HMAC-SHA256 chain hash for tamper detection
-	PrevHash     string         `json:"prev_hash,omitempty"`    // Hash of the previous event in the chain
+	Hash         string         `json:"hash,omitempty"`      // HMAC-SHA256 chain hash for tamper detection
+	PrevHash     string         `json:"prev_hash,omitempty"` // Hash of the previous event in the chain
 	CreatedAt    time.Time      `json:"created_at"`
 }
 

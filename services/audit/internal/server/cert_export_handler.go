@@ -12,7 +12,7 @@ func (s *HTTPServer) handleCertExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-// (#130 R54) previously returned a fully fabricated certification
+	// (#130 R54) previously returned a fully fabricated certification
 	// (hardcoded auditor identity/opinion/score, invented evidence
 	// counts, framework param only relabeled the report_id) - a
 	// submittable compliance document with zero store calls. Fail

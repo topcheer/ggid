@@ -6,16 +6,16 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/services/audit/internal/domain"
-	)
+)
 
 // BruteForceRule: same user, 5 failed logins in 5 minutes.
 type BruteForceRule struct{}
 
-func (r *BruteForceRule) ID() string         { return "brute_force" }
-func (r *BruteForceRule) Name() string       { return "Brute Force Login" }
-func (r *BruteForceRule) MITRE() string      { return "T1110" }
+func (r *BruteForceRule) ID() string                       { return "brute_force" }
+func (r *BruteForceRule) Name() string                     { return "Brute Force Login" }
+func (r *BruteForceRule) MITRE() string                    { return "T1110" }
 func (r *BruteForceRule) DefaultSeverity() domain.Severity { return domain.SeverityHigh }
-func (r *BruteForceRule) Actions() []string  { return []string{"user.login"} }
+func (r *BruteForceRule) Actions() []string                { return []string{"user.login"} }
 
 func (r *BruteForceRule) Evaluate(ctx context.Context, evt *domain.AuditEvent, state StateStore, cfg domain.RuleConfig) (*domain.Detection, error) {
 	// Only failed logins.

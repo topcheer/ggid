@@ -114,10 +114,10 @@ func (s *HTTPServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Send initial connection acknowledgment
 	ack, _ := json.Marshal(map[string]any{
-		"type":       "connected",
-		"client_id":  clientID,
-		"timestamp":  time.Now().UTC().Format(time.RFC3339),
-		"message":    "Subscribed to audit event stream",
+		"type":      "connected",
+		"client_id": clientID,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+		"message":   "Subscribed to audit event stream",
 	})
 	_ = c.Write(ctx, websocket.MessageText, ack)
 

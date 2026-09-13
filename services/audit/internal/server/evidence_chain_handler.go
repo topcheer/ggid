@@ -28,12 +28,12 @@ func (s *HTTPServer) handleEvidenceChain(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"control_id":      controlID,
-		"chain":           chain,
-		"total_entries":   len(chain),
-		"last_verified":   "2026-07-11T14:00:00Z",
-		"integrity":       "intact",
-		"generated_at":    time.Now().UTC().Format(time.RFC3339),
+		"control_id":    controlID,
+		"chain":         chain,
+		"total_entries": len(chain),
+		"last_verified": "2026-07-11T14:00:00Z",
+		"integrity":     "intact",
+		"generated_at":  time.Now().UTC().Format(time.RFC3339),
 	})
 	_ = strings.TrimSpace
 }

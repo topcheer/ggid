@@ -20,8 +20,8 @@ type ThreatIntelChecker interface {
 type ThreatIntelHit struct {
 	IndicatorType  string
 	IndicatorValue string
-	Severity       string  // low | medium | high | critical
-	Confidence     int     // 0-100
+	Severity       string // low | medium | high | critical
+	Confidence     int    // 0-100
 	SourceID       uuid.UUID
 }
 
@@ -36,9 +36,9 @@ func NewThreatIntelRule(checker ThreatIntelChecker) *ThreatIntelRule {
 	return &ThreatIntelRule{checker: checker}
 }
 
-func (r *ThreatIntelRule) ID() string                    { return "threat_intel_hit" }
-func (r *ThreatIntelRule) Name() string                  { return "Threat Intelligence Match" }
-func (r *ThreatIntelRule) MITRE() string                 { return "T1589" }
+func (r *ThreatIntelRule) ID() string                       { return "threat_intel_hit" }
+func (r *ThreatIntelRule) Name() string                     { return "Threat Intelligence Match" }
+func (r *ThreatIntelRule) MITRE() string                    { return "T1589" }
 func (r *ThreatIntelRule) DefaultSeverity() domain.Severity { return domain.SeverityHigh }
 func (r *ThreatIntelRule) Actions() []string {
 	return []string{"user.login", "user.access", "api.call", "token.exchange", "sso.assertion"}
@@ -88,14 +88,14 @@ func (r *ThreatIntelRule) buildDetection(evt *domain.AuditEvent, hit *ThreatInte
 	det := domain.NewDetection(evt.TenantID, r.ID(), severity, title)
 	det.ActorID = evt.ActorID
 	det.Detail = map[string]any{
-		"indicator_type":   hit.IndicatorType,
-		"indicator_value":  hit.IndicatorValue,
-		"confidence":       hit.Confidence,
-		"source_id":        hit.SourceID,
-		"event_ip":         evt.IPAddress,
-		"event_action":     evt.Action,
-		"matched_on":       indType,
-		"recommendation":   recommendForSeverity(severity),
+		"indicator_type":  hit.IndicatorType,
+		"indicator_value": hit.IndicatorValue,
+		"confidence":      hit.Confidence,
+		"source_id":       hit.SourceID,
+		"event_ip":        evt.IPAddress,
+		"event_action":    evt.Action,
+		"matched_on":      indType,
+		"recommendation":  recommendForSeverity(severity),
 	}
 	return det
 }

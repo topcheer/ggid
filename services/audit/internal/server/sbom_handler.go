@@ -8,29 +8,29 @@ import (
 )
 
 type SBOMComponent struct {
-	BOMRef       string            `json:"bom-ref"`
-	Type         string            `json:"type"`
-	Name         string            `json:"name"`
-	Version      string            `json:"version"`
-	Licenses     []string          `json:"licenses"`
-	Purl         string            `json:"purl"`
-	Supplier     string            `json:"supplier"`
-	Vulnerabilities []SBOMVuln     `json:"vulnerabilities"`
+	BOMRef          string     `json:"bom-ref"`
+	Type            string     `json:"type"`
+	Name            string     `json:"name"`
+	Version         string     `json:"version"`
+	Licenses        []string   `json:"licenses"`
+	Purl            string     `json:"purl"`
+	Supplier        string     `json:"supplier"`
+	Vulnerabilities []SBOMVuln `json:"vulnerabilities"`
 }
 
 type SBOMVuln struct {
-	ID         string `json:"id"`
-	Severity   string `json:"severity"`
+	ID          string `json:"id"`
+	Severity    string `json:"severity"`
 	Description string `json:"description"`
 }
 
 type CycloneDXBOM struct {
-	BOMFormat   string         `json:"bomFormat"`
-	SpecVersion string         `json:"specVersion"`
-	SerialNumber string        `json:"serialNumber"`
-	Version     int            `json:"version"`
-	Metadata    map[string]any `json:"metadata"`
-	Components  []SBOMComponent `json:"components"`
+	BOMFormat    string          `json:"bomFormat"`
+	SpecVersion  string          `json:"specVersion"`
+	SerialNumber string          `json:"serialNumber"`
+	Version      int             `json:"version"`
+	Metadata     map[string]any  `json:"metadata"`
+	Components   []SBOMComponent `json:"components"`
 }
 
 var sbomComponents = []SBOMComponent{

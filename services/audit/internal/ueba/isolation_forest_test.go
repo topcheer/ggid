@@ -45,9 +45,9 @@ func TestIsolationForest_AnomalousBehavior_HighScore(t *testing.T) {
 	samples := []BehavioralSample{}
 	for i := 0; i < 50; i++ {
 		samples = append(samples, BehavioralSample{
-			Hour:      9 + float64(i%8),
-			DayOfWeek: float64(i % 5),
-			IPHash:    0.5,
+			Hour:       9 + float64(i%8),
+			DayOfWeek:  float64(i % 5),
+			IPHash:     0.5,
 			DeviceHash: 0.3,
 		})
 	}
@@ -77,7 +77,7 @@ func TestIsolationForest_InsufficientData_Fallback(t *testing.T) {
 	samples := []BehavioralSample{}
 	for i := 0; i < 5; i++ {
 		samples = append(samples, BehavioralSample{
-			Hour: float64(9 + i),
+			Hour:   float64(9 + i),
 			IPHash: 0.5, DeviceHash: 0.3,
 		})
 	}

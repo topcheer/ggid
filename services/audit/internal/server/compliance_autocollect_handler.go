@@ -40,12 +40,12 @@ func (s *HTTPServer) handleComplianceAutoCollect(w http.ResponseWriter, r *http.
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"framework":         framework,
-		"evidence":          evidence,
-		"controls_checked":  len(evidence),
-		"summary":           map[string]int{"pass": pass, "partial": partial, "fail": fail},
-		"coverage_pct":      float64(pass) / float64(len(evidence)) * 100,
-		"report_generated":  time.Now().UTC().Format(time.RFC3339),
-		"auto_collected":    true,
+		"framework":        framework,
+		"evidence":         evidence,
+		"controls_checked": len(evidence),
+		"summary":          map[string]int{"pass": pass, "partial": partial, "fail": fail},
+		"coverage_pct":     float64(pass) / float64(len(evidence)) * 100,
+		"report_generated": time.Now().UTC().Format(time.RFC3339),
+		"auto_collected":   true,
 	})
 }

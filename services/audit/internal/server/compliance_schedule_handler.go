@@ -19,8 +19,8 @@ func (s *HTTPServer) handleComplianceSchedules(w http.ResponseWriter, r *http.Re
 		})
 	case http.MethodPost:
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":   "generated",
-			"message":  "compliance report generation triggered",
+			"status":  "generated",
+			"message": "compliance report generation triggered",
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

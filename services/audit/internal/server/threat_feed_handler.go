@@ -35,10 +35,10 @@ func (s *HTTPServer) handleThreatFeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"since":       since,
-		"events":      events,
-		"count":       len(events),
-		"feed_type":   "siem_integration",
+		"since":        since,
+		"events":       events,
+		"count":        len(events),
+		"feed_type":    "siem_integration",
 		"generated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 }

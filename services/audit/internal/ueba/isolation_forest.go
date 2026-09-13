@@ -15,13 +15,13 @@ import (
 
 // BehavioralSample represents a single user event for model training.
 type BehavioralSample struct {
-	Hour       float64 `json:"hour"`        // 0-23
-	DayOfWeek  float64 `json:"day_of_week"` // 0-6
-	IPHash     float64 `json:"ip_hash"`     // normalized hash 0-1
-	DeviceHash float64 `json:"device_hash"` // normalized hash 0-1
-	GeoLat     float64 `json:"geo_lat"`     // latitude normalized -1 to 1
-	GeoLng     float64 `json:"geo_lng"`     // longitude normalized -1 to 1
-	IsNewIP    float64 `json:"is_new_ip"`   // 0 or 1
+	Hour        float64 `json:"hour"`          // 0-23
+	DayOfWeek   float64 `json:"day_of_week"`   // 0-6
+	IPHash      float64 `json:"ip_hash"`       // normalized hash 0-1
+	DeviceHash  float64 `json:"device_hash"`   // normalized hash 0-1
+	GeoLat      float64 `json:"geo_lat"`       // latitude normalized -1 to 1
+	GeoLng      float64 `json:"geo_lng"`       // longitude normalized -1 to 1
+	IsNewIP     float64 `json:"is_new_ip"`     // 0 or 1
 	IsNewDevice float64 `json:"is_new_device"` // 0 or 1
 }
 
@@ -44,36 +44,36 @@ type IsolationTree struct {
 
 // IsolationForest is an ensemble of isolation trees for anomaly detection.
 type IsolationForest struct {
-	Trees       []*IsolationTree
+	Trees         []*IsolationTree
 	SubsampleSize int
-	NumTrees     int
+	NumTrees      int
 }
 
 // BehavioralBaseline is the trained model for a user.
 type BehavioralBaseline struct {
-	UserID      uuid.UUID       `json:"user_id"`
-	TenantID    uuid.UUID       `json:"tenant_id"`
+	UserID      uuid.UUID        `json:"user_id"`
+	TenantID    uuid.UUID        `json:"tenant_id"`
 	Forest      *IsolationForest `json:"-"`
-	SampleCount int             `json:"sample_count"`
-	TrainedAt   time.Time       `json:"trained_at"`
-	Stats       BaselineStats   `json:"stats"`
+	SampleCount int              `json:"sample_count"`
+	TrainedAt   time.Time        `json:"trained_at"`
+	Stats       BaselineStats    `json:"stats"`
 }
 
 // BaselineStats summarizes the training data distribution.
 type BaselineStats struct {
-	MeanHour     float64 `json:"mean_hour"`
-	StdHour      float64 `json:"std_hour"`
-	UniqueIPs    int     `json:"unique_ips"`
-	UniqueDevices int    `json:"unique_devices"`
-	CommonHours  []int   `json:"common_hours"`
+	MeanHour      float64 `json:"mean_hour"`
+	StdHour       float64 `json:"std_hour"`
+	UniqueIPs     int     `json:"unique_ips"`
+	UniqueDevices int     `json:"unique_devices"`
+	CommonHours   []int   `json:"common_hours"`
 }
 
 // Engine manages per-user isolation forest models.
 type Engine struct {
-	pool     *pgxpool.Pool
-	mu       sync.RWMutex
+	pool      *pgxpool.Pool
+	mu        sync.RWMutex
 	baselines map[string]*BehavioralBaseline // key: tenant:user
-	rng      *rand.Rand
+	rng       *rand.Rand
 }
 
 // NewEngine creates a new UEBA engine.
@@ -369,11 +369,11 @@ func GenerateSamplesFromHours(hours []int, ipHashes, deviceHashes []float64) []B
 			dev = deviceHashes[i]
 		}
 		samples = append(samples, BehavioralSample{
-			Hour:       float64(h),
-			DayOfWeek:  float64(i % 7),
-			IPHash:     ip,
-			DeviceHash: dev,
-			IsNewIP:    0,
+			Hour:        float64(h),
+			DayOfWeek:   float64(i % 7),
+			IPHash:      ip,
+			DeviceHash:  dev,
+			IsNewIP:     0,
 			IsNewDevice: 0,
 		})
 	}

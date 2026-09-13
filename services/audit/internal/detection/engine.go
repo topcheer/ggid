@@ -38,11 +38,11 @@ type DetectionCallback func(ctx context.Context, det *domain.Detection)
 
 // Engine evaluates audit events against registered rules.
 type Engine struct {
-	registry     *RuleRegistry
-	state        StateStore
-	repo         DetectionRepo
-	callback     DetectionCallback // optional: invoked after each detection is persisted
-	threatIntel  ThreatIntelChecker // optional: checks external threat indicators
+	registry    *RuleRegistry
+	state       StateStore
+	repo        DetectionRepo
+	callback    DetectionCallback  // optional: invoked after each detection is persisted
+	threatIntel ThreatIntelChecker // optional: checks external threat indicators
 }
 
 // NewEngine creates a detection engine.

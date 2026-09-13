@@ -24,32 +24,32 @@ type EventQuery interface {
 
 // AuditEvent represents a single audit event for compliance reporting.
 type AuditEvent struct {
-	ID         string    `json:"id"`
-	TenantID   string    `json:"tenant_id"`
-	UserID     string    `json:"user_id"`
-	Action     string    `json:"action"`
-	Resource   string    `json:"resource"`
-	IPAddress  string    `json:"ip_address"`
-	Timestamp  time.Time `json:"timestamp"`
-	Success    bool      `json:"success"`
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenant_id"`
+	UserID    string    `json:"user_id"`
+	Action    string    `json:"action"`
+	Resource  string    `json:"resource"`
+	IPAddress string    `json:"ip_address"`
+	Timestamp time.Time `json:"timestamp"`
+	Success   bool      `json:"success"`
 }
 
 // ComplianceReport is the generated report.
 type ComplianceReport struct {
-	Type        ReportType     `json:"type"`
-	Period      string         `json:"period"`
-	GeneratedAt time.Time      `json:"generated_at"`
-	Summary     ReportSummary  `json:"summary"`
+	Type        ReportType      `json:"type"`
+	Period      string          `json:"period"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	Summary     ReportSummary   `json:"summary"`
 	Sections    []ReportSection `json:"sections"`
 }
 
 // ReportSummary contains high-level metrics.
 type ReportSummary struct {
-	TotalEvents     int `json:"total_events"`
-	FailedLogins    int `json:"failed_logins"`
+	TotalEvents      int `json:"total_events"`
+	FailedLogins     int `json:"failed_logins"`
 	PrivilegedAccess int `json:"privileged_access"`
-	DataAccessed    int `json:"data_accessed"`
-	PolicyChanges   int `json:"policy_changes"`
+	DataAccessed     int `json:"data_accessed"`
+	PolicyChanges    int `json:"policy_changes"`
 }
 
 // ReportSection groups related findings.

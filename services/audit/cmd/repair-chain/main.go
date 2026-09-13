@@ -1,5 +1,3 @@
-
-
 // repair_audit_chain.go — one-time migration: re-compute the audit_events
 // hash chain over the CURRENT stored column values.
 //

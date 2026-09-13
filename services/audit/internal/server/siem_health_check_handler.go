@@ -70,14 +70,14 @@ func (s *HTTPServer) handleSIEMHealthCheck(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"overall_status":     overallStatus,
-		"destinations":       destinations,
-		"total_destinations": len(destinations),
-		"healthy":            healthyCount,
-		"warning":            warningCount,
-		"critical":           criticalCount,
+		"overall_status":       overallStatus,
+		"destinations":         destinations,
+		"total_destinations":   len(destinations),
+		"healthy":              healthyCount,
+		"warning":              warningCount,
+		"critical":             criticalCount,
 		"total_throughput_eps": totalThroughput,
-		"total_queue_depth":  totalQueueDepth,
-		"checked_at":         time.Now().UTC().Format(time.RFC3339),
+		"total_queue_depth":    totalQueueDepth,
+		"checked_at":           time.Now().UTC().Format(time.RFC3339),
 	})
 }

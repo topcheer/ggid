@@ -12,7 +12,7 @@ func TestEvaluateComposite_ThresholdMet(t *testing.T) {
 		WindowMin:  30,
 	}
 	triggered := map[string]time.Time{
-		"brute_force":      time.Now().Add(-5 * time.Minute),
+		"brute_force":       time.Now().Add(-5 * time.Minute),
 		"impossible_travel": time.Now().Add(-10 * time.Minute),
 	}
 	if !EvaluateComposite(rule, triggered) {
@@ -41,7 +41,7 @@ func TestEvaluateComposite_OutsideWindow(t *testing.T) {
 		WindowMin:  30,
 	}
 	triggered := map[string]time.Time{
-		"brute_force":      time.Now().Add(-5 * time.Minute),
+		"brute_force":       time.Now().Add(-5 * time.Minute),
 		"impossible_travel": time.Now().Add(-2 * time.Hour), // outside 30min window
 	}
 	if EvaluateComposite(rule, triggered) {

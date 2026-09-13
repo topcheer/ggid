@@ -56,14 +56,14 @@ func (s *HTTPServer) handleRemediationProgress(w http.ResponseWriter, r *http.Re
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"framework":          framework,
-		"total_gaps":         totalGaps,
-		"resolved":           resolved,
-		"in_progress":        inProgress,
-		"new":                newCount,
+		"framework":           framework,
+		"total_gaps":          totalGaps,
+		"resolved":            resolved,
+		"in_progress":         inProgress,
+		"new":                 newCount,
 		"resolution_rate_pct": float64(resolved) / float64(totalGaps) * 100,
 		"avg_resolution_days": avgResolutionDays,
-		"gaps":               gaps,
+		"gaps":                gaps,
 		"by_status": map[string]int{
 			"resolved":    resolved,
 			"in_progress": inProgress,

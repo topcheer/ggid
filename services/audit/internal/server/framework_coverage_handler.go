@@ -55,14 +55,14 @@ func (s *HTTPServer) handleFrameworkCoverage(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"frameworks":         frameworks,
-		"total_frameworks":   len(frameworks),
-		"total_controls":     totalControls,
-		"total_covered":      totalCovered,
-		"total_gaps":         totalGaps,
+		"frameworks":           frameworks,
+		"total_frameworks":     len(frameworks),
+		"total_controls":       totalControls,
+		"total_covered":        totalCovered,
+		"total_gaps":           totalGaps,
 		"overall_coverage_pct": overallPct,
-		"best_framework":     "GDPR",
-		"worst_framework":    "HIPAA",
-		"checked_at":         time.Now().UTC().Format(time.RFC3339),
+		"best_framework":       "GDPR",
+		"worst_framework":      "HIPAA",
+		"checked_at":           time.Now().UTC().Format(time.RFC3339),
 	})
 }

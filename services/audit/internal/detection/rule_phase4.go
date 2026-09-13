@@ -12,9 +12,9 @@ import (
 // Severity: medium (may be legitimate, but warrants review).
 type OffHoursAdminRule struct{}
 
-func (r *OffHoursAdminRule) ID() string         { return "offhours_admin" }
-func (r *OffHoursAdminRule) Name() string       { return "Off-Hours Administrative Activity" }
-func (r *OffHoursAdminRule) MITRE() string      { return "T1078" }
+func (r *OffHoursAdminRule) ID() string                       { return "offhours_admin" }
+func (r *OffHoursAdminRule) Name() string                     { return "Off-Hours Administrative Activity" }
+func (r *OffHoursAdminRule) MITRE() string                    { return "T1078" }
 func (r *OffHoursAdminRule) DefaultSeverity() domain.Severity { return domain.SeverityMedium }
 func (r *OffHoursAdminRule) Actions() []string {
 	return []string{"role.assign", "role.revoke", "user.create", "user.delete", "policy.update", "break_glass.activate"}
@@ -49,8 +49,8 @@ func (r *OffHoursAdminRule) Evaluate(ctx context.Context, evt *domain.AuditEvent
 		fmt.Sprintf("Administrative action '%s' performed during off-hours (%02d:00 UTC)", evt.Action, hour))
 	det.ActorID = &actorID
 	det.Detail = map[string]any{
-		"action":    evt.Action,
-		"hour_utc":  hour,
+		"action":     evt.Action,
+		"hour_utc":   hour,
 		"ip_address": evt.IPAddress,
 		"actor_name": evt.ActorName,
 	}
@@ -61,9 +61,9 @@ func (r *OffHoursAdminRule) Evaluate(ctx context.Context, evt *domain.AuditEvent
 // Uses StateStore to track seen IPs per user. First appearance triggers a detection.
 type NewDevicePrivilegedRule struct{}
 
-func (r *NewDevicePrivilegedRule) ID() string         { return "new_device_privileged" }
-func (r *NewDevicePrivilegedRule) Name() string       { return "Privileged Action from New Device" }
-func (r *NewDevicePrivilegedRule) MITRE() string      { return "T1078" }
+func (r *NewDevicePrivilegedRule) ID() string                       { return "new_device_privileged" }
+func (r *NewDevicePrivilegedRule) Name() string                     { return "Privileged Action from New Device" }
+func (r *NewDevicePrivilegedRule) MITRE() string                    { return "T1078" }
 func (r *NewDevicePrivilegedRule) DefaultSeverity() domain.Severity { return domain.SeverityHigh }
 func (r *NewDevicePrivilegedRule) Actions() []string {
 	return []string{"role.assign", "policy.update", "break_glass.activate", "session.revoke"}
@@ -116,9 +116,9 @@ func (r *NewDevicePrivilegedRule) Evaluate(ctx context.Context, evt *domain.Audi
 // "cae.jti_revoke" or "session.revoke" followed by continued API usage.
 type TokenReplayRule struct{}
 
-func (r *TokenReplayRule) ID() string         { return "token_replay" }
-func (r *TokenReplayRule) Name() string       { return "Revoked Token Replay Attempt" }
-func (r *TokenReplayRule) MITRE() string      { return "T1550" }
+func (r *TokenReplayRule) ID() string                       { return "token_replay" }
+func (r *TokenReplayRule) Name() string                     { return "Revoked Token Replay Attempt" }
+func (r *TokenReplayRule) MITRE() string                    { return "T1550" }
 func (r *TokenReplayRule) DefaultSeverity() domain.Severity { return domain.SeverityCritical }
 func (r *TokenReplayRule) Actions() []string {
 	return []string{"api.request", "user.api_call"}
