@@ -147,7 +147,7 @@ func (m *testRoleRepo) GetRolePermissions(_ context.Context, roleIDs []uuid.UUID
 	return result, nil
 }
 
-func (m *testRoleRepo) GetAncestorChain(_ context.Context, roleID uuid.UUID) ([]uuid.UUID, error) {
+func (m *testRoleRepo) GetAncestorChain(_ context.Context, roleID uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
 	var chain []uuid.UUID
 	current := roleID
 	for i := 0; i < 100; i++ {

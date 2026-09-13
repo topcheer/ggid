@@ -17,7 +17,7 @@ import (
 // RoleReader provides read access to roles and role-permission mappings.
 // Implemented by *repository.RoleRepository; mocked in tests.
 type RoleReader interface {
-	GetAncestorChain(ctx context.Context, roleID uuid.UUID) ([]uuid.UUID, error)
+	GetAncestorChain(ctx context.Context, roleID, tenantID uuid.UUID) ([]uuid.UUID, error)
 	GetRolePermissions(ctx context.Context, roleIDs []uuid.UUID, tenantID uuid.UUID) ([]*domain.Permission, error)
 }
 
@@ -177,7 +177,7 @@ func (e *Evaluator) Check(ctx context.Context, req *domain.CheckRequest) (*domai
 	// Step 2: Resolve role inheritance — collect all role IDs including ancestors.
 	allRoleIDs := make(map[uuid.UUID]bool)
 	for _, roleID := range userRoleIDs {
-		ancestorIDs, err := e.roleReader.GetAncestorChain(ctx, roleID)
+		ancestorIDs, err := e.roleReader.GetAncestorChain(ctx, roleID, req.TenantID)
 		if err != nil {
 			return nil, errors.Wrap(errors.ErrInternal, "resolve role chain", err)
 		}

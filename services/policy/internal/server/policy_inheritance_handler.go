@@ -39,7 +39,9 @@ func (s *HTTPServer) handlePolicyInheritance(w http.ResponseWriter, r *http.Requ
 				writeJSONError(w, http.StatusInternalServerError, "policy store unavailable")
 				return
 			}
-			if row != nil {
+			// (#571 F3 R326) tenant guard: a foreign tenant's inheritance row
+			// must serve the "not configured" default, never its data.
+			if row != nil && rowMatchesTenant(row, callerTenant(r)) {
 				writeJSON(w, http.StatusOK, row)
 				return
 			}

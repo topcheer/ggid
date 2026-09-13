@@ -186,9 +186,10 @@ func (r *CampaignRepo) ListRevokeItems(ctx context.Context, campaignID string) (
 	return items, nil
 }
 
-// ListItems returns ALL items for a campaign (regardless of decision).
-// NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; enforce caller-tenant checks at the handler/service layer (see #56).
-func (r *CampaignRepo) ListItems(ctx context.Context, campaignID string) ([]*CampaignItem, error) {
+// ListItems returns items for a campaign (regardless of decision), capped at
+// 2000 rows (#572 R326). The caller tenant is a bound parameter in the EXISTS
+// clause - the #56 R28 tautology note is resolved here.
+func (r *CampaignRepo) ListItems(ctx context.Context, campaignID string, tenantID uuid.UUID) ([]*CampaignItem, error) {
 	if r.pool == nil {
 		return []*CampaignItem{}, nil
 	}
@@ -196,13 +197,17 @@ func (r *CampaignRepo) ListItems(ctx context.Context, campaignID string) ([]*Cam
 	if err != nil {
 		return nil, fmt.Errorf("invalid campaign_id: %w", err)
 	}
+	// (#572 R326) the old EXISTS compared c.tenant_id to a subquery on the
+	// same campaign row (tautology) and had no LIMIT; caller tenant is now a
+	// bound parameter and the result is capped.
 	rows, err := r.pool.Query(ctx, `
 		SELECT ci.id, ci.campaign_id::text, ci.user_id::text, ci.role_id::text, ci.decision, ci.decided_at, ci.created_at
 		FROM iga_campaign_items ci
 		WHERE ci.campaign_id = $1
-		AND EXISTS (SELECT 1 FROM iga_campaigns c WHERE c.id = ci.campaign_id AND c.tenant_id = (SELECT tenant_id FROM iga_campaigns WHERE id = $1))
+		AND EXISTS (SELECT 1 FROM iga_campaigns c WHERE c.id = ci.campaign_id AND c.tenant_id = $2)
 		ORDER BY ci.created_at DESC
-	`, cid)
+		LIMIT 2000
+	`, cid, tenantID)
 	if err != nil {
 		return nil, err
 	}

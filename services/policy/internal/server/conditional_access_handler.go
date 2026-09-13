@@ -349,6 +349,14 @@ func validCAPAction(a string) bool {
 
 // --- policy map helpers ---
 
+// rowMatchesTenant (#571 F3 R326) strict tenant guard mirroring the
+// approval_handler convention: only rows whose tenant_id equals the caller
+// tenant are served; unattributed/foreign rows are invisible (R322
+// legacy-unattributed rule).
+func rowMatchesTenant(row map[string]any, tenant string) bool {
+	return row != nil && pmGetString(row, "tenant_id") == tenant
+}
+
 func pmGetString(m map[string]any, key string) string {
 	if v, ok := m[key]; ok {
 		return fmt.Sprintf("%v", v)

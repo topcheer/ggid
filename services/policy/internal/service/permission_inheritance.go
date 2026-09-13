@@ -9,10 +9,10 @@ import (
 )
 
 type PermissionNode struct {
-	RoleID         string   `json:"role_id"`
-	ParentID       string   `json:"parent_id"`
-	Permissions    []string `json:"permissions"`
-	InheritedFrom  []string `json:"inherited_from"`
+	RoleID        string   `json:"role_id"`
+	ParentID      string   `json:"parent_id"`
+	Permissions   []string `json:"permissions"`
+	InheritedFrom []string `json:"inherited_from"`
 }
 
 type PermissionInheritanceService struct {
@@ -113,9 +113,9 @@ func (s *PermissionInheritanceService) SetPermissions(roleID string, permissions
 // --- PermissionTree type for existing test compatibility ---
 
 type treeNode struct {
-	id       uuid.UUID
-	parent   uuid.UUID
-	perms    []string
+	id     uuid.UUID
+	parent uuid.UUID
+	perms  []string
 }
 
 type PermissionTree struct {

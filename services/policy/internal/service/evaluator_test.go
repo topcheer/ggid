@@ -18,7 +18,7 @@ type mockRoleReader struct {
 	permissionsErr  error
 }
 
-func (m *mockRoleReader) GetAncestorChain(_ context.Context, roleID uuid.UUID) ([]uuid.UUID, error) {
+func (m *mockRoleReader) GetAncestorChain(_ context.Context, roleID uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
 	if m.ancestorErr != nil {
 		return nil, m.ancestorErr
 	}

@@ -10,21 +10,21 @@ import (
 
 // CampaignRecommendation represents a rule-based recommendation for a campaign item.
 type CampaignRecommendation struct {
-	UserID        string `json:"user_id"`
-	RoleID        string `json:"role_id"`
-	Decision      string `json:"decision"`       // "revoke" or "keep"
-	Confidence    int    `json:"confidence"`     // 0-100
-	Reason        string `json:"reason"`
-	RuleID        string `json:"rule_id"`
-	LastUsedDays  *int   `json:"last_used_days,omitempty"`
+	UserID       string `json:"user_id"`
+	RoleID       string `json:"role_id"`
+	Decision     string `json:"decision"`   // "revoke" or "keep"
+	Confidence   int    `json:"confidence"` // 0-100
+	Reason       string `json:"reason"`
+	RuleID       string `json:"rule_id"`
+	LastUsedDays *int   `json:"last_used_days,omitempty"`
 }
 
 // handleCampaignRecommendations generates rule-based recommendations for each
 // campaign item. Rules (no LLM required):
-//   1. If role unused >90 days → recommend REVOKE (confidence 85)
-//   2. If role has high SoD conflict score → recommend REVOKE (confidence 70)
-//   3. If role assigned >365 days ago without review → review needed (confidence 60)
-//   4. Otherwise → KEEP (confidence 90)
+//  1. If role unused >90 days → recommend REVOKE (confidence 85)
+//  2. If role has high SoD conflict score → recommend REVOKE (confidence 70)
+//  3. If role assigned >365 days ago without review → review needed (confidence 60)
+//  4. Otherwise → KEEP (confidence 90)
 //
 // GET /api/v1/policies/access-reviews/campaigns/{id}/recommendations
 func (s *HTTPServer) handleCampaignRecommendations(w http.ResponseWriter, r *http.Request, campaignID string) {
@@ -42,7 +42,10 @@ func (s *HTTPServer) handleCampaignRecommendations(w http.ResponseWriter, r *htt
 	var items []*CampaignItem
 	if s.campaignRepo != nil {
 		var err error
-		items, err = s.campaignRepo.ListItems(r.Context(), campaignID)
+		// (#572 R326) caller tenant is now a bound parameter; unparseable
+		// tenant -> Nil UUID matches nothing (fail-closed).
+		reqTenant, _ := uuid.Parse(callerTenant(r))
+		items, err = s.campaignRepo.ListItems(r.Context(), campaignID, reqTenant)
 		if err != nil {
 			log.Printf("recommendations: failed to list items for campaign %s: %v", campaignID, err)
 			writeJSONError(w, http.StatusInternalServerError, "failed to load campaign items")
@@ -57,11 +60,11 @@ func (s *HTTPServer) handleCampaignRecommendations(w http.ResponseWriter, r *htt
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"campaign_id":      campaignID,
-		"recommendations":  recommendations,
-		"total":            len(recommendations),
-		"generated_at":     time.Now().UTC(),
-		"engine":           "rule-based-v1",
+		"campaign_id":     campaignID,
+		"recommendations": recommendations,
+		"total":           len(recommendations),
+		"generated_at":    time.Now().UTC(),
+		"engine":          "rule-based-v1",
 	})
 }
 

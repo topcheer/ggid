@@ -46,8 +46,10 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 		}
 		tag := &ResourceTag{ID: uuid.New().String(), Resource: req.Resource, Tags: req.Tags, CreatedAt: time.Now().UTC()}
 		if s.policyMap != nil {
+			// (#571 F3 R326) store the caller tenant: the old row carried no
+			// tenant and ON CONFLICT let a foreign tenant overwrite it (BOLA).
 			storeErr := s.policyMap.Store(r.Context(), "policy_resource_tags", req.Resource, map[string]any{
-				"id": tag.ID, "resource": tag.Resource, "tags": tag.Tags,
+				"id": tag.ID, "resource": tag.Resource, "tags": tag.Tags, "tenant_id": callerTenant(r),
 			})
 			if storeErr != nil {
 				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
@@ -56,10 +58,11 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusCreated, tag)
 	case http.MethodGet:
+		// (#571 F3 R326) tenant guard: the old GET returned any tenant's row.
 		resource := r.URL.Query().Get("resource")
 		if resource != "" && s.policyMap != nil {
 			row, _ := s.policyMap.Get(r.Context(), "policy_resource_tags", resource)
-			if row != nil {
+			if row != nil && rowMatchesTenant(row, callerTenant(r)) {
 				writeJSON(w, http.StatusOK, row)
 				return
 			}
@@ -69,7 +72,13 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 		var result []map[string]any
 		if s.policyMap != nil {
 			rows, _ := s.policyMap.List(r.Context(), "policy_resource_tags")
-			result = rows
+			// (#571 F3 R326) List previously returned EVERY tenant's rows.
+			ct := callerTenant(r)
+			for _, row := range rows {
+				if rowMatchesTenant(row, ct) {
+					result = append(result, row)
+				}
+			}
 		}
 		if result == nil {
 			result = []map[string]any{}

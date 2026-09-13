@@ -23,7 +23,13 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		var result []map[string]any
 		if s.policyMap != nil {
 			rows, _ := s.policyMap.List(r.Context(), "policy_snapshots")
-			result = rows
+			// (#571 F3 R326) List previously returned every tenant's rows.
+			ct := callerTenant(r)
+			for _, row := range rows {
+				if rowMatchesTenant(row, ct) {
+					result = append(result, row)
+				}
+			}
 		}
 		if result == nil {
 			result = []map[string]any{}
@@ -35,7 +41,8 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		snapID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/policies/snapshots/"), "/rollback")
 		if s.policyMap != nil {
 			sn, _ := s.policyMap.Get(r.Context(), "policy_snapshots", snapID)
-			if sn == nil {
+			// (#571 F3 R326) fail-closed 404 on tenant mismatch too.
+			if sn == nil || !rowMatchesTenant(sn, callerTenant(r)) {
 				writeJSONError(w, http.StatusNotFound, "snapshot not found")
 				return
 			}
@@ -53,7 +60,6 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			PolicyID string `json:"policy_id"`
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")

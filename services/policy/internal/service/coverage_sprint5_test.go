@@ -105,7 +105,7 @@ func TestMatchIP_AllPaths(t *testing.T) {
 
 type mockEvalRoleReader struct{}
 
-func (m *mockEvalRoleReader) GetAncestorChain(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+func (m *mockEvalRoleReader) GetAncestorChain(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
 func (m *mockEvalRoleReader) GetRolePermissions(_ context.Context, _ []uuid.UUID, _ uuid.UUID) ([]*domain.Permission, error) {

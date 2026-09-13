@@ -1461,9 +1461,15 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 			Permissions   []string `json:"permissions"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		// (#572 L4a R326) element cap (family convention: delegation 100
+		// #494, breach-notify 100 #471; a 1MB body could otherwise stuff
+		// tens of thousands of keys into one ANY() query).
+		if len(req.PermissionIDs)+len(req.Permissions) > 1000 {
+			writeJSONError(w, http.StatusBadRequest, "too many permissions (max 1000)")
 			return
 		}
 		permIDs := make([]uuid.UUID, 0, len(req.PermissionIDs)+len(req.Permissions))
