@@ -20,9 +20,26 @@ func (s *HTTPServer) handleRoleTemplates(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"templates": roleTemplates})
 }
 
+// (#600 R34) apply is a security-control-shaped MUTATION endpoint that had
+// zero gates (no admin scope, no tenant header) while every sibling
+// mutation in the same mux is double-gated (handleRoleByID http.go:249
+// family), AND it fabricated {"created":true} with no persistence - the
+// lying-contract class deleted from auth in 3fcf9eb15. No role store is
+// wired here yet, so per the 501-canon (real path absent -> honest 501,
+// never fake success) the endpoint is gated and then fails honestly.
 func (s *HTTPServer) handleRoleTemplateApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	// Gate 1: admin scope (same single-source check as sibling mutations).
+	if !hasAdminScopeAny(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
+	// Gate 2: tenant context (fail-closed, mirrors handleRoleByID).
+	if r.Header.Get("X-Tenant-ID") == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
 		return
 	}
 	var req struct {
@@ -39,10 +56,13 @@ func (s *HTTPServer) handleRoleTemplateApply(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown template"})
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"role_name":   req.RoleName,
+	// Honest contract: no persistence exists. The template expansion is
+	// returned as a PREVIEW, never as a created role.
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error":       "role template apply is not implemented; no role was created",
 		"template":    req.Template,
+		"role_name":   req.RoleName,
 		"permissions": perms,
-		"created":     true,
+		"created":     false,
 	})
 }

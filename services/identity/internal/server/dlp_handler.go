@@ -104,7 +104,7 @@ func (r *dlpRepo) List(ctx context.Context, tenantID uuid.UUID) ([]*DLPPolicy, e
 	if r.pool == nil {
 		return []*DLPPolicy{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id,name,description,trigger,conditions,action,enabled,created_at,updated_at FROM dlp_policies WHERE tenant_id=$1 ORDER BY created_at DESC`, tenantID)
+	rows, err := r.pool.Query(ctx, `SELECT id,name,description,trigger,conditions,action,enabled,created_at,updated_at FROM dlp_policies WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 500`, tenantID)
 	if err != nil {
 		return nil, err
 	}

@@ -227,7 +227,8 @@ func (h *HTTPHandler) consentList(w http.ResponseWriter, r *http.Request, tenant
 		       COALESCE(reason, ''), created_at
 		FROM tenant_access_consents
 		WHERE tenant_id::text = $1
-		ORDER BY created_at DESC`, tenantID)
+		ORDER BY created_at DESC
+		LIMIT 500`, tenantID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to query consents"})
 		return

@@ -3,26 +3,8 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
-	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
-
-// dedupRecord tracks event deduplication operations.
-type dedupRecord struct {
-	ID                string `json:"id"`
-	OriginalCount     int    `json:"original_count"`
-	DeduplicatedCount int    `json:"deduplicated_count"`
-	RemovedCount      int    `json:"removed_count"`
-	Strategy          string `json:"strategy"`
-	ProcessedAt       string `json:"processed_at"`
-}
-
-var dedupStore = struct {
-	sync.RWMutex
-	records []dedupRecord
-}{records: []dedupRecord{}}
 
 // POST /api/v1/audit/events/deduplicate
 // Body: {"start_time": "...", "end_time": "...", "strategy": "exact|fuzzy"}
@@ -56,38 +38,15 @@ func (s *HTTPServer) handleEventDeduplicate(w http.ResponseWriter, r *http.Reque
 		req.EndTime = time.Now().UTC().Format(time.RFC3339)
 	}
 
-	// Simulate deduplication
-	originalCount := 15420
-	removedCount := 3120
-	dedupCount := originalCount - removedCount
-
-	record := dedupRecord{
-		ID:                uuid.New().String(),
-		OriginalCount:     originalCount,
-		DeduplicatedCount: dedupCount,
-		RemovedCount:      removedCount,
-		Strategy:          req.Strategy,
-		ProcessedAt:       time.Now().UTC().Format(time.RFC3339),
-	}
-
-	dedupStore.Lock()
-	dedupStore.records = append(dedupStore.records, record)
-	dedupStore.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":                 record.ID,
-		"original_count":     originalCount,
-		"deduplicated_count": dedupCount,
-		"removed_count":      removedCount,
-		"reduction_pct":      float64(removedCount) / float64(originalCount) * 100,
-		"strategy":           req.Strategy,
-		"start_time":         req.StartTime,
-		"end_time":           req.EndTime,
-		"processed_at":       record.ProcessedAt,
-		"dedup_examples": []map[string]any{
-			{"event_type": "user.login", "duplicates_removed": 1820, "reason": "same session retry within 5s"},
-			{"event_type": "token.refresh", "duplicates_removed": 980, "reason": "batch refresh same token"},
-			{"event_type": "policy.eval", "duplicates_removed": 320, "reason": "identical policy evaluation cached"},
-		},
+	// (#601 R34) the previous arm fabricated hardcoded counts
+	// (originalCount=15420, removedCount=3120 plus three per-type
+	// examples), appended them to an in-memory store, and answered 200
+	// "events removed" - fabricated success in the audit-integrity
+	// product itself. No dedup executor exists; fail honestly per the
+	// 501-canon instead of inventing numbers.
+	_ = req
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error": "event deduplication executor is not implemented; no events were removed or modified",
 	})
+	return
 }
