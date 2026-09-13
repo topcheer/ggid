@@ -79,12 +79,3 @@ func TestListPolicies_HonorsPaginationParams(t *testing.T) {
 		}
 	}
 }
-
-func strings592(body, key string) bool {
-	for i := 0; i+len(key) <= len(body); i++ {
-		if body[i:i+len(key)] == key {
-			return true
-		}
-	}
-	return false
-}
