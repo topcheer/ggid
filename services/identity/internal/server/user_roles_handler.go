@@ -61,9 +61,13 @@ func (h *HTTPHandler) handleUserRoles(ctx context.Context, userID uuid.UUID, w h
 			LEFT JOIN roles r ON r.id = ur.role_id
 			WHERE ur.user_id = $1 AND r.tenant_id = $2
 			ORDER BY ur.created_at DESC
+			LIMIT 200
 		`, userID, callerTenantID)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"roles": []UserRoleAssignment{}})
+			// (#593 R31) a DB outage must NOT read as "zero role
+			// assignments" for authorization-relevant data - match the
+			// rows.Err() 500 contract below instead of a fabricated 200.
+			writeJSONError(w, http.StatusInternalServerError, "failed to list user roles")
 			return
 		}
 		defer rows.Close()
