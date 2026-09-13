@@ -42,8 +42,19 @@ func (s *HTTPServer) handlePolicyVersioningConfig(w http.ResponseWriter, r *http
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if cfg.MaxVersionsPerPolicy < 1 {
-			writeJSONError(w, http.StatusBadRequest, "max_versions_per_policy must be at least 1")
+		// (#628 R44) floor-only validation: AutoArchiveAfterDays and
+		// RollbackWindowDays had NO checks (0 = archive immediately,
+		// negative = already expired, 1e9 = never). Canon: #626 1..3650.
+		if cfg.MaxVersionsPerPolicy < 1 || cfg.MaxVersionsPerPolicy > 1000 {
+			writeJSONError(w, http.StatusBadRequest, "max_versions_per_policy must be between 1 and 1000")
+			return
+		}
+		if cfg.AutoArchiveAfterDays < 1 || cfg.AutoArchiveAfterDays > 3650 {
+			writeJSONError(w, http.StatusBadRequest, "auto_archive_after_days must be between 1 and 3650")
+			return
+		}
+		if cfg.RollbackWindowDays < 1 || cfg.RollbackWindowDays > 3650 {
+			writeJSONError(w, http.StatusBadRequest, "rollback_window_days must be between 1 and 3650")
 			return
 		}
 		policyVersioningConfigP.Store(&cfg) // (#624 R43)

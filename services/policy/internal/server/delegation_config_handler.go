@@ -57,8 +57,15 @@ func (s *HTTPServer) handleDelegationConfig(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if cfg.MaxDelegationDepth < 1 {
-			writeJSONError(w, http.StatusBadRequest, "max_delegation_depth must be at least 1")
+		// (#628 R44) floor-only validation: depth had no ceiling and
+		// DelegationExpiryHours had NO check at all (0/negative/1e9 hours
+		// persisted). Family canon: #607 ttl bounds, #626 1..3650 days.
+		if cfg.MaxDelegationDepth < 1 || cfg.MaxDelegationDepth > 32 {
+			writeJSONError(w, http.StatusBadRequest, "max_delegation_depth must be between 1 and 32")
+			return
+		}
+		if cfg.DelegationExpiryHours < 1 || cfg.DelegationExpiryHours > 24*3650 {
+			writeJSONError(w, http.StatusBadRequest, "delegation_expiry_hours must be between 1 and 87600")
 			return
 		}
 		delegationConfigP.Store(&cfg) // (#624 R43)

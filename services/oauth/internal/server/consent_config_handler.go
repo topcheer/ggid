@@ -55,8 +55,10 @@ func handleConsentConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if cfg.ConsentExpiryDays < 1 {
-			writeJSONError(w, r, http.StatusBadRequest, "consent_expiry_days must be at least 1")
+		// (#628 R44) floor-only: no ceiling - 1e9 days overflowed expiry
+		// computations. Canon: #626 1..3650.
+		if cfg.ConsentExpiryDays < 1 || cfg.ConsentExpiryDays > 3650 {
+			writeJSONError(w, r, http.StatusBadRequest, "consent_expiry_days must be between 1 and 3650")
 			return
 		}
 		consentConfig.Store(&cfg) // (#624 R43)
