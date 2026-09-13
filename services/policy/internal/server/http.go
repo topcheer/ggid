@@ -645,6 +645,15 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusForbidden, "cannot assign instance-level role without platform admin privileges")
 			return
 		}
+		// (#575 F1 R28) privilege-based check instead of key enumeration
+		// alone: a Nil-tenant system role (the role_service.go tenant
+		// consistency check skips role.TenantID==uuid.Nil, so the key
+		// denylist was the ONLY protection there) is instance-level no
+		// matter what its Key says.
+		if role != nil && role.TenantID == uuid.Nil && role.SystemRole {
+			writeJSONError(w, http.StatusForbidden, "cannot assign instance-level role without platform admin privileges")
+			return
+		}
 	}
 
 	// Assign the role.
@@ -676,6 +685,22 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 	if reason, blocked := s.checkSODForAssignment(r.Context(), scopeID, userID, role.Key); blocked {
 		writeJSONError(w, http.StatusForbidden, "SoD violation: "+reason)
 		return
+	}
+	// (#575 F2 R28) target-user tenant validation: user_id was only
+	// format-checked, so tenant A's admin could bind tenant B's user into
+	// tenant A roles (cross-tenant user_roles rows). Mirror the #62 R30
+	// AttachPolicy principal check: the user must exist in the caller's
+	// tenant (404, not 403 - no existence oracle).
+	if s.policySvc != nil {
+		ok, err := s.policySvc.UserExistsInTenant(r.Context(), scopeID, userID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "user validation failed")
+			return
+		}
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "user not found in caller tenant")
+			return
+		}
 	}
 	if err := s.roleSvc.AssignRole(r.Context(), userID, roleID, "tenant", scopeID, grantedBy, nil); err != nil {
 		writeServiceError(w, err)

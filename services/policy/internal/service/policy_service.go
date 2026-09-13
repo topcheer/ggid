@@ -35,6 +35,12 @@ func NewPolicyService(policyRepo PolicyRepo) *PolicyService {
 	return &PolicyService{policyRepo: policyRepo}
 }
 
+// UserExistsInTenant (#575 F2 R28) backs the assign-role target-user
+// tenant check - same repo predicate the #62 R30 AttachPolicy path uses.
+func (s *PolicyService) UserExistsInTenant(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
+	return s.policyRepo.PrincipalExistsInTenant(ctx, tenantID, domain.PrincipalUser, userID)
+}
+
 // CreatePolicy creates a new ABAC policy.
 func (s *PolicyService) CreatePolicy(ctx context.Context, p *domain.Policy) (*domain.Policy, error) {
 	if p.Effect != domain.EffectAllow && p.Effect != domain.EffectDeny {
