@@ -78,6 +78,14 @@ func (s *HTTPServer) handleCorrelationRules(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusForbidden, "tenant context required to create rules")
 			return
 		}
+		// (#626 R43) alert_action was persisted verbatim; enforcement
+		// recognizes a closed set (mirror geofencing allow|deny|mfa canon).
+		switch req.AlertAction {
+		case "alert", "notify", "webhook", "email", "block_ip", "":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "alert_action must be one of alert, notify, webhook, email, block_ip")
+			return
+		}
 		rule := CorrelationRule{
 			ID: "cr-" + uuid.New().String()[:8], TenantID: callerTenant, Name: req.Name, EventPattern: req.EventPattern,
 			TimeWindow: req.TimeWindow, Threshold: req.Threshold, AlertAction: req.AlertAction,

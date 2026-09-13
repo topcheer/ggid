@@ -85,6 +85,12 @@ func handleScopeLifecycle(w http.ResponseWriter, r *http.Request) {
 		if req.AutoExpireDays == 0 {
 			req.AutoExpireDays = 90
 		}
+		// (#626 R43) negative and unbounded values were persisted verbatim;
+		// sibling canon (retention policies) enforces 30..3650.
+		if req.AutoExpireDays < 1 || req.AutoExpireDays > 3650 {
+			writeJSONError(w, r, http.StatusBadRequest, "auto_expire_days must be between 1 and 3650")
+			return
+		}
 		sl := ScopeLifecycle{
 			ScopeID:        fmt.Sprintf("scope-lc-%d", time.Now().UnixNano()%100000),
 			RequestedScope: req.RequestedScope,

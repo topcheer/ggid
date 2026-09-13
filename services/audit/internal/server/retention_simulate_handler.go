@@ -24,6 +24,12 @@ func (s *HTTPServer) handleRetentionSimulate(w http.ResponseWriter, r *http.Requ
 	if req.RetentionDays == 0 {
 		req.RetentionDays = 90
 	}
+	// (#626 R43) negative/unbounded values flowed into the report; sibling
+	// retention_policy_handler.go enforces 30..3650.
+	if req.RetentionDays < 1 || req.RetentionDays > 3650 {
+		writeJSONError(w, http.StatusBadRequest, "retention_days must be between 1 and 3650")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dry_run":               true,
 		"retention_days":        req.RetentionDays,

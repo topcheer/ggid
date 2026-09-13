@@ -47,8 +47,16 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if req.Type == "" || req.UserID == "" {
-			writeJSONError(w, http.StatusBadRequest, "type and user_id required")
+		// (#626 R43) DSR type is a closed regulatory set (GDPR Art.15-21);
+		// free text was persisted into the typed column verbatim.
+		switch req.Type {
+		case "access", "deletion", "portability", "rectification", "restriction", "objection":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "type must be one of access, deletion, portability, rectification, restriction, objection")
+			return
+		}
+		if req.UserID == "" {
+			writeJSONError(w, http.StatusBadRequest, "user_id required")
 			return
 		}
 		now := time.Now().UTC()
