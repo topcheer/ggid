@@ -6,6 +6,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	pb "github.com/ggid/ggid/api/gen/policy/v1"
@@ -50,7 +51,7 @@ func new575GRPC(role *domain.Role, userInTenant bool) (*RoleHandler, *r575UserRo
 	return NewRoleHandler(
 		service.NewRoleService(&r575RoleRepo{role: role}, nil, ur),
 		service.NewPolicyService(&r575PolicyRepo{userInTenant: userInTenant}),
-		nil,
+		nil, nil,
 	), ur
 }
 
@@ -132,5 +133,65 @@ func TestGRPCAssignRole_HappyPathStillAssigns(t *testing.T) {
 	}
 	if ur.assigns != 1 {
 		t.Fatalf("expected exactly one assign, got %d", ur.assigns)
+	}
+}
+
+// (#588 R30) the gRPC assign path must share the HTTP path's fail-closed SoD
+// posture: conflict -> PermissionDenied (zero writes); lookup error ->
+// Unavailable; clean -> assigns exactly once.
+func TestGRPCAssignRole_SoDConflictDenied(t *testing.T) {
+	scope := uuid.New()
+	roleID, userID := uuid.New(), uuid.New()
+	role := &domain.Role{ID: roleID, Key: "auditor", TenantID: scope}
+	h, ur := new575GRPC(role, true)
+	h.SetSODCheck(func(context.Context, uuid.UUID, uuid.UUID, string) (string, bool, error) {
+		return "admin+auditor conflict", true, nil
+	})
+
+	if _, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New())); err == nil {
+		t.Fatal("SoD conflict must be denied")
+	} else if got := grpcErr(t, err); got != codes.PermissionDenied {
+		t.Fatalf("conflict must be PermissionDenied, got %v", got)
+	}
+	if ur.assigns != 0 {
+		t.Fatalf("no write on SoD violation, got %d", ur.assigns)
+	}
+}
+
+func TestGRPCAssignRole_SoDUnavailableFailClosed(t *testing.T) {
+	scope := uuid.New()
+	roleID, userID := uuid.New(), uuid.New()
+	role := &domain.Role{ID: roleID, Key: "custom:plain", TenantID: scope}
+	h, ur := new575GRPC(role, true)
+	h.SetSODCheck(func(context.Context, uuid.UUID, uuid.UUID, string) (string, bool, error) {
+		return "", false, errors.New("pool saturated")
+	})
+
+	if _, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New())); err == nil {
+		t.Fatal("SoD lookup error must fail closed")
+	} else if got := grpcErr(t, err); got != codes.Unavailable {
+		t.Fatalf("lookup error must be Unavailable, got %v", got)
+	}
+	if ur.assigns != 0 {
+		t.Fatalf("no write on SoD unavailability, got %d", ur.assigns)
+	}
+}
+
+func TestGRPCAssignRole_SoDCleanAssignsOnce(t *testing.T) {
+	scope := uuid.New()
+	roleID, userID := uuid.New(), uuid.New()
+	role := &domain.Role{ID: roleID, Key: "custom:plain", TenantID: scope}
+	h, ur := new575GRPC(role, true)
+	called := 0
+	h.SetSODCheck(func(context.Context, uuid.UUID, uuid.UUID, string) (string, bool, error) {
+		called++
+		return "", false, nil
+	})
+
+	if _, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New())); err != nil {
+		t.Fatalf("clean SoD must assign, got %v", err)
+	}
+	if called != 1 || ur.assigns != 1 {
+		t.Fatalf("expected one check + one assign, got check=%d assign=%d", called, ur.assigns)
 	}
 }

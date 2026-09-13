@@ -95,7 +95,7 @@ func main() {
 	}
 
 	// Initialize gRPC handlers
-	roleHandler := handler.NewRoleHandler(roleSvc, policySvc, auditor)
+	roleHandler := handler.NewRoleHandler(roleSvc, policySvc, auditor, nil)
 	permHandler := handler.NewPermissionHandler(roleSvc)
 	policyHandler := handler.NewPolicyHandler(policySvc, evaluator)
 
@@ -142,6 +142,9 @@ func main() {
 	httpAPI.SetPool(db) // Enable DB-backed queries (RBAC route permissions, blast radius, etc.)
 	// Wire DB-backed campaign store for SOX-compliant access review persistence.
 	httpAPI.SetCampaignRepo(httpserver.NewCampaignRepo(db))
+	// (#588 R30) share the HTTP path's fail-closed SoD gate with the gRPC
+	// assign path (needs httpAPI constructed above, hence setter not ctor).
+	roleHandler.SetSODCheck(httpAPI.CheckSODForAssignment)
 	// Wire JIT request repository for PAM zero-standing privileges.
 	jitRepo := repository.NewJITRequestRepository(db)
 	if err := jitRepo.EnsureSchema(ctx); err != nil {

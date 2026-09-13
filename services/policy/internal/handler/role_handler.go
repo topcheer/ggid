@@ -22,10 +22,19 @@ type RoleHandler struct {
 	roleSvc   *service.RoleService
 	policySvc *service.PolicyService
 	auditor   *audit.Publisher
+	// sodCheck (#588 R30) is the fail-closed SoD gate shared with the HTTP
+	// assign path (wired in cmd/main over HTTPServer.CheckSODForAssignment);
+	// nil skips (zero-value/test compatibility).
+	sodCheck func(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error)
 }
 
-func NewRoleHandler(roleSvc *service.RoleService, policySvc *service.PolicyService, auditor *audit.Publisher) *RoleHandler {
-	return &RoleHandler{roleSvc: roleSvc, policySvc: policySvc, auditor: auditor}
+// SetSODCheck injects the fail-closed SoD gate (#588 R30); see RoleHandler.
+func (h *RoleHandler) SetSODCheck(f func(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error)) {
+	h.sodCheck = f
+}
+
+func NewRoleHandler(roleSvc *service.RoleService, policySvc *service.PolicyService, auditor *audit.Publisher, sodCheck func(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error)) *RoleHandler {
+	return &RoleHandler{roleSvc: roleSvc, policySvc: policySvc, auditor: auditor, sodCheck: sodCheck}
 }
 
 func (h *RoleHandler) CreateRole(ctx context.Context, req *pb.CreateRoleRequest) (*pb.Role, error) {
@@ -162,6 +171,18 @@ func (h *RoleHandler) AssignRole(ctx context.Context, req *pb.AssignRoleRequest)
 	}
 	if role != nil && role.TenantID == uuid.Nil && role.SystemRole {
 		return nil, status.Error(codes.PermissionDenied, "instance-level roles cannot be assigned via gRPC")
+	}
+	// (#588 R30) SoD gate mirroring the HTTP path's fail-closed posture:
+	// violation -> PermissionDenied; lookup error -> Unavailable; the
+	// assignment never proceeds when the check cannot run.
+	if h.sodCheck != nil {
+		reason, blocked, err := h.sodCheck(ctx, scopeID, userID, role.Key)
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "SoD check unavailable")
+		}
+		if blocked {
+			return nil, status.Error(codes.PermissionDenied, "SoD violation: "+reason)
+		}
 	}
 	if h.policySvc != nil {
 		ok, err := h.policySvc.UserExistsInTenant(ctx, scopeID, userID)

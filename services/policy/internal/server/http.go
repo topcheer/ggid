@@ -544,6 +544,13 @@ func (s *HTTPServer) handleSetRoleParent(w http.ResponseWriter, r *http.Request,
 // disable itself on transient DB errors - lookup failures now surface as
 // errors (caller maps to 503) instead of the old log-and-allow. The
 // nil-pool skip is preserved for the zero-value test server.
+// CheckSODForAssignment is the exported wrapper over checkSODForAssignment
+// so cmd wiring can hand the fail-closed SoD gate to the gRPC role handler
+// (#588 R30) without an import cycle.
+func (s *HTTPServer) CheckSODForAssignment(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error) {
+	return s.checkSODForAssignment(ctx, tenantID, userID, newRoleKey)
+}
+
 func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error) {
 	if newRoleKey == "" || userID == uuid.Nil || tenantID == uuid.Nil {
 		return "", false, nil
