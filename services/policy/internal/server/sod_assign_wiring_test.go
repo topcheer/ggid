@@ -15,13 +15,13 @@ import (
 // Nil-pool servers must keep the historical behavior: no SoD data, no block.
 func TestCheckSODForAssignment_NilPoolPasses(t *testing.T) {
 	s := NewHTTPServer(nil, nil, nil)
-	if reason, blocked := s.checkSODForAssignment(context.Background(), uuid.New(), uuid.New(), "admin"); blocked {
+	if reason, blocked, err := s.checkSODForAssignment(context.Background(), uuid.New(), uuid.New(), "admin"); err != nil || blocked {
 		t.Fatalf("nil pool must not block, got reason=%q", reason)
 	}
-	if _, blocked := s.checkSODForAssignment(context.Background(), uuid.Nil, uuid.New(), "admin"); blocked {
+	if _, blocked, err := s.checkSODForAssignment(context.Background(), uuid.Nil, uuid.New(), "admin"); err != nil || blocked {
 		t.Fatal("nil tenant must not block")
 	}
-	if _, blocked := s.checkSODForAssignment(context.Background(), uuid.New(), uuid.New(), ""); blocked {
+	if _, blocked, err := s.checkSODForAssignment(context.Background(), uuid.New(), uuid.New(), ""); err != nil || blocked {
 		t.Fatal("empty role key must not block")
 	}
 }

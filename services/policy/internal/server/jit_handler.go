@@ -251,7 +251,14 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 		// (#65 R31) SoD enforcement on the JIT path too - it grants a real
 		// role via AssignRole and must not bypass separation of duties.
 		// Checked BEFORE the DB approval commit, like the privilege gates.
-		if reason, blocked := s.checkSODForAssignment(r.Context(), tc.TenantID, jitReq.UserID, role.Key); blocked {
+		// (#586 R29) fail-closed: lookup errors reject the approval (503)
+		// instead of skip-and-allow.
+		reason, blocked, sodErr := s.checkSODForAssignment(r.Context(), tc.TenantID, jitReq.UserID, role.Key)
+		if sodErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "SoD check unavailable; approval rejected")
+			return
+		}
+		if blocked {
 			writeJSONError(w, http.StatusForbidden, "SoD violation: "+reason)
 			return
 		}

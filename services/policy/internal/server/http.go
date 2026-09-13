@@ -540,39 +540,61 @@ func (s *HTTPServer) handleSetRoleParent(w http.ResponseWriter, r *http.Request,
 // rules (sodRepo). Returns (reason, true) when the assignment must be
 // denied. Lookup failures log loudly and allow the assignment (the control
 // is new wiring; a broken join query must not brick all role management).
-func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool) {
-	if s.pool == nil || newRoleKey == "" || userID == uuid.Nil || tenantID == uuid.Nil {
-		return "", false
+// (#586 R29) Fail-closed posture: a compliance CONTROL must not silently
+// disable itself on transient DB errors - lookup failures now surface as
+// errors (caller maps to 503) instead of the old log-and-allow. The
+// nil-pool skip is preserved for the zero-value test server.
+func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID uuid.UUID, newRoleKey string) (string, bool, error) {
+	if newRoleKey == "" || userID == uuid.Nil || tenantID == uuid.Nil {
+		return "", false, nil
 	}
-	current := []string{}
+	current, err := sodLoadCurrentRoles(ctx, s, userID, tenantID)
+	if err != nil {
+		slog.Warn("sod: failed to load current roles; failing closed (#586)", "error", err)
+		return "", false, fmt.Errorf("load current roles: %w", err)
+	}
+
+	test := append(current, newRoleKey)
+	if v := service.CheckSoD(ctx, userID, test); len(v) > 0 {
+		return v[0].Reason, true, nil
+	}
+	if s.sodRepo != nil {
+		vs, err := s.sodRepo.CheckSoD(ctx, tenantID, userID, test)
+		if err != nil {
+			slog.Warn("sod: DB rule check failed; failing closed (#586)", "error", err)
+			return "", false, fmt.Errorf("sod rule check: %w", err)
+		}
+		if len(vs) > 0 {
+			return vs[0].Reason, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// sodLoadCurrentRoles fetches the user's currently-held role keys. It is a
+// package seam so tests can drive the fail-closed path without a live pool;
+// prod implementation reads via s.pool (nil pool = no roles, skip).
+var sodLoadCurrentRoles = func(ctx context.Context, s *HTTPServer, userID, tenantID uuid.UUID) ([]string, error) {
+	if s.pool == nil {
+		return nil, nil
+	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT r.key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
 		 WHERE ur.user_id = $1 AND r.tenant_id = $2`,
 		userID, tenantID)
 	if err != nil {
-		slog.Warn("sod: failed to load current roles; skipping SoD check", "error", err)
-		return "", false
+		return nil, err
 	}
 	defer rows.Close()
+	current := []string{}
 	for rows.Next() {
 		var k string
-		if rows.Scan(&k) == nil {
-			current = append(current, k)
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
 		}
+		current = append(current, k)
 	}
-
-	test := append(current, newRoleKey)
-	if v := service.CheckSoD(ctx, userID, test); len(v) > 0 {
-		return v[0].Reason, true
-	}
-	if s.sodRepo != nil {
-		if vs, err := s.sodRepo.CheckSoD(ctx, tenantID, userID, test); err == nil && len(vs) > 0 {
-			return vs[0].Reason, true
-		} else if err != nil {
-			slog.Warn("sod: DB rule check failed; skipping", "error", err)
-		}
-	}
-	return "", false
+	return current, rows.Err()
 }
 
 // POST /api/v1/roles/{id}/bulk-assign — assign a role to multiple users at once.
@@ -682,7 +704,14 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 	// (#65 R31) Separation-of-duties enforcement: reject assignments that
 	// would put conflicting roles on one user (previously zero wiring -
 	// CanAssignRole had no callers and tenant DB rules were never read).
-	if reason, blocked := s.checkSODForAssignment(r.Context(), scopeID, userID, role.Key); blocked {
+	// (#586 R29) fail-closed: lookup errors reject the assignment (503)
+	// instead of the old skip-and-allow.
+	reason, blocked, sodErr := s.checkSODForAssignment(r.Context(), scopeID, userID, role.Key)
+	if sodErr != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "SoD check unavailable; assignment rejected")
+		return
+	}
+	if blocked {
 		writeJSONError(w, http.StatusForbidden, "SoD violation: "+reason)
 		return
 	}
