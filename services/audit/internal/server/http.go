@@ -889,7 +889,15 @@ func (s *HTTPServer) handleCorrelate(w http.ResponseWriter, r *http.Request) {
 	}
 	dur, err := time.ParseDuration(timeRangeStr)
 	if err != nil || dur <= 0 {
-		dur = time.Hour
+		// (#596 C2 R32) a garbage/negative window used to silently become 1h
+		// - the caller believed they scanned a wider window. Honest 400;
+		// canon: itdr_handler window clamp (168h upper bound).
+		writeJSONErrorR(w, r, http.StatusBadRequest, "time_range must be a positive duration (e.g. 24h, max 168h)")
+		return
+	}
+	if dur > 168*time.Hour {
+		writeJSONErrorR(w, r, http.StatusBadRequest, "time_range capped at 168h")
+		return
 	}
 
 	// Fetch events
@@ -1239,8 +1247,17 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logic := r.URL.Query().Get("logic")
-	if logic != "or" {
+	// (#596 C2 R32) only lowercase "or" selected OR - 'OR'/'Or'/garbage
+	// silently combined with AND, rewriting retrieval semantics with no
+	// signal. Case-insensitive accept, honest 400 otherwise.
+	switch strings.ToLower(logic) {
+	case "or":
+		logic = "or"
+	case "and", "":
 		logic = "and"
+	default:
+		writeJSONErrorR(w, r, http.StatusBadRequest, "logic must be and or or")
+		return
 	}
 
 	// Parse query terms (space-separated)
@@ -1606,6 +1623,26 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		}
 		if req.Severity == "" {
 			req.Severity = "warning"
+		}
+		// (#595 R32) only ==0 had a default; negatives/huge values persisted
+		// verbatim and the consumer's count >= threshold made a negative
+		// threshold fire every eval (alert flooding) while a huge one (or a
+		// negative window putting the cutoff in the future) never fired -
+		// a tenant's detector was silently dead. Canon: usage_handler :185,
+		// compliance_config_handler :71.
+		if req.Threshold < 1 || req.Threshold > 1000000 {
+			writeJSONErrorR(w, r, http.StatusBadRequest, "threshold must be between 1 and 1000000")
+			return
+		}
+		if req.WindowMins < 1 || req.WindowMins > 1440 {
+			writeJSONErrorR(w, r, http.StatusBadRequest, "window_minutes must be between 1 and 1440")
+			return
+		}
+		switch req.Severity {
+		case "info", "warning", "high", "critical": // high is live contract (http_test anomaly PUT fixture)
+		default:
+			writeJSONErrorR(w, r, http.StatusBadRequest, "severity must be info|warning|high|critical")
+			return
 		}
 		if callerTenant == "" {
 			// platform:admin without a tenant header cannot own a rule
