@@ -43,9 +43,11 @@ func handleClientScopes(w http.ResponseWriter, r *http.Request) {
 		// (oauth_service.go:227/:393): this binding path used to persist
 		// caller-supplied scopes verbatim, so a tenant admin could grant a
 		// client admin/platform:*/tenant:* scopes that the create/update
-		// paths strip. NOTE: the tenant-vs-clientID comparison leg remains
-		// open - it needs the real client store wired here (the mapRepo seam
-		// is the #53 fabricated-store family).
+		// paths strip. (#515 R44 note) the tenant-vs-clientID comparison
+		// leg noted open below is now SUBSTANTIALLY covered upstream: the
+		// #226 R90 chokepoint (server.go GetClientForAuth ownership gate)
+		// 404s any cross-tenant client_id before this handler runs. The
+		// mapRepo real-store wiring remains the #53 fabricated-store item.
 		safe := service.FilterSafeScopes(req.Scopes)
 		data := map[string]any{
 			"client_id": clientID, "scopes": safe, "updated_at": time.Now().UTC(),
