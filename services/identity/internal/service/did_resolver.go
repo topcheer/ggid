@@ -112,32 +112,40 @@ const didCacheMax = 1024
 // didDocMaxBytes caps a did:web document download (caller-controlled URL).
 const didDocMaxBytes = 1 << 20 // 1MB
 
+// didSSRFDialContext is the SECURITY (R210) dial guard: blocks
+// private/loopback/link-local targets for did:web resolution.
+func didSSRFDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, _ := net.SplitHostPort(addr)
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
+		return nil, fmt.Errorf("did:web SSRF blocked: localhost")
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return nil, fmt.Errorf("did:web SSRF blocked: %s", ip)
+		}
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+}
+
+// (#603 R35) shared client: the transport+client used to be rebuilt on
+// every cache-miss call - each TTL-expired DID re-minted a Transport
+// whose idle connection pool only returned at GC. The SSRF dial guard is
+// stateless, so one package-level client is reused.
+var didHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		DialContext: didSSRFDialContext,
+	},
+}
+
 func (r *DIDResolver) resolveDIDWeb(suffix string) (*DIDDocument, error) {
 	domain := strings.ReplaceAll(suffix, "/", "/.well-known/")
 	url := fmt.Sprintf("https://%s/.well-known/did.json", strings.SplitN(domain, "/", 2)[0])
-	// SECURITY (R210): SSRF protection — block private/loopback/link-local IPs.
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, _ := net.SplitHostPort(addr)
-			// Block localhost and private IPs.
-			if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
-				return nil, fmt.Errorf("did:web SSRF blocked: localhost")
-			}
-			ips, err := net.LookupIP(host)
-			if err != nil {
-				return nil, err
-			}
-			for _, ip := range ips {
-				if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-					return nil, fmt.Errorf("did:web SSRF blocked: %s", ip)
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
-		},
-	}
-	didHTTPClient := &http.Client{Timeout: 10 * time.Second, Transport: transport}
-
 	resp, err := didHTTPClient.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("did:web fetch failed: %w", err)

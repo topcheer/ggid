@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var jitHTTPClient = &http.Client{Timeout: 10 * time.Second} // (#603 R35) package-level: was rebuilt per JIT provision call (jml_engine.go:59 reuse pattern)
+
 // JITMapping defines how external IdP attributes map to GGID users + roles.
 type JITMapping struct {
 	ID            uuid.UUID      `json:"id"`
@@ -368,8 +370,6 @@ func (h *HTTPHandler) provisionUserViaHTTP(tenantID uuid.UUID, email, username s
 		"username": username,
 		"status":   "active",
 	})
-
-	var jitHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 	// Check if user exists first (GET by email).
 	checkResp, err := jitHTTPClient.Get(identityURL + "/api/v1/users?email=" + url.QueryEscape(email))
