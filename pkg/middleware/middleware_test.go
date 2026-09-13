@@ -155,3 +155,18 @@ func TestFromContext_Empty(t *testing.T) {
 		t.Errorf("expected empty string, got %q", id)
 	}
 }
+
+// (#570 E2 R325) HSTS X-Forwarded-Proto gate: only honored from
+// private-network remotes (twin parity with gateway security_headers).
+func TestIsPrivateRemoteAddr_R325(t *testing.T) {
+	for _, yes := range []string{"10.0.0.1:1", "192.168.1.1:1", "172.16.0.1:1", "172.31.9.9:1", "127.0.0.1:1", "::1"} {
+		if !isPrivateRemoteAddr(yes) {
+			t.Errorf("%s should be private (#570 E2 R325)", yes)
+		}
+	}
+	for _, no := range []string{"8.8.8.8:1", "172.32.0.1:1", "1.2.3.4:1"} {
+		if isPrivateRemoteAddr(no) {
+			t.Errorf("%s should NOT be private (#570 E2 R325)", no)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -131,9 +132,20 @@ func (p *vaultTransitKeyProvider) fetchPublicKey(ctx context.Context) (crypto.Pu
 		return nil, "", fmt.Errorf("no key versions in vault response")
 	}
 
-	// Get latest version
-	latestVer := data["latest_version"].(json.Number)
-	latestKey, ok := keys[string(latestVer)].(map[string]any)
+	// Get latest version. (#570 E1 R325) doRequest decodes WITHOUT
+	// UseNumber(), so stdlib yields float64 here - the historical
+	// `.(json.Number)` single-result assertion panicked on EVERY
+	// successful key read (startup crash on vault-configured boots).
+	// Dual-form keeps json.Number semantics if a decoder ever opts in.
+	latestVer := ""
+	if n, isNum := data["latest_version"].(json.Number); isNum {
+		latestVer = n.String()
+	} else if f, isFloat := data["latest_version"].(float64); isFloat {
+		latestVer = strconv.FormatFloat(f, 'f', -1, 64)
+	} else {
+		return nil, "", fmt.Errorf("vault response missing numeric latest_version")
+	}
+	latestKey, ok := keys[latestVer].(map[string]any)
 	if !ok {
 		// try numeric index
 		for _, v := range keys {

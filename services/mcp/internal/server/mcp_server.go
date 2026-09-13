@@ -669,8 +669,13 @@ func resolveBaseURL(r *http.Request) string {
 	if u := os.Getenv("OAUTH_ISSUER_URL"); u != "" {
 		return u
 	}
+	// (#570 E3 R325) X-Forwarded-Proto is client-forgeable and previously
+	// forced the https scheme (and the value lands in WWW-Authenticate
+	// resource_metadata that MCP clients auto-follow). Scheme now derives
+	// from the actual transport only; deployments behind a TLS terminator
+	// should pin OAUTH_ISSUER_URL above.
 	scheme := "https"
-	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") == "" {
+	if r.TLS == nil {
 		scheme = "http"
 	}
 	return scheme + "://" + r.Host

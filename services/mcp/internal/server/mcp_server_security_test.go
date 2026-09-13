@@ -87,9 +87,9 @@ func TestMCP_ToolWithNoScopesAccessibleToAnyone(t *testing.T) {
 
 	// Add a tool with no RequiredScopes
 	s.registry.RegisterTool(tools.Tool{
-		Name:        "admin_only_operation",
-		Description: "A sensitive operation with no scope requirement",
-		InputSchema: map[string]any{"type": "object"},
+		Name:           "admin_only_operation",
+		Description:    "A sensitive operation with no scope requirement",
+		InputSchema:    map[string]any{"type": "object"},
 		RequiredScopes: []string{}, // BUG: Empty slice means no scope required
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			return map[string]any{"executed": true}, nil
@@ -246,4 +246,19 @@ func (s *Server) Register(tool tools.Tool) {
 	// Access the registry - in real code this would be public or have a proper method
 	// For testing, we'll just reassign the registry
 	// (This is a hack for testing purposes)
+}
+
+// (#570 E3 R325) resolveBaseURL must not let a forged
+// X-Forwarded-Proto force the https scheme.
+func TestResolveBaseURL_NoXFPTrust_R325(t *testing.T) {
+	t.Setenv("OAUTH_ISSUER_URL", "")
+	req := httptest.NewRequest("GET", "http://example.internal/mcp", nil)
+	req.Header.Set("X-Forwarded-Proto", "https") // forged
+	if got := resolveBaseURL(req); got != "http://example.internal" {
+		t.Fatalf("forged XFP forced https: %q (#570 E3 R325)", got)
+	}
+	req2 := httptest.NewRequest("GET", "https://example.internal/mcp", nil)
+	if got := resolveBaseURL(req2); got != "https://example.internal" {
+		t.Fatalf("real TLS scheme lost: %q (#570 E3 R325)", got)
+	}
 }

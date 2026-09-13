@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,11 +107,39 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-XSS-Protection", "1; mode=block")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		// (#570 E2 R325) twin parity with the gateway SecurityHeaders
+		// (security_headers.go:90): X-Forwarded-Proto is client-forgeable,
+		// only honor it from private-network (proxy) remotes.
+		if r.TLS != nil || (r.Header.Get("X-Forwarded-Proto") == "https" && isPrivateRemoteAddr(r.RemoteAddr)) {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isPrivateRemoteAddr mirrors the gateway isTrustedProxyHost semantics:
+// loopback or RFC1918 source only.
+func isPrivateRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	if host == "::1" || strings.HasPrefix(host, "127.") {
+		return true
+	}
+	if strings.HasPrefix(host, "10.") || strings.HasPrefix(host, "192.168.") {
+		return true
+	}
+	if strings.HasPrefix(host, "172.") {
+		parts := strings.Split(host, ".")
+		if len(parts) >= 2 {
+			octet, _ := strconv.Atoi(parts[1])
+			if octet >= 16 && octet <= 31 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RequestID adds a unique request ID to the context and response header.
