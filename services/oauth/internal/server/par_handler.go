@@ -45,6 +45,14 @@ func handlePAR(w http.ResponseWriter, r *http.Request) {
 		if req.ExpirySecs <= 0 {
 			req.ExpirySecs = 60 // RFC 9126: recommended 60s
 		}
+		// (#568 D1 R324) upper cap: >9e9 overflows int64 Duration into a
+		// negative/past ExpiresAt and mid-range values persist effectively
+		// immortal request_uri entries (oauth_par_store has no TTL sweep).
+		// RFC 9126 recommends 60s; cap at 600 (sdjwt 1..86400 sibling #90).
+		if req.ExpirySecs > 600 {
+			writeJSONError(w, r, http.StatusBadRequest, "expiry_secs exceeds maximum of 600")
+			return
+		}
 
 		now := time.Now().UTC()
 		requestURI := "urn:ietf:params:oauth:request_uri:" + uuid.New().String()

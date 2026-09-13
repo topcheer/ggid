@@ -50,6 +50,14 @@ func (h *Handler) handleReplayCheck(w http.ResponseWriter, r *http.Request) {
 	if req.TimestampWindowSeconds <= 0 {
 		req.TimestampWindowSeconds = 30
 	}
+	// (#568 D5 R324) upper cap: a huge window overflows windowEnd into the
+	// past -> every token reports "not a replay" (fail-open of the replay
+	// control) and the window*2 cleanup likewise overflows so entries are
+	// never swept. Clamp to 1..3600.
+	if req.TimestampWindowSeconds > 3600 {
+		writeError(w, http.StatusBadRequest, "timestamp_window_seconds exceeds maximum of 3600")
+		return
+	}
 
 	// Compute hash
 	hsum := sha256.Sum256([]byte(req.RequestData))

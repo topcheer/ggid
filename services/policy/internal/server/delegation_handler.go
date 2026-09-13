@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,14 +58,28 @@ func (s *HTTPServer) handleDelegate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
-	delegatorID := parseUUIDSafe(delegatorIDStr)
+	// (#569 D2 R324) strict parse: garbage -> 400, never a silent Nil flow.
+	delegatorID, err := parseUUIDStrict(delegatorIDStr)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid user identity"})
+		return
+	}
 	// SECURITY: extract tenant from header for isolation
-	tenantID := parseUUIDSafe(r.Header.Get("X-Tenant-ID"))
+	tenantID, err := parseUUIDStrict(r.Header.Get("X-Tenant-ID"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant header"})
+		return
+	}
+	delegateeID, err := parseUUIDStrict(req.DelegateeID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid delegatee_id"})
+		return
+	}
 	d, err := s.policySvc.DelegatePermissions(
 		r.Context(),
 		tenantID,
 		delegatorID,
-		parseUUIDSafe(req.DelegateeID),
+		delegateeID,
 		req.Permissions, hours,
 	)
 	if err != nil {
@@ -85,8 +100,17 @@ func (s *HTTPServer) handleListDelegations(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	userID := parseUUIDSafe(r.URL.Query().Get("user_id"))
-	tenantUUID := parseUUIDSafe(tid)
+	// (#569 D2 R324) strict parse on the list path too.
+	userID, err := parseUUIDStrict(r.URL.Query().Get("user_id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid user_id"})
+		return
+	}
+	tenantUUID, err := parseUUIDStrict(tid)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant header"})
+		return
+	}
 	delegations, err := s.policySvc.ListDelegations(context.Background(), tenantUUID, userID)
 	if err != nil {
 		log.Printf("delegation list error: %v", err)
@@ -96,7 +120,9 @@ func (s *HTTPServer) handleListDelegations(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"delegations": delegations})
 }
 
-func parseUUIDSafe(s string) uuid.UUID {
-	id, _ := uuid.Parse(s)
-	return id
+// parseUUIDStrict (#569 D2 R324) replaces the swallowed-error variant:
+// malformed IDs returned 400 instead of silently flowing uuid.Nil into
+// delegation writes (Nil-tenant rows invisible to every real-tenant query).
+func parseUUIDStrict(s string) (uuid.UUID, error) {
+	return uuid.Parse(strings.TrimSpace(s))
 }

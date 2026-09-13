@@ -119,6 +119,13 @@ func (s *HTTPServer) createReviewCampaign(w http.ResponseWriter, r *http.Request
 	if req.DeadlineHours <= 0 {
 		req.DeadlineHours = 168 // default 7 days
 	}
+	// (#568 D3 R324) sibling cap of access_request 720h (#471 R264):
+	// >~2.56e6 hours wraps the Duration negative (past-deadline campaign)
+	// and huge-but-positive values persist 100-year campaigns.
+	if req.DeadlineHours > 720 {
+		writeJSONError(w, http.StatusBadRequest, "deadline_hours exceeds maximum of 720")
+		return
+	}
 
 	now := time.Now().UTC()
 	c := &ReviewCampaign{
