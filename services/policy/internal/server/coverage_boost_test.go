@@ -147,19 +147,25 @@ func (m *testRoleRepo) GetRolePermissions(_ context.Context, roleIDs []uuid.UUID
 	return result, nil
 }
 
-func (m *testRoleRepo) GetAncestorChain(_ context.Context, roleID uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
+func (m *testRoleRepo) GetAncestorChain(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
+	seen := map[uuid.UUID]bool{}
 	var chain []uuid.UUID
-	current := roleID
-	for i := 0; i < 100; i++ {
-		r, ok := m.roles[current]
-		if !ok {
-			break
+	for _, roleID := range roleIDs {
+		current := roleID
+		for i := 0; i < 100; i++ {
+			r, ok := m.roles[current]
+			if !ok {
+				break
+			}
+			if !seen[current] {
+				seen[current] = true
+				chain = append(chain, current)
+			}
+			if r.ParentRoleID == nil {
+				break
+			}
+			current = *r.ParentRoleID
 		}
-		chain = append(chain, current)
-		if r.ParentRoleID == nil {
-			break
-		}
-		current = *r.ParentRoleID
 	}
 	return chain, nil
 }

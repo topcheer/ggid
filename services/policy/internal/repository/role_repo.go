@@ -155,17 +155,20 @@ func (r *RoleRepository) Delete(ctx context.Context, id uuid.UUID, tenantID uuid
 // the SAME row (tautology) and the recursion step had no tenant filter, so a
 // cross-tenant parent_role_id link walked into foreign tenants. The caller
 // tenant is now a bound parameter on both steps.
-func (r *RoleRepository) GetAncestorChain(ctx context.Context, roleID, tenantID uuid.UUID) ([]uuid.UUID, error) {
+// (#565 F7a R30) batch signature: the evaluator used to call this once per
+// user role on every policy evaluation (N serial recursive CTEs); seeds are
+// now ANY($1) - UNION dedupes shared ancestors across seeds.
+func (r *RoleRepository) GetAncestorChain(ctx context.Context, roleIDs []uuid.UUID, tenantID uuid.UUID) ([]uuid.UUID, error) {
 	query := `
 		WITH RECURSIVE role_tree AS (
-			SELECT id, parent_role_id FROM roles WHERE id = $1 AND tenant_id = $2
+			SELECT id, parent_role_id FROM roles WHERE id = ANY($1) AND tenant_id = $2
 			UNION
 			SELECT r.id, r.parent_role_id FROM roles r
 			JOIN role_tree rt ON r.id = rt.parent_role_id
 			WHERE r.tenant_id = $2
 		)
 		SELECT id FROM role_tree`
-	rows, err := r.db.Query(ctx, query, roleID, tenantID)
+	rows, err := r.db.Query(ctx, query, roleIDs, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("get role chain: %w", err)
 	}

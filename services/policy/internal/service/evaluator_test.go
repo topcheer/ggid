@@ -18,14 +18,32 @@ type mockRoleReader struct {
 	permissionsErr  error
 }
 
-func (m *mockRoleReader) GetAncestorChain(_ context.Context, roleID uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
+func (m *mockRoleReader) GetAncestorChain(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) ([]uuid.UUID, error) {
 	if m.ancestorErr != nil {
 		return nil, m.ancestorErr
 	}
-	if chain, ok := m.ancestorChain[roleID]; ok {
-		return chain, nil
+	seen := map[uuid.UUID]bool{}
+	var out []uuid.UUID
+	for _, roleID := range roleIDs {
+		if chain, ok := m.ancestorChain[roleID]; ok {
+			for _, id := range chain {
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		}
 	}
-	return []uuid.UUID{roleID}, nil // default: just the role itself
+	if out != nil {
+		return out, nil
+	}
+	// default: unmatched seeds fall back to themselves
+	for _, roleID := range roleIDs {
+		if !seen[roleID] {
+			out = append(out, roleID)
+		}
+	}
+	return out, nil
 }
 
 func (m *mockRoleReader) GetRolePermissions(_ context.Context, roleIDs []uuid.UUID, _ uuid.UUID) ([]*domain.Permission, error) {
