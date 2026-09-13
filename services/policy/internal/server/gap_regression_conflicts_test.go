@@ -30,12 +30,12 @@ func TestGapRegression_ConflictsDetect_ReturnsConflictPairs(t *testing.T) {
 	// Each pair must have required fields when present
 	for _, p := range pairs {
 		first := p.(map[string]any)
-	requiredFields := []string{"policy_a", "policy_b", "rule", "overlap_type", "severity", "detail"}
-	for _, field := range requiredFields {
-		if _, exists := first[field]; !exists {
-			t.Errorf("conflict pair missing field: %s", field)
+		requiredFields := []string{"policy_a", "policy_b", "rule", "overlap_type", "severity", "detail"}
+		for _, field := range requiredFields {
+			if _, exists := first[field]; !exists {
+				t.Errorf("conflict pair missing field: %s", field)
+			}
 		}
-	}
 	}
 }
 

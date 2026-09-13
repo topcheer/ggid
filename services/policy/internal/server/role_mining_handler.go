@@ -17,9 +17,9 @@ func (s *HTTPServer) handleRoleMining(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id": userID,
+		"user_id":              userID,
 		"assigned_permissions": []string{"users.read", "users.write", "policies.manage", "audit.read", "orgs.manage", "secrets.access"},
-		"used_permissions": []string{"users.read", "audit.read"},
+		"used_permissions":     []string{"users.read", "audit.read"},
 		"unused_permissions": []map[string]any{
 			{"permission": "users.write", "last_used": "never", "days_unused": 90},
 			{"permission": "policies.manage", "last_used": "2026-06-01", "days_unused": 42},
@@ -34,7 +34,7 @@ func (s *HTTPServer) handleRoleMining(w http.ResponseWriter, r *http.Request) {
 			{"role": "auditor_readonly", "match_pct": 95, "covers": []string{"users.read", "audit.read"}},
 			{"role": "analyst", "match_pct": 82, "covers": []string{"users.read", "audit.read", "policies.read"}},
 		},
-		"current_role":     "admin",
+		"current_role":          "admin",
 		"least_privilege_score": 33,
 	})
 }

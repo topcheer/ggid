@@ -6,8 +6,8 @@ import (
 )
 
 type LifecycleStage struct {
-	Stage  string `json:"stage"`
-	Count  int    `json:"count"`
+	Stage          string  `json:"stage"`
+	Count          int     `json:"count"`
 	AvgDaysInStage float64 `json:"avg_time_in_stage_days"`
 }
 

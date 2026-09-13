@@ -6,18 +6,18 @@ import (
 )
 
 type RiskScoringWeights struct {
-	GeoVelocity      float64 `json:"geo_velocity"`
-	IPReputation     float64 `json:"ip_reputation"`
+	GeoVelocity       float64 `json:"geo_velocity"`
+	IPReputation      float64 `json:"ip_reputation"`
 	DeviceFamiliarity float64 `json:"device_familiarity"`
-	TimeAnomaly      float64 `json:"time_anomaly"`
-	FailedAttempts   float64 `json:"failed_attempts"`
+	TimeAnomaly       float64 `json:"time_anomaly"`
+	FailedAttempts    float64 `json:"failed_attempts"`
 }
 
 type RiskThreshold struct {
-	Level   string  `json:"level"`
+	Level    string  `json:"level"`
 	MinScore float64 `json:"min_score"`
 	MaxScore float64 `json:"max_score"`
-	Action  string  `json:"action"`
+	Action   string  `json:"action"`
 }
 
 type RiskScoringConfig struct {

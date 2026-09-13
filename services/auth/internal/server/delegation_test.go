@@ -60,7 +60,7 @@ func TestDelegation_ValidateDelegation(t *testing.T) {
 			name: "missing delegator",
 			d: UserDelegation{
 				DelegateeID: uuid.New().String(),
-				Scopes: []string{"read"}, ExpiresAt: time.Now().Add(time.Hour),
+				Scopes:      []string{"read"}, ExpiresAt: time.Now().Add(time.Hour),
 			},
 			wantErr: true,
 		},

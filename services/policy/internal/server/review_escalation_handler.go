@@ -11,12 +11,12 @@ import (
 
 // escalationRecord represents an escalated access review.
 type escalationRecord struct {
-	ID           string `json:"id"`
-	ReviewID     string `json:"review_id"`
-	EscalatedTo  string `json:"escalated_to"`
-	Reason       string `json:"reason"`
-	EscalatedAt  string `json:"escalated_at"`
-	Status       string `json:"status"` // escalated, resolved, re_escalated
+	ID               string `json:"id"`
+	ReviewID         string `json:"review_id"`
+	EscalatedTo      string `json:"escalated_to"`
+	Reason           string `json:"reason"`
+	EscalatedAt      string `json:"escalated_at"`
+	Status           string `json:"status"` // escalated, resolved, re_escalated
 	OriginalReviewer string `json:"original_reviewer"`
 }
 
@@ -38,7 +38,7 @@ func (s *HTTPServer) handleReviewEscalation(w http.ResponseWriter, r *http.Reque
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -54,7 +54,7 @@ func (s *HTTPServer) handleReviewEscalation(w http.ResponseWriter, r *http.Reque
 			ID: uuid.New().String(), ReviewID: req.ReviewID,
 			EscalatedTo: req.EscalatedTo, Reason: req.Reason,
 			OriginalReviewer: req.OriginalReviewer,
-			Status: "escalated", EscalatedAt: time.Now().UTC().Format(time.RFC3339),
+			Status:           "escalated", EscalatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
 
 		escalationStore.Lock()

@@ -8,13 +8,13 @@ import (
 
 // CrossAnalysisResponse shows granted vs used entitlements across a tenant.
 type CrossAnalysisResponse struct {
-	TenantID          string                 `json:"tenant_id"`
-	TotalGranted      int                    `json:"total_granted"`
-	TotalUsed90d      int                    `json:"total_used_90d"`
-	UnusedCount       int                    `json:"unused_count"`
-	UnusedPct         int                    `json:"unused_pct"`
-	OverPrivilegedUsers []CrossAnalysisUser   `json:"over_privileged_users"`
-	Summary           string                 `json:"summary"`
+	TenantID            string              `json:"tenant_id"`
+	TotalGranted        int                 `json:"total_granted"`
+	TotalUsed90d        int                 `json:"total_used_90d"`
+	UnusedCount         int                 `json:"unused_count"`
+	UnusedPct           int                 `json:"unused_pct"`
+	OverPrivilegedUsers []CrossAnalysisUser `json:"over_privileged_users"`
+	Summary             string              `json:"summary"`
 }
 
 type CrossAnalysisUser struct {

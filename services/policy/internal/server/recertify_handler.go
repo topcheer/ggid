@@ -12,22 +12,22 @@ import (
 
 // recertificationDecision represents a single role recertification decision.
 type recertificationDecision struct {
-	RoleID   string `json:"role_id"`
-	UserID   string `json:"user_id"`
-	Action   string `json:"action"` // keep, remove, modify
-	NewRole  string `json:"new_role_id,omitempty"`
-	Comment  string `json:"comment,omitempty"`
+	RoleID  string `json:"role_id"`
+	UserID  string `json:"user_id"`
+	Action  string `json:"action"` // keep, remove, modify
+	NewRole string `json:"new_role_id,omitempty"`
+	Comment string `json:"comment,omitempty"`
 }
 
 // recertificationRecord stores a batch recertification submission.
 type recertificationRecord struct {
-	ID          string                   `json:"id"`
-	ManagerID   string                   `json:"manager_id"`
-	TenantID    string                   `json:"tenant_id"`
-	SubmittedAt string                   `json:"submitted_at"`
-	Decisions   []recertificationDecision `json:"decisions"`
-	Status      string                   `json:"status"` // pending, processed
-	NotificationsSent int                `json:"notifications_sent"`
+	ID                string                    `json:"id"`
+	ManagerID         string                    `json:"manager_id"`
+	TenantID          string                    `json:"tenant_id"`
+	SubmittedAt       string                    `json:"submitted_at"`
+	Decisions         []recertificationDecision `json:"decisions"`
+	Status            string                    `json:"status"` // pending, processed
+	NotificationsSent int                       `json:"notifications_sent"`
 }
 
 var recertStore = struct {
@@ -45,9 +45,9 @@ func (s *HTTPServer) handleRecertify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		ManagerID  string                    `json:"manager_id"`
-		TenantID   string                    `json:"tenant_id"`
-		Decisions  []recertificationDecision `json:"decisions"`
+		ManagerID string                    `json:"manager_id"`
+		TenantID  string                    `json:"tenant_id"`
+		Decisions []recertificationDecision `json:"decisions"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

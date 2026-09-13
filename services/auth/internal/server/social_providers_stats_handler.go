@@ -6,12 +6,12 @@ import (
 )
 
 type ProviderStats struct {
-	Provider      string  `json:"provider"`
-	UserCount     int     `json:"user_count"`
-	LoginCount30d int     `json:"login_count_30d"`
-	SuccessRate   float64 `json:"success_rate"`
-	AvgLatencyMs  float64 `json:"avg_latency_ms"`
-	NewUsers30d   int     `json:"new_users_30d"`
+	Provider      string   `json:"provider"`
+	UserCount     int      `json:"user_count"`
+	LoginCount30d int      `json:"login_count_30d"`
+	SuccessRate   float64  `json:"success_rate"`
+	AvgLatencyMs  float64  `json:"avg_latency_ms"`
+	NewUsers30d   int      `json:"new_users_30d"`
 	TopErrors     []string `json:"top_errors"`
 }
 

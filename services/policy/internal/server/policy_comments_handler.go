@@ -79,7 +79,7 @@ func (s *HTTPServer) handlePolicyComments(w http.ResponseWriter, r *http.Request
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -114,11 +114,11 @@ func (s *HTTPServer) handlePolicyComments(w http.ResponseWriter, r *http.Request
 		threads := buildCommentThreads(comments)
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"policy_id":    policyID,
-			"comments":     comments,
-			"threads":      threads,
-			"total":        len(comments),
-			"unresolved":   countUnresolved(comments),
+			"policy_id":  policyID,
+			"comments":   comments,
+			"threads":    threads,
+			"total":      len(comments),
+			"unresolved": countUnresolved(comments),
 		})
 
 	default:

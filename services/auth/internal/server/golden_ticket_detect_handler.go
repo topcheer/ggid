@@ -6,19 +6,19 @@ import (
 )
 
 type JWTForgeryPattern struct {
-	PatternID    string  `json:"pattern_id"`
-	Type         string  `json:"type"`
-	Detail       string  `json:"detail"`
-	Confidence   float64 `json:"confidence"`
-	DetectedCount int    `json:"detected_count"`
+	PatternID     string  `json:"pattern_id"`
+	Type          string  `json:"type"`
+	Detail        string  `json:"detail"`
+	Confidence    float64 `json:"confidence"`
+	DetectedCount int     `json:"detected_count"`
 }
 
 type GoldenTicketResult struct {
-	JWTForgeryPatterns  []JWTForgeryPattern `json:"jwt_forgery_patterns"`
-	DetectedCount       int                 `json:"detected_count"`
-	FalsePositiveRate   float64             `json:"false_positive_rate"`
-	BlockedTokens       int                 `json:"blocked_tokens"`
-	RecommendedAction   string              `json:"recommended_action"`
+	JWTForgeryPatterns []JWTForgeryPattern `json:"jwt_forgery_patterns"`
+	DetectedCount      int                 `json:"detected_count"`
+	FalsePositiveRate  float64             `json:"false_positive_rate"`
+	BlockedTokens      int                 `json:"blocked_tokens"`
+	RecommendedAction  string              `json:"recommended_action"`
 }
 
 func (h *Handler) handleGoldenTicketDetect(w http.ResponseWriter, r *http.Request) {

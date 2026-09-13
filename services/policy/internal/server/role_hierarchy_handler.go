@@ -18,11 +18,11 @@ type RoleNode struct {
 
 // roleHierarchyStore holds role parent/child relationships and permissions.
 type roleHierarchyStore struct {
-	mu         sync.RWMutex
-	parents    map[string][]string // role_id → parent_role_ids
-	children   map[string][]string // role_id → child_role_ids
-	perms      map[string][]string // role_id → permissions
-	names      map[string]string   // role_id → name
+	mu       sync.RWMutex
+	parents  map[string][]string // role_id → parent_role_ids
+	children map[string][]string // role_id → child_role_ids
+	perms    map[string][]string // role_id → permissions
+	names    map[string]string   // role_id → name
 }
 
 var roleHierarchy = &roleHierarchyStore{
@@ -70,7 +70,7 @@ func (s *HTTPServer) handleRoleHierarchy(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"role":     node,
+		"role":      node,
 		"recursive": recursive,
 	})
 }

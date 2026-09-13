@@ -13,16 +13,16 @@ type SyncError struct {
 }
 
 type SCIMSyncHealth struct {
-	EndpointURL      string     `json:"endpoint_url"`
-	LastSyncAt       string     `json:"last_sync_at"`
-	Status           string     `json:"status"`
+	EndpointURL        string      `json:"endpoint_url"`
+	LastSyncAt         string      `json:"last_sync_at"`
+	Status             string      `json:"status"`
 	ProvisioningErrors []SyncError `json:"provisioning_errors"`
-	UsersSynced      int        `json:"users_synced"`
-	UsersPending     int        `json:"users_pending"`
-	UsersFailed      int        `json:"users_failed"`
-	RateLimitRemaining int      `json:"rate_limit_remaining"`
-	ThroughputPerMin float64   `json:"throughput_per_min"`
-	NextSyncAt       string     `json:"next_sync_at"`
+	UsersSynced        int         `json:"users_synced"`
+	UsersPending       int         `json:"users_pending"`
+	UsersFailed        int         `json:"users_failed"`
+	RateLimitRemaining int         `json:"rate_limit_remaining"`
+	ThroughputPerMin   float64     `json:"throughput_per_min"`
+	NextSyncAt         string      `json:"next_sync_at"`
 }
 
 func (h *HTTPHandler) handleSCIMSyncHealth(w http.ResponseWriter, r *http.Request) {
@@ -31,9 +31,9 @@ func (h *HTTPHandler) handleSCIMSyncHealth(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result := SCIMSyncHealth{
-		EndpointURL:        "https://scim.ggcode.dev/v2/Users",
-		LastSyncAt:         time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339),
-		Status:             "healthy",
+		EndpointURL: "https://scim.ggcode.dev/v2/Users",
+		LastSyncAt:  time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339),
+		Status:      "healthy",
 		ProvisioningErrors: []SyncError{
 			{UserID: "u-0342", Error: "Attribute mapping failed: department", Timestamp: time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339)},
 		},

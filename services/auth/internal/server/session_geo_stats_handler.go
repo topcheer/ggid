@@ -31,8 +31,8 @@ func (h *Handler) handleSessionGeoStats(w http.ResponseWriter, r *http.Request) 
 			{"city": "Berlin", "country": "DE", "sessions": 310, "unique_users": 55},
 			{"city": "Tokyo", "country": "JP", "sessions": 220, "unique_users": 42},
 		},
-		"unique_locations":   7,
-		"total_sessions":     6145,
+		"unique_locations": 7,
+		"total_sessions":   6145,
 		"risk_geographies": []map[string]any{
 			{"location": "Unknown (VPN)", "sessions": 120, "risk_level": "high", "reason": "VPN/proxy exit nodes"},
 			{"location": "BR", "sessions": 85, "risk_level": "medium", "reason": "Unusual geo for this tenant"},

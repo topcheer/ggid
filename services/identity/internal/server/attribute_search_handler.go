@@ -82,8 +82,8 @@ func (h *HTTPHandler) handleUserByAttribute(w http.ResponseWriter, r *http.Reque
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"users":      matched,
-		"count":      len(matched),
-		"filters":    attrs,
+		"users":   matched,
+		"count":   len(matched),
+		"filters": attrs,
 	})
 }

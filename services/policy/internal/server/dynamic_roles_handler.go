@@ -10,12 +10,12 @@ import (
 )
 
 type DynamicRoleRule struct {
-	ID         string    `json:"id"`
-	Condition  string    `json:"condition"`   // e.g. "dept=engineering AND level>=L5"
-	Action     string    `json:"action"`      // e.g. "assign_role:senior_engineer"
-	Priority   int       `json:"priority"`
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID        string    `json:"id"`
+	Condition string    `json:"condition"` // e.g. "dept=engineering AND level>=L5"
+	Action    string    `json:"action"`    // e.g. "assign_role:senior_engineer"
+	Priority  int       `json:"priority"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 var (
@@ -38,7 +38,7 @@ func (s *HTTPServer) handleDynamicRoles(w http.ResponseWriter, r *http.Request) 
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}

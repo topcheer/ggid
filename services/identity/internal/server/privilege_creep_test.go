@@ -8,13 +8,13 @@ import (
 
 func TestComputeDiff_AllCases(t *testing.T) {
 	tests := []struct {
-		name           string
-		userID         string
-		roles          []string
-		expected       []string
-		actual         []string
-		wantExcess     int
-		wantMissing    int
+		name        string
+		userID      string
+		roles       []string
+		expected    []string
+		actual      []string
+		wantExcess  int
+		wantMissing int
 	}{
 		{
 			name: "no diff", userID: "u1", roles: []string{"viewer"},

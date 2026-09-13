@@ -6,10 +6,10 @@ import (
 )
 
 type SignalBreakdown struct {
-	Signal   string  `json:"signal"`
-	Score    float64 `json:"score"`
-	Weight   float64 `json:"weight"`
-	Detail   string  `json:"detail"`
+	Signal string  `json:"signal"`
+	Score  float64 `json:"score"`
+	Weight float64 `json:"weight"`
+	Detail string  `json:"detail"`
 }
 
 type FlaggedAccount struct {
@@ -26,12 +26,12 @@ type BlockedEntity struct {
 }
 
 type FraudScoreResult struct {
-	CompositeScore   float64          `json:"composite_score"`
-	RiskLevel        string           `json:"risk_level"`
-	SignalBreakdown  []SignalBreakdown `json:"signal_breakdown"`
-	FlaggedAccounts  []FlaggedAccount `json:"flagged_accounts"`
-	BlockedEntities  []BlockedEntity  `json:"blocked_entities"`
-	GeneratedAt      string           `json:"generated_at"`
+	CompositeScore  float64           `json:"composite_score"`
+	RiskLevel       string            `json:"risk_level"`
+	SignalBreakdown []SignalBreakdown `json:"signal_breakdown"`
+	FlaggedAccounts []FlaggedAccount  `json:"flagged_accounts"`
+	BlockedEntities []BlockedEntity   `json:"blocked_entities"`
+	GeneratedAt     string            `json:"generated_at"`
 }
 
 func (h *Handler) handleFraudScore(w http.ResponseWriter, r *http.Request) {

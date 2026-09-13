@@ -6,12 +6,12 @@ import (
 )
 
 type DataCategory struct {
-	Category           string `json:"category"`
-	SensitivityLevel   string `json:"sensitivity_level"`
-	LawfulBasis        string `json:"lawful_basis"`
-	RetentionPeriod    string `json:"retention_period"`
-	CrossBorderStatus  string `json:"cross_border_status"`
-	DataSubjectsCount  int    `json:"data_subjects_count"`
+	Category          string `json:"category"`
+	SensitivityLevel  string `json:"sensitivity_level"`
+	LawfulBasis       string `json:"lawful_basis"`
+	RetentionPeriod   string `json:"retention_period"`
+	CrossBorderStatus string `json:"cross_border_status"`
+	DataSubjectsCount int    `json:"data_subjects_count"`
 }
 
 type PIPLDataInventoryResult struct {

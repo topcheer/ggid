@@ -6,11 +6,11 @@ import (
 )
 
 type CoverageCell struct {
-	SubjectID    string  `json:"subject_id"`
-	ResourceID   string  `json:"resource_id"`
-	CoveragePct  float64 `json:"coverage_pct"`
-	PolicyCount  int     `json:"policy_count"`
-	Decision     string  `json:"decision"`
+	SubjectID   string  `json:"subject_id"`
+	ResourceID  string  `json:"resource_id"`
+	CoveragePct float64 `json:"coverage_pct"`
+	PolicyCount int     `json:"policy_count"`
+	Decision    string  `json:"decision"`
 }
 
 type CoverageMatrixResult struct {
@@ -52,12 +52,12 @@ func (s *HTTPServer) handleCoverageMatrix(w http.ResponseWriter, r *http.Request
 	}
 
 	result := CoverageMatrixResult{
-		Subjects:          subjects,
-		Resources:         resources,
-		Grid:              grid,
-		UncoveredCombos:   uncovered,
-		RedundantPolicies: []string{"policy:legacy-doc-access overlaps policy:doc-rbac for doc:1"},
-		GapsCount:         len(uncovered),
+		Subjects:           subjects,
+		Resources:          resources,
+		Grid:               grid,
+		UncoveredCombos:    uncovered,
+		RedundantPolicies:  []string{"policy:legacy-doc-access overlaps policy:doc-rbac for doc:1"},
+		GapsCount:          len(uncovered),
 		OverallCoveragePct: 93.75,
 	}
 	w.Header().Set("Content-Type", "application/json")

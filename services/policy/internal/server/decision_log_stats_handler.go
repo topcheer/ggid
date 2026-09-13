@@ -6,15 +6,15 @@ import (
 )
 
 type DecisionLogStatsResult struct {
-	TotalDecisions  int            `json:"total_decisions"`
-	AllowCount      int            `json:"allow_count"`
-	DenyCount       int            `json:"deny_count"`
-	ByPolicy        map[string]int `json:"by_policy"`
-	ByResourceType  map[string]int `json:"by_resource_type"`
-	AvgEvalTimeMs   float64        `json:"avg_eval_time_ms"`
-	CacheHitRate    float64        `json:"cache_hit_rate"`
-	TopDeniedActions []string      `json:"top_denied_actions"`
-	MismatchCount   int            `json:"mismatch_count"`
+	TotalDecisions   int            `json:"total_decisions"`
+	AllowCount       int            `json:"allow_count"`
+	DenyCount        int            `json:"deny_count"`
+	ByPolicy         map[string]int `json:"by_policy"`
+	ByResourceType   map[string]int `json:"by_resource_type"`
+	AvgEvalTimeMs    float64        `json:"avg_eval_time_ms"`
+	CacheHitRate     float64        `json:"cache_hit_rate"`
+	TopDeniedActions []string       `json:"top_denied_actions"`
+	MismatchCount    int            `json:"mismatch_count"`
 }
 
 func (s *HTTPServer) handleDecisionLogStats(w http.ResponseWriter, r *http.Request) {

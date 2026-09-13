@@ -97,12 +97,12 @@ func (s *HTTPServer) handleRiskScore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":         userID,
-		"score":           int(totalScore),
-		"level":           riskLevel(int(totalScore)),
-		"recommendation":  recommendation,
-		"factors":         factors,
-		"evaluated_at":    time.Now().UTC().Format(time.RFC3339),
+		"user_id":        userID,
+		"score":          int(totalScore),
+		"level":          riskLevel(int(totalScore)),
+		"recommendation": recommendation,
+		"factors":        factors,
+		"evaluated_at":   time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

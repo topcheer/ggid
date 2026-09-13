@@ -17,13 +17,13 @@ func (s *HTTPServer) handlePolicyEffectiveness(w http.ResponseWriter, r *http.Re
 	to := r.URL.Query().Get("to")
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"policy_id":        policyID,
-		"period":           map[string]string{"from": from, "to": to},
-		"total_evaluations": 4287,
-		"allow_count":      3912,
-		"deny_count":       375,
-		"allow_rate":       0.913,
-		"deny_rate":        0.087,
+		"policy_id":              policyID,
+		"period":                 map[string]string{"from": from, "to": to},
+		"total_evaluations":      4287,
+		"allow_count":            3912,
+		"deny_count":             375,
+		"allow_rate":             0.913,
+		"deny_rate":              0.087,
 		"avg_evaluation_time_ms": 2.3,
 		"p99_evaluation_time_ms": 8.1,
 		"top_triggered_rules": []map[string]any{

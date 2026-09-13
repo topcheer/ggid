@@ -31,7 +31,7 @@ func (h *Handler) handleLateralMovementDetect(w http.ResponseWriter, r *http.Req
 			{UserID: "u-0517", ResourceChain: []string{"api-gateway", "internal-api", "vault"}, Timeline: "2025-01-15T03:10-03:20Z", AccessVelocity: 6.2, Severity: "high"},
 			{UserID: "u-0891", ResourceChain: []string{"ssh-bastion", "k8s-node", "etcd"}, Timeline: "2025-01-14T22:00-22:15Z", AccessVelocity: 4.8, Severity: "high"},
 		},
-		MITREMapping: []string{"T1021.004 - Remote Services: SSH", "T1078 - Valid Accounts", "T1550.002 - Pass the Hash"},
+		MITREMapping:    []string{"T1021.004 - Remote Services: SSH", "T1078 - Valid Accounts", "T1550.002 - Pass the Hash"},
 		ConfidenceScore: 0.84,
 		TotalDetected:   3,
 	}

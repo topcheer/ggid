@@ -27,24 +27,24 @@ type SuggestedConsolidation struct {
 }
 
 type RedundantRole struct {
-	RoleID      string  `json:"role_id"`
-	RoleName    string  `json:"role_name"`
-	Assignees   int     `json:"assignees"`
-	Redundancy  float64 `json:"redundancy_score"`
+	RoleID     string  `json:"role_id"`
+	RoleName   string  `json:"role_name"`
+	Assignees  int     `json:"assignees"`
+	Redundancy float64 `json:"redundancy_score"`
 }
 
 type RoleMiningResult struct {
-	UnusedPermissions      []UnusedPermission      `json:"unused_permissions"`
-	OverAssignedRoles      []OverAssignedRole      `json:"over_assigned_roles"`
+	UnusedPermissions      []UnusedPermission       `json:"unused_permissions"`
+	OverAssignedRoles      []OverAssignedRole       `json:"over_assigned_roles"`
 	SuggestedConsolidation []SuggestedConsolidation `json:"suggested_consolidation"`
-	EntitlementCreepScore  float64                 `json:"entitlement_creep_score"`
+	EntitlementCreepScore  float64                  `json:"entitlement_creep_score"`
 	TopRedundantRoles      []RedundantRole          `json:"top_redundant_roles"`
-	GeneratedAt            string                  `json:"generated_at"`
+	GeneratedAt            string                   `json:"generated_at"`
 }
 
 var (
-	roleMiningStore   sync.Map
-	roleMiningOnce    sync.Once
+	roleMiningStore sync.Map
+	roleMiningOnce  sync.Once
 )
 
 func initRoleMiningData() {

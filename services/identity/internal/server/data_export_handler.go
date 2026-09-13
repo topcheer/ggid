@@ -19,10 +19,10 @@ func (h *HTTPHandler) dataExport(ctx context.Context, userID uuid.UUID, w http.R
 	// Compile all user data categories
 	export := map[string]any{
 		"export_metadata": map[string]any{
-			"user_id":    userID.String(),
+			"user_id":     userID.String(),
 			"exported_at": time.Now().UTC().Format(time.RFC3339),
-			"format":     "json",
-			"version":    "1.0",
+			"format":      "json",
+			"version":     "1.0",
 			"legal_basis": "GDPR Article 15 - Right of access",
 		},
 		"profile": map[string]any{
@@ -39,11 +39,11 @@ func (h *HTTPHandler) dataExport(ctx context.Context, userID uuid.UUID, w http.R
 			"created_at":     user.CreatedAt,
 			"updated_at":     user.UpdatedAt,
 		},
-		"sessions":          []map[string]any{}, // would query session store
-		"audit_events":      []map[string]any{}, // would query audit service
-		"consents":          []map[string]any{}, // would query consent store
-		"linked_accounts":   []map[string]any{}, // would query identity link store
-		"mfa_devices":       []map[string]any{}, // would query MFA store
+		"sessions":             []map[string]any{}, // would query session store
+		"audit_events":         []map[string]any{}, // would query audit service
+		"consents":             []map[string]any{}, // would query consent store
+		"linked_accounts":      []map[string]any{}, // would query identity link store
+		"mfa_devices":          []map[string]any{}, // would query MFA store
 		"oauth_authorizations": []map[string]any{}, // would query oauth consent
 	}
 

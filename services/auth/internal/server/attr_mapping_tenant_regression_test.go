@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
 )
 
 func TestAttrMapping_GetRequiresTenantContext(t *testing.T) {

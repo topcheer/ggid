@@ -59,7 +59,7 @@ func (h *Handler) handleSessionInspect(w http.ResponseWriter, r *http.Request) {
 				defer rows.Close()
 				for rows.Next() {
 					var (
-						sessID, ip, ua                 string
+						sessID, ip, ua                  string
 						createdAt, updatedAt, expiresAt time.Time
 					)
 					if err := rows.Scan(&sessID, &ip, &ua, &createdAt, &updatedAt, &expiresAt); err != nil {

@@ -16,10 +16,10 @@ func TestSDJWTAndBulkImport_AdminGate(t *testing.T) {
 	h := &HTTPHandler{}
 
 	cases := []struct {
-		name   string
-		path   string
-		body   string
-		call   func(http.ResponseWriter, *http.Request)
+		name string
+		path string
+		body string
+		call func(http.ResponseWriter, *http.Request)
 	}{
 		{"sdjwt-issue", "/api/v1/identity/sd-jwt/issue",
 			`{"subject":"victim","claims":{"role":"admin"}}`,

@@ -11,13 +11,13 @@ func TestSDJWT_IssueAndVerify(t *testing.T) {
 	issueReq := SDJWTIssueRequest{
 		Subject: "user-123",
 		Claims: map[string]any{
-			"email":   "alice@example.com",
-			"phone":   "+1234567890",
-			"name":    "Alice",
+			"email": "alice@example.com",
+			"phone": "+1234567890",
+			"name":  "Alice",
 		},
-		Disclosable:    []string{"email", "phone"},
+		Disclosable:     []string{"email", "phone"},
 		AlwaysDisclosed: []string{"name"},
-		TTLSeconds:     3600,
+		TTLSeconds:      3600,
 	}
 
 	// Simulate issue: build JWT manually.

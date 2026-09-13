@@ -78,9 +78,9 @@ func TestReassignUser(t *testing.T) {
 
 	t.Run("POST reassigns user", func(t *testing.T) {
 		payload := map[string]string{
-			"new_org":      "org-2",
-			"new_role":     "analyst",
-			"new_manager":  "mgr-99",
+			"new_org":     "org-2",
+			"new_role":    "analyst",
+			"new_manager": "mgr-99",
 		}
 		data, _ := json.Marshal(payload)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+userID.String()+"/reassign", bytes.NewReader(data))

@@ -13,7 +13,7 @@ import (
 
 func newTestHandlerWithNudgeRepo() *Handler {
 	return &Handler{
-		enrollmentNudgeRepo:    repository.NewEnrollmentNudgeRepository(nil),
+		enrollmentNudgeRepo:     repository.NewEnrollmentNudgeRepository(nil),
 		passwordDeprecationRepo: repository.NewPasswordDeprecationRepository(nil),
 	}
 }

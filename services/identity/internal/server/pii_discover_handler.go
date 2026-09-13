@@ -6,12 +6,12 @@ import (
 )
 
 type PIIDiscovery struct {
-	DataSource    string  `json:"data_source"`
-	ColumnType    string  `json:"column_type"`
-	PIIType       string  `json:"pii_type"`
-	Confidence    float64 `json:"confidence"`
-	Masked        bool    `json:"masked"`
-	SampleMasked  string  `json:"sample_masked"`
+	DataSource   string  `json:"data_source"`
+	ColumnType   string  `json:"column_type"`
+	PIIType      string  `json:"pii_type"`
+	Confidence   float64 `json:"confidence"`
+	Masked       bool    `json:"masked"`
+	SampleMasked string  `json:"sample_masked"`
 }
 
 type PIIDiscoverResult struct {

@@ -62,9 +62,9 @@ func (h *HTTPHandler) handleProfileDiff(w http.ResponseWriter, r *http.Request) 
 
 	if len(versions) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"user_id":  userID,
-			"diffs":    []map[string]any{},
-			"message":  "no profile versions recorded",
+			"user_id": userID,
+			"diffs":   []map[string]any{},
+			"message": "no profile versions recorded",
 		})
 		return
 	}
@@ -112,11 +112,11 @@ func (h *HTTPHandler) handleProfileDiff(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":    userID,
-		"version_a":  va,
-		"version_b":  vb,
-		"diffs":      diffs,
-		"total_changes": len(diffs),
+		"user_id":             userID,
+		"version_a":           va,
+		"version_b":           vb,
+		"diffs":               diffs,
+		"total_changes":       len(diffs),
 		"version_a_timestamp": vA.Timestamp,
 		"version_b_timestamp": vB.Timestamp,
 	})

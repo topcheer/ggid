@@ -9,12 +9,12 @@ import (
 
 // skillEntry represents a user's proficiency level for a specific skill.
 type skillEntry struct {
-	SkillID            string `json:"skill_id"`
-	SkillName          string `json:"skill_name"`
-	Category           string `json:"category"`
-	ProficiencyLevel   string `json:"proficiency_level"` // beginner, intermediate, advanced, expert
-	YearsOfExperience  int    `json:"years_of_experience"`
-	Certified          bool   `json:"certified"`
+	SkillID           string `json:"skill_id"`
+	SkillName         string `json:"skill_name"`
+	Category          string `json:"category"`
+	ProficiencyLevel  string `json:"proficiency_level"` // beginner, intermediate, advanced, expert
+	YearsOfExperience int    `json:"years_of_experience"`
+	Certified         bool   `json:"certified"`
 }
 
 // userSkillMatrix represents a single user row in the skill matrix.

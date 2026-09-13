@@ -15,11 +15,11 @@ type AnomalyEvent struct {
 }
 
 type AnomalyDetectResult struct {
-	AnomalyEvents     []AnomalyEvent `json:"anomaly_events"`
-	DetectedPatterns  []string       `json:"detected_patterns"`
-	AutoActionsTaken  []string       `json:"auto_actions_taken"`
-	TotalDetected     int            `json:"total_detected"`
-	CriticalCount     int            `json:"critical_count"`
+	AnomalyEvents    []AnomalyEvent `json:"anomaly_events"`
+	DetectedPatterns []string       `json:"detected_patterns"`
+	AutoActionsTaken []string       `json:"auto_actions_taken"`
+	TotalDetected    int            `json:"total_detected"`
+	CriticalCount    int            `json:"critical_count"`
 }
 
 func (h *Handler) handleAnomalyDetect(w http.ResponseWriter, r *http.Request) {

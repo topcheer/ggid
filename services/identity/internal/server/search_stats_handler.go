@@ -8,13 +8,13 @@ import (
 
 // searchStat tracks search index statistics.
 type searchStat struct {
-	TotalUsers       int              `json:"total_users"`
-	IndexedCount     int              `json:"indexed_count"`
-	IndexHealth      string           `json:"index_health"`
-	LastReindex      string           `json:"last_reindex"`
-	AvgSearchTimeMs  float64          `json:"avg_search_time_ms"`
-	PopularQueries   []map[string]any `json:"popular_queries"`
-	IndexSize        string           `json:"index_size"`
+	TotalUsers      int              `json:"total_users"`
+	IndexedCount    int              `json:"indexed_count"`
+	IndexHealth     string           `json:"index_health"`
+	LastReindex     string           `json:"last_reindex"`
+	AvgSearchTimeMs float64          `json:"avg_search_time_ms"`
+	PopularQueries  []map[string]any `json:"popular_queries"`
+	IndexSize       string           `json:"index_size"`
 }
 
 var searchStatStore = struct {
@@ -22,7 +22,7 @@ var searchStatStore = struct {
 	stats searchStat
 }{stats: searchStat{
 	TotalUsers: 15420, IndexedCount: 15398, IndexHealth: "healthy",
-	LastReindex: time.Now().UTC().Add(-6 * time.Hour).Format(time.RFC3339),
+	LastReindex:     time.Now().UTC().Add(-6 * time.Hour).Format(time.RFC3339),
 	AvgSearchTimeMs: 12.5, IndexSize: "245MB",
 	PopularQueries: []map[string]any{
 		{"query": "admin", "count": 3420, "avg_results": 15},
@@ -55,15 +55,15 @@ func (h *HTTPHandler) handleSearchStats(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_users":       stats.TotalUsers,
-		"indexed_count":     stats.IndexedCount,
-		"unindexed_count":   stats.TotalUsers - stats.IndexedCount,
+		"total_users":        stats.TotalUsers,
+		"indexed_count":      stats.IndexedCount,
+		"unindexed_count":    stats.TotalUsers - stats.IndexedCount,
 		"index_coverage_pct": coverage,
-		"index_health":      stats.IndexHealth,
-		"last_reindex":      stats.LastReindex,
+		"index_health":       stats.IndexHealth,
+		"last_reindex":       stats.LastReindex,
 		"avg_search_time_ms": stats.AvgSearchTimeMs,
-		"index_size":        stats.IndexSize,
-		"popular_queries":   stats.PopularQueries,
-		"checked_at":        time.Now().UTC().Format(time.RFC3339),
+		"index_size":         stats.IndexSize,
+		"popular_queries":    stats.PopularQueries,
+		"checked_at":         time.Now().UTC().Format(time.RFC3339),
 	})
 }

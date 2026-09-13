@@ -6,13 +6,13 @@ import (
 )
 
 type AccessReviewConfig struct {
-	ReviewCycle         string            `json:"review_cycle"`
-	CustomCycleDays     int               `json:"custom_cycle_days"`
-	ReviewerAssignment  string            `json:"reviewer_assignment"`
-	NotificationSettings map[string]any   `json:"notification_settings"`
-	AutoRevokeOnFail    bool              `json:"auto_revoke_on_fail"`
-	GracePeriodDays     int               `json:"grace_period_days"`
-	ScopeFilters        []string          `json:"scope_filters"`
+	ReviewCycle          string         `json:"review_cycle"`
+	CustomCycleDays      int            `json:"custom_cycle_days"`
+	ReviewerAssignment   string         `json:"reviewer_assignment"`
+	NotificationSettings map[string]any `json:"notification_settings"`
+	AutoRevokeOnFail     bool           `json:"auto_revoke_on_fail"`
+	GracePeriodDays      int            `json:"grace_period_days"`
+	ScopeFilters         []string       `json:"scope_filters"`
 }
 
 var globalAccessReviewConfig = &AccessReviewConfig{
@@ -20,9 +20,9 @@ var globalAccessReviewConfig = &AccessReviewConfig{
 	CustomCycleDays:    90,
 	ReviewerAssignment: "manager",
 	NotificationSettings: map[string]any{
-		"advance_notice_days": 7,
+		"advance_notice_days":    7,
 		"reminder_interval_days": 3,
-		"escalation_after_days": 14,
+		"escalation_after_days":  14,
 	},
 	AutoRevokeOnFail: false,
 	GracePeriodDays:  30,
@@ -38,7 +38,7 @@ func (s *HTTPServer) handleAccessReviewConfig(w http.ResponseWriter, r *http.Req
 		var cfg AccessReviewConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}

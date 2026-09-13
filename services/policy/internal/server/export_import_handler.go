@@ -12,15 +12,15 @@ import (
 
 // policyPackage represents an exportable bundle of all policy configuration.
 type policyPackage struct {
-	ID            string         `json:"id"`
-	Version       string         `json:"version"`
-	ExportedAt    string         `json:"exported_at"`
-	TenantID      string         `json:"tenant_id"`
-	Rules         []map[string]any `json:"rules"`
-	Roles         []map[string]any `json:"roles"`
-	Bindings      []map[string]any `json:"bindings"`
-	ABACPolicies  []map[string]any `json:"abac_policies"`
-	Summary       map[string]int `json:"summary"`
+	ID           string           `json:"id"`
+	Version      string           `json:"version"`
+	ExportedAt   string           `json:"exported_at"`
+	TenantID     string           `json:"tenant_id"`
+	Rules        []map[string]any `json:"rules"`
+	Roles        []map[string]any `json:"roles"`
+	Bindings     []map[string]any `json:"bindings"`
+	ABACPolicies []map[string]any `json:"abac_policies"`
+	Summary      map[string]int   `json:"summary"`
 }
 
 var policyPackageStore = struct {
@@ -34,9 +34,9 @@ func (s *HTTPServer) handlePolicyExportImport(w http.ResponseWriter, r *http.Req
 	switch r.Method {
 	case http.MethodGet:
 		tenantID, tok := requireTenantHeader(w, r)
-	if !tok {
-		return
-	}
+		if !tok {
+			return
+		}
 
 		// Gather all policies, roles, bindings, ABAC from services
 		policies, _ := s.policySvc.ListPolicies(r.Context(), uuid.Nil, 1, 500)
@@ -68,18 +68,18 @@ func (s *HTTPServer) handlePolicyExportImport(w http.ResponseWriter, r *http.Req
 		}
 
 		pkg := &policyPackage{
-			ID:         uuid.New().String(),
-			Version:    "1.0",
-			ExportedAt: time.Now().UTC().Format(time.RFC3339),
-			TenantID:   tenantID,
-			Rules:      rules,
-			Roles:      roles,
-			Bindings:   []map[string]any{},
+			ID:           uuid.New().String(),
+			Version:      "1.0",
+			ExportedAt:   time.Now().UTC().Format(time.RFC3339),
+			TenantID:     tenantID,
+			Rules:        rules,
+			Roles:        roles,
+			Bindings:     []map[string]any{},
 			ABACPolicies: []map[string]any{},
 			Summary: map[string]int{
-				"total_rules":        len(rules),
-				"total_roles":        len(roles),
-				"total_bindings":     0,
+				"total_rules":         len(rules),
+				"total_roles":         len(roles),
+				"total_bindings":      0,
 				"total_abac_policies": 0,
 			},
 		}
@@ -90,7 +90,7 @@ func (s *HTTPServer) handlePolicyExportImport(w http.ResponseWriter, r *http.Req
 		var pkg policyPackage
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&pkg); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&pkg); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -108,13 +108,13 @@ func (s *HTTPServer) handlePolicyExportImport(w http.ResponseWriter, r *http.Req
 		policyPackageStore.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"import_id":      importID,
-			"status":         "imported",
-			"rules_imported":  len(pkg.Rules),
-			"roles_imported":  len(pkg.Roles),
+			"import_id":         importID,
+			"status":            "imported",
+			"rules_imported":    len(pkg.Rules),
+			"roles_imported":    len(pkg.Roles),
 			"bindings_imported": len(pkg.Bindings),
-			"abac_imported":   len(pkg.ABACPolicies),
-			"imported_at":     time.Now().UTC().Format(time.RFC3339),
+			"abac_imported":     len(pkg.ABACPolicies),
+			"imported_at":       time.Now().UTC().Format(time.RFC3339),
 		})
 
 	default:

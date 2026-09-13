@@ -6,11 +6,11 @@ import (
 )
 
 type FingerprintCluster struct {
-	ClusterID   string  `json:"cluster_id"`
-	Count       int     `json:"count"`
-	CommonUA    string  `json:"common_user_agent"`
-	Platform    string  `json:"platform"`
-	RiskScore   float64 `json:"risk_score"`
+	ClusterID string  `json:"cluster_id"`
+	Count     int     `json:"count"`
+	CommonUA  string  `json:"common_user_agent"`
+	Platform  string  `json:"platform"`
+	RiskScore float64 `json:"risk_score"`
 }
 
 type SuspiciousFingerprint struct {
@@ -27,11 +27,11 @@ type HashDistribution struct {
 
 type DeviceFingerprintAnalytics struct {
 	UniqueFingerprintsCount int                     `json:"unique_fingerprints_count"`
-	FingerprintClusters     []FingerprintCluster     `json:"fingerprint_clusters"`
-	SuspiciousFingerprints  []SuspiciousFingerprint  `json:"suspicious_fingerprints"`
-	CanvasHashDistribution  []HashDistribution       `json:"canvas_hash_distribution"`
-	WebGLHashDistribution   []HashDistribution       `json:"webgl_hash_distribution"`
-	GeneratedAt             string                   `json:"generated_at"`
+	FingerprintClusters     []FingerprintCluster    `json:"fingerprint_clusters"`
+	SuspiciousFingerprints  []SuspiciousFingerprint `json:"suspicious_fingerprints"`
+	CanvasHashDistribution  []HashDistribution      `json:"canvas_hash_distribution"`
+	WebGLHashDistribution   []HashDistribution      `json:"webgl_hash_distribution"`
+	GeneratedAt             string                  `json:"generated_at"`
 }
 
 func (h *Handler) handleDeviceFingerprintAnalytics(w http.ResponseWriter, r *http.Request) {

@@ -122,13 +122,13 @@ func (s *HTTPServer) handleMergeConflicts(w http.ResponseWriter, r *http.Request
 	mergeConflictStore.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":               resultID,
+		"id":                resultID,
 		"overlapping_rules": conflicts,
-		"total_conflicts":  len(conflicts),
-		"merge_strategy":   strategy,
-		"version_a_rules":  len(rulesA),
-		"version_b_rules":  len(rulesB),
-		"can_auto_merge":   strategy == "auto_merge" || strategy == "auto_merge_with_cleanup",
-		"analyzed_at":      time.Now().UTC().Format(time.RFC3339),
+		"total_conflicts":   len(conflicts),
+		"merge_strategy":    strategy,
+		"version_a_rules":   len(rulesA),
+		"version_b_rules":   len(rulesB),
+		"can_auto_merge":    strategy == "auto_merge" || strategy == "auto_merge_with_cleanup",
+		"analyzed_at":       time.Now().UTC().Format(time.RFC3339),
 	})
 }

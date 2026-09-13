@@ -11,20 +11,20 @@ import (
 
 // TimeAccessRule defines a time-based access control policy.
 type TimeAccessRule struct {
-	ID           string   `json:"id"`
-	TenantID     string   `json:"tenant_id"`
-	Name         string   `json:"name"`
-	Schedule     string   `json:"schedule"` // cron expression
-	Timezone     string   `json:"timezone"`
-	AllowedRoles []string `json:"allowed_roles"`
-	ResourcePattern string `json:"resource_pattern"`
-	Action       string   `json:"action"` // allow, deny
-	Enabled      bool     `json:"enabled"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	TenantID        string    `json:"tenant_id"`
+	Name            string    `json:"name"`
+	Schedule        string    `json:"schedule"` // cron expression
+	Timezone        string    `json:"timezone"`
+	AllowedRoles    []string  `json:"allowed_roles"`
+	ResourcePattern string    `json:"resource_pattern"`
+	Action          string    `json:"action"` // allow, deny
+	Enabled         bool      `json:"enabled"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 var (
-	timeAccessMu sync.RWMutex
+	timeAccessMu    sync.RWMutex
 	timeAccessRules = make(map[string]*TimeAccessRule)
 )
 
@@ -35,18 +35,18 @@ func (s *HTTPServer) handleTimeBased(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
-			TenantID     string   `json:"tenant_id"`
-			Name         string   `json:"name"`
-			Schedule     string   `json:"schedule"`
-			Timezone     string   `json:"timezone"`
-			AllowedRoles []string `json:"allowed_roles"`
-			ResourcePattern string `json:"resource_pattern"`
-			Action       string   `json:"action"`
-			Enabled      *bool    `json:"enabled"`
+			TenantID        string   `json:"tenant_id"`
+			Name            string   `json:"name"`
+			Schedule        string   `json:"schedule"`
+			Timezone        string   `json:"timezone"`
+			AllowedRoles    []string `json:"allowed_roles"`
+			ResourcePattern string   `json:"resource_pattern"`
+			Action          string   `json:"action"`
+			Enabled         *bool    `json:"enabled"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
@@ -65,7 +65,7 @@ func (s *HTTPServer) handleTimeBased(w http.ResponseWriter, r *http.Request) {
 			enabled = *req.Enabled
 		}
 		rule := &TimeAccessRule{
-			ID: uuid.New().String(),
+			ID:       uuid.New().String(),
 			TenantID: callerTenant(r), Name: req.Name,
 			Schedule: req.Schedule, Timezone: req.Timezone,
 			AllowedRoles: req.AllowedRoles, ResourcePattern: req.ResourcePattern,
@@ -78,9 +78,9 @@ func (s *HTTPServer) handleTimeBased(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodGet:
 		tenantID, tok := requireTenantHeader(w, r)
-	if !tok {
-		return
-	}
+		if !tok {
+			return
+		}
 		timeAccessMu.RLock()
 		result := []*TimeAccessRule{}
 		for _, rule := range timeAccessRules {

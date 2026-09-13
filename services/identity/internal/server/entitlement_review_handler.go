@@ -7,22 +7,22 @@ import (
 )
 
 type EntitlementPermission struct {
-	Permission   string `json:"permission"`
-	Source       string `json:"source"`
-	LastUsed     string `json:"last_used"`
-	UsedIn90d    bool   `json:"used_in_90d"`
+	Permission     string `json:"permission"`
+	Source         string `json:"source"`
+	LastUsed       string `json:"last_used"`
+	UsedIn90d      bool   `json:"used_in_90d"`
 	Recommendation string `json:"recommendation"`
 }
 
 type EntitlementReviewResult struct {
-	UserID                string                  `json:"user_id"`
-	DirectPermissions     []EntitlementPermission `json:"direct_permissions"`
-	InheritedPermissions  []EntitlementPermission `json:"inherited_permissions"`
-	Unused90d             []string                `json:"unused_90d"`
-	OverPrivilegedResources []string             `json:"over_privileged_resources"`
-	TotalPermissions      int                     `json:"total_permissions"`
-	UnusedCount           int                     `json:"unused_count"`
-	Recommendation        string                  `json:"overall_recommendation"`
+	UserID                  string                  `json:"user_id"`
+	DirectPermissions       []EntitlementPermission `json:"direct_permissions"`
+	InheritedPermissions    []EntitlementPermission `json:"inherited_permissions"`
+	Unused90d               []string                `json:"unused_90d"`
+	OverPrivilegedResources []string                `json:"over_privileged_resources"`
+	TotalPermissions        int                     `json:"total_permissions"`
+	UnusedCount             int                     `json:"unused_count"`
+	Recommendation          string                  `json:"overall_recommendation"`
 }
 
 func (h *HTTPHandler) handleEntitlementReview(w http.ResponseWriter, r *http.Request) {
@@ -55,11 +55,11 @@ func (h *HTTPHandler) handleEntitlementReview(w http.ResponseWriter, r *http.Req
 			{Permission: "billing:read", Source: "role:viewer", LastUsed: "2024-06-15T08:00:00Z", UsedIn90d: false, Recommendation: "revoke"},
 			{Permission: "storage:write", Source: "group:eng-team", LastUsed: "2024-10-20T16:00:00Z", UsedIn90d: false, Recommendation: "reduce"},
 		},
-		Unused90d:             []string{"admin:config", "billing:read", "storage:write"},
+		Unused90d:               []string{"admin:config", "billing:read", "storage:write"},
 		OverPrivilegedResources: []string{"system:settings", "billing:invoices"},
-		TotalPermissions:      6,
-		UnusedCount:           3,
-		Recommendation:        "reduce",
+		TotalPermissions:        6,
+		UnusedCount:             3,
+		Recommendation:          "reduce",
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)

@@ -101,13 +101,13 @@ func (h *Handler) handleVPNCheck(w http.ResponseWriter, r *http.Request) {
 	_ = json.Marshal
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ip":          ipStr,
-		"is_vpn":      matched,
-		"provider":    provider,
-		"type":        ipType,
-		"risk_level":  riskLevel,
-		"signals":     signals,
-		"checked_at":  jsonTime(),
+		"ip":         ipStr,
+		"is_vpn":     matched,
+		"provider":   provider,
+		"type":       ipType,
+		"risk_level": riskLevel,
+		"signals":    signals,
+		"checked_at": jsonTime(),
 		"recommendation": func() string {
 			switch riskLevel {
 			case "critical":

@@ -6,19 +6,19 @@ import (
 )
 
 type SyntheticFlaggedAccount struct {
-	Email             string  `json:"email"`
-	RegistrationSource string `json:"registration_source"`
-	DisposableDomain  bool    `json:"disposable_domain"`
-	AccountAgeDays    int     `json:"account_age_days"`
-	RiskScore         float64 `json:"risk_score"`
+	Email              string  `json:"email"`
+	RegistrationSource string  `json:"registration_source"`
+	DisposableDomain   bool    `json:"disposable_domain"`
+	AccountAgeDays     int     `json:"account_age_days"`
+	RiskScore          float64 `json:"risk_score"`
 }
 
 type SyntheticIdentityResult struct {
-	FlaggedAccounts         []SyntheticFlaggedAccount `json:"flagged_accounts"`
-	DisposableDomainsBlocklist []string      `json:"disposable_domains_blocklist"`
-	AutoBlock               bool             `json:"auto_block"`
-	TotalScanned            int              `json:"total_scanned"`
-	FlaggedCount            int              `json:"flagged_count"`
+	FlaggedAccounts            []SyntheticFlaggedAccount `json:"flagged_accounts"`
+	DisposableDomainsBlocklist []string                  `json:"disposable_domains_blocklist"`
+	AutoBlock                  bool                      `json:"auto_block"`
+	TotalScanned               int                       `json:"total_scanned"`
+	FlaggedCount               int                       `json:"flagged_count"`
 }
 
 func (h *Handler) handleSyntheticIdentityDetect(w http.ResponseWriter, r *http.Request) {
@@ -34,9 +34,9 @@ func (h *Handler) handleSyntheticIdentityDetect(w http.ResponseWriter, r *http.R
 			{Email: "testuser@protonmail.com", RegistrationSource: "self_signup", DisposableDomain: false, AccountAgeDays: 3, RiskScore: 0.45},
 		},
 		DisposableDomainsBlocklist: []string{"temp-mail.dev", "guerrillamail.com", "10minutemail.com", "mailinator.com", "throwaway.email"},
-		AutoBlock:   true,
-		TotalScanned: 8420,
-		FlaggedCount: 4,
+		AutoBlock:                  true,
+		TotalScanned:               8420,
+		FlaggedCount:               4,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)

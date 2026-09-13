@@ -17,11 +17,11 @@ type ProvisioningLogEntry struct {
 }
 
 type ProvisioningLogResult struct {
-	Events      []ProvisioningLogEntry `json:"events"`
-	TotalEvents int                 `json:"total_events"`
-	SuccessCount int                `json:"success_count"`
-	FailedCount  int                `json:"failed_count"`
-	PendingCount int                `json:"pending_count"`
+	Events       []ProvisioningLogEntry `json:"events"`
+	TotalEvents  int                    `json:"total_events"`
+	SuccessCount int                    `json:"success_count"`
+	FailedCount  int                    `json:"failed_count"`
+	PendingCount int                    `json:"pending_count"`
 }
 
 func (h *HTTPHandler) handleProvisioningLog(w http.ResponseWriter, r *http.Request) {

@@ -130,13 +130,13 @@ func TestLoginCAP_EvaluateEndpoint(t *testing.T) {
 // Test: CAP eval context enrichment — verify headers populate EvalContext fields.
 func TestLoginCAP_EvalContextEnrichment(t *testing.T) {
 	tests := []struct {
-		name           string
-		riskHeader     string
-		geoHeader      string
-		postureHeader  string
-		wantRisk       int
-		wantGeo        string
-		wantPosture    int
+		name          string
+		riskHeader    string
+		geoHeader     string
+		postureHeader string
+		wantRisk      int
+		wantGeo       string
+		wantPosture   int
 	}{
 		{"all signals", "75", "US", "90", 75, "US", 90},
 		{"missing risk", "", "UK", "80", 0, "UK", 80},

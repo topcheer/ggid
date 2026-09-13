@@ -19,32 +19,32 @@ func TestVerifyCredentials_MFABypass(t *testing.T) {
 	_ = uuid.New() // for tenantID
 
 	tests := []struct {
-		name           string
-		hasMFAEnabled  bool
+		name            string
+		hasMFAEnabled   bool
 		providesMFACode bool
 		expectSuccess   bool
 		expectMFAFlag   bool
 		expectBlock     bool // Should be blocked (403/401) instead of returning success
 	}{
 		{
-			name:           "MFA_enabled_no_code_blocked",
-			hasMFAEnabled:  true,
+			name:            "MFA_enabled_no_code_blocked",
+			hasMFAEnabled:   true,
 			providesMFACode: false,
 			expectSuccess:   false, // FIXED: Now properly blocks
 			expectMFAFlag:   false, // FIXED: No soft fail
 			expectBlock:     true,  // EXPECTED: Should block, not return success
 		},
 		{
-			name:           "MFA_enabled_with_code",
-			hasMFAEnabled:  true,
+			name:            "MFA_enabled_with_code",
+			hasMFAEnabled:   true,
 			providesMFACode: true,
 			expectSuccess:   true,
 			expectMFAFlag:   false,
 			expectBlock:     false,
 		},
 		{
-			name:           "MFA_disabled_no_code",
-			hasMFAEnabled:  false,
+			name:            "MFA_disabled_no_code",
+			hasMFAEnabled:   false,
 			providesMFACode: false,
 			expectSuccess:   true,
 			expectMFAFlag:   false,
@@ -59,9 +59,9 @@ func TestVerifyCredentials_MFABypass(t *testing.T) {
 
 			// Create request
 			reqBody := map[string]interface{}{
-				"username":    "testuser",
-				"password":    "testpass",
-				"tenant_id":   uuid.New().String(),
+				"username":  "testuser",
+				"password":  "testpass",
+				"tenant_id": uuid.New().String(),
 			}
 			if tt.providesMFACode {
 				reqBody["mfa_code"] = "123456"
@@ -164,4 +164,3 @@ func TestPasskeyStatus_EmptyUserID_LeaksAllTenants(t *testing.T) {
 		t.Errorf("BUG: Empty user_id returned %v passkeys, possibly from other tenants", int(total))
 	}
 }
-

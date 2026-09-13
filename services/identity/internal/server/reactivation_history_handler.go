@@ -26,11 +26,11 @@ var reactivationStore = struct {
 	data map[string][]reactivationEvent
 }{data: map[string][]reactivationEvent{
 	"user-001": {
-		{ID: "re-1", UserID: "user-001", DeactivatedAt: time.Now().UTC().Add(-90*24*time.Hour).Format(time.RFC3339), ReactivatedAt: time.Now().UTC().Add(-85*24*time.Hour).Format(time.RFC3339), DurationDays: 5, Reason: "Extended leave", Actor: "hr-admin", Status: "reactivated"},
-		{ID: "re-2", UserID: "user-001", DeactivatedAt: time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339), ReactivatedAt: time.Now().UTC().Add(-28*24*time.Hour).Format(time.RFC3339), DurationDays: 2, Reason: "Security review", Actor: "sec-admin", Status: "reactivated"},
+		{ID: "re-1", UserID: "user-001", DeactivatedAt: time.Now().UTC().Add(-90 * 24 * time.Hour).Format(time.RFC3339), ReactivatedAt: time.Now().UTC().Add(-85 * 24 * time.Hour).Format(time.RFC3339), DurationDays: 5, Reason: "Extended leave", Actor: "hr-admin", Status: "reactivated"},
+		{ID: "re-2", UserID: "user-001", DeactivatedAt: time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339), ReactivatedAt: time.Now().UTC().Add(-28 * 24 * time.Hour).Format(time.RFC3339), DurationDays: 2, Reason: "Security review", Actor: "sec-admin", Status: "reactivated"},
 	},
 	"user-002": {
-		{ID: "re-3", UserID: "user-002", DeactivatedAt: time.Now().UTC().Add(-15*24*time.Hour).Format(time.RFC3339), Reason: "Failed security audit", Actor: "sec-admin", Status: "deactivated"},
+		{ID: "re-3", UserID: "user-002", DeactivatedAt: time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339), Reason: "Failed security audit", Actor: "sec-admin", Status: "deactivated"},
 	},
 }}
 

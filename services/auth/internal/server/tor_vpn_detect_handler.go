@@ -6,11 +6,11 @@ import (
 )
 
 type DetectedConnection struct {
-	IPAddress string  `json:"ip_address"`
-	Type      string  `json:"type"`
+	IPAddress  string  `json:"ip_address"`
+	Type       string  `json:"type"`
 	Confidence float64 `json:"confidence"`
-	FirstSeen string  `json:"first_seen"`
-	UserID    string  `json:"user_id"`
+	FirstSeen  string  `json:"first_seen"`
+	UserID     string  `json:"user_id"`
 }
 
 type CountryStat struct {

@@ -72,8 +72,8 @@ func (s *HTTPServer) handleImpactPreview(w http.ResponseWriter, r *http.Request)
 		"estimated_risk_level": riskLevel,
 		"risk_score":           riskScore,
 		"summary": map[string]string{
-			"loses_access":       fmt.Sprintf("%d users will lose access", countImpact(affectedUsers, "loses_access")),
-			"gains_access":       fmt.Sprintf("%d users will gain access", countImpact(affectedUsers, "gains_access")),
+			"loses_access":        fmt.Sprintf("%d users will lose access", countImpact(affectedUsers, "loses_access")),
+			"gains_access":        fmt.Sprintf("%d users will gain access", countImpact(affectedUsers, "gains_access")),
 			"permission_modified": fmt.Sprintf("%d users will have modified permissions", countImpact(affectedUsers, "permission_modified")),
 		},
 		"previewed_at": time.Now().UTC().Format(time.RFC3339),

@@ -6,20 +6,20 @@ import (
 )
 
 type SensitiveAttribute struct {
-	Name            string `json:"name"`
-	PIIClass        string `json:"pii_classification"`
-	AccessFreq      int    `json:"access_frequency_30d"`
-	LastAccessedBy  string `json:"last_accessed_by"`
-	LastAccessedAt  string `json:"last_accessed_at"`
-	MaskRule        string `json:"mask_rule"`
-	RetentionDays   int    `json:"retention_days"`
+	Name           string `json:"name"`
+	PIIClass       string `json:"pii_classification"`
+	AccessFreq     int    `json:"access_frequency_30d"`
+	LastAccessedBy string `json:"last_accessed_by"`
+	LastAccessedAt string `json:"last_accessed_at"`
+	MaskRule       string `json:"mask_rule"`
+	RetentionDays  int    `json:"retention_days"`
 }
 
 type AttributeGovernanceResult struct {
 	SensitiveAttributes []SensitiveAttribute `json:"sensitive_attributes"`
-	TotalAttributes     int                   `json:"total_attributes"`
-	HighRiskCount       int                   `json:"high_risk_count"`
-	PolicyCompliancePct float64               `json:"policy_compliance_pct"`
+	TotalAttributes     int                  `json:"total_attributes"`
+	HighRiskCount       int                  `json:"high_risk_count"`
+	PolicyCompliancePct float64              `json:"policy_compliance_pct"`
 }
 
 func (h *HTTPHandler) handleAttributeGovernance(w http.ResponseWriter, r *http.Request) {

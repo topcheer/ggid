@@ -29,11 +29,11 @@ type AutoBlockRule struct {
 }
 
 type ThreatIntelFeedResult struct {
-	IntelSources    []IntelSource    `json:"intel_sources"`
+	IntelSources    []IntelSource     `json:"intel_sources"`
 	Indicators      []ThreatIndicator `json:"indicators"`
-	AutoBlockRules  []AutoBlockRule  `json:"auto_block_rules"`
-	TotalIndicators int              `json:"total_indicators"`
-	GeneratedAt     string           `json:"generated_at"`
+	AutoBlockRules  []AutoBlockRule   `json:"auto_block_rules"`
+	TotalIndicators int               `json:"total_indicators"`
+	GeneratedAt     string            `json:"generated_at"`
 }
 
 func (h *Handler) handleThreatIntelFeed(w http.ResponseWriter, r *http.Request) {

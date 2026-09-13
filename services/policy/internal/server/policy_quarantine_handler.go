@@ -9,20 +9,20 @@ import (
 )
 
 type QuarantineRequest struct {
-	Reason          string   `json:"reason"`
-	DurationHours   int      `json:"duration_hours"`
+	Reason           string   `json:"reason"`
+	DurationHours    int      `json:"duration_hours"`
 	AffectedEntities []string `json:"affected_entities"`
 }
 
 type QuarantineResult struct {
-	PolicyID        string    `json:"policy_id"`
-	Status          string    `json:"status"`
-	Reason          string    `json:"reason"`
-	QuarantinedAt   string    `json:"quarantined_at"`
-	AutoReenableAt  string    `json:"auto_reenable_at"`
-	AffectedEntities []string  `json:"affected_entities"`
-	RollbackPlan    string    `json:"rollback_plan"`
-	DurationHours   int       `json:"duration_hours"`
+	PolicyID         string   `json:"policy_id"`
+	Status           string   `json:"status"`
+	Reason           string   `json:"reason"`
+	QuarantinedAt    string   `json:"quarantined_at"`
+	AutoReenableAt   string   `json:"auto_reenable_at"`
+	AffectedEntities []string `json:"affected_entities"`
+	RollbackPlan     string   `json:"rollback_plan"`
+	DurationHours    int      `json:"duration_hours"`
 }
 
 var quarantineStore sync.Map

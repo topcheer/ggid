@@ -9,7 +9,7 @@ import (
 func TestEvaluatePosture_AllCompliant(t *testing.T) {
 	dp := &DevicePosture{
 		Checks: map[string]any{
-			"disk_encrypted":     true,
+			"disk_encrypted":      true,
 			"screen_lock_enabled": true,
 			"antivirus_active":    true,
 			"firewall_enabled":    true,
@@ -33,11 +33,11 @@ func TestEvaluatePosture_AllCompliant(t *testing.T) {
 func TestEvaluatePosture_Jailbroken(t *testing.T) {
 	dp := &DevicePosture{
 		Checks: map[string]any{
-			"disk_encrypted":  true,
+			"disk_encrypted":   true,
 			"antivirus_active": true,
-			"os_up_to_date":   true,
-			"jailbroken":      true, // critical fail
-			"managed":         true,
+			"os_up_to_date":    true,
+			"jailbroken":       true, // critical fail
+			"managed":          true,
 		},
 	}
 	evaluatePosture(dp)
@@ -52,10 +52,10 @@ func TestEvaluatePosture_Jailbroken(t *testing.T) {
 func TestEvaluatePosture_NoEncryption(t *testing.T) {
 	dp := &DevicePosture{
 		Checks: map[string]any{
-			"disk_encrypted":  false, // critical fail
+			"disk_encrypted":   false, // critical fail
 			"antivirus_active": true,
-			"os_up_to_date":   true,
-			"jailbroken":      false,
+			"os_up_to_date":    true,
+			"jailbroken":       false,
 		},
 	}
 	evaluatePosture(dp)
@@ -78,7 +78,7 @@ func TestEvaluatePosture_EmptyChecks(t *testing.T) {
 func TestEvaluatePosture_PartialCompliance(t *testing.T) {
 	dp := &DevicePosture{
 		Checks: map[string]any{
-			"disk_encrypted":     true,
+			"disk_encrypted":      true,
 			"screen_lock_enabled": true,
 			"jailbroken":          false,
 			// missing: antivirus, os_update, firewall, managed

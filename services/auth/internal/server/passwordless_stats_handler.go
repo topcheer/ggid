@@ -6,16 +6,16 @@ import (
 )
 
 type MethodDist struct {
-	Method   string  `json:"method"`
-	Count    int     `json:"count"`
-	Pct      float64 `json:"pct"`
+	Method string  `json:"method"`
+	Count  int     `json:"count"`
+	Pct    float64 `json:"pct"`
 }
 
 type DeviceStat struct {
-	DeviceType    string  `json:"device_type"`
-	Attempts      int     `json:"attempts"`
-	SuccessRate   float64 `json:"success_rate"`
-	AvgTimeMs     float64 `json:"avg_completion_time_ms"`
+	DeviceType  string  `json:"device_type"`
+	Attempts    int     `json:"attempts"`
+	SuccessRate float64 `json:"success_rate"`
+	AvgTimeMs   float64 `json:"avg_completion_time_ms"`
 }
 
 type PasswordlessStats struct {

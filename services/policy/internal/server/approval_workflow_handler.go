@@ -6,17 +6,17 @@ import (
 )
 
 type ApprovalWorkflowResult struct {
-	Pipeline            []string                    `json:"pipeline"`
-	ReviewerAssignment  map[string]string           `json:"reviewer_assignment"`
+	Pipeline            []string          `json:"pipeline"`
+	ReviewerAssignment  map[string]string `json:"reviewer_assignment"`
 	ChangeFreezeWindows []struct {
-		Name      string `json:"name"`
-		Start     string `json:"start"`
-		End       string `json:"end"`
+		Name  string `json:"name"`
+		Start string `json:"start"`
+		End   string `json:"end"`
 	} `json:"change_freeze_windows"`
 	EmergencyBypass struct {
-		Enabled         bool   `json:"enabled"`
+		Enabled          bool   `json:"enabled"`
 		RequiredApprover string `json:"required_approver"`
-		CoolDownMins    int    `json:"cooldown_minutes"`
+		CoolDownMins     int    `json:"cooldown_minutes"`
 	} `json:"emergency_bypass"`
 	SoDEnforcement bool `json:"sod_enforcement"`
 }

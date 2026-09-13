@@ -6,18 +6,18 @@ import (
 )
 
 type SCIMErrorEntry struct {
-	Timestamp   string `json:"timestamp"`
-	Operation   string `json:"operation"`
-	TargetApp   string `json:"target_app"`
-	ErrorType   string `json:"error_type"`
-	RetryCount  int    `json:"retry_count"`
-	Status      string `json:"status"`
+	Timestamp  string `json:"timestamp"`
+	Operation  string `json:"operation"`
+	TargetApp  string `json:"target_app"`
+	ErrorType  string `json:"error_type"`
+	RetryCount int    `json:"retry_count"`
+	Status     string `json:"status"`
 }
 
 type ErrorPattern struct {
-	Pattern    string  `json:"pattern"`
-	Count      int     `json:"count"`
-	Trend      string  `json:"trend"`
+	Pattern     string `json:"pattern"`
+	Count       int    `json:"count"`
+	Trend       string `json:"trend"`
 	AutoResolve bool   `json:"auto_resolve"`
 }
 
@@ -25,13 +25,13 @@ type SCIMErrorRecoveryResult struct {
 	ErrorQueue      []SCIMErrorEntry `json:"error_queue"`
 	ErrorPatterns   []ErrorPattern   `json:"error_patterns"`
 	AutoRetryConfig struct {
-		MaxRetries      int  `json:"max_retries"`
+		MaxRetries      int    `json:"max_retries"`
 		BackoffStrategy string `json:"backoff_strategy"`
-		Enabled         bool `json:"enabled"`
+		Enabled         bool   `json:"enabled"`
 	} `json:"auto_retry_config"`
-	TotalErrors   int `json:"total_errors"`
-	PendingRetry  int `json:"pending_retry"`
-	FailedCount   int `json:"failed_count"`
+	TotalErrors  int `json:"total_errors"`
+	PendingRetry int `json:"pending_retry"`
+	FailedCount  int `json:"failed_count"`
 }
 
 func (h *HTTPHandler) handleSCIMErrorRecovery(w http.ResponseWriter, r *http.Request) {

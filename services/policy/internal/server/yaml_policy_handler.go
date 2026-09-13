@@ -11,11 +11,11 @@ import (
 )
 
 type YAMLPolicy struct {
-	Name        string         `yaml:"name" json:"name"`
-	Description string         `yaml:"description" json:"description"`
-	Rules       []YAMLRule     `yaml:"rules" json:"rules"`
-	Roles       []string       `yaml:"roles" json:"roles"`
-	Bindings    []YAMLBinding  `yaml:"bindings" json:"bindings"`
+	Name        string        `yaml:"name" json:"name"`
+	Description string        `yaml:"description" json:"description"`
+	Rules       []YAMLRule    `yaml:"rules" json:"rules"`
+	Roles       []string      `yaml:"roles" json:"roles"`
+	Bindings    []YAMLBinding `yaml:"bindings" json:"bindings"`
 }
 
 type YAMLRule struct {
@@ -89,5 +89,3 @@ func readBody(r *http.Request) ([]byte, error) {
 	}
 	return buf, nil
 }
-
-

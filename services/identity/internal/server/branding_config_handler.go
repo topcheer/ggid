@@ -6,11 +6,11 @@ import (
 )
 
 type BrandingConfig struct {
-	LogoURL             string `json:"logo_url"`
-	PrimaryColor        string `json:"primary_color"`
-	SecondaryColor      string `json:"secondary_color"`
-	CustomCSS           string `json:"custom_css"`
-	LoginPageConfig     struct {
+	LogoURL         string `json:"logo_url"`
+	PrimaryColor    string `json:"primary_color"`
+	SecondaryColor  string `json:"secondary_color"`
+	CustomCSS       string `json:"custom_css"`
+	LoginPageConfig struct {
 		Title         string `json:"title"`
 		Subtitle      string `json:"subtitle"`
 		BackgroundURL string `json:"background_url"`
@@ -21,8 +21,8 @@ type BrandingConfig struct {
 		FooterText    string `json:"footer_text"`
 		PrimaryColor  string `json:"primary_color"`
 	} `json:"email_template_config"`
-	DarkMode      bool   `json:"dark_mode"`
-	CustomDomain  string `json:"custom_domain"`
+	DarkMode     bool   `json:"dark_mode"`
+	CustomDomain string `json:"custom_domain"`
 }
 
 func (h *HTTPHandler) handleBrandingConfig(w http.ResponseWriter, r *http.Request) {

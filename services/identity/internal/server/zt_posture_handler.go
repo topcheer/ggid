@@ -9,23 +9,23 @@ import (
 // ZTPostureResponse is the aggregated zero-trust posture for a tenant.
 // Flat fields (device_trust_coverage_pct, etc.) are included for frontend compatibility.
 type ZTPostureResponse struct {
-	OverallScore      int              `json:"overall_score"`       // 0-100
-	ZTScore           int              `json:"zt_score"`             // alias for frontend
-	ZTGrade           string           `json:"zt_grade"`
-	DeviceTrust       DeviceTrustStats `json:"device_trust"`
-	MFACoverage       MFACoverageStats `json:"mfa_coverage"`
-	ITDRAlerts        ITDRAlertStats   `json:"itdr_alerts"`
-	SessionBinding    SessionBindStats `json:"session_binding"`
-	Recommendations   []string         `json:"recommendations"`
+	OverallScore    int              `json:"overall_score"` // 0-100
+	ZTScore         int              `json:"zt_score"`      // alias for frontend
+	ZTGrade         string           `json:"zt_grade"`
+	DeviceTrust     DeviceTrustStats `json:"device_trust"`
+	MFACoverage     MFACoverageStats `json:"mfa_coverage"`
+	ITDRAlerts      ITDRAlertStats   `json:"itdr_alerts"`
+	SessionBinding  SessionBindStats `json:"session_binding"`
+	Recommendations []string         `json:"recommendations"`
 	// Flat fields for frontend ZTPosture interface
 	DeviceTrustCoveragePct int         `json:"device_trust_coverage_pct"`
 	MFACoveragePct         int         `json:"mfa_coverage_pct"`
-	SessionBindingRatePct int         `json:"session_binding_rate_pct"`
-	UnaddressedCritical   int         `json:"unaddressed_critical"`
+	SessionBindingRatePct  int         `json:"session_binding_rate_pct"`
+	UnaddressedCritical    int         `json:"unaddressed_critical"`
 	UnaddressedHigh        int         `json:"unaddressed_high"`
-	PolicyViolations24h   int         `json:"policy_violations_24h"`
-	TrustedDevices        int         `json:"trusted_devices"`
-	TotalDevices          int         `json:"total_devices"`
+	PolicyViolations24h    int         `json:"policy_violations_24h"`
+	TrustedDevices         int         `json:"trusted_devices"`
+	TotalDevices           int         `json:"total_devices"`
 	Dimensions             *ZTDims     `json:"dimensions,omitempty"`
 	Findings               []ZTFinding `json:"findings,omitempty"`
 }
@@ -47,30 +47,30 @@ type ZTFinding struct {
 }
 
 type DeviceTrustStats struct {
-	TotalDevices    int `json:"total_devices"`
-	TrustedDevices  int `json:"trusted_devices"`
-	UntrustedCount  int `json:"untrusted_count"`
-	Score           int `json:"score"` // trusted/total * 100
+	TotalDevices   int `json:"total_devices"`
+	TrustedDevices int `json:"trusted_devices"`
+	UntrustedCount int `json:"untrusted_count"`
+	Score          int `json:"score"` // trusted/total * 100
 }
 
 type MFACoverageStats struct {
-	TotalUsers     int `json:"total_users"`
-	MFAEnrolled    int `json:"mfa_enrolled"`
-	NotEnrolled    int `json:"not_enrolled"`
-	CoveragePct    int `json:"coverage_pct"`
+	TotalUsers  int `json:"total_users"`
+	MFAEnrolled int `json:"mfa_enrolled"`
+	NotEnrolled int `json:"not_enrolled"`
+	CoveragePct int `json:"coverage_pct"`
 }
 
 type ITDRAlertStats struct {
-	CriticalOpen   int `json:"critical_open"`
-	HighOpen       int `json:"high_open"`
-	TotalOpen      int `json:"total_open"`
-	Last24h        int `json:"last_24h"`
+	CriticalOpen int `json:"critical_open"`
+	HighOpen     int `json:"high_open"`
+	TotalOpen    int `json:"total_open"`
+	Last24h      int `json:"last_24h"`
 }
 
 type SessionBindStats struct {
-	ActiveSessions    int `json:"active_sessions"`
-	DeviceBoundCount  int `json:"device_bound_count"`
-	UnboundCount      int `json:"unbound_count"`
+	ActiveSessions   int `json:"active_sessions"`
+	DeviceBoundCount int `json:"device_bound_count"`
+	UnboundCount     int `json:"unbound_count"`
 }
 
 // handleZTPosture returns real aggregated ZT posture data for a tenant.
@@ -125,11 +125,11 @@ func (h *HTTPHandler) handleZTPosture(w http.ResponseWriter, r *http.Request) {
 
 	// 5-dimension breakdown (NIST 800-207)
 	resp.Dimensions = &ZTDims{
-		Identity:  resp.MFACoverage.CoveragePct,
-		Device:    resp.DeviceTrust.Score,
-		Network:   100,
-		Data:      100,
-		Workload:  100,
+		Identity: resp.MFACoverage.CoveragePct,
+		Device:   resp.DeviceTrust.Score,
+		Network:  100,
+		Data:     100,
+		Workload: 100,
 	}
 
 	// 6. Generate recommendations.

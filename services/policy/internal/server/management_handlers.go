@@ -16,7 +16,7 @@ func (s *HTTPServer) handlePermissionTree(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tree":   []any{},
+		"tree":    []any{},
 		"message": "permission inheritance tree — use service.PermissionTree for queries",
 	})
 }
@@ -28,9 +28,9 @@ type tenantRateLimit struct {
 }
 
 var globalRateLimits = &tenantRateLimit{config: map[string]any{
-	"default_rpm":     100,
-	"default_burst":   20,
-	"per_tenant":      map[string]any{},
+	"default_rpm":   100,
+	"default_burst": 20,
+	"per_tenant":    map[string]any{},
 }}
 
 func (s *HTTPServer) handleRateLimits(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +43,7 @@ func (s *HTTPServer) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 			return
 		}

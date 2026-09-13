@@ -38,8 +38,8 @@ func (h *Handler) handleLoginPatterns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id": userID,
-		"analysis_period_days": 30,
+		"user_id":               userID,
+		"analysis_period_days":  30,
 		"time_of_day_histogram": timeOfDay,
 		"device_usage": []map[string]any{
 			{"device": "MacBook Pro (work)", "fingerprint": "fp-a1b2", "login_count": 142, "last_seen": now.Add(-2 * time.Hour).Format(time.RFC3339)},
@@ -65,12 +65,12 @@ func (h *Handler) handleLoginPatterns(w http.ResponseWriter, r *http.Request) {
 			{"type": "new_geo", "count": 1, "detail": "First login from London (no prior history)", "severity": "low"},
 		},
 		"summary": map[string]any{
-			"total_logins_30d":   196,
-			"avg_per_day":        6.5,
-			"unique_devices":     4,
-			"unique_locations":   4,
-			"anomaly_count":      5,
-			"risk_level":         "low",
+			"total_logins_30d": 196,
+			"avg_per_day":      6.5,
+			"unique_devices":   4,
+			"unique_locations": 4,
+			"anomaly_count":    5,
+			"risk_level":       "low",
 		},
 		"analyzed_at": now.Format(time.RFC3339),
 	})

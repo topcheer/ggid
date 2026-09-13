@@ -5,10 +5,10 @@ import (
 )
 
 type AccessPath struct {
-	Resource     string   `json:"resource"`
-	Path         []string `json:"path"` // e.g. ["role:admin", "permission:users.read", "resource:/users"]
-	AccessLevel  string   `json:"access_level"`
-	Inherited    bool     `json:"inherited"`
+	Resource    string   `json:"resource"`
+	Path        []string `json:"path"` // e.g. ["role:admin", "permission:users.read", "resource:/users"]
+	AccessLevel string   `json:"access_level"`
+	Inherited   bool     `json:"inherited"`
 }
 
 // GET /api/v1/policies/access-paths?user_id=X

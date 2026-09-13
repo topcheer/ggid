@@ -14,23 +14,23 @@ import (
 
 // FederationEntity represents a trusted federation partner.
 type FederationEntity struct {
-	ID              uuid.UUID  `json:"id"`
-	TenantID        uuid.UUID  `json:"tenant_id"`
-	EntityID        string     `json:"entity_id"`
-	EntityName      string     `json:"entity_name"`
-	EntityType      string     `json:"entity_type"`
-	Protocol        string     `json:"protocol"`
-	MetadataURL     string     `json:"metadata_url,omitempty"`
-	Issuer          string     `json:"issuer,omitempty"`
-	TrustLevel      string     `json:"trust_level"`
-	TrustDirection  string     `json:"trust_direction"`
-	Certificates    []FedCert  `json:"certificates"`
-	JWKSURL         string     `json:"jwks_url,omitempty"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	LastChecked     *time.Time `json:"last_checked,omitempty"`
-	Enabled         bool       `json:"enabled"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID             uuid.UUID  `json:"id"`
+	TenantID       uuid.UUID  `json:"tenant_id"`
+	EntityID       string     `json:"entity_id"`
+	EntityName     string     `json:"entity_name"`
+	EntityType     string     `json:"entity_type"`
+	Protocol       string     `json:"protocol"`
+	MetadataURL    string     `json:"metadata_url,omitempty"`
+	Issuer         string     `json:"issuer,omitempty"`
+	TrustLevel     string     `json:"trust_level"`
+	TrustDirection string     `json:"trust_direction"`
+	Certificates   []FedCert  `json:"certificates"`
+	JWKSURL        string     `json:"jwks_url,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	LastChecked    *time.Time `json:"last_checked,omitempty"`
+	Enabled        bool       `json:"enabled"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type FedCert struct {
@@ -42,16 +42,16 @@ type FedCert struct {
 
 // TransformRule defines cross-protocol assertion transformation.
 type TransformRule struct {
-	ID              uuid.UUID      `json:"id"`
-	TenantID        uuid.UUID      `json:"tenant_id"`
-	Name            string         `json:"name"`
-	SourceProtocol  string         `json:"source_protocol"`
-	TargetProtocol  string         `json:"target_protocol"`
-	TransformType   string         `json:"transform_type"`
-	ClaimMappings   map[string]any `json:"claim_mappings"`
-	ClaimFilters    []string       `json:"claim_filters"`
-	Enabled         bool           `json:"enabled"`
-	CreatedAt       time.Time      `json:"created_at"`
+	ID             uuid.UUID      `json:"id"`
+	TenantID       uuid.UUID      `json:"tenant_id"`
+	Name           string         `json:"name"`
+	SourceProtocol string         `json:"source_protocol"`
+	TargetProtocol string         `json:"target_protocol"`
+	TransformType  string         `json:"transform_type"`
+	ClaimMappings  map[string]any `json:"claim_mappings"`
+	ClaimFilters   []string       `json:"claim_filters"`
+	Enabled        bool           `json:"enabled"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 // federationRepo manages federation entities + transform rules.

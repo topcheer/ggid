@@ -91,22 +91,22 @@ func (s *HTTPServer) handlePolicyVersionDiff(w http.ResponseWriter, r *http.Requ
 	breakingChanges := len(removed) > 0
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"policy_id":     policyID,
-		"version_a":     req.VersionA,
-		"version_b":     req.VersionB,
+		"policy_id": policyID,
+		"version_a": req.VersionA,
+		"version_b": req.VersionB,
 		"field_changes": map[string]any{
 			"added":    added,
 			"removed":  removed,
 			"modified": modified,
 		},
-		"total_added":     len(added),
-		"total_removed":   len(removed),
-		"total_modified":  len(modified),
+		"total_added":      len(added),
+		"total_removed":    len(removed),
+		"total_modified":   len(modified),
 		"breaking_changes": breakingChanges,
 		"impact_summary": map[string]string{
 			"scope":       "expanded_access",
 			"description": "Version B grants additional read+write on audit/* and write on users/*",
-			"risk":        func() string {
+			"risk": func() string {
 				if breakingChanges {
 					return "high — breaking changes detected"
 				}

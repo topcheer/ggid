@@ -8,10 +8,10 @@ import (
 
 // passwordViolation represents a single user's password policy violation.
 type passwordViolation struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
-	Rule   string `json:"rule"`   // min_length, complexity, history, expiry, reuse
-	Detail string `json:"detail"`
+	UserID   string `json:"user_id"`
+	Email    string `json:"email"`
+	Rule     string `json:"rule"` // min_length, complexity, history, expiry, reuse
+	Detail   string `json:"detail"`
 	Severity string `json:"severity"`
 }
 

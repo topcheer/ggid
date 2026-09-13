@@ -36,13 +36,13 @@ func (h *HTTPHandler) handleUserTimeline(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":     userID,
-		"from":        from,
-		"to":          to,
-		"events":      events,
-		"total":       len(events),
-		"page":        1,
-		"limit":       50,
+		"user_id":      userID,
+		"from":         from,
+		"to":           to,
+		"events":       events,
+		"total":        len(events),
+		"page":         1,
+		"limit":        50,
 		"generated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 }

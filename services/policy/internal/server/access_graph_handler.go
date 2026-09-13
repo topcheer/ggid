@@ -13,21 +13,21 @@ type AccessGraphNode struct {
 }
 
 type AccessGraphEdge struct {
-	From   string `json:"from"`
-	To     string `json:"to"`
-	Type   string `json:"type"`
-	Label  string `json:"label,omitempty"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Type  string `json:"type"`
+	Label string `json:"label,omitempty"`
 }
 
 type AccessGraphResult struct {
-	SubjectID            string             `json:"subject_id"`
-	DirectPermissions    []string           `json:"direct_permissions"`
-	InheritedPermissions []string           `json:"inherited_permissions"`
-	ViaGroups            []string           `json:"via_groups"`
-	ViaRoles             []string           `json:"via_roles"`
-	EffectivePermissions []string           `json:"effective_permissions"`
-	GraphDepth           int                `json:"graph_depth"`
-	VisualData           AccessGraphVisual  `json:"visual_data"`
+	SubjectID            string            `json:"subject_id"`
+	DirectPermissions    []string          `json:"direct_permissions"`
+	InheritedPermissions []string          `json:"inherited_permissions"`
+	ViaGroups            []string          `json:"via_groups"`
+	ViaRoles             []string          `json:"via_roles"`
+	EffectivePermissions []string          `json:"effective_permissions"`
+	GraphDepth           int               `json:"graph_depth"`
+	VisualData           AccessGraphVisual `json:"visual_data"`
 }
 
 type AccessGraphVisual struct {

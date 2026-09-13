@@ -7,12 +7,12 @@ import (
 )
 
 type SoDMatrixEntry struct {
-	RuleID     string   `json:"rule_id"`
-	RoleA      string   `json:"role_a"`
-	RoleB      string   `json:"role_b"`
-	IsExclusive bool    `json:"is_exclusive"`
-	Roles      []string `json:"roles"`
-	Description string  `json:"description"`
+	RuleID      string   `json:"rule_id"`
+	RoleA       string   `json:"role_a"`
+	RoleB       string   `json:"role_b"`
+	IsExclusive bool     `json:"is_exclusive"`
+	Roles       []string `json:"roles"`
+	Description string   `json:"description"`
 }
 
 // GET /api/v1/policies/sod/matrix — return role-pair mutual exclusion matrix.

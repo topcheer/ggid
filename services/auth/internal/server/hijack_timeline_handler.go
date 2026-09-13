@@ -6,22 +6,22 @@ import (
 )
 
 type HijackEvent struct {
-	Timestamp    string  `json:"timestamp"`
-	EventType    string  `json:"event_type"`
-	Detail       string  `json:"detail"`
-	Severity     string  `json:"severity"`
-	Location    string  `json:"location,omitempty"`
-	IPAddress   string  `json:"ip_address,omitempty"`
+	Timestamp string `json:"timestamp"`
+	EventType string `json:"event_type"`
+	Detail    string `json:"detail"`
+	Severity  string `json:"severity"`
+	Location  string `json:"location,omitempty"`
+	IPAddress string `json:"ip_address,omitempty"`
 }
 
 type HijackTimelineResult struct {
-	UserID           string         `json:"user_id"`
-	SuspiciousLogins []HijackEvent  `json:"suspicious_logins"`
-	GeoJumps         []HijackEvent  `json:"geo_jumps"`
-		DeviceChanges    []HijackEvent  `json:"device_changes"`
-	IPChanges        []HijackEvent  `json:"ip_changes"`
-	ConfidenceScore  float64        `json:"confidence_score"`
-	RecommendedActions []string     `json:"recommended_actions"`
+	UserID             string        `json:"user_id"`
+	SuspiciousLogins   []HijackEvent `json:"suspicious_logins"`
+	GeoJumps           []HijackEvent `json:"geo_jumps"`
+	DeviceChanges      []HijackEvent `json:"device_changes"`
+	IPChanges          []HijackEvent `json:"ip_changes"`
+	ConfidenceScore    float64       `json:"confidence_score"`
+	RecommendedActions []string      `json:"recommended_actions"`
 }
 
 func (h *Handler) handleHijackTimeline(w http.ResponseWriter, r *http.Request) {

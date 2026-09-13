@@ -12,8 +12,8 @@ import (
 // Test: break-glass activate with audit publisher produces no panic.
 func TestBreakGlassAudit_ActivateWithStructuredMeta(t *testing.T) {
 	h := &Handler{
-		breakGlassRepo:  nil, // will return 503, but audit path not reached
-		auditPublisher:  &audit.Publisher{}, // js=nil, PublishAsync is no-op
+		breakGlassRepo: nil,                // will return 503, but audit path not reached
+		auditPublisher: &audit.Publisher{}, // js=nil, PublishAsync is no-op
 	}
 	_ = h
 

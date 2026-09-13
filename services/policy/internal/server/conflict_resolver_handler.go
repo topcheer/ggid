@@ -9,14 +9,14 @@ import (
 )
 
 type PolicyConflict struct {
-	ID            string `json:"id"`
-	Resource      string `json:"resource"`
-	Action        string `json:"action"`
-	Principal     string `json:"principal"`
-	AllowPolicy   string `json:"allow_policy"`
-	DenyPolicy    string `json:"deny_policy"`
-	Resolution    string `json:"resolution"` // deny_wins, allow_wins, manual_review
-	Description   string `json:"description"`
+	ID          string `json:"id"`
+	Resource    string `json:"resource"`
+	Action      string `json:"action"`
+	Principal   string `json:"principal"`
+	AllowPolicy string `json:"allow_policy"`
+	DenyPolicy  string `json:"deny_policy"`
+	Resolution  string `json:"resolution"` // deny_wins, allow_wins, manual_review
+	Description string `json:"description"`
 }
 
 // POST /api/v1/policies/conflicts/resolve
@@ -62,7 +62,7 @@ func (s *HTTPServer) handleConflictResolve(w http.ResponseWriter, r *http.Reques
 				conflicts = append(conflicts, PolicyConflict{
 					ID: uuid.New().String(), Resource: a.Resource, Action: a.Action,
 					Principal: a.Principal, AllowPolicy: allowPol, DenyPolicy: denyPol,
-					Resolution: resolution,
+					Resolution:  resolution,
 					Description: "conflicting allow/deny on " + a.Resource + ":" + a.Action,
 				})
 			}
@@ -70,10 +70,10 @@ func (s *HTTPServer) handleConflictResolve(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"conflicts":           conflicts,
-		"conflict_count":      len(conflicts),
-		"policies_analyzed":   len(req.Policies),
-		"default_resolution":  "deny_wins",
-		"analyzed_at":         time.Now().UTC().Format(time.RFC3339),
+		"conflicts":          conflicts,
+		"conflict_count":     len(conflicts),
+		"policies_analyzed":  len(req.Policies),
+		"default_resolution": "deny_wins",
+		"analyzed_at":        time.Now().UTC().Format(time.RFC3339),
 	})
 }

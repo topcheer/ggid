@@ -8,9 +8,9 @@ import (
 
 func TestRunJITPipeline_CreateUser(t *testing.T) {
 	mapping := &JITMapping{
-		Protocol:    "saml",
-		AttributeMap: map[string]any{"email": "mail", "username": "uid"},
-		GroupMap:    map[string]any{"admin": "admins"},
+		Protocol:      "saml",
+		AttributeMap:  map[string]any{"email": "mail", "username": "uid"},
+		GroupMap:      map[string]any{"admin": "admins"},
 		DefaultRoleID: "viewer",
 	}
 	attrs := map[string]any{

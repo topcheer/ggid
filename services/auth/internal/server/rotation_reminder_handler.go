@@ -25,27 +25,27 @@ var rotationReminderStore = struct {
 }{reminders: []rotationReminder{
 	{
 		ID: "rot-1", Type: "password", UserID: "user-001", Identifier: "admin@ggid.dev",
-		LastRotated: time.Now().UTC().Add(-95 * 24 * time.Hour).Format(time.RFC3339),
+		LastRotated:           time.Now().UTC().Add(-95 * 24 * time.Hour).Format(time.RFC3339),
 		RecommendedRotateDate: time.Now().UTC().Add(-5 * 24 * time.Hour).Format("2006-01-02"),
-		DaysOverdue: 5, Severity: "warning",
+		DaysOverdue:           5, Severity: "warning",
 	},
 	{
 		ID: "rot-2", Type: "api_key", UserID: "user-002", Identifier: "service-key-prod",
-		LastRotated: time.Now().UTC().Add(-200 * 24 * time.Hour).Format(time.RFC3339),
+		LastRotated:           time.Now().UTC().Add(-200 * 24 * time.Hour).Format(time.RFC3339),
 		RecommendedRotateDate: time.Now().UTC().Add(-20 * 24 * time.Hour).Format("2006-01-02"),
-		DaysOverdue: 20, Severity: "critical",
+		DaysOverdue:           20, Severity: "critical",
 	},
 	{
 		ID: "rot-3", Type: "client_secret", ClientID: "web-app", Identifier: "web-app-secret",
-		LastRotated: time.Now().UTC().Add(-80 * 24 * time.Hour).Format(time.RFC3339),
+		LastRotated:           time.Now().UTC().Add(-80 * 24 * time.Hour).Format(time.RFC3339),
 		RecommendedRotateDate: time.Now().UTC().Add(10 * 24 * time.Hour).Format("2006-01-02"),
-		DaysOverdue: 0, Severity: "info",
+		DaysOverdue:           0, Severity: "info",
 	},
 	{
 		ID: "rot-4", Type: "api_key", UserID: "user-003", Identifier: "legacy-integration-key",
-		LastRotated: time.Now().UTC().Add(-365 * 24 * time.Hour).Format(time.RFC3339),
+		LastRotated:           time.Now().UTC().Add(-365 * 24 * time.Hour).Format(time.RFC3339),
 		RecommendedRotateDate: time.Now().UTC().Add(-185 * 24 * time.Hour).Format("2006-01-02"),
-		DaysOverdue: 185, Severity: "critical",
+		DaysOverdue:           185, Severity: "critical",
 	},
 }}
 
