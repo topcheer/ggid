@@ -307,10 +307,21 @@ func (h *Handler) handleUserResource(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// (#582 R28) SCIM startIndex cap: offsets beyond 100000 are clamped,
+// mirroring clampListBounds (#513 R298) used by the HTTP/gRPC siblings.
+const scimMaxStartIndex = 100001
+
 func (h *Handler) listUsers(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	startIndex, _ := strconv.Atoi(r.URL.Query().Get("startIndex"))
 	if startIndex <= 0 {
 		startIndex = 1
+	}
+	// (#582 R28 sa-54) third twin of the same filter: the HTTP
+	// (user_search_handler.go) and gRPC (clampListBounds) siblings cap
+	// offset at 100000 (#513 R298 skip-scan DoS); the SCIM surface was
+	// missed - a 9e9 startIndex went raw into SQL OFFSET.
+	if startIndex > scimMaxStartIndex {
+		startIndex = scimMaxStartIndex
 	}
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("count"))
 	if pageSize <= 0 || pageSize > 100 {
@@ -422,6 +433,10 @@ func (h *Handler) searchUsers(ctx context.Context, w http.ResponseWriter, r *htt
 
 	if body.StartIndex <= 0 {
 		body.StartIndex = 1
+	}
+	// (#582) .search JSON path gets the same cap as the query path.
+	if body.StartIndex > scimMaxStartIndex {
+		body.StartIndex = scimMaxStartIndex
 	}
 	if body.Count <= 0 || body.Count > 100 {
 		body.Count = 20
