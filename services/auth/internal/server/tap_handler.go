@@ -348,6 +348,18 @@ func (h *Handler) tapUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	if req.TTLMinutes <= 0 {
 		req.TTLMinutes = 15
 	}
+	// (#573 E2 R327) upper bounds (floor-only family: par 600s R324, campaign
+	// 720h R324): huge MaxPerDay disables the daily TAP issuance cap; huge
+	// TTLMinutes persists absurd policies. No Duration*overflow consumer
+	// exists (verified) - hygiene cap, not fail-open fix.
+	if req.MaxPerDay > 10000 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "max_per_day too large (max 10000)")
+		return
+	}
+	if req.TTLMinutes > 1440 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "ttl_minutes too large (max 1440)")
+		return
+	}
 
 	policy := &repository.TAPPolicy{
 		TenantID:      tc.TenantID,

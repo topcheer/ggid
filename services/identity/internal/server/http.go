@@ -1216,6 +1216,9 @@ func (h *HTTPHandler) lockUser(ctx context.Context, userID uuid.UUID, w http.Res
 		writeServiceError(w, err)
 		return
 	}
+	// (#574 E4 R327) status changes must invalidate the user list cache
+	// (updateUser :1209 / deleteUser :1119 convention, #147 R59).
+	globalTTLCache.Invalidate("users:default:")
 	writeJSON(w, http.StatusOK, userToJSON(user))
 
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
@@ -1230,6 +1233,9 @@ func (h *HTTPHandler) unlockUser(ctx context.Context, userID uuid.UUID, w http.R
 		writeServiceError(w, err)
 		return
 	}
+	// (#574 E4 R327) status changes must invalidate the user list cache
+	// (updateUser :1209 / deleteUser :1119 convention, #147 R59).
+	globalTTLCache.Invalidate("users:default:")
 	writeJSON(w, http.StatusOK, userToJSON(user))
 
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
@@ -1244,6 +1250,9 @@ func (h *HTTPHandler) deactivateUser(ctx context.Context, userID uuid.UUID, w ht
 		writeServiceError(w, err)
 		return
 	}
+	// (#574 E4 R327) status changes must invalidate the user list cache
+	// (updateUser :1209 / deleteUser :1119 convention, #147 R59).
+	globalTTLCache.Invalidate("users:default:")
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 		h.publishAuditEvent("user.deactivate", "success", "user", userID, tc.TenantID, actorID)
@@ -1257,6 +1266,9 @@ func (h *HTTPHandler) activateUser(ctx context.Context, userID uuid.UUID, w http
 		writeServiceError(w, err)
 		return
 	}
+	// (#574 E4 R327) status changes must invalidate the user list cache
+	// (updateUser :1209 / deleteUser :1119 convention, #147 R59).
+	globalTTLCache.Invalidate("users:default:")
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 		h.publishAuditEvent("user.activate", "success", "user", userID, tc.TenantID, actorID)
