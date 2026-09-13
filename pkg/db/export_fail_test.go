@@ -45,7 +45,7 @@ func TestExportJSON_TableErrorFailsExport(t *testing.T) {
 	if err == nil {
 		t.Fatal("exportJSON must fail when a table cannot be read, not write a truncated backup")
 	}
-	if !strings.Contains(err.Error(), "users") || !errors.Is(err, err) {
+	if !strings.Contains(err.Error(), "users") {
 		t.Fatalf("error must wrap table name, got %v", err)
 	}
 	if sb.Len() != 0 {
