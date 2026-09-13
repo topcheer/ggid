@@ -85,8 +85,11 @@ func (s *AuditService) ListEvents(ctx context.Context, filter domain.ListFilter,
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	if filter.TenantID == uuid.Nil {
 		return nil, 0, errors.InvalidArgument("tenant_id is required")

@@ -102,6 +102,10 @@ func (s *HTTPServer) incidentListFromDB(r *http.Request, tenantID string) ([]*Se
 	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
 		offset = v
 	}
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent: clamp, never raw.
+		offset = 100000
+	}
 	rows, err := s.pool.Query(r.Context(),
 		`SELECT data::text FROM audit_incidents WHERE data->>'tenant_id' = $1
 		 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, tenantID, limit, offset)

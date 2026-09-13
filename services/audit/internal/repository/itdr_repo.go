@@ -166,6 +166,7 @@ func (r *ITDRRepository) ListDetections(ctx context.Context, f domain.DetectionF
 		pageSize = 20
 	}
 	offset := (page - 1) * pageSize
+	offset = clampOffset583(offset)
 
 	query := "SELECT id, tenant_id, rule_id, actor_id, severity, title, detail, event_ids, status, hit_count, detected_at, updated_at FROM itdr_detections " +
 		where + " ORDER BY detected_at DESC LIMIT $" + strconv.Itoa(len(args)+1) + " OFFSET $" + strconv.Itoa(len(args)+2)
@@ -351,4 +352,16 @@ func scanDetectionRow(s scanner) (*domain.Detection, error) {
 	}
 
 	return &d, nil
+}
+
+// clampOffset583 (#583 R28 sa-54) identity-family precedent (user_search_
+// handler / clampListBounds, #513 R298): unbounded or overflow-wrapped
+// offsets (e.g. (MaxInt64-1)*pageSize wrapping negative) are clamped,
+// never passed raw into SQL OFFSET - Postgres rejects negative OFFSET
+// with a 500 and huge positives cost a skip-scan per request.
+func clampOffset583(offset int) int {
+	if offset < 0 || offset > 100000 {
+		return 100000
+	}
+	return offset
 }

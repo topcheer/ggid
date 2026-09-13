@@ -2013,8 +2013,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				limit = 20
 			}
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-			if offset < 0 {
-				offset = 0
+			if offset < 0 || offset > 100000 {
+				// (#583 R28 sa-54) identity-family precedent: clamp, never raw.
+				offset = 100000
 			}
 			clients, total, err := oauthSvc.ListClients(ctx, limit, offset)
 			if err != nil {

@@ -196,8 +196,11 @@ func (s *RoleService) ListRoles(ctx context.Context, tenantID uuid.UUID, page, p
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	return s.roleRepo.ListByTenant(ctx, tenantID, pageSize, offset)
 }
@@ -484,8 +487,11 @@ func (s *RoleService) ListPermissions(ctx context.Context, tenantID uuid.UUID, p
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	return s.permRepo.ListByTenant(ctx, tenantID, pageSize, offset)
 }

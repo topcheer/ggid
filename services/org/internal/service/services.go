@@ -172,8 +172,11 @@ func (s *OrgService) List(ctx context.Context, tenantID uuid.UUID, page, pageSiz
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	return s.repo.ListByTenant(ctx, tenantID, pageSize, offset)
 }
@@ -272,8 +275,11 @@ func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize 
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	return s.repo.ListByOrg(ctx, orgID, pageSize, offset, tenantID)
 }
@@ -340,8 +346,11 @@ func (s *MembershipService) List(ctx context.Context, filter repository.ListMemb
 		pageSize = 50
 	}
 	offset := (page - 1) * pageSize
-	if offset < 0 {
-		offset = 0
+	if offset < 0 || offset > 100000 {
+		// (#583 R28 sa-54) identity-family precedent (user_search_handler
+		// / clampListBounds, #513 R298): unbounded or overflow-wrapped
+		// offsets are clamped, never passed raw into SQL OFFSET.
+		offset = 100000
 	}
 	return s.repo.List(ctx, filter, pageSize, offset)
 }
