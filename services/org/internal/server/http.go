@@ -455,7 +455,7 @@ func (s *HTTPServer) handleOrgTree(w http.ResponseWriter, r *http.Request, orgID
 		writeServiceError(w, err)
 		return
 	}
-	depts, _ := s.deptSvc.ListByOrg(r.Context(), orgID)
+	depts, _ := s.deptSvc.ListByOrg(r.Context(), orgID, s.tenantPtr(r))
 
 	orgs := make([]map[string]any, len(subTree))
 	for i, o := range subTree {
@@ -646,7 +646,7 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 
 	switch r.Method {
 	case http.MethodGet:
-		dept, err := s.deptSvc.Get(r.Context(), id)
+		dept, err := s.deptSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -674,7 +674,7 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// SECURITY: verify dept's parent org belongs to caller's tenant before delete (fail-closed)
-		dept, err := s.deptSvc.Get(r.Context(), id)
+		dept, err := s.deptSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -688,7 +688,7 @@ func (s *HTTPServer) handleDepartmentByID(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
-		if err := s.deptSvc.Delete(r.Context(), id); err != nil {
+		if err := s.deptSvc.Delete(r.Context(), id, s.getTenantID(r)); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -739,7 +739,7 @@ func (s *HTTPServer) createDept(w http.ResponseWriter, r *http.Request) {
 		dept.ManagerID = &mid
 	}
 
-	created, err := s.deptSvc.Create(r.Context(), dept)
+	created, err := s.deptSvc.Create(r.Context(), dept, s.getTenantID(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -763,7 +763,7 @@ func (s *HTTPServer) listDepts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	depts, err := s.deptSvc.ListByOrg(r.Context(), orgID)
+	depts, err := s.deptSvc.ListByOrg(r.Context(), orgID, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -806,7 +806,7 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		team, err := s.teamSvc.Get(r.Context(), id)
+		team, err := s.teamSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -834,7 +834,7 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// SECURITY: verify team's parent org belongs to caller's tenant (fail-closed)
-		team, err := s.teamSvc.Get(r.Context(), id)
+		team, err := s.teamSvc.Get(r.Context(), id, s.tenantPtr(r))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -848,7 +848,7 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.teamSvc.Delete(r.Context(), id); err != nil {
+		if err := s.teamSvc.Delete(r.Context(), id, s.getTenantID(r)); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -891,7 +891,7 @@ func (s *HTTPServer) createTeam(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		Description: req.Description,
 		CreatedBy:   createdBy,
-	})
+	}, s.getTenantID(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -927,7 +927,7 @@ func (s *HTTPServer) listTeams(w http.ResponseWriter, r *http.Request) {
 	// total - teams beyond the 100th were unreachable AND undetectable.
 	page := parseIntDefault(r.URL.Query().Get("page"), 1)
 	pageSize := parseIntDefault(r.URL.Query().Get("page_size"), 50)
-	teams, total, err := s.teamSvc.List(r.Context(), orgID, page, pageSize)
+	teams, total, err := s.teamSvc.List(r.Context(), orgID, page, pageSize, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -949,7 +949,7 @@ func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	dept, err := s.deptSvc.Get(r.Context(), id)
+	dept, err := s.deptSvc.Get(r.Context(), id, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -973,7 +973,7 @@ func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.
 			dept.ManagerID = &mid
 		}
 	}
-	updated, err := s.deptSvc.Update(r.Context(), dept)
+	updated, err := s.deptSvc.Update(r.Context(), dept, s.getTenantID(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -983,7 +983,7 @@ func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.
 
 func (s *HTTPServer) updateTeam(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	// SECURITY: verify team's parent org belongs to caller's tenant (same as GET/DELETE)
-	team, err := s.teamSvc.Get(r.Context(), id)
+	team, err := s.teamSvc.Get(r.Context(), id, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1012,7 +1012,7 @@ func (s *HTTPServer) updateTeam(w http.ResponseWriter, r *http.Request, id uuid.
 	if req.Description != "" {
 		team.Description = req.Description
 	}
-	updated, err := s.teamSvc.Update(r.Context(), team)
+	updated, err := s.teamSvc.Update(r.Context(), team, s.getTenantID(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return

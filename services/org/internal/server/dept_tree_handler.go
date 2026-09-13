@@ -47,7 +47,7 @@ func (s *HTTPServer) handleDeptTree(w http.ResponseWriter, r *http.Request) {
 
 	includeInactive := r.URL.Query().Get("include_inactive") == "true"
 
-	departments, err := s.deptSvc.ListByOrg(r.Context(), orgID)
+	departments, err := s.deptSvc.ListByOrg(r.Context(), orgID, s.tenantPtr(r))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to load departments")
 		return

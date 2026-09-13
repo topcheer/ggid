@@ -63,7 +63,7 @@ type mockDeptRepo struct {
 	depts map[uuid.UUID]*domain.Department
 }
 
-func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department) error {
+func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department, _ uuid.UUID) error {
 	if dept.ID == uuid.Nil {
 		dept.ID = uuid.New()
 	}
@@ -71,13 +71,13 @@ func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department) error 
 	m.depts[dept.ID] = dept
 	return nil
 }
-func (m *mockDeptRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Department, error) {
+func (m *mockDeptRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Department, error) {
 	if d, ok := m.depts[id]; ok {
 		return d, nil
 	}
 	return nil, errTestNotFound
 }
-func (m *mockDeptRepo) ListByOrg(_ context.Context, orgID uuid.UUID) ([]*domain.Department, error) {
+func (m *mockDeptRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _ *uuid.UUID) ([]*domain.Department, error) {
 	var result []*domain.Department
 	for _, d := range m.depts {
 		if d.OrgID == orgID {
@@ -86,10 +86,10 @@ func (m *mockDeptRepo) ListByOrg(_ context.Context, orgID uuid.UUID) ([]*domain.
 	}
 	return result, nil
 }
-func (m *mockDeptRepo) ListByPathPrefix(_ context.Context, _ string) ([]*domain.Department, error) {
+func (m *mockDeptRepo) ListByPathPrefix(_ context.Context, _ string, _ *uuid.UUID) ([]*domain.Department, error) {
 	return nil, nil
 }
-func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department) error {
+func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department, _ uuid.UUID) error {
 	m.depts[dept.ID] = dept
 	return nil
 }
@@ -99,7 +99,7 @@ func (m *mockDeptRepo) UpdatePathPrefix(_ context.Context, oldPrefix, newPrefix 
 	return nil
 }
 
-func (m *mockDeptRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockDeptRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.depts, id)
 	return nil
 }
@@ -108,7 +108,7 @@ type mockTeamRepo struct {
 	teams map[uuid.UUID]*domain.Team
 }
 
-func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team) error {
+func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team, _ uuid.UUID) error {
 	if team.ID == uuid.Nil {
 		team.ID = uuid.New()
 	}
@@ -116,13 +116,13 @@ func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team) error {
 	m.teams[team.ID] = team
 	return nil
 }
-func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Team, error) {
+func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Team, error) {
 	if t, ok := m.teams[id]; ok {
 		return t, nil
 	}
 	return nil, errTestNotFound
 }
-func (m *mockTeamRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _, _ int) ([]*domain.Team, int, error) {
+func (m *mockTeamRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _, _ int, _ *uuid.UUID) ([]*domain.Team, int, error) {
 	var result []*domain.Team
 	for _, t := range m.teams {
 		if t.OrgID == orgID {
@@ -131,11 +131,11 @@ func (m *mockTeamRepo) ListByOrg(_ context.Context, orgID uuid.UUID, _, _ int) (
 	}
 	return result, len(result), nil
 }
-func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team) error {
+func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team, _ uuid.UUID) error {
 	m.teams[team.ID] = team
 	return nil
 }
-func (m *mockTeamRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockTeamRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.teams, id)
 	return nil
 }

@@ -23,7 +23,9 @@ func NewDeptRepository(db *pgxpool.Pool) *DeptRepository {
 }
 
 // Create inserts a new department and computes its LTREE path.
-func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) error {
+// (#573 E1 E6 R328 batch-3) tenantID is written on INSERT (068 made the
+// column NOT NULL) and pins the in-tx path-fix UPDATE.
+func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) error {
 	metadataJSON, _ := json.Marshal(dept.Metadata)
 
 	var parentPath string
@@ -46,8 +48,8 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 	// ORDER BY path / subtree path <@ computation, with no rollback and
 	// no uniqueness guard against client retries. Single tx now.
 	query := `
-		INSERT INTO departments (org_id, parent_id, name, path, manager_id, metadata)
-		VALUES ($1, $2, $3, 'temp'::ltree, $4, $5)
+		INSERT INTO departments (org_id, parent_id, name, path, manager_id, metadata, tenant_id)
+		VALUES ($1, $2, $3, 'temp'::ltree, $4, $5, $6)
 		RETURNING id, created_at`
 	tx, txErr := r.db.Begin(ctx)
 	if txErr != nil {
@@ -55,7 +57,7 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 	}
 	defer tx.Rollback(ctx) // no-op after commit
 
-	err := tx.QueryRow(ctx, query, dept.OrgID, dept.ParentID, dept.Name, dept.ManagerID, metadataJSON).
+	err := tx.QueryRow(ctx, query, dept.OrgID, dept.ParentID, dept.Name, dept.ManagerID, metadataJSON, tenantID).
 		Scan(&dept.ID, &dept.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create department: %w", err)
@@ -68,7 +70,9 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 		dept.Path = label
 	}
 
-	_, err = tx.Exec(ctx, `UPDATE departments SET path = $2::ltree WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`, dept.ID, dept.Path)
+	// (#573 E1 R328) the row's tenant is pinned from the caller bind
+	// (was a same-row tautological subquery).
+	_, err = tx.Exec(ctx, `UPDATE departments SET path = $2::ltree WHERE id = $1 AND tenant_id = $3`, dept.ID, dept.Path, tenantID)
 	if err != nil {
 		return fmt.Errorf("update dept path: %w", err)
 	}
@@ -77,11 +81,13 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department) er
 
 // GetByID retrieves a department by ID.
 // NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
-func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Department, error) {
+// (#573 E1 E6 R328 batch-3) tautology -> bound parameter. Non-nil caller
+// tenant pins the read; nil = pre-guard validation load (gRPC legacy mode).
+func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Department, error) {
 	dept := &domain.Department{}
 	var metaBytes []byte
-	query := `SELECT id, org_id, parent_id, name, path::text, manager_id, metadata, created_at FROM departments WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`
-	err := r.db.QueryRow(ctx, query, id).Scan(
+	query := `SELECT id, org_id, parent_id, name, path::text, manager_id, metadata, created_at FROM departments WHERE id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid)`
+	err := r.db.QueryRow(ctx, query, id, tenantID).Scan(
 		&dept.ID, &dept.OrgID, &dept.ParentID, &dept.Name, &dept.Path, &dept.ManagerID, &metaBytes, &dept.CreatedAt,
 	)
 	if err != nil {
@@ -95,11 +101,13 @@ func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Dep
 
 // ListByOrg lists departments within an organization.
 // NOTE (#56 R28): self-referencing tenant_id subquery is a tautology - no tenant isolation by itself; handler-layer validateObjectTenant is the effective guard (see #56).
-func (r *DeptRepository) ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*domain.Department, error) {
+// (#573 E1 E6 R328 batch-3) org-scoped read now pins caller tenant
+// (dual-mode nil = pre-guard validation load; was a tautology).
+func (r *DeptRepository) ListByOrg(ctx context.Context, orgID uuid.UUID, tenantID *uuid.UUID) ([]*domain.Department, error) {
 	query := `
 		SELECT id, org_id, parent_id, name, path::text, manager_id, metadata, created_at
-		FROM departments WHERE org_id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE org_id = $1 LIMIT 1) ORDER BY path`
-	rows, err := r.db.Query(ctx, query, orgID)
+		FROM departments WHERE org_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid) ORDER BY path`
+	rows, err := r.db.Query(ctx, query, orgID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list departments: %w", err)
 	}
@@ -108,10 +116,11 @@ func (r *DeptRepository) ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*dom
 }
 
 // Update modifies a department.
-func (r *DeptRepository) Update(ctx context.Context, dept *domain.Department) error {
+// (#573 E1 E6 R328 batch-3) mutations pin the verified tenant strictly.
+func (r *DeptRepository) Update(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) error {
 	metadataJSON, _ := json.Marshal(dept.Metadata)
-	query := `UPDATE departments SET name = $2, parent_id = $3, path = $4, manager_id = $5, metadata = $6 WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`
-	_, err := r.db.Exec(ctx, query, dept.ID, dept.Name, dept.ParentID, dept.Path, dept.ManagerID, metadataJSON)
+	query := `UPDATE departments SET name = $2, parent_id = $3, path = $4, manager_id = $5, metadata = $6 WHERE id = $1 AND tenant_id = $7`
+	_, err := r.db.Exec(ctx, query, dept.ID, dept.Name, dept.ParentID, dept.Path, dept.ManagerID, metadataJSON, tenantID)
 	if err != nil {
 		return mapErr(err, "department", dept.ID.String())
 	}
@@ -135,12 +144,13 @@ func (r *DeptRepository) UpdatePathPrefix(ctx context.Context, oldPrefix, newPre
 }
 
 // ListByPathPrefix returns all departments whose path starts with the given prefix.
-// SECURITY: tenant_id subquery limits results to the same tenant.
-func (r *DeptRepository) ListByPathPrefix(ctx context.Context, prefix string) ([]*domain.Department, error) {
+// (#573 E1 E6 R328 batch-3) the old SECURITY comment lied (same-row
+// subquery = tautology); caller tenant is now a bound parameter (dual-mode).
+func (r *DeptRepository) ListByPathPrefix(ctx context.Context, prefix string, tenantID *uuid.UUID) ([]*domain.Department, error) {
 	query := `
 		SELECT d.id, d.org_id, d.parent_id, d.name, d.path::text, d.manager_id, d.metadata, d.created_at
-		FROM departments d WHERE d.path <@ $1::ltree AND d.tenant_id = (SELECT tenant_id FROM departments WHERE path <@ $1::ltree LIMIT 1) ORDER BY d.path`
-	rows, err := r.db.Query(ctx, query, prefix)
+		FROM departments d WHERE d.path <@ $1::ltree AND ($2::uuid IS NULL OR d.tenant_id = $2::uuid) ORDER BY d.path`
+	rows, err := r.db.Query(ctx, query, prefix, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list child departments: %w", err)
 	}
@@ -149,8 +159,9 @@ func (r *DeptRepository) ListByPathPrefix(ctx context.Context, prefix string) ([
 }
 
 // Delete removes a department.
-func (r *DeptRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	cmd, err := r.db.Exec(ctx, `DELETE FROM departments WHERE id = $1 AND tenant_id = (SELECT tenant_id FROM departments WHERE id = $1)`, id)
+// (#573 E1 E6 R328 batch-3) caller tenant as strict bound parameter.
+func (r *DeptRepository) Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM departments WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	if err != nil {
 		return fmt.Errorf("delete department: %w", err)
 	}

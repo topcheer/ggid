@@ -33,7 +33,7 @@ func (s *HTTPServer) handleTeamsExport(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOrgOwnership(w, r, orgID) {
 		return
 	}
-	teams, _, terr := s.teamSvc.List(r.Context(), orgID, 1, 10000)
+	teams, _, terr := s.teamSvc.List(r.Context(), orgID, 1, 10000, s.tenantPtr(r))
 	if terr != nil {
 		writeServiceError(w, terr)
 		return

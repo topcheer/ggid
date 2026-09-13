@@ -71,14 +71,14 @@ func (s *HTTPServer) handleOrgRestructure(w http.ResponseWriter, r *http.Request
 	}
 
 	// Fetch the department being moved
-	dept, err := s.deptSvc.Get(r.Context(), deptID)
+	dept, err := s.deptSvc.Get(r.Context(), deptID, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
 	// Fetch the new parent department to compute new path
-	newParent, err := s.deptSvc.Get(r.Context(), newParentID)
+	newParent, err := s.deptSvc.Get(r.Context(), newParentID, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -107,7 +107,7 @@ func (s *HTTPServer) handleOrgRestructure(w http.ResponseWriter, r *http.Request
 	newPath := newParent.Path + "." + strings.ReplaceAll(deptID.String(), "-", "_")
 	dept.Path = newPath
 
-	if _, err := s.deptSvc.Update(r.Context(), dept); err != nil {
+	if _, err := s.deptSvc.Update(r.Context(), dept, s.getTenantID(r)); err != nil {
 		writeServiceError(w, err)
 		return
 	}

@@ -33,24 +33,28 @@ type OrgRepo interface {
 
 // DeptRepo provides department persistence.
 type DeptRepo interface {
-	Create(ctx context.Context, dept *domain.Department) error
-	GetByID(ctx context.Context, id uuid.UUID) (*domain.Department, error)
-	ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*domain.Department, error)
-	ListByPathPrefix(ctx context.Context, prefix string) ([]*domain.Department, error)
-	Update(ctx context.Context, dept *domain.Department) error
+	// (#573 E1 E6 R328 batch-3) caller tenant threaded through: reads
+	// dual-mode (*uuid, nil = pre-guard validation load), writes strict.
+	Create(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) error
+	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Department, error)
+	ListByOrg(ctx context.Context, orgID uuid.UUID, tenantID *uuid.UUID) ([]*domain.Department, error)
+	ListByPathPrefix(ctx context.Context, prefix string, tenantID *uuid.UUID) ([]*domain.Department, error)
+	Update(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) error
 	// UpdatePathPrefix atomically rewrites a path prefix across a subtree
 	// (#83 R37) - single SQL statement, no snapshot-then-loop tearing.
 	UpdatePathPrefix(ctx context.Context, oldPrefix, newPrefix string) error
-	Delete(ctx context.Context, id uuid.UUID) error
+	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
 }
 
 // TeamRepo provides team persistence.
 type TeamRepo interface {
-	Create(ctx context.Context, team *domain.Team) error
-	GetByID(ctx context.Context, id uuid.UUID) (*domain.Team, error)
-	ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]*domain.Team, int, error)
-	Update(ctx context.Context, team *domain.Team) error
-	Delete(ctx context.Context, id uuid.UUID) error
+	// (#573 E1 E6 R328 batch-3) caller tenant threaded through (dual-mode
+	// reads / strict writes, same convention as DeptRepo).
+	Create(ctx context.Context, team *domain.Team, tenantID uuid.UUID) error
+	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Team, error)
+	ListByOrg(ctx context.Context, orgID uuid.UUID, limit, offset int, tenantID *uuid.UUID) ([]*domain.Team, int, error)
+	Update(ctx context.Context, team *domain.Team, tenantID uuid.UUID) error
+	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
 }
 
 // MemberRepo provides membership persistence.
@@ -199,26 +203,26 @@ func NewDeptService(repo DeptRepo) *DeptService {
 	return &DeptService{repo: repo}
 }
 
-func (s *DeptService) Create(ctx context.Context, dept *domain.Department) (*domain.Department, error) {
+func (s *DeptService) Create(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) (*domain.Department, error) {
 	if dept.Name == "" {
 		return nil, errors.InvalidArgument("department name is required")
 	}
-	if err := s.repo.Create(ctx, dept); err != nil {
+	if err := s.repo.Create(ctx, dept, tenantID); err != nil {
 		return nil, errors.Wrap(errors.ErrInternal, "create department", err)
 	}
 	return dept, nil
 }
 
-func (s *DeptService) Get(ctx context.Context, id uuid.UUID) (*domain.Department, error) {
-	return s.repo.GetByID(ctx, id)
+func (s *DeptService) Get(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Department, error) {
+	return s.repo.GetByID(ctx, id, tenantID)
 }
 
-func (s *DeptService) ListByOrg(ctx context.Context, orgID uuid.UUID) ([]*domain.Department, error) {
-	return s.repo.ListByOrg(ctx, orgID)
+func (s *DeptService) ListByOrg(ctx context.Context, orgID uuid.UUID, tenantID *uuid.UUID) ([]*domain.Department, error) {
+	return s.repo.ListByOrg(ctx, orgID, tenantID)
 }
 
-func (s *DeptService) Update(ctx context.Context, dept *domain.Department) (*domain.Department, error) {
-	if err := s.repo.Update(ctx, dept); err != nil {
+func (s *DeptService) Update(ctx context.Context, dept *domain.Department, tenantID uuid.UUID) (*domain.Department, error) {
+	if err := s.repo.Update(ctx, dept, tenantID); err != nil {
 		return nil, err
 	}
 	return dept, nil
@@ -235,8 +239,8 @@ func (s *DeptService) UpdateChildPaths(ctx context.Context, oldPrefix, newPrefix
 	return s.repo.UpdatePathPrefix(ctx, oldPrefix, newPrefix)
 }
 
-func (s *DeptService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Delete(ctx, id)
+func (s *DeptService) Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	return s.repo.Delete(ctx, id, tenantID)
 }
 
 // --- TeamService ---
@@ -249,21 +253,21 @@ func NewTeamService(repo TeamRepo) *TeamService {
 	return &TeamService{repo: repo}
 }
 
-func (s *TeamService) Create(ctx context.Context, team *domain.Team) (*domain.Team, error) {
+func (s *TeamService) Create(ctx context.Context, team *domain.Team, tenantID uuid.UUID) (*domain.Team, error) {
 	if team.Name == "" {
 		return nil, errors.InvalidArgument("team name is required")
 	}
-	if err := s.repo.Create(ctx, team); err != nil {
+	if err := s.repo.Create(ctx, team, tenantID); err != nil {
 		return nil, errors.Wrap(errors.ErrInternal, "create team", err)
 	}
 	return team, nil
 }
 
-func (s *TeamService) Get(ctx context.Context, id uuid.UUID) (*domain.Team, error) {
-	return s.repo.GetByID(ctx, id)
+func (s *TeamService) Get(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Team, error) {
+	return s.repo.GetByID(ctx, id, tenantID)
 }
 
-func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize int) ([]*domain.Team, int, error) {
+func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize int, tenantID *uuid.UUID) ([]*domain.Team, int, error) {
 	if pageSize <= 0 || pageSize > 200 {
 		pageSize = 50
 	}
@@ -271,18 +275,18 @@ func (s *TeamService) List(ctx context.Context, orgID uuid.UUID, page, pageSize 
 	if offset < 0 {
 		offset = 0
 	}
-	return s.repo.ListByOrg(ctx, orgID, pageSize, offset)
+	return s.repo.ListByOrg(ctx, orgID, pageSize, offset, tenantID)
 }
 
-func (s *TeamService) Update(ctx context.Context, team *domain.Team) (*domain.Team, error) {
-	if err := s.repo.Update(ctx, team); err != nil {
+func (s *TeamService) Update(ctx context.Context, team *domain.Team, tenantID uuid.UUID) (*domain.Team, error) {
+	if err := s.repo.Update(ctx, team, tenantID); err != nil {
 		return nil, err
 	}
 	return team, nil
 }
 
-func (s *TeamService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Delete(ctx, id)
+func (s *TeamService) Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error {
+	return s.repo.Delete(ctx, id, tenantID)
 }
 
 // --- MembershipService ---

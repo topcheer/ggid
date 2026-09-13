@@ -165,7 +165,7 @@ type mockDeptRepo struct {
 	updateErr error
 }
 
-func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department) error {
+func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department, _ uuid.UUID) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -177,14 +177,14 @@ func (m *mockDeptRepo) Create(_ context.Context, dept *domain.Department) error 
 	return nil
 }
 
-func (m *mockDeptRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Department, error) {
+func (m *mockDeptRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Department, error) {
 	if d, ok := m.depts[id]; ok {
 		return d, nil
 	}
 	return nil, errors.New("not found")
 }
 
-func (m *mockDeptRepo) ListByOrg(_ context.Context, _ uuid.UUID) ([]*domain.Department, error) {
+func (m *mockDeptRepo) ListByOrg(_ context.Context, _ uuid.UUID, _ *uuid.UUID) ([]*domain.Department, error) {
 	var result []*domain.Department
 	for _, d := range m.depts {
 		result = append(result, d)
@@ -192,11 +192,11 @@ func (m *mockDeptRepo) ListByOrg(_ context.Context, _ uuid.UUID) ([]*domain.Depa
 	return result, nil
 }
 
-func (m *mockDeptRepo) ListByPathPrefix(_ context.Context, _ string) ([]*domain.Department, error) {
+func (m *mockDeptRepo) ListByPathPrefix(_ context.Context, _ string, _ *uuid.UUID) ([]*domain.Department, error) {
 	return nil, nil
 }
 
-func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department) error {
+func (m *mockDeptRepo) Update(_ context.Context, dept *domain.Department, _ uuid.UUID) error {
 	if m.updateErr != nil {
 		return m.updateErr
 	}
@@ -221,7 +221,7 @@ func (m *mockDeptRepo) UpdatePathPrefix(_ context.Context, oldPrefix, newPrefix 
 	return nil
 }
 
-func (m *mockDeptRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockDeptRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.depts, id)
 	return nil
 }
@@ -233,7 +233,7 @@ type mockTeamRepo struct {
 	listErr   error
 }
 
-func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team) error {
+func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team, _ uuid.UUID) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -245,14 +245,14 @@ func (m *mockTeamRepo) Create(_ context.Context, team *domain.Team) error {
 	return nil
 }
 
-func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.Team, error) {
+func (m *mockTeamRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Team, error) {
 	if t, ok := m.teams[id]; ok {
 		return t, nil
 	}
 	return nil, errors.New("not found")
 }
 
-func (m *mockTeamRepo) ListByOrg(_ context.Context, _ uuid.UUID, _, _ int) ([]*domain.Team, int, error) {
+func (m *mockTeamRepo) ListByOrg(_ context.Context, _ uuid.UUID, _, _ int, _ *uuid.UUID) ([]*domain.Team, int, error) {
 	if m.listErr != nil {
 		return nil, 0, m.listErr
 	}
@@ -263,12 +263,12 @@ func (m *mockTeamRepo) ListByOrg(_ context.Context, _ uuid.UUID, _, _ int) ([]*d
 	return result, len(result), nil
 }
 
-func (m *mockTeamRepo) Delete(_ context.Context, id uuid.UUID) error {
+func (m *mockTeamRepo) Delete(_ context.Context, id uuid.UUID, _ uuid.UUID) error {
 	delete(m.teams, id)
 	return nil
 }
 
-func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team) error {
+func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team, _ uuid.UUID) error {
 	if m.updateErr != nil {
 		return m.updateErr
 	}
@@ -616,7 +616,7 @@ func TestOrgService_Create_RepoError(t *testing.T) {
 
 func TestDeptService_Create_EmptyName_Rejected(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{})
-	_, err := svc.Create(context.Background(), &domain.Department{})
+	_, err := svc.Create(context.Background(), &domain.Department{}, uuid.New())
 	if err == nil {
 		t.Error("expected error for empty name")
 	}
@@ -630,13 +630,13 @@ func TestDeptService_CRUD(t *testing.T) {
 	dept, err := svc.Create(context.Background(), &domain.Department{
 		OrgID: uuid.New(),
 		Name:  "Engineering",
-	})
+	}, uuid.New())
 	if err != nil {
 		t.Fatalf("create: unexpected error: %v", err)
 	}
 
 	// Get
-	got, err := svc.Get(context.Background(), dept.ID)
+	got, err := svc.Get(context.Background(), dept.ID, nil)
 	if err != nil {
 		t.Fatalf("get: unexpected error: %v", err)
 	}
@@ -645,7 +645,7 @@ func TestDeptService_CRUD(t *testing.T) {
 	}
 
 	// ListByOrg
-	list, err := svc.ListByOrg(context.Background(), dept.OrgID)
+	list, err := svc.ListByOrg(context.Background(), dept.OrgID, nil)
 	if err != nil {
 		t.Fatalf("list: unexpected error: %v", err)
 	}
@@ -654,7 +654,7 @@ func TestDeptService_CRUD(t *testing.T) {
 	}
 
 	// Delete
-	if err := svc.Delete(context.Background(), dept.ID); err != nil {
+	if err := svc.Delete(context.Background(), dept.ID, uuid.New()); err != nil {
 		t.Fatalf("delete: unexpected error: %v", err)
 	}
 }
@@ -663,7 +663,7 @@ func TestDeptService_CRUD(t *testing.T) {
 
 func TestTeamService_Create_EmptyName_Rejected(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{})
-	_, err := svc.Create(context.Background(), &domain.Team{})
+	_, err := svc.Create(context.Background(), &domain.Team{}, uuid.New())
 	if err == nil {
 		t.Error("expected error for empty name")
 	}
@@ -677,12 +677,12 @@ func TestTeamService_CRUD(t *testing.T) {
 		OrgID:     uuid.New(),
 		Name:      "Platform",
 		CreatedBy: uuid.New(),
-	})
+	}, uuid.New())
 	if err != nil {
 		t.Fatalf("create: unexpected error: %v", err)
 	}
 
-	got, err := svc.Get(context.Background(), team.ID)
+	got, err := svc.Get(context.Background(), team.ID, nil)
 	if err != nil {
 		t.Fatalf("get: unexpected error: %v", err)
 	}
@@ -690,7 +690,7 @@ func TestTeamService_CRUD(t *testing.T) {
 		t.Errorf("expected name=Platform, got %s", got.Name)
 	}
 
-	if err := svc.Delete(context.Background(), team.ID); err != nil {
+	if err := svc.Delete(context.Background(), team.ID, uuid.New()); err != nil {
 		t.Fatalf("delete: unexpected error: %v", err)
 	}
 }
@@ -825,7 +825,7 @@ func TestMembershipService_Lifecycle_InviteAcceptRemove(t *testing.T) {
 
 func TestDeptService_Update(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
-	_, err := svc.Update(context.Background(), &domain.Department{Name: "Updated"})
+	_, err := svc.Update(context.Background(), &domain.Department{Name: "Updated"}, uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -852,7 +852,7 @@ func TestOrgService_Update(t *testing.T) {
 
 func TestTeamService_Update(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	_, err := svc.Update(context.Background(), &domain.Team{Name: "Updated"})
+	_, err := svc.Update(context.Background(), &domain.Team{Name: "Updated"}, uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -860,7 +860,7 @@ func TestTeamService_Update(t *testing.T) {
 
 func TestTeamService_Create(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	_, err := svc.Create(context.Background(), &domain.Team{OrgID: uuid.New(), Name: "NewTeam"})
+	_, err := svc.Create(context.Background(), &domain.Team{OrgID: uuid.New(), Name: "NewTeam"}, uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -892,7 +892,7 @@ func TestDeptService_Get(t *testing.T) {
 	id := uuid.New()
 	repo := &mockDeptRepo{depts: map[uuid.UUID]*domain.Department{id: {ID: id, Name: "Eng"}}}
 	svc := NewDeptService(repo)
-	_, err := svc.Get(context.Background(), id)
+	_, err := svc.Get(context.Background(), id, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -902,7 +902,7 @@ func TestTeamService_Get(t *testing.T) {
 	id := uuid.New()
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{id: {ID: id, Name: "Alpha"}}}
 	svc := NewTeamService(repo)
-	_, err := svc.Get(context.Background(), id)
+	_, err := svc.Get(context.Background(), id, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -910,7 +910,7 @@ func TestTeamService_Get(t *testing.T) {
 
 func TestDeptService_Create_EmptyName(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{})
-	_, err := svc.Create(context.Background(), &domain.Department{Name: ""})
+	_, err := svc.Create(context.Background(), &domain.Department{Name: ""}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error for empty name")
 	}
@@ -918,7 +918,7 @@ func TestDeptService_Create_EmptyName(t *testing.T) {
 
 func TestTeamService_Create_EmptyName(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{})
-	_, err := svc.Create(context.Background(), &domain.Team{Name: ""})
+	_, err := svc.Create(context.Background(), &domain.Team{Name: ""}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error for empty name")
 	}
@@ -934,7 +934,7 @@ func TestOrgService_Create_EmptyName(t *testing.T) {
 
 func TestDeptService_List(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
-	_, err := svc.ListByOrg(context.Background(), uuid.New())
+	_, err := svc.ListByOrg(context.Background(), uuid.New(), nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -942,7 +942,7 @@ func TestDeptService_List(t *testing.T) {
 
 func TestTeamService_List(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50) // (#374) total added
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50, nil) // (#374) total added
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -950,7 +950,7 @@ func TestTeamService_List(t *testing.T) {
 
 func TestDeptService_Delete(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}})
-	err := svc.Delete(context.Background(), uuid.New())
+	err := svc.Delete(context.Background(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -958,7 +958,7 @@ func TestDeptService_Delete(t *testing.T) {
 
 func TestTeamService_Delete(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	err := svc.Delete(context.Background(), uuid.New())
+	err := svc.Delete(context.Background(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -984,7 +984,7 @@ func TestTeamService_Get_WithResult(t *testing.T) {
 	id := uuid.New()
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{id: {ID: id, Name: "T"}}}
 	svc := NewTeamService(repo)
-	result, err := svc.Get(context.Background(), id)
+	result, err := svc.Get(context.Background(), id, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -995,7 +995,7 @@ func TestTeamService_Get_WithResult(t *testing.T) {
 
 func TestTeamService_Delete2(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
-	err := svc.Delete(context.Background(), uuid.New())
+	err := svc.Delete(context.Background(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1085,7 +1085,7 @@ func TestOrgService_Delete_Error(t *testing.T) {
 
 func TestDeptService_Create_RepoError(t *testing.T) {
 	svc := NewDeptService(&mockDeptRepo{err: errors.New("db error")})
-	_, err := svc.Create(context.Background(), &domain.Department{Name: "Test"})
+	_, err := svc.Create(context.Background(), &domain.Department{Name: "Test"}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error from repo")
 	}
@@ -1096,7 +1096,7 @@ func TestDeptService_Update_Error(t *testing.T) {
 	// Update doesn't use err field, so we test success
 	repo = &mockDeptRepo{depts: map[uuid.UUID]*domain.Department{}}
 	svc := NewDeptService(repo)
-	_, err := svc.Update(context.Background(), &domain.Department{Name: "Updated"})
+	_, err := svc.Update(context.Background(), &domain.Department{Name: "Updated"}, uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1104,7 +1104,7 @@ func TestDeptService_Update_Error(t *testing.T) {
 
 func TestTeamService_Create_RepoError(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{err: errors.New("db error")})
-	_, err := svc.Create(context.Background(), &domain.Team{Name: "Test"})
+	_, err := svc.Create(context.Background(), &domain.Team{Name: "Test"}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error from repo")
 	}
@@ -1113,7 +1113,7 @@ func TestTeamService_Create_RepoError(t *testing.T) {
 func TestTeamService_List_PageSizeClamping(t *testing.T) {
 	svc := NewTeamService(&mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}})
 	// pageSize > 200 should be clamped to 50
-	_, _, err := svc.List(context.Background(), uuid.New(), 1, 500) // (#374) total added
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 500, nil) // (#374) total added
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1122,7 +1122,7 @@ func TestTeamService_List_PageSizeClamping(t *testing.T) {
 func TestTeamService_Update_Error(t *testing.T) {
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}}
 	svc := NewTeamService(repo)
-	_, err := svc.Update(context.Background(), &domain.Team{Name: "Updated"})
+	_, err := svc.Update(context.Background(), &domain.Team{Name: "Updated"}, uuid.New())
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -1160,7 +1160,7 @@ func TestOrgService_Update_RepoError(t *testing.T) {
 func TestDeptService_Update_RepoError(t *testing.T) {
 	repo := &mockDeptRepo{updateErr: errors.New("db error")}
 	svc := NewDeptService(repo)
-	_, err := svc.Update(context.Background(), &domain.Department{Name: "X"})
+	_, err := svc.Update(context.Background(), &domain.Department{Name: "X"}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1169,7 +1169,7 @@ func TestDeptService_Update_RepoError(t *testing.T) {
 func TestTeamService_Update_RepoError(t *testing.T) {
 	repo := &mockTeamRepo{updateErr: errors.New("db error")}
 	svc := NewTeamService(repo)
-	_, err := svc.Update(context.Background(), &domain.Team{Name: "X"})
+	_, err := svc.Update(context.Background(), &domain.Team{Name: "X"}, uuid.New())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1178,7 +1178,7 @@ func TestTeamService_Update_RepoError(t *testing.T) {
 func TestTeamService_List_RepoError(t *testing.T) {
 	repo := &mockTeamRepo{listErr: errors.New("db error")}
 	svc := NewTeamService(repo)
-	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50) // (#374) total added
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 50, nil) // (#374) total added
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1187,7 +1187,7 @@ func TestTeamService_List_RepoError(t *testing.T) {
 func TestTeamService_List_ZeroPageSize(t *testing.T) {
 	repo := &mockTeamRepo{teams: map[uuid.UUID]*domain.Team{}}
 	svc := NewTeamService(repo)
-	_, _, err := svc.List(context.Background(), uuid.New(), 1, 0)
+	_, _, err := svc.List(context.Background(), uuid.New(), 1, 0, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}

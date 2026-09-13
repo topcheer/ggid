@@ -54,16 +54,21 @@ func validateTenantFromMetadata(ctx context.Context, tenantID string) error {
 }
 
 // validateOrgTenant fetches the org for an OrgID and validates its tenant
-// against the caller's metadata (for Dept/Team which have no TenantID field).
-func validateOrgTenant(ctx context.Context, orgSvc *service.OrgService, orgID uuid.UUID) error {
+// against the caller's metadata (for Dept/Team which have no TenantID
+// field). (#573 E1 E6 R328 batch-3) it now RETURNS the verified tenant so
+// dept/team mutations can bind it as a strict SQL parameter.
+func validateOrgTenant(ctx context.Context, orgSvc *service.OrgService, orgID uuid.UUID) (uuid.UUID, error) {
 	org, err := orgSvc.Get(ctx, orgID, nil)
 	if err != nil {
-		return toGRPCError(err)
+		return uuid.Nil, toGRPCError(err)
 	}
 	if org == nil {
-		return status.Error(codes.NotFound, "organization not found")
+		return uuid.Nil, status.Error(codes.NotFound, "organization not found")
 	}
-	return validateObjectTenant(ctx, org.TenantID)
+	if err := validateObjectTenant(ctx, org.TenantID); err != nil {
+		return uuid.Nil, err
+	}
+	return org.TenantID, nil
 }
 
 // validateObjectTenant checks that a fetched object's tenant matches the
@@ -418,7 +423,8 @@ func (h *DeptHandler) CreateDepartment(ctx context.Context, req *pb.CreateDeptRe
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, orgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, orgID)
+	if err != nil {
 		return nil, err
 	}
 	parentID, err := parseOptionalUUID(req.GetParentId())
@@ -436,7 +442,7 @@ func (h *DeptHandler) CreateDepartment(ctx context.Context, req *pb.CreateDeptRe
 		ManagerID: managerID,
 		Metadata:  jsonToMap(req.GetMetadata()),
 	}
-	created, err := h.svc.Create(ctx, dept)
+	created, err := h.svc.Create(ctx, dept, tenantID)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -448,14 +454,14 @@ func (h *DeptHandler) GetDepartment(ctx context.Context, req *pb.GetDeptRequest)
 	if err != nil {
 		return nil, err
 	}
-	dept, err := h.svc.Get(ctx, id)
+	dept, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	if dept == nil {
 		return nil, status.Error(codes.NotFound, "department not found")
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, dept.OrgID); err != nil {
+	if _, err := validateOrgTenant(ctx, h.orgSvc, dept.OrgID); err != nil {
 		return nil, err
 	}
 	return deptToProto(dept), nil
@@ -466,10 +472,11 @@ func (h *DeptHandler) ListDepartments(ctx context.Context, req *pb.ListDeptsRequ
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, orgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, orgID)
+	if err != nil {
 		return nil, err
 	}
-	depts, err := h.svc.ListByOrg(ctx, orgID)
+	depts, err := h.svc.ListByOrg(ctx, orgID, &tenantID)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -485,14 +492,15 @@ func (h *DeptHandler) UpdateDepartment(ctx context.Context, req *pb.UpdateDeptRe
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	if existing == nil {
 		return nil, status.Error(codes.NotFound, "department not found")
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID)
+	if err != nil {
 		return nil, err
 	}
 	// (#83 R37) Build from a COPY of existing: repo.Update writes every
@@ -510,7 +518,7 @@ func (h *DeptHandler) UpdateDepartment(ctx context.Context, req *pb.UpdateDeptRe
 		}
 		dept.ManagerID = &mid
 	}
-	updated, err := h.svc.Update(ctx, &dept)
+	updated, err := h.svc.Update(ctx, &dept, tenantID)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -522,17 +530,18 @@ func (h *DeptHandler) DeleteDepartment(ctx context.Context, req *pb.DeleteDeptRe
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	if existing == nil {
 		return nil, status.Error(codes.NotFound, "department not found")
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID)
+	if err != nil {
 		return nil, err
 	}
-	if err := h.svc.Delete(ctx, id); err != nil {
+	if err := h.svc.Delete(ctx, id, tenantID); err != nil {
 		return nil, toGRPCError(err)
 	}
 	return &pb.DeleteDeptResponse{}, nil
@@ -575,7 +584,8 @@ func (h *TeamHandler) CreateTeam(ctx context.Context, req *pb.CreateTeamRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, orgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, orgID)
+	if err != nil {
 		return nil, err
 	}
 	createdBy, err := parseUUID(req.GetCreatedBy(), "created_by")
@@ -588,7 +598,7 @@ func (h *TeamHandler) CreateTeam(ctx context.Context, req *pb.CreateTeamRequest)
 		Description: req.GetDescription(),
 		CreatedBy:   createdBy,
 	}
-	created, err := h.svc.Create(ctx, team)
+	created, err := h.svc.Create(ctx, team, tenantID)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -600,14 +610,14 @@ func (h *TeamHandler) GetTeam(ctx context.Context, req *pb.GetTeamRequest) (*pb.
 	if err != nil {
 		return nil, err
 	}
-	team, err := h.svc.Get(ctx, id)
+	team, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	if team == nil {
 		return nil, status.Error(codes.NotFound, "team not found")
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, team.OrgID); err != nil {
+	if _, err := validateOrgTenant(ctx, h.orgSvc, team.OrgID); err != nil {
 		return nil, err
 	}
 	return teamToProto(team), nil
@@ -618,12 +628,13 @@ func (h *TeamHandler) ListTeams(ctx context.Context, req *pb.ListTeamsRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, orgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, orgID)
+	if err != nil {
 		return nil, err
 	}
 	page := parsePageToken(req.GetPageToken())
 	pageSize := int(req.GetPageSize())
-	teams, _, err := h.svc.List(ctx, orgID, page, pageSize) // total unused: pb ListResponse has no total field yet (#374)
+	teams, _, err := h.svc.List(ctx, orgID, page, pageSize, &tenantID) // total unused: pb ListResponse has no total field yet (#374)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -643,17 +654,18 @@ func (h *TeamHandler) DeleteTeam(ctx context.Context, req *pb.DeleteTeamRequest)
 	if err != nil {
 		return nil, err
 	}
-	existing, err := h.svc.Get(ctx, id)
+	existing, err := h.svc.Get(ctx, id, nil)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	if existing == nil {
 		return nil, status.Error(codes.NotFound, "team not found")
 	}
-	if err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID); err != nil {
+	tenantID, err := validateOrgTenant(ctx, h.orgSvc, existing.OrgID)
+	if err != nil {
 		return nil, err
 	}
-	if err := h.svc.Delete(ctx, id); err != nil {
+	if err := h.svc.Delete(ctx, id, tenantID); err != nil {
 		return nil, toGRPCError(err)
 	}
 	return &pb.DeleteTeamResponse{}, nil

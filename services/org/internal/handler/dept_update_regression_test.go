@@ -22,21 +22,23 @@ type fakeDeptRepo83 struct {
 	lastGot *domain.Department
 }
 
-func (f *fakeDeptRepo83) Create(_ context.Context, d *domain.Department) error { return nil }
-func (f *fakeDeptRepo83) GetByID(_ context.Context, id uuid.UUID) (*domain.Department, error) {
+func (f *fakeDeptRepo83) Create(_ context.Context, d *domain.Department, _ uuid.UUID) error {
+	return nil
+}
+func (f *fakeDeptRepo83) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*domain.Department, error) {
 	if d, ok := f.stored[id]; ok {
 		cp := *d
 		return &cp, nil
 	}
 	return nil, errNotFound83()
 }
-func (f *fakeDeptRepo83) ListByOrg(_ context.Context, _ uuid.UUID) ([]*domain.Department, error) {
+func (f *fakeDeptRepo83) ListByOrg(_ context.Context, _ uuid.UUID, _ *uuid.UUID) ([]*domain.Department, error) {
 	return nil, nil
 }
-func (f *fakeDeptRepo83) ListByPathPrefix(_ context.Context, _ string) ([]*domain.Department, error) {
+func (f *fakeDeptRepo83) ListByPathPrefix(_ context.Context, _ string, _ *uuid.UUID) ([]*domain.Department, error) {
 	return nil, nil
 }
-func (f *fakeDeptRepo83) Update(_ context.Context, d *domain.Department) error {
+func (f *fakeDeptRepo83) Update(_ context.Context, d *domain.Department, _ uuid.UUID) error {
 	cp := *d
 	f.lastGot = &cp
 	if f.stored != nil {
@@ -44,8 +46,8 @@ func (f *fakeDeptRepo83) Update(_ context.Context, d *domain.Department) error {
 	}
 	return nil
 }
-func (f *fakeDeptRepo83) UpdatePathPrefix(_ context.Context, _, _ string) error { return nil }
-func (f *fakeDeptRepo83) Delete(_ context.Context, _ uuid.UUID) error           { return nil }
+func (f *fakeDeptRepo83) UpdatePathPrefix(_ context.Context, _, _ string) error    { return nil }
+func (f *fakeDeptRepo83) Delete(_ context.Context, _ uuid.UUID, _ uuid.UUID) error { return nil }
 
 type fakeOrgRepo83 struct {
 	orgs map[uuid.UUID]*domain.Organization
