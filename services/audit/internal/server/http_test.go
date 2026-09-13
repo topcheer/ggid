@@ -1361,9 +1361,17 @@ func TestHandleCorrelate_WithActorAndTimeRange(t *testing.T) {
 
 func TestHandleCorrelate_InvalidTimeRange(t *testing.T) {
 	srv := newTestServer(nil, nil)
+	// (#596 C2 R32) garbage time_range is now an honest 400 (used to
+	// silently become 1h - the caller believed they scanned wider).
 	w := doRequest(srv, "GET", "/api/v1/audit/correlate?time_range=invalid&tenant_id="+testTenantID.String(), "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 with default range, got %d", w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for garbage time_range, got %d", w.Code)
+	}
+	if w := doRequest(srv, "GET", "/api/v1/audit/correlate?time_range=9999h&tenant_id="+testTenantID.String(), ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for over-cap time_range, got %d", w.Code)
+	}
+	if w := doRequest(srv, "GET", "/api/v1/audit/correlate?time_range=24h&tenant_id="+testTenantID.String(), ""); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid time_range, got %d", w.Code)
 	}
 }
 
