@@ -25,6 +25,11 @@ func handleScopeDescription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#623 R42) zero-gate mutation on platform-global scope metadata.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		lang := r.URL.Query().Get("lang")

@@ -51,7 +51,12 @@ func handleClientScopes(w http.ResponseWriter, r *http.Request) {
 			"client_id": clientID, "scopes": safe, "updated_at": time.Now().UTC(),
 		}
 		if mapRepoVar != nil {
-			mapRepoVar.Store(r.Context(), "oauth_client_scopes", clientID, data)
+			// (#623 R42) error was discarded and 200 "bound" returned
+			// unconditionally - fabricated success (family: #616).
+			if err := mapRepoVar.Store(r.Context(), "oauth_client_scopes", clientID, data); err != nil {
+				writeJSONError(w, r, http.StatusInternalServerError, "failed to persist client scopes")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "bound", "client_id": clientID, "scopes": safe})
 
