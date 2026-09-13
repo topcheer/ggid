@@ -19,12 +19,13 @@ import (
 // RoleHandler implements the RoleService gRPC interface.
 type RoleHandler struct {
 	pb.UnimplementedRoleServiceServer
-	roleSvc *service.RoleService
-	auditor *audit.Publisher
+	roleSvc   *service.RoleService
+	policySvc *service.PolicyService
+	auditor   *audit.Publisher
 }
 
-func NewRoleHandler(roleSvc *service.RoleService, auditor *audit.Publisher) *RoleHandler {
-	return &RoleHandler{roleSvc: roleSvc, auditor: auditor}
+func NewRoleHandler(roleSvc *service.RoleService, policySvc *service.PolicyService, auditor *audit.Publisher) *RoleHandler {
+	return &RoleHandler{roleSvc: roleSvc, policySvc: policySvc, auditor: auditor}
 }
 
 func (h *RoleHandler) CreateRole(ctx context.Context, req *pb.CreateRoleRequest) (*pb.Role, error) {
@@ -143,6 +144,33 @@ func (h *RoleHandler) AssignRole(ctx context.Context, req *pb.AssignRoleRequest)
 	grantedBy, err := uuid.Parse(req.GetGrantedBy())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid granted_by")
+	}
+	// (#575 F1/F2 R28, sa-57 sibling-path gap) the HTTP single-assign path
+	// gained a privilege gate + target-user tenant check; this registered
+	// gRPC sibling had neither. Gates, fail-closed:
+	// (F1) gRPC metadata carries no gateway-verified caller role, so
+	//      instance-level (Nil-tenant SystemRole) assignment is rejected
+	//      outright - platform assigns belong on the HTTP path.
+	// (F2) the target user must exist in the target tenant scope.
+	// (scope) metadata tenant (when present) must match the target scope.
+	if err := validateTenantFromMetadata(ctx, scopeID.String()); err != nil {
+		return nil, err
+	}
+	role, err := h.roleSvc.GetRole(ctx, roleID)
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "role not found")
+	}
+	if role != nil && role.TenantID == uuid.Nil && role.SystemRole {
+		return nil, status.Error(codes.PermissionDenied, "instance-level roles cannot be assigned via gRPC")
+	}
+	if h.policySvc != nil {
+		ok, err := h.policySvc.UserExistsInTenant(ctx, scopeID, userID)
+		if err != nil {
+			return nil, status.Error(codes.Internal, "user validation failed")
+		}
+		if !ok {
+			return nil, status.Error(codes.NotFound, "user not found in caller tenant")
+		}
 	}
 	var expiresAt *time.Time
 	if req.GetExpiresAt() != nil {

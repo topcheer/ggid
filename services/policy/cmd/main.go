@@ -95,7 +95,7 @@ func main() {
 	}
 
 	// Initialize gRPC handlers
-	roleHandler := handler.NewRoleHandler(roleSvc, auditor)
+	roleHandler := handler.NewRoleHandler(roleSvc, policySvc, auditor)
 	permHandler := handler.NewPermissionHandler(roleSvc)
 	policyHandler := handler.NewPolicyHandler(policySvc, evaluator)
 
