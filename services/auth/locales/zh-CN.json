@@ -58,6 +58,8 @@
   "error.invalid_device_id": "无效的device_id",
   "error.failed_build_auth_url": "构建授权URL失败",
   "error.invalid_tenant_id": "无效的tenant_id",
+  "error.invalid_tenant": "租户不存在或未激活",
+  "error.service_unavailable": "服务暂时不可用",
   "error.invalid_session_id": "无效的session_id",
   "error.invalid_json_body": "无效的JSON请求体"
 }

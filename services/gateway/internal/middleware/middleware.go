@@ -39,9 +39,15 @@ const (
 	RequestIDKey contextKey = "request_id"
 	UserIDKey    contextKey = "user_id"
 	TenantIDKey  contextKey = "tenant_id"
-	JTIKey       contextKey = "jti"
-	ImpKey       contextKey = "impersonated"
-	ImpByKey     contextKey = "impersonated_by"
+	// (#599 R34) set ONLY when the identity was cryptographically verified
+	// (signature-checked JWT or API key). TenantIDKey alone is NOT proof:
+	// on anonymous public-path requests it carries the raw client
+	// X-Tenant-ID hint (pre-auth MFA flows rely on it), so downstream
+	// consumers must distinguish hint vs vouched via TenantVerifiedFromRequest.
+	TenantVerifiedKey contextKey = "tenant_verified"
+	JTIKey            contextKey = "jti"
+	ImpKey            contextKey = "impersonated"
+	ImpByKey          contextKey = "impersonated_by"
 )
 
 // --- Request ID ---
@@ -757,7 +763,10 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 						return
 					}
 				}
-				next.ServeHTTP(w, r)
+				// (#599 R34) API-key identity is authenticated: mark verified so
+				// the Director's provenance header distinguishes it from the
+				// anonymous header-hint path.
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), TenantVerifiedKey, true)))
 				return
 			}
 			authHeader := r.Header.Get("Authorization")
@@ -880,6 +889,9 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 
 			// Extract user ID and tenant ID from claims, inject into context
 			ctx := r.Context()
+			// (#599 R34) signature-verified token: the identity (including any
+			// tenant derived from it) is gateway-vouched.
+			ctx = context.WithValue(ctx, TenantVerifiedKey, true)
 			if sub, _ := claims["sub"].(string); sub != "" {
 				ctx = context.WithValue(ctx, UserIDKey, sub)
 				noteRequestIdentity(r, sub, "") // (#384) visible to the outer RequestLogger
@@ -1097,6 +1109,16 @@ func UserIDFromRequest(r *http.Request) (uuid.UUID, bool) {
 func TenantIDFromRequest(r *http.Request) (string, bool) {
 	id, ok := r.Context().Value(TenantIDKey).(string)
 	return id, ok && id != ""
+}
+
+// TenantVerifiedFromRequest reports whether the request identity was
+// cryptographically verified (#599 R34): a signature-checked JWT or an API
+// key. Anonymous public-path requests carry only the raw client tenant
+// hint in TenantIDKey - callers MUST gate security decisions on this flag,
+// not on TenantIDFromRequest alone.
+func TenantVerifiedFromRequest(r *http.Request) bool {
+	v, _ := r.Context().Value(TenantVerifiedKey).(bool)
+	return v
 }
 
 // --- Helpers ---

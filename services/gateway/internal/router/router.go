@@ -342,6 +342,10 @@ func (gw *Gateway) buildProxies() {
 			req.Header.Del("X-Is-Admin")
 			req.Header.Del("X-Step-Up-Token")
 			req.Header.Del("X-Impersonated")
+			// (#599 R34) provenance header: a client-forged X-Tenant-Verified
+			// must never survive to upstreams - the verdict below is set only
+			// from the cryptographically-verified context flag.
+			req.Header.Del("X-Tenant-Verified")
 			// Forward JWT scopes so backend services can check admin authorization.
 			jwtClaims := middleware.ExtractJWTClaims(req)
 			if len(jwtClaims.Scopes) > 0 {
@@ -382,6 +386,16 @@ func (gw *Gateway) buildProxies() {
 			req.Header.Set("X-Real-IP", clientIP)
 			if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 				req.Header.Set("X-Tenant-ID", tenantID)
+				// (#599 R34) mark provenance: 'true' only when the tenant came
+				// from a signature-verified JWT / API key; 'false' means the
+				// value is an anonymous client hint kept for pre-auth flows
+				// (MFA verify). Backends gate state changes on this, not on
+				// X-Tenant-ID presence.
+				if middleware.TenantVerifiedFromRequest(req) {
+					req.Header.Set("X-Tenant-Verified", "true")
+				} else {
+					req.Header.Set("X-Tenant-Verified", "false")
+				}
 				// SECURITY: always overwrite client-provided tenant_id query param
 				// with the JWT-validated value. Never trust client-supplied tenant_id.
 				q := req.URL.Query()

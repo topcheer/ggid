@@ -925,6 +925,21 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// (#599 R34) the tenant above is client-controllable on this public
+	// endpoint (gateway header promotion or the body fallback) and
+	// users.tenant_id has NO FK constraint - an anonymous caller could
+	// self-register into ANY parseable tenant UUID. Real boundary: the
+	// tenant must exist and be active. Fail-closed when verification is
+	// unavailable.
+	if h.pool == nil {
+		h.writeErrorT(w, r, http.StatusServiceUnavailable, "error.service_unavailable")
+		return
+	}
+	var tenantActive bool
+	if qerr := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenants WHERE id = $1 AND status = 'active')`, tc.TenantID).Scan(&tenantActive); qerr != nil || !tenantActive {
+		h.writeErrorT(w, r, http.StatusForbidden, "error.invalid_tenant")
+		return
+	}
 
 	userID := uuid.New()
 

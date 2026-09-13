@@ -58,6 +58,8 @@
   "error.invalid_device_id": "invalid device_id",
   "error.failed_build_auth_url": "failed to build auth URL",
   "error.invalid_tenant_id": "invalid tenant_id",
+  "error.invalid_tenant": "tenant does not exist or is not active",
+  "error.service_unavailable": "service temporarily unavailable",
   "error.invalid_session_id": "invalid session_id",
   "error.invalid_json_body": "invalid JSON body"
 }
