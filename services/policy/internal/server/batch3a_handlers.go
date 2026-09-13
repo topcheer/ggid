@@ -14,7 +14,12 @@ func (s *HTTPServer) handleAccessCertificationCampaigns(w http.ResponseWriter, r
 	if r.Method == http.MethodGet {
 		var campaigns []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "access_cert_campaigns")
+			rows, err := s.policyMap.List(r.Context(), "access_cert_campaigns")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			campaigns = rows
 		}
 		if campaigns == nil {
@@ -55,7 +60,12 @@ func (s *HTTPServer) handleAccessRequestCRUD(w http.ResponseWriter, r *http.Requ
 	case http.MethodGet:
 		var requests []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_access_requests")
+			rows, err := s.policyMap.List(r.Context(), "policy_access_requests")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			requests = rows
 		}
 		if requests == nil {
@@ -134,7 +144,12 @@ func (s *HTTPServer) handleAutoAssignmentCampaigns(w http.ResponseWriter, r *htt
 	}
 	var assignments []map[string]any
 	if s.policyMap != nil {
-		rows, _ := s.policyMap.List(r.Context(), "auto_assignments_store")
+		rows, err := s.policyMap.List(r.Context(), "auto_assignments_store")
+		if err != nil {
+			// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+			return
+		}
 		assignments = rows
 	}
 	if assignments == nil {
@@ -456,7 +471,12 @@ func (s *HTTPServer) handleTimeBasedRules(w http.ResponseWriter, r *http.Request
 	}
 	var rules []map[string]any
 	if s.policyMap != nil {
-		rows, _ := s.policyMap.List(r.Context(), "time_based_rules")
+		rows, err := s.policyMap.List(r.Context(), "time_based_rules")
+		if err != nil {
+			// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+			return
+		}
 		rules = rows
 	}
 	if rules == nil {

@@ -132,7 +132,12 @@ func (h *HTTPHandler) handleAccessReviewCampaigns(w http.ResponseWriter, r *http
 	case http.MethodGet:
 		var campaigns []AccessReviewCampaign
 		if h.identityPolicyMap != nil {
-			rows, _ := h.identityPolicyMap.ListForTenant(r.Context(), "review_campaigns_store", tc.TenantID)
+			rows, err := h.identityPolicyMap.ListForTenant(r.Context(), "review_campaigns_store", tc.TenantID)
+			if err != nil {
+				// (#622 R42) error was dropped: store fault fabricated empty 200.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load campaigns")
+				return
+			}
 			for _, row := range rows {
 				camp := AccessReviewCampaign{
 					CampaignID:   getString(row, "id"),

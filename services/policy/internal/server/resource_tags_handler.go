@@ -71,7 +71,12 @@ func (s *HTTPServer) handleResourceTags(w http.ResponseWriter, r *http.Request) 
 		}
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_resource_tags")
+			rows, err := s.policyMap.List(r.Context(), "policy_resource_tags")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			// (#571 F3 R326) List previously returned EVERY tenant's rows.
 			ct := callerTenant(r)
 			for _, row := range rows {

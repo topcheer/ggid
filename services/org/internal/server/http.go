@@ -1275,12 +1275,22 @@ func (s *HTTPServer) handleOrgStats(w http.ResponseWriter, r *http.Request, orgI
 	}
 
 	// Count members
-	members, _ := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
+	members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
 		TenantID: tenantID, OrgID: &orgID,
 	}, 1, 1000)
+	if err != nil {
+		// (#622 R42) error was dropped: member count fabricated as 0 on store fault.
+		writeJSONError(w, http.StatusInternalServerError, "failed to load members")
+		return
+	}
 
 	// Count child orgs
-	allOrgs, _ := s.orgSvc.List(r.Context(), tenantID, 1, 500)
+	allOrgs, err := s.orgSvc.List(r.Context(), tenantID, 1, 500)
+	if err != nil {
+		// (#622 R42) error was dropped: child-org count fabricated as 0 on store fault.
+		writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
+		return
+	}
 	childCount := 0
 	for _, o := range allOrgs {
 		if o.ParentID != nil && *o.ParentID == orgID {
@@ -1411,9 +1421,14 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 	tenantID := s.getTenantID(r)
 
 	// Get all members for this org
-	members, _ := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
+	members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
 		TenantID: tenantID, OrgID: &orgID,
 	}, 1, 1000)
+	if err != nil {
+		// (#622 R42) error was dropped: bulk-remove matched fabricated empty on store fault.
+		writeJSONError(w, http.StatusInternalServerError, "failed to load members")
+		return
+	}
 
 	userIDSet := map[string]bool{}
 	for _, uid := range req.UserIDs {

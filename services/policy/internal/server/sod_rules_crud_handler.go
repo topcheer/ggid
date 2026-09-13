@@ -75,7 +75,12 @@ func (s *HTTPServer) handleSoDRules(w http.ResponseWriter, r *http.Request) {
 		}
 		var result []*SoDRulePair
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_sod_rule_pairs")
+			rows, err := s.policyMap.List(r.Context(), "policy_sod_rule_pairs")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			for _, row := range rows {
 				rl := &SoDRulePair{
 					ID: pmGetString(row, "id"), TenantID: pmGetString(row, "tenant_id"),

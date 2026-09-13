@@ -116,7 +116,12 @@ func (s *HTTPServer) handleConditionalAccess(w http.ResponseWriter, r *http.Requ
 		}
 		var result []*ConditionalAccessPolicy
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "conditional_access_store")
+			rows, err := s.policyMap.List(r.Context(), "conditional_access_store")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			for _, row := range rows {
 				p := &ConditionalAccessPolicy{
 					ID: pmGetString(row, "id"), TenantID: pmGetString(row, "tenant_id"),
@@ -264,7 +269,12 @@ func (s *HTTPServer) handleConditionalAccessEvaluate(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	action, matched := s.EvaluateConditionalAccess(tenantID, req.Context)
+	action, matched, evalErr := s.EvaluateConditionalAccess(tenantID, req.Context)
+	if evalErr != nil {
+		// (#622 R42) cannot evaluate = honest 500, never a fabricated allow.
+		writeJSONError(w, http.StatusInternalServerError, "failed to evaluate conditional access")
+		return
+	}
 	resp := map[string]any{"action": action}
 	if matched != nil {
 		resp["matched_policy"] = matched.Name
@@ -275,11 +285,18 @@ func (s *HTTPServer) handleConditionalAccessEvaluate(w http.ResponseWriter, r *h
 
 // EvaluateConditionalAccess (method on HTTPServer) checks all enabled policies
 // against the given context. Returns the first matching policy's action or "allow".
-func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[string]any) (action string, matchedPolicy *ConditionalAccessPolicy) {
+func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[string]any) (action string, matchedPolicy *ConditionalAccessPolicy, err error) {
 	if s.policyMap == nil {
-		return "allow", nil
+		return "allow", nil, nil
 	}
-	rows, _ := s.policyMap.List(context.Background(), "conditional_access_store")
+	rows, err := s.policyMap.List(context.Background(), "conditional_access_store")
+	if err != nil {
+		// (#622 R42) the error was dropped and an empty row set fell
+		// through as "no policies match" = fail-open allow on DB fault.
+		// Evaluation failure is now surfaced; the caller answers 500
+		// instead of fabricating an allow verdict.
+		return "", nil, err
+	}
 	for _, row := range rows {
 		enabled := pmGetBool(row, "enabled")
 		if !enabled {
@@ -306,7 +323,7 @@ func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[strin
 			return actStr, &ConditionalAccessPolicy{
 				ID: pmGetString(row, "id"), TenantID: pTenantID,
 				Name: pmGetString(row, "name"), Action: actStr,
-			}
+			}, nil
 		}
 		matched := true
 		for k, v := range conds {
@@ -321,10 +338,10 @@ func (s *HTTPServer) EvaluateConditionalAccess(tenantID string, ctxMap map[strin
 			return actStr, &ConditionalAccessPolicy{
 				ID: pmGetString(row, "id"), TenantID: pTenantID,
 				Name: pmGetString(row, "name"), Action: actStr,
-			}
+			}, nil
 		}
 	}
-	return "allow", nil
+	return "allow", nil, nil
 }
 
 // EvaluateConditionalAccess checks all enabled policies against the given context.

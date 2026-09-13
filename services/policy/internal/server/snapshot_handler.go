@@ -22,7 +22,12 @@ func (s *HTTPServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_snapshots")
+			rows, err := s.policyMap.List(r.Context(), "policy_snapshots")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			// (#571 F3 R326) List previously returned every tenant's rows.
 			ct := callerTenant(r)
 			for _, row := range rows {

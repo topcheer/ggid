@@ -67,7 +67,12 @@ func (s *HTTPServer) handleBundles(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var result []map[string]any
 		if s.policyMap != nil {
-			rows, _ := s.policyMap.List(r.Context(), "policy_bundles")
+			rows, err := s.policyMap.List(r.Context(), "policy_bundles")
+			if err != nil {
+				// (#622 R42) error was dropped: DB fault fabricated an empty 200 list.
+				writeJSONError(w, http.StatusInternalServerError, "failed to load records")
+				return
+			}
 			result = rows
 		}
 		if result == nil {
