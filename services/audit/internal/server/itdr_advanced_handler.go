@@ -2,6 +2,8 @@ package httpserver
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -131,7 +133,13 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 	case http.MethodGet:
 		var result []*CompositeRule
 		if s.compositeRepo != nil {
-			rules, _ := s.compositeRepo.List(r.Context())
+			rules, err := s.compositeRepo.List(r.Context())
+			if err != nil {
+				// (#619 R41) DB fault fabricated an empty 200 rule set
+				// (detection blindness presented as "no rules").
+				writeJSONError(w, http.StatusInternalServerError, "failed to load composite rules")
+				return
+			}
 			result = rules
 		} else {
 			compositeRulesMu.RLock()
@@ -211,7 +219,15 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 		}
 		if s.compositeRepo != nil {
 			if err := s.compositeRepo.Update(r.Context(), &update); err != nil {
-				writeJSONError(w, http.StatusNotFound, "rule not found")
+				// (#619 R41) raw DB faults were mapped to 404 "rule not found"
+				// (existing rules reported missing); unknown id returned 200
+				// fabricated success. 404 is now reserved for the sentinel.
+				if errors.Is(err, ErrCompositeNotFound) {
+					writeJSONError(w, http.StatusNotFound, "rule not found")
+				} else {
+					slog.Error("itdr composite update failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update composite rule")
+				}
 				return
 			}
 		} else {

@@ -531,10 +531,8 @@ func tenantBoundaryOK(r *http.Request, targetTenantID string) bool {
 
 func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 	// P1-4: Non-platform-admins can only see their own tenant.
+	// (#620 R41) unsigned plural fallback removed (see policy http.go note).
 	roles := r.Header.Get("X-User-Role")
-	if roles == "" {
-		roles = r.Header.Get("X-User-Roles")
-	}
 	isPlatformAdmin := false
 	for _, r := range strings.Split(roles, ",") {
 		r = strings.TrimSpace(r)

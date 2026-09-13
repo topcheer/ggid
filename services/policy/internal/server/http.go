@@ -654,10 +654,11 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// P1-5: Hierarchy check — tenant admin cannot assign instance-level roles.
+	// (#620 R41) X-User-Roles (plural) is NOT part of the relay HMAC
+	// signature (#348 binds the singular only) - the unsigned fallback let
+	// a replayed capture inject platform roles when the singular header was
+	// empty. Gateway never sends the plural; fallback removed (fail-closed).
 	assignerRoles := r.Header.Get("X-User-Role")
-	if assignerRoles == "" {
-		assignerRoles = r.Header.Get("X-User-Roles")
-	}
 	isPlatformAdmin := hasRole(assignerRoles, "platform:admin") || hasRole(assignerRoles, "Platform Administrator")
 	if !isPlatformAdmin {
 		// Check if target role is a system/instance-level role

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,9 @@ import (
 )
 
 // compositeRuleRepo manages composite detection rules in PostgreSQL.
+// ErrCompositeNotFound is returned by Update when the WHERE matched no row.
+var ErrCompositeNotFound = errors.New("composite rule not found")
+
 type compositeRuleRepo struct {
 	pool *pgxpool.Pool
 }
@@ -122,9 +126,18 @@ func (r *compositeRuleRepo) Update(ctx context.Context, rule *CompositeRule) err
 	}
 	signalsJSON, _ := json.Marshal(rule.Signals)
 	actionsJSON, _ := json.Marshal(rule.Actions)
-	_, err := r.pool.Exec(ctx, `UPDATE composite_rules SET name=$2, description=$3, signals=$4, min_signals=$5, window_min=$6, severity=$7, actions=$8, enabled=$9 WHERE id=$1`,
+	// (#619 R41) bare Exec made 0-row updates (unknown id) indistinguishable
+	// from success, and surfaced raw DB faults to a handler that mapped any
+	// error to 404.
+	ct, err := r.pool.Exec(ctx, `UPDATE composite_rules SET name=$2, description=$3, signals=$4, min_signals=$5, window_min=$6, severity=$7, actions=$8, enabled=$9 WHERE id=$1`,
 		rule.ID, rule.Name, rule.Description, signalsJSON, rule.MinSignals, rule.WindowMin, rule.Severity, actionsJSON, rule.Enabled)
-	return err
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrCompositeNotFound
+	}
+	return nil
 }
 
 func (r *compositeRuleRepo) Delete(ctx context.Context, id string) error {
