@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +61,15 @@ func TestRoleTemplateApply_ScopeSplitFormat(t *testing.T) {
 	s.handleRoleTemplateApply(w, req)
 	if w.Code != http.StatusNotImplemented {
 		t.Fatalf("comma-list admin scope must pass the gate -> 501, got %d", w.Code)
+	}
+}
+
+// (#609 R37) policy canon: error arms use nested writeJSONError.
+func TestRoleTemplateApply_NestedEnvelope(t *testing.T) {
+	s := NewHTTPServer(nil, nil, nil)
+	w := httptest.NewRecorder()
+	s.handleRoleTemplateApply(w, httptest.NewRequest(http.MethodPost, "/api/v1/policies/role-templates/apply", bytes.NewReader([]byte(`{}`))))
+	if !strings.Contains(w.Body.String(), `"message"`) {
+		t.Fatalf("403 must use nested error envelope, got: %s", w.Body.String())
 	}
 }

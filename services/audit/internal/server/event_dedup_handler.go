@@ -45,8 +45,6 @@ func (s *HTTPServer) handleEventDeduplicate(w http.ResponseWriter, r *http.Reque
 	// product itself. No dedup executor exists; fail honestly per the
 	// 501-canon instead of inventing numbers.
 	_ = req
-	writeJSON(w, http.StatusNotImplemented, map[string]any{
-		"error": "event deduplication executor is not implemented; no events were removed or modified",
-	})
+	writeJSONError(w, http.StatusNotImplemented, "event deduplication executor is not implemented; no events were removed or modified")
 	return
 }

@@ -210,7 +210,10 @@ func (s *HTTPServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/audit/access-reviews", s.handleAccessReviews)
 	mux.HandleFunc("/api/v1/audit/access-reviews/pending", s.handlePendingReviews) // legacy compat
 	mux.HandleFunc("/api/v1/audit/access-reviews/", s.handleAccessReviewDecision)  // matches /{id}/decision
-	mux.HandleFunc("/api/v1/audit/compliance/schedules", s.handleComplianceSchedules)
+	// (#609 R37) this alias fabricated static cs-001/002/003 rows + a fake
+	// POST "generated" success while the primary route is DB-backed. Aliases
+	// must serve the SAME contract as the primary route: delegate.
+	mux.HandleFunc("/api/v1/audit/compliance/schedules", s.handleComplianceScheduleCRUD)
 	mux.HandleFunc("/api/v1/audit/alert-webhooks", s.handleAlertWebhooks)
 	mux.HandleFunc("/api/v1/audit/siem/health", s.handleSIEMHealth)
 	mux.HandleFunc("/api/v1/siem/health", s.handleSIEMHealth) // alias for frontend
@@ -333,7 +336,7 @@ func (s *HTTPServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/webhooks/", s.handleWebhooksList) // DELETE /webhooks/{id}
 	mux.HandleFunc("/api/v1/audit/hash-chain", s.handleHashChainStatus)
 	mux.HandleFunc("/api/v1/event-correlation/rules", s.handleEventCorrelationRules)
-	mux.HandleFunc("/api/v1/compliance/schedules", s.handleComplianceSchedulesList)
+	mux.HandleFunc("/api/v1/compliance/schedules", s.handleComplianceScheduleCRUD)
 
 	// ITDR advanced: composite rules + incidents + kill chain + playbooks + heatmap.
 	mux.HandleFunc("/api/v1/audit/itdr/composite-rules", s.handleITDRComposite)

@@ -423,40 +423,6 @@ func (s *HTTPServer) handleEventCorrelationRules(w http.ResponseWriter, r *http.
 	})
 }
 
-// handleComplianceSchedulesList - GET /api/v1/compliance/schedules — list compliance schedules
-func (s *HTTPServer) handleComplianceSchedulesList(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"schedules": []map[string]any{
-			{
-				"id":       "cs-001",
-				"type":     "soc2",
-				"interval": "weekly",
-				"status":   "active",
-				"next_run": time.Now().UTC().Add(24 * time.Hour),
-			},
-			{
-				"id":       "cs-002",
-				"type":     "hipaa",
-				"interval": "monthly",
-				"status":   "active",
-				"next_run": time.Now().UTC().Add(7 * 24 * time.Hour),
-			},
-			{
-				"id":       "cs-003",
-				"type":     "gdpr",
-				"interval": "quarterly",
-				"status":   "active",
-				"next_run": time.Now().UTC().Add(30 * 24 * time.Hour),
-			},
-		},
-		"count": 3,
-	})
-}
-
 // handleWebhookTest - POST /api/v1/webhooks/{id}/test
 func (s *HTTPServer) handleWebhookTest(w http.ResponseWriter, r *http.Request, whID string) {
 	// SECURITY (R11): caller tenant required and must own the webhook —

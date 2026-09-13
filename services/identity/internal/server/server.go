@@ -294,10 +294,11 @@ func New(cfg *conf.Config) (*Server, error) {
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#611 R37) fleet canon: recovery outermost (see org main.go:179).
+		Handler: middleware.PanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			internalMW.ServeHTTP(w, r)
-		}),
+		})),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -63,8 +64,10 @@ func (ss *SessionService) Create(ctx context.Context, p CreateSessionParams) (st
 	// Revokes oldest sessions beyond the cap to limit credential theft blast radius.
 	// Best-effort: log errors but don't fail the login.
 	if err := ss.EnforceSessionLimit(ctx, p.TenantID, p.UserID, maxDefaultSessions); err != nil {
-		// Log but continue — session creation succeeded, limit enforcement is secondary.
-		_ = err
+		// (#610 R37) the comment claimed "log but continue" but `_ = err`
+		// discarded it - the limit silently stopped enforcing on DB faults
+		// with zero observability. Log, still continue (login succeeded).
+		slog.Warn("session limit enforcement failed", "error", err, "user_id", p.UserID)
 	}
 
 	return token, session, nil

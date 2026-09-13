@@ -14,7 +14,7 @@ var roleTemplates = map[string][]string{
 
 func (s *HTTPServer) handleRoleTemplates(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": roleTemplates})
@@ -29,17 +29,17 @@ func (s *HTTPServer) handleRoleTemplates(w http.ResponseWriter, r *http.Request)
 // never fake success) the endpoint is gated and then fails honestly.
 func (s *HTTPServer) handleRoleTemplateApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	// Gate 1: admin scope (same single-source check as sibling mutations).
 	if !hasAdminScopeAny(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	// Gate 2: tenant context (fail-closed, mirrors handleRoleByID).
 	if r.Header.Get("X-Tenant-ID") == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	var req struct {
@@ -48,21 +48,15 @@ func (s *HTTPServer) handleRoleTemplateApply(w http.ResponseWriter, r *http.Requ
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	perms, ok := roleTemplates[req.Template]
+	_, ok := roleTemplates[req.Template]
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown template"})
+		writeJSONError(w, http.StatusBadRequest, "unknown template")
 		return
 	}
 	// Honest contract: no persistence exists. The template expansion is
 	// returned as a PREVIEW, never as a created role.
-	writeJSON(w, http.StatusNotImplemented, map[string]any{
-		"error":       "role template apply is not implemented; no role was created",
-		"template":    req.Template,
-		"role_name":   req.RoleName,
-		"permissions": perms,
-		"created":     false,
-	})
+	writeJSONError(w, http.StatusNotImplemented, "role template apply is not implemented; no role was created")
 }

@@ -25,3 +25,15 @@ func TestEventDeduplicate_Honest501(t *testing.T) {
 		t.Fatal("fabricated counts must be gone")
 	}
 }
+
+// (#609 R37) envelope canon: the 501 must use the nested writeJSONError
+// shape ({"error":{"code","message"}}) like the handler's own 400/405 arms.
+func TestEventDeduplicate_NestedEnvelope(t *testing.T) {
+	s := &HTTPServer{}
+	w := httptest.NewRecorder()
+	s.handleEventDeduplicate(w, httptest.NewRequest(http.MethodPost, "/api/v1/audit/events/deduplicate",
+		bytes.NewReader([]byte(`{"strategy":"exact"}`))))
+	if !strings.Contains(w.Body.String(), `"message"`) {
+		t.Fatalf("501 must use nested error envelope, got: %s", w.Body.String())
+	}
+}
