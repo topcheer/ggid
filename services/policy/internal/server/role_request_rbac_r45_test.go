@@ -96,3 +96,38 @@ func TestRoleRequest_ApproveGatedAndVerified(t *testing.T) {
 		t.Fatal("body approver_id must never reach the governance record")
 	}
 }
+
+func TestRoleRequest_StoreBounded(t *testing.T) {
+	// (#631 R45) terminal records older than 30 days are swept on insert.
+	roleRequestStore.Lock()
+	roleRequestStore.requests["rr-old-631"] = &roleRequest{
+		ID: "rr-old-631", TenantID: "t", Status: "approved",
+		ReviewedAt: "2020-01-01T00:00:00Z",
+	}
+	n := len(roleRequestStore.requests)
+	roleRequestStore.Unlock()
+	s := &HTTPServer{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/policies/role-requests",
+		strings.NewReader(`{"user_id":"33333333-3333-3333-3333-333333333333","role_id":"r1","tenant_id":"44444444-4444-4444-4444-444444444444","reason":"x"}`))
+	rr := httptest.NewRecorder()
+	s.createRoleRequest(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create must 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+	roleRequestStore.RLock()
+	_, oldGone := roleRequestStore.requests["rr-old-631"]
+	after := len(roleRequestStore.requests)
+	roleRequestStore.RUnlock()
+	if oldGone {
+		t.Fatal("stale terminal record must be swept on insert (#631)")
+	}
+	if after > n+1 {
+		t.Fatalf("store must not grow net after sweep: before=%d after=%d", n, after)
+	}
+	// cleanup
+	roleRequestStore.Lock()
+	for id := range roleRequestStore.requests {
+		delete(roleRequestStore.requests, id)
+	}
+	roleRequestStore.Unlock()
+}

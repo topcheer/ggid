@@ -32,6 +32,9 @@ var roleRequestStore = struct {
 	requests map[string]*roleRequest
 }{requests: make(map[string]*roleRequest)}
 
+// maxRoleRequests (#631 R45) hard cap for the in-memory store.
+const maxRoleRequests = 10000
+
 // POST   /api/v1/policies/role-requests — create a self-service role request
 // GET    /api/v1/policies/role-requests — list requests (filter by user_id, status, tenant_id)
 // POST   /api/v1/policies/role-requests/{id}/approve — approve a request
@@ -102,6 +105,21 @@ func (s *HTTPServer) createRoleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	roleRequestStore.Lock()
+	// (#631 R45) the store grew without bound: POSTs appended forever, and
+	// approve/reject only flipped Status - nothing was ever deleted and
+	// there was no cap. Sweep terminal (approved/rejected/expired) records
+	// older than 30 days on every insert and enforce a hard cap.
+	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	for id, old := range roleRequestStore.requests {
+		if old.Status != "pending" && old.ReviewedAt != "" && old.ReviewedAt < cutoff {
+			delete(roleRequestStore.requests, id)
+		}
+	}
+	if len(roleRequestStore.requests) >= maxRoleRequests {
+		roleRequestStore.Unlock()
+		writeJSONError(w, http.StatusServiceUnavailable, "role request store full")
+		return
+	}
 	roleRequestStore.requests[rr.ID] = rr
 	roleRequestStore.Unlock()
 
