@@ -2920,12 +2920,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	// OAuth scope management
-	mux.HandleFunc("/api/v1/oauth/token-lifetime", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/analytics") || r.URL.Path == "/api/v1/oauth/token-lifetime/analytics" {
-			handleTokenLifetimeAnalytics(w, r)
-			return
-		}
-	})
+	// (#627 R44) the exact-match base route was a silent empty-200 black
+	// hole: the /analytics suffix arms below can never hit (analytics is
+	// registered exactly on its own line). Removed; the analytics route below
+	// remains the only live path.
 	mux.HandleFunc("/api/v1/oauth/token-lifetime/analytics", handleTokenLifetimeAnalytics)
 	mux.HandleFunc("/api/v1/oauth/audience-mismatches", handleAudienceMismatches)
 	mux.HandleFunc("/api/v1/oauth/token-scope-diff", handleTokenScopeDiff)

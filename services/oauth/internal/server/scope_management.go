@@ -52,16 +52,28 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 		scope.CreatedAt = now
 		scope.UpdatedAt = now
 		if mapRepoVar != nil {
-			mapRepoVar.Store(r.Context(), "oauth_custom_scopes", scope.Name, map[string]any{
+			if err := mapRepoVar.Store(r.Context(), "oauth_custom_scopes", scope.Name, map[string]any{
 				"id": scope.ID, "name": scope.Name, "description": scope.Description,
 				"attributes": scope.Attributes, "required": scope.Required,
-			})
+			}); err != nil {
+				// (#627 R44) Store error was discarded and 201 returned
+				// unconditionally - fabricated success (#623b/#625 family,
+				// missed sibling in the same file).
+				scopeCache.Delete(scope.Name) // undo the LoadOrStore registration
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to persist scope"})
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, scope) // (#625 R43) cached by LoadOrStore above
 	case http.MethodGet:
 		var scopes []*CustomScope
 		if mapRepoVar != nil {
-			rows, _ := mapRepoVar.List(r.Context(), "oauth_custom_scopes")
+			rows, lerr := mapRepoVar.List(r.Context(), "oauth_custom_scopes")
+			if lerr != nil {
+				// (#627 R44) DB fault fabricated {"scopes":[],"count":0} (#622 family).
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load scopes"})
+				return
+			}
 			for _, row := range rows {
 				s := &CustomScope{
 					ID: omGetString(row, "id"), Name: omGetString(row, "name"),
