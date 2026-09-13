@@ -155,6 +155,20 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 	case http.MethodGet:
 		userID := r.URL.Query().Get("user_id")
 		roleID := r.URL.Query().Get("role_id")
+		// (#581 R28 sa-53) shape errors are 400s, not Postgres cast 500s;
+		// POST already validates its body fields the same way.
+		if userID != "" {
+			if _, err := uuid.Parse(userID); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "user_id must be a valid UUID")
+				return
+			}
+		}
+		if roleID != "" {
+			if _, err := uuid.Parse(roleID); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "role_id must be a valid UUID")
+				return
+			}
+		}
 
 		tid := s.getTenantID(r) // verified non-Nil by checkOrgOwnership above
 		result := []*OrgRoleBinding{}
@@ -177,6 +191,10 @@ func (s *HTTPServer) handleOrgRoleBindings(w http.ResponseWriter, r *http.Reques
 		bindingID := r.URL.Query().Get("binding_id")
 		if bindingID == "" {
 			writeJSONError(w, http.StatusBadRequest, "binding_id is required")
+			return
+		}
+		if _, err := uuid.Parse(bindingID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "binding_id must be a valid UUID")
 			return
 		}
 		tid := s.getTenantID(r) // verified non-Nil by checkOrgOwnership above

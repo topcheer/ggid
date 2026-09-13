@@ -106,3 +106,28 @@ func TestOrgRoleBinding_NilStoreHonestContract(t *testing.T) {
 		t.Fatalf("GET on unwired store must degrade to 200 empty, got %d: %s", rr2.Code, rr2.Body.String())
 	}
 }
+
+// (#581 R28 sa-53) shape errors are 400s, not Postgres cast 500s.
+func TestOrgRoleBinding_NonUUIDInputsAre400(t *testing.T) {
+	s := roleBindingServer94(t)
+	tenant := "11111111-1111-1111-1111-111111111111"
+
+	get := httptest.NewRequest(http.MethodGet,
+		"/api/v1/organizations/00000000-0000-0000-0000-000000000001/role-bindings?user_id=zzz", nil)
+	get.Header.Set("X-Tenant-ID", tenant)
+	rr := httptest.NewRecorder()
+	s.handleOrgRoleBindings(rr, get)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("non-uuid user_id filter must 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	del := httptest.NewRequest(http.MethodDelete,
+		"/api/v1/organizations/00000000-0000-0000-0000-000000000001/role-bindings?binding_id=not-a-uuid", nil)
+	del.Header.Set("X-Tenant-ID", tenant)
+	del.Header.Set("X-Scopes", "tenant:admin")
+	rr2 := httptest.NewRecorder()
+	s.handleOrgRoleBindings(rr2, del)
+	if rr2.Code != http.StatusBadRequest {
+		t.Fatalf("non-uuid binding_id must 400, got %d: %s", rr2.Code, rr2.Body.String())
+	}
+}
