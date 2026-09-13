@@ -170,9 +170,9 @@ func queryTableData(ctx context.Context, p Pool, tableName string) (*TableData, 
 	for rows.Next() {
 		var rowData map[string]interface{}
 		if err := rows.Scan(&rowData); err != nil {
-			// Fall back to counting only if scan fails.
-			td.Count++
-			continue
+			// (#587 R29) a dropped row means an incomplete BACKUP written
+			// as success - fail the export instead of counting air.
+			return nil, err
 		}
 		td.Rows = append(td.Rows, rowData)
 		td.Count++
@@ -190,7 +190,9 @@ func exportJSON(ctx context.Context, p Pool, tables []string, w io.Writer) error
 	for _, table := range tables {
 		td, err := queryTableData(ctx, p, table)
 		if err != nil {
-			continue // skip tables that can't be exported
+			// (#587 R29) silently skipping a table wrote INCOMPLETE
+			// backups as success - discovered only at restore time.
+			return fmt.Errorf("export table %s: %w", table, err)
 		}
 		export.Tables = append(export.Tables, *td)
 	}
@@ -208,7 +210,12 @@ func exportSQL(ctx context.Context, p Pool, tables []string, w io.Writer) error 
 
 	for _, table := range tables {
 		td, err := queryTableData(ctx, p, table)
-		if err != nil || td.Count == 0 {
+		if err != nil {
+			// (#587 R29) errors fail the export; only genuinely empty
+			// tables are skipped (previously conflated).
+			return fmt.Errorf("export table %s: %w", table, err)
+		}
+		if td.Count == 0 {
 			continue
 		}
 		fmt.Fprintf(w, "-- Table: %s (%d rows)\n", table, td.Count)

@@ -43,17 +43,25 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 				var id, dataStr string
 				var createdAt interface{}
 				if err := rows.Scan(&id, &dataStr, &createdAt); err != nil {
-					// (#161 R65) failed rows used to serialize as near-empty maps.
-					slog.Warn("compliance schedule row scan failed", "id", id, "error", err)
-					continue
+					// (#587 R29) #161 fixed whole-query failure; row-level
+					// swallow still made schedules silently vanish from the
+					// list (users concluded deleted while still active).
+					slog.Error("compliance schedule row scan failed", "id", id, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to read schedules")
+					return
 				}
 				var m map[string]any
 				if err := json.Unmarshal([]byte(dataStr), &m); err != nil {
-					slog.Warn("compliance schedule row unmarshal failed", "id", id, "error", err)
-					continue
+					slog.Error("compliance schedule row unmarshal failed", "id", id, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to read schedules")
+					return
 				}
 				m["id"] = id
 				schedules = append(schedules, m)
+			}
+			if err := rows.Err(); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to read schedules")
+				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"schedules": schedules})
 			return

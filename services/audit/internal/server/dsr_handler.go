@@ -99,7 +99,10 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 				var d DSRRequest
 				var dueDate *string
 				if err := rows.Scan(&d.ID, &d.UserID, &d.Type, &d.Status, &dueDate, &d.CreatedAt); err != nil {
-					continue // skip malformed rows rather than fail the whole list
+					// (#587 R29) a dropped row silently under-reports DSR
+					// compliance counts - fail the list instead.
+					writeJSONError(w, http.StatusInternalServerError, "failed to read DSR requests")
+					return
 				}
 				if dueDate != nil {
 					if t, err := time.Parse(time.RFC3339, *dueDate); err == nil {
@@ -107,6 +110,10 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				result = append(result, &d)
+			}
+			if err := rows.Err(); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to read DSR requests")
+				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"dsr_requests": result, "count": len(result)})
 			return

@@ -122,10 +122,16 @@ func (r *keyRotationRepo) ListActiveKeys(ctx context.Context) ([]*ActiveKey, err
 	var result []*ActiveKey
 	for rows.Next() {
 		k := &ActiveKey{}
+		// (#587 R29) scan failures must surface: silently dropping an
+		// active/grace key made the API report truncated key inventories
+		// (operators could deregister grace keys verification still trusts).
 		if err := rows.Scan(&k.KeyType, &k.KeyID, &k.Status, &k.CreatedAt); err != nil {
-			continue
+			return nil, err
 		}
 		result = append(result, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -147,9 +153,13 @@ func (r *keyRotationRepo) ListHistory(ctx context.Context, limit int) ([]*KeyRot
 	for rows.Next() {
 		e := &KeyRotationEntry{}
 		if err := rows.Scan(&e.ID, &e.KeyType, &e.OldKeyID, &e.NewKeyID, &e.Status, &e.RotatedAt, &e.GraceExpiresAt); err != nil {
-			continue
+			// (#587 R29) fail honest - truncated history masqueraded as 200.
+			return nil, err
 		}
 		result = append(result, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
