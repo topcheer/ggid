@@ -1148,6 +1148,26 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+  /api/v1/access-keys:
+    get:
+      tags: [API Keys]
+      summary: Access Keys (gateway alias of /api/v1/auth/access-keys)
+      security: [{BearerAuth: []}]
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [API Keys]
+      summary: Access Keys (gateway alias of /api/v1/auth/access-keys)
+      security: [{BearerAuth: []}]
+      responses:
+        '200': { description: OK }
+  /api/v1/account-linking:
+    get:
+      tags: [Auth]
+      summary: Account Linking (gateway alias of /api/v1/auth/account-linking)
+      security: [{BearerAuth: []}]
+      responses:
+        '200': { description: OK }
   /api/v1/auth/adaptive-auth/config:
     get:
       tags: [Auth]

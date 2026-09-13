@@ -125,6 +125,11 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/access-keys"] = OpenAPIPath{Get: op([]string{"API Keys"}, "Access Keys"), Post: op([]string{"API Keys"}, "Access Keys")}
 	m["/api/v1/auth/access-keys/"] = OpenAPIPath{Get: op([]string{"API Keys"}, "Access Keys"), Post: op([]string{"API Keys"}, "Access Keys")}
 	m["/api/v1/auth/account-linking"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Account Linking")}
+	// (#548 V3 R31) bare gateway rewrite aliases: the frontend calls these
+	// unprefixed forms; the router rewrites them to the /api/v1/auth/ paths
+	// above (router.go prefix table + auth handleAccessKeys internal alias).
+	m["/api/v1/access-keys"] = OpenAPIPath{Get: op([]string{"API Keys"}, "Access Keys (gateway alias of /api/v1/auth/access-keys)"), Post: op([]string{"API Keys"}, "Access Keys (gateway alias of /api/v1/auth/access-keys)")}
+	m["/api/v1/account-linking"] = OpenAPIPath{Get: op([]string{"Auth"}, "Account Linking (gateway alias of /api/v1/auth/account-linking)")}
 	m["/api/v1/auth/adaptive-auth/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Adaptive Auth Config")}
 	m["/api/v1/auth/adaptive-mfa/evaluate"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Adaptive Mfa Evaluate")}
 	m["/api/v1/auth/anomaly/detect"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Anomaly Detect")}
