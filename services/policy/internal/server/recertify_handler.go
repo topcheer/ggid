@@ -55,6 +55,14 @@ func (s *HTTPServer) handleRecertify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#617 R40) tenant_id came from the request body (self-reported) with
+	// no gate - caller-tenant-header canon (#614). Body value is ignored.
+	callerTenant := r.Header.Get("X-Tenant-ID")
+	if callerTenant == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+
 	if req.ManagerID == "" {
 		writeJSONError(w, http.StatusBadRequest, "manager_id is required")
 		return
@@ -89,7 +97,7 @@ func (s *HTTPServer) handleRecertify(w http.ResponseWriter, r *http.Request) {
 	rec := &recertificationRecord{
 		ID:          recID,
 		ManagerID:   req.ManagerID,
-		TenantID:    req.TenantID,
+		TenantID:    callerTenant,
 		SubmittedAt: time.Now().UTC().Format(time.RFC3339),
 		Decisions:   req.Decisions,
 		Status:      "pending",
@@ -104,8 +112,11 @@ func (s *HTTPServer) handleRecertify(w http.ResponseWriter, r *http.Request) {
 			notificationsSent++
 		}
 	}
+	// (#617 R40) the record was written as pending then instantly
+	// flipped to processed in the same breath - no processing ever
+	// happened (notifications are simulated). Keep the honest pending
+	// status; the count is a plan, not a result.
 	rec.NotificationsSent = notificationsSent
-	rec.Status = "processed"
 
 	recertStore.Lock()
 	recertStore.records[recID] = rec

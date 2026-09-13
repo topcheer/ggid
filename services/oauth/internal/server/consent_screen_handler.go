@@ -83,7 +83,12 @@ func handleConsentScreen(w http.ResponseWriter, r *http.Request) {
 				"privacy_url":          req.PrivacyURL,
 				"terms_url":            req.TermsURL,
 			}
-			mapRepoVar.Store(r.Context(), "oauth_consent_screens", clientID, dataMap)
+			if err := mapRepoVar.Store(r.Context(), "oauth_consent_screens", clientID, dataMap); err != nil {
+				// (#616 R40) error was discarded and 200 "updated" returned
+				// unconditionally - fabricated success.
+				writeJSONError(w, r, http.StatusInternalServerError, "failed to persist consent screen")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    "updated",

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,7 +18,13 @@ type AgentReview struct {
 	Timestamp      time.Time `json:"timestamp"`
 }
 
-var reviewSeq int
+// (#615 R40) reviewSeq++ was unsynchronized (concurrent create = ID
+// collision + upsert silently overwriting a prior review); the update
+// decision window was equally unlocked. One mutex guards both.
+var (
+	reviewMu  sync.Mutex
+	reviewSeq int
+)
 
 func handleAgentReviewCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -30,12 +37,23 @@ func handleAgentReviewCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// (#615 R40) every sibling mutation handler gates; this stack had none.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if rv.AgentID == "" || rv.Reviewer == "" {
 		writeJSONError(w, r, http.StatusBadRequest, "agent_id and reviewer required")
 		return
 	}
+	if len(rv.Comment) > 2000 {
+		writeJSONError(w, r, http.StatusBadRequest, "comment exceeds 2000 chars")
+		return
+	}
+	reviewMu.Lock()
 	reviewSeq++
 	rv.ID = fmtReviewID(reviewSeq)
+	reviewMu.Unlock()
 	rv.Timestamp = time.Now()
 	if mapRepoVar != nil {
 		b, _ := json.Marshal(rv)
@@ -97,12 +115,29 @@ func handleAgentReviewUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reviewID := parts[len(parts)-1]
+	// (#615 R40) gate + enum + decision window lock (was bare mutate).
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	var rv AgentReview
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&rv); err != nil {
 		writeJSONError(w, r, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	switch rv.Decision {
+	case "approve", "deny", "revoke", "exempt":
+	default:
+		writeJSONError(w, r, http.StatusBadRequest, "decision must be approve|deny|revoke|exempt")
+		return
+	}
+	if len(rv.Comment) > 2000 {
+		writeJSONError(w, r, http.StatusBadRequest, "comment exceeds 2000 chars")
+		return
+	}
+	reviewMu.Lock()
+	defer reviewMu.Unlock()
 	if mapRepoVar != nil {
 		existing, err := mapRepoVar.Get(r.Context(), "oauth_agent_reviews", reviewID)
 		if err != nil {
