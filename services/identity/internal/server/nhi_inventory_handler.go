@@ -2,14 +2,20 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/google/uuid"
+	"errors"
 	"net/http"
 	"strings"
 
-	"github.com/ggid/ggid/services/identity/internal/service"
+	"github.com/google/uuid"
 )
 
-var nhiSvc = service.NewNHILifecycleService()
+// (#577 R27) the inventory/orphans/decommission surface used to run on the
+// in-memory NHILifecycleService (constructor-hardcoded NHIInMemoryBackend:
+// Register/Decommission no-ops, List always empty) while the fully
+// tenant-scoped NHIPGRepo was wired on the same handler for the risk
+// family. Inventory answered literal null, orphans reported a false
+// "none", and decommission returned 200 {disabled:true} for ANY id.
+// All three now hit the real PG store with the caller's tenant.
 
 func (h *HTTPHandler) handleNHIInventory(w http.ResponseWriter, r *http.Request) {
 	// (#306 R125 sa-223) the bare route /api/v1/identity/nhi (no trailing
@@ -23,17 +29,29 @@ func (h *HTTPHandler) handleNHIInventory(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	tenantID, ok := nhiTenant(w, r)
+	if !ok {
+		return
+	}
 	nhiType := r.URL.Query().Get("type")
 	status := r.URL.Query().Get("status")
 
-	all := nhiSvc.ListNHI()
-	var filtered []service.NHIIdentity
+	all, err := h.nhiPGRepo.ListNHI(r.Context(), tenantID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "nhi inventory query failed")
+		return
+	}
+	filtered := []map[string]any{}
 	for _, n := range all {
-		if nhiType != "" && n.Type != nhiType {
-			continue
+		if nhiType != "" {
+			if t, _ := n["type"].(string); t != nhiType {
+				continue
+			}
 		}
-		if status != "" && n.Status != status {
-			continue
+		if status != "" {
+			if s, _ := n["status"].(string); s != status {
+				continue
+			}
 		}
 		filtered = append(filtered, n)
 	}
@@ -46,7 +64,18 @@ func (h *HTTPHandler) handleNHIOrphans(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	orphans := nhiSvc.DetectOrphans(90)
+	tenantID, ok := nhiTenant(w, r)
+	if !ok {
+		return
+	}
+	orphans, err := h.nhiPGRepo.ListOrphans(r.Context(), tenantID, 90)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "nhi orphan scan failed")
+		return
+	}
+	if orphans == nil {
+		orphans = []map[string]any{}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(orphans)
 }
@@ -64,25 +93,52 @@ func (h *HTTPHandler) handleNHIDecommission(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	tenantID, ok := nhiTenant(w, r)
+	if !ok {
+		return
+	}
 	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
 	if len(parts) < 1 {
 		writeJSONError(w, http.StatusBadRequest, "nhi id required")
 		return
 	}
 	id := parts[len(parts)-1]
-	// (#573 E1 R328) tenant flows to the repo as a bound parameter.
-	tenantID, _ := uuid.Parse(r.Header.Get("X-Tenant-ID"))
-	result, dErr := nhiSvc.DecommissionNHI(tenantID, id)
-	if dErr != nil {
-		// (#488 R277) backend failure is a 500, not a 404.
-		writeJSONError(w, http.StatusInternalServerError, "decommission failed")
-		return
-	}
-	if result == nil {
-		writeJSONError(w, http.StatusNotFound, "nhi not found")
+	// Real store, real semantics: unknown id -> 404, storage down -> 503,
+	// success carries the honest result (no fabricated token/audit claims,
+	// #306 R125 fields preserved).
+	if err := h.nhiPGRepo.DecommissionNHI(r.Context(), tenantID, id); err != nil {
+		switch {
+		case errors.Is(err, ErrNHINotFound):
+			writeJSONError(w, http.StatusNotFound, "nhi not found")
+		case errors.Is(err, ErrNHIStorageUnavailable):
+			writeJSONError(w, http.StatusServiceUnavailable, "nhi storage unavailable")
+		default:
+			writeJSONError(w, http.StatusInternalServerError, "decommission failed")
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(result)
+	json.NewEncoder(w).Encode(map[string]any{
+		"id":             id,
+		"tokens_revoked": 0,
+		"disabled":       true,
+		"audited":        false,
+	})
+}
+
+// nhiTenant extracts and validates the caller tenant (fail-closed 400 on
+// missing/invalid header, matching the users-family injectTenant gate).
+func nhiTenant(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	raw := r.Header.Get("X-Tenant-ID")
+	if raw == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing or invalid X-Tenant-ID header")
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or invalid X-Tenant-ID header")
+		return uuid.Nil, false
+	}
+	return id, true
 }

@@ -30,8 +30,8 @@ type CorrelationEdge struct {
 
 // CorrelationGraph is a graph of identities and their correlations.
 type CorrelationGraph struct {
-	Nodes map[uuid.UUID]*IdentityNode   `json:"nodes"`
-	Edges []CorrelationEdge             `json:"edges"`
+	Nodes map[uuid.UUID]*IdentityNode `json:"nodes"`
+	Edges []CorrelationEdge           `json:"edges"`
 }
 
 // SyntheticIdentityResult holds the result of synthetic identity detection.
