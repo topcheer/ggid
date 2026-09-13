@@ -58,6 +58,65 @@ func TestOrgServer_AccessMatrix(t *testing.T) {
 	})
 }
 
+// (#576 R27) access-report got the same gate-first + honest-empty
+// treatment as access-matrix but initially shipped without its own pin
+// (sa-51 completeness check). Mirrors the matrix pins: 403 without
+// tenant, 400 on bad uuid, 200 honest empty, CSV header uses the PARSED
+// uuid (was: raw path segment interpolated into Content-Disposition).
+func TestOrgServer_AccessReport(t *testing.T) {
+	mux := newTestOrgMux()
+
+	t.Run("GET without tenant is denied", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/access-report", nil)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 without verified tenant, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("GET with bad org uuid is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/not-a-uuid/access-report", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unparsable org id, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("GET json returns honest empty report", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/access-report", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		body := rr.Body.String()
+		if strings.Contains(body, "u-001") || strings.Contains(body, "jsmith") {
+			t.Fatalf("fabricated report rows must be gone, got: %s", body)
+		}
+		if !strings.Contains(body, "\"total_users\":0") {
+			t.Fatalf("expected honest zero users, got: %s", body)
+		}
+	})
+
+	t.Run("GET csv names the file from the parsed uuid", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/550e8400-e29b-41d4-a716-446655440001/access-report?format=csv", nil)
+		req.Header.Set("X-Tenant-ID", testTenantID)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		cd := rr.Header().Get("Content-Disposition")
+		if !strings.Contains(cd, "550e8400-e29b-41d4-a716-446655440001") {
+			t.Fatalf("Content-Disposition must carry the parsed uuid, got %q", cd)
+		}
+	})
+}
+
 func TestOrgServer_TeamsExport(t *testing.T) {
 	mux := newTestOrgMux()
 
