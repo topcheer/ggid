@@ -22,6 +22,11 @@ import (
 //
 // Supports multipart file upload or inline JSON body.
 // Returns job_id immediately; processing runs asynchronously.
+// importProcSem (#585 R29) bounds concurrent import-processing goroutines;
+// capacity 4 keeps the shared pgx pool serviceable for normal traffic
+// while allowing parallel tenant imports.
+var importProcSem = make(chan struct{}, 4)
+
 func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -116,6 +121,19 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// (#585 R29) Concurrency cap: each accepted import spawns a worker
+	// goroutine holding DB writes for up to 30 minutes; without a cap,
+	// N concurrent imports exhaust the shared pgx pool for every tenant.
+	// Acquire BEFORE persisting the job so saturation is honest (429,
+	// no orphan pending row); release after processing or on early fail.
+	select {
+	case importProcSem <- struct{}{}:
+	default:
+		writeJSONError(w, http.StatusTooManyRequests, "import processing capacity saturated; retry shortly")
+		return
+	}
+	releaseImportSlot := func() { <-importProcSem }
+
 	// Create the job.
 	now := time.Now().UTC()
 	job := &ImportJob{
@@ -128,6 +146,7 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.importJobRepo.Create(r.Context(), job); err != nil {
+		releaseImportSlot()
 		slog.Error("failed to create import job", "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to create import job")
 		return
@@ -136,6 +155,10 @@ func (h *HTTPHandler) handleImportAsync(w http.ResponseWriter, r *http.Request) 
 	// Process asynchronously with a bounded timeout to prevent
 	// runaway goroutines that hold DB connections indefinitely.
 	go func() {
+		// (#585) release runs AFTER the panic recover (which writes the
+		// terminal job state over DB) - defer order: first registered,
+		// last executed.
+		defer releaseImportSlot()
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("ProcessImportRecords panic", "error", r, "job_id", job.ID)
