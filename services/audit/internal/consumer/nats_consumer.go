@@ -3,8 +3,8 @@ package consumer
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -130,34 +130,47 @@ func (c *EventConsumer) Start() error {
 			default:
 			}
 
-			batch, err := cons.FetchNoWait(batchSize)
-			if err != nil {
-				if errors.Is(err, jetstream.ErrNoMessages) {
-					time.Sleep(500 * time.Millisecond)
-					continue
-				}
-				slog.Error("Audit Consumer: fetch error", "error", err)
-				time.Sleep(time.Second)
-				continue
-			}
-
-			for msg := range batch.Messages() {
-				// SECURITY: per-message recover prevents a single malformed
-				// audit event from killing the entire consumer goroutine.
-				func() {
-					defer func() {
-						if p := recover(); p != nil {
-							slog.Error("Audit Consumer: panic processing message", "panic", p)
-						}
-					}()
-					if err := c.processMessage(ctx, msg); err != nil {
-						slog.Error("Audit Consumer: process error", "error", err)
-						_ = msg.Nak()
-					} else {
-						_ = msg.Ack()
+			// (#594 A3 R32) per-tick recover: the top-level recover below
+			// only logged-and-returned - a panic in FetchNoWait or the batch
+			// iteration machinery (both OUTSIDE the per-message recover)
+			// silently ended audit ingestion while HTTP kept serving.
+			// #464 R258 precedent: survive the tick, bounded backoff.
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						slog.Error("Audit Consumer: panic in fetch/iterate tick", "panic", p)
+						time.Sleep(time.Second)
 					}
 				}()
-			}
+				batch, err := cons.FetchNoWait(batchSize)
+				if err != nil {
+					if errors.Is(err, jetstream.ErrNoMessages) {
+						time.Sleep(500 * time.Millisecond)
+						return
+					}
+					slog.Error("Audit Consumer: fetch error", "error", err)
+					time.Sleep(time.Second)
+					return
+				}
+
+				for msg := range batch.Messages() {
+					// SECURITY: per-message recover prevents a single malformed
+					// audit event from killing the entire consumer goroutine.
+					func() {
+						defer func() {
+							if p := recover(); p != nil {
+								slog.Error("Audit Consumer: panic processing message", "panic", p)
+							}
+						}()
+						if err := c.processMessage(ctx, msg); err != nil {
+							slog.Error("Audit Consumer: process error", "error", err)
+							_ = msg.Nak()
+						} else {
+							_ = msg.Ack()
+						}
+					}()
+				}
+			}()
 		}
 	}()
 

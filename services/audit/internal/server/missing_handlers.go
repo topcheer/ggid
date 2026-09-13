@@ -286,8 +286,18 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusForbidden, "missing tenant context")
 			return
 		}
+		// (#594 A2 R32) SSRF validation BEFORE the lock - pure function,
+		// must not extend the critical section.
+		if update.URL != nil {
+			if err := validateWebhookURL(*update.URL); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid request")
+				return
+			}
+		}
 		found := false
 		var respCopy map[string]any
+		var persistSnapshot map[string]any
+		var origName, origURL, origEvents, origActive any
 		globalAlertWebhooks.mu.Lock()
 		for _, wh := range globalAlertWebhooks.webhooks {
 			if wh["id"] == whID {
@@ -300,18 +310,12 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 				// PG persist can roll the shared map back - the old code
 				// ignored StoreJSON's error while memory kept the new values,
 				// so the edit silently reverted on restart.
-				origName, origURL := wh["name"], wh["url"]
-				origEvents, origActive := wh["events"], wh["active"]
+				origName, origURL = wh["name"], wh["url"]
+				origEvents, origActive = wh["events"], wh["active"]
 				if update.Name != nil {
 					wh["name"] = *update.Name
 				}
 				if update.URL != nil {
-					// SECURITY: SSRF prevention on URL update
-					if err := validateWebhookURL(*update.URL); err != nil {
-						globalAlertWebhooks.mu.Unlock()
-						writeJSONError(w, http.StatusBadRequest, "invalid request")
-						return
-					}
 					wh["url"] = *update.URL
 				}
 				if update.Events != nil {
@@ -321,12 +325,9 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 					wh["active"] = *update.Active
 				}
 				if s.memMapRepo2 != nil {
-					if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh); err != nil {
-						wh["name"], wh["url"] = origName, origURL
-						wh["events"], wh["active"] = origEvents, origActive
-						globalAlertWebhooks.mu.Unlock()
-						writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook update")
-						return
+					persistSnapshot = map[string]any{}
+					for k, v := range wh {
+						persistSnapshot[k] = v
 					}
 				}
 				// (#151 R61) Serialize a deep COPY, not the live shared map:
@@ -346,6 +347,24 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 		if !found {
 			writeJSONError(w, http.StatusNotFound, "webhook not found")
 			return
+		}
+		// (#594 A2 R32) persist OUTSIDE the lock: the old code held the
+		// global RWMutex across a PG round-trip (pgx acquire alone can
+		// wait ~30s), serializing every webhook endpoint behind one write.
+		if persistSnapshot != nil {
+			if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, persistSnapshot); err != nil {
+				globalAlertWebhooks.mu.Lock()
+				for _, wh := range globalAlertWebhooks.webhooks {
+					if wh["id"] == whID {
+						wh["name"], wh["url"] = origName, origURL
+						wh["events"], wh["active"] = origEvents, origActive
+						break
+					}
+				}
+				globalAlertWebhooks.mu.Unlock()
+				writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook update")
+				return
+			}
 		}
 		if respCopy != nil {
 			writeJSON(w, http.StatusOK, respCopy)
@@ -447,26 +466,32 @@ func (s *HTTPServer) handleWebhookTest(w http.ResponseWriter, r *http.Request, w
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
-	// Find the webhook
+	// Find the webhook.
+	// (#594 A1 R32) capture the needed FIELDS under RLock, never the live
+	// map reference: the old code kept `wh` and read webhook["url"] after
+	// RUnlock - a concurrent PUT writing the same map under mu.Lock made
+	// this a Go-fatal 'concurrent map read and map write' that kills the
+	// whole audit service.
 	globalAlertWebhooks.mu.RLock()
-	var webhook map[string]any
+	url := ""
+	found := false
 	for _, wh := range globalAlertWebhooks.webhooks {
 		if wh["id"] == whID {
 			if tid, _ := wh["tenant_id"].(string); tid != "" && tid != callerTenant {
 				continue
 			}
-			webhook = wh
+			url, _ = wh["url"].(string)
+			found = true
 			break
 		}
 	}
 	globalAlertWebhooks.mu.RUnlock()
 
-	if webhook == nil {
+	if !found {
 		writeJSONError(w, http.StatusNotFound, "webhook not found")
 		return
 	}
 
-	url, _ := webhook["url"].(string)
 	if url == "" {
 		writeJSONError(w, http.StatusBadRequest, "webhook has no URL")
 		return
@@ -548,26 +573,25 @@ func (s *HTTPServer) handleWebhookRotateSecret(w http.ResponseWriter, r *http.Re
 	secretHash := hex.EncodeToString(h[:])
 
 	// Update the webhook in memory (tenant-ownership enforced, R11)
+	// (#594 A2 R32) persist OUTSIDE the lock: the old shape held the global
+	// RWMutex across the PG round-trip. The R62 rollback semantics are
+	// preserved - on persist failure the old hash is restored under a fresh
+	// lock and the rotation fails honestly.
 	globalAlertWebhooks.mu.Lock()
 	rotated := false
+	var origSecret any
+	var rotateSnapshot map[string]any
 	for _, wh := range globalAlertWebhooks.webhooks {
 		if wh["id"] == whID {
 			if tid, _ := wh["tenant_id"].(string); tid != "" && tid != callerTenant {
 				continue
 			}
-			origSecret, _ := wh["secret"].(string)
+			origSecret = wh["secret"]
 			wh["secret"] = secretHash
 			if s.memMapRepo2 != nil {
-				// (#58 R62-accounting) a failed PG persist used to leave the
-				// NEW hash in memory while the DB kept the old one - after a
-				// restart the PREVIOUS webhook secret silently became valid
-				// again (security-relevant rollback). Restore the old hash
-				// and fail the rotation honestly.
-				if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, wh); err != nil {
-					wh["secret"] = origSecret
-					globalAlertWebhooks.mu.Unlock()
-					writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook secret")
-					return
+				rotateSnapshot = map[string]any{}
+				for k, v := range wh {
+					rotateSnapshot[k] = v
 				}
 			}
 			rotated = true
@@ -578,6 +602,25 @@ func (s *HTTPServer) handleWebhookRotateSecret(w http.ResponseWriter, r *http.Re
 	if !rotated {
 		writeJSONError(w, http.StatusNotFound, "webhook not found")
 		return
+	}
+	if rotateSnapshot != nil {
+		// (#58 R62-accounting) a failed PG persist used to leave the
+		// NEW hash in memory while the DB kept the old one - after a
+		// restart the PREVIOUS webhook secret silently became valid
+		// again (security-relevant rollback). Restore the old hash
+		// and fail the rotation honestly.
+		if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_webhook_configs", whID, rotateSnapshot); err != nil {
+			globalAlertWebhooks.mu.Lock()
+			for _, wh := range globalAlertWebhooks.webhooks {
+				if wh["id"] == whID {
+					wh["secret"] = origSecret
+					break
+				}
+			}
+			globalAlertWebhooks.mu.Unlock()
+			writeJSONError(w, http.StatusServiceUnavailable, "failed to persist webhook secret")
+			return
+		}
 	}
 
 	// Return the new plaintext secret exactly once — it is stored hashed
