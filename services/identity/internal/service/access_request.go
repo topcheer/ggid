@@ -29,7 +29,7 @@ type AccessRequestStore interface {
 // AccessRequestService implements the IGA approval workflow.
 type AccessRequestService struct {
 	store AccessRequestStore
-	mu    sync.Mutex //nolint:unused // for future concurrency support
+	mu    sync.Mutex // (#612 R38) guards approve/deny/expire decision windows
 }
 
 // NewAccessRequestService creates a new IGA workflow service.
@@ -83,6 +83,11 @@ func (s *AccessRequestService) ApproveAccessRequest(
 	ctx context.Context,
 	requestID, approverID uuid.UUID,
 ) (*domain.AccessRequest, error) {
+	// (#612 R38) the pending check and the mutation must be one atomic
+	// window: two concurrent approves (or approve+deny) both passed the
+	// pending check and double-resolved the request.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	req, err := s.store.GetByID(ctx, requestID)
 	if err != nil {
 		return nil, errors.Wrap(errors.ErrNotFound, "access request not found", err)
@@ -132,6 +137,11 @@ func (s *AccessRequestService) DenyAccessRequest(
 	requestID, approverID uuid.UUID,
 	denialReason string,
 ) (*domain.AccessRequest, error) {
+	// (#612 R38) the pending check and the mutation must be one atomic
+	// window: two concurrent approves (or approve+deny) both passed the
+	// pending check and double-resolved the request.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	req, err := s.store.GetByID(ctx, requestID)
 	if err != nil {
 		return nil, errors.Wrap(errors.ErrNotFound, "access request not found", err)
@@ -210,7 +220,14 @@ func (s *AccessRequestService) CheckExpiredRequests(ctx context.Context) (int, e
 	}
 
 	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, req := range expired {
+		// re-check under the lock: an approve may have resolved it while
+		// ListExpired was running.
+		if req.Status != domain.AccessRequestPending {
+			continue
+		}
 		req.Status = domain.AccessRequestExpired
 		req.ResolvedAt = &now
 		if err := s.store.Update(ctx, req); err != nil {

@@ -259,6 +259,28 @@ func (h *Handler) handleProviderConfigSet(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// (#613 R38) validate-before-persist: the write path used to store the
+	// raw Config blob (any bytes, up to the 1MB body cap) and an unvalidated
+	// ProviderType, with the read path swallowing unmarshal errors - broken
+	// configs only surfaced when email/sms actually sent.
+	if body.ProviderType == "" {
+		writeError(w, http.StatusBadRequest, "provider_type is required")
+		return
+	}
+	switch body.ProviderType {
+	case "smtp", "sms", "email", "webhook", "push":
+	default:
+		writeError(w, http.StatusBadRequest, "provider_type must be one of smtp|sms|email|webhook|push")
+		return
+	}
+	if len(body.Config) > 65536 {
+		writeError(w, http.StatusBadRequest, "config too large (max 64KB)")
+		return
+	}
+	if len(body.Config) > 0 && !json.Valid(body.Config) {
+		writeError(w, http.StatusBadRequest, "config must be valid JSON")
+		return
+	}
 	cfg := &hierarchy.ProviderConfig{
 		ConfigKey:    key,
 		ScopeType:    st,

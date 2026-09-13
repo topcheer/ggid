@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -409,5 +410,46 @@ func TestAccessRequest_ExpiredPersistFailureStillAnswersExpired_R306(t *testing.
 	ge, ok := errors.AsGGIDError(err)
 	if !ok || ge.Code != errors.ErrFailedPrecondition {
 		t.Fatalf("expired request must answer failed_precondition even when the persist fails, got %v", err)
+	}
+}
+
+// (#612 R38) approve/deny/expiry share one decision window under s.mu:
+// concurrent resolution attempts must produce exactly one winner.
+func TestAccessRequest_ConcurrentResolutionSingleWinner(t *testing.T) {
+	svc := newTestAccessRequestService()
+	ctx := context.Background()
+	req, _ := svc.CreateAccessRequest(ctx, uuid.New(), uuid.New(),
+		domain.ResourceTypePermission, "perm:read", "need")
+
+	const n = 16
+	results := make(chan string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			var outcome string
+			if i%2 == 0 {
+				if _, err := svc.ApproveAccessRequest(ctx, req.ID, uuid.New()); err == nil {
+					outcome = "approve"
+				}
+			} else {
+				if _, err := svc.DenyAccessRequest(ctx, req.ID, uuid.New(), "concurrent"); err == nil {
+					outcome = "deny"
+				}
+			}
+			results <- outcome
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	wins := 0
+	for o := range results {
+		if o != "" {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("exactly one resolver must win, got %d", wins)
 	}
 }
