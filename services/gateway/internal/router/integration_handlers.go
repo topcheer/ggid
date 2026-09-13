@@ -721,17 +721,33 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		})
 		dbURL := gw.cfg.DatabaseURL
 		if dbURL == "" {
+			// (#629 R44) was a bare return AFTER the initialized flag was
+			// set: retry got 409-locked with the config silently lost.
+			quickstartInitialized = false
 			writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database not configured")
 			return
 		}
-		if conn, err := pgx.Connect(r.Context(), dbURL); err == nil {
-			conn.Exec(r.Context(),
-				`INSERT INTO sys_config (key, value) VALUES ('webauthn_config', $1)
-				 ON CONFLICT (key) DO UPDATE SET value = $1`,
-				configJSON)
-			conn.Close(r.Context())
-			slog.Info("bootstrap: WebAuthn config saved", "rp_id", req.WebAuthnRPID)
+		// (#629 R44) connect/exec failures were silently skipped and the
+		// success log was unconditional - a fabricated "saved" + 201 while
+		// the retry path was 409-locked (unrecoverable loss). Fail honest
+		// and roll the flag back so bootstrap can be retried.
+		conn, cerr := pgx.Connect(r.Context(), dbURL)
+		if cerr != nil {
+			quickstartInitialized = false
+			writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database unavailable for webauthn config")
+			return
 		}
+		if _, xerr := conn.Exec(r.Context(),
+			`INSERT INTO sys_config (key, value) VALUES ('webauthn_config', $1)
+			 ON CONFLICT (key) DO UPDATE SET value = $1`,
+			configJSON); xerr != nil {
+			conn.Close(r.Context())
+			quickstartInitialized = false
+			writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to persist webauthn config")
+			return
+		}
+		conn.Close(r.Context())
+		slog.Info("bootstrap: WebAuthn config saved", "rp_id", req.WebAuthnRPID)
 	}
 
 	writeGatewayJSON(w, http.StatusCreated, map[string]any{
