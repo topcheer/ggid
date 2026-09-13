@@ -37,7 +37,11 @@ var (
 // GET /api/v1/oauth/clients/{id}/secret-status
 func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc *service.OAuthService) {
 	if !strings.Contains(r.URL.Path, "/rotate-secret") && !strings.Contains(r.URL.Path, "/secret-status") {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		// (#597 R33) single envelope: writeJSONError everywhere (this file
+		// used to mix flat {"error":"str"}, hand-rolled nested
+		// {"error":{code,message}}, and writeJSONError - one client saw
+		// three schemas on the same route).
+		writeJSONError(w, r, http.StatusNotFound, "not found")
 		return
 	}
 
@@ -50,7 +54,7 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 		return
 	}
 	if oauthSvc == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "service unavailable"})
+		writeJSONError(w, r, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	// (#226 R90) GetClient reads tenant.FromContext - the raw r.Context()
@@ -67,11 +71,11 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 		IsolationLevel: tenant.IsolationShared,
 	}), clientID)
 	if err != nil || client == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "client not found"})
+		writeJSONError(w, r, http.StatusNotFound, "client not found")
 		return
 	}
 	if client.TenantID.String() != callerTenant {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "client not found"})
+		writeJSONError(w, r, http.StatusNotFound, "client not found")
 		return
 	}
 
@@ -103,7 +107,7 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+				writeJSONError(w, r, http.StatusBadRequest, "invalid JSON body")
 				return
 			}
 			oldSecret = body.OldSecret
@@ -118,17 +122,17 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 			if ge, ok := ggiderrors.AsGGIDError(rerr); ok {
 				switch ge.Code {
 				case ggiderrors.ErrUnauthenticated:
-					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": ge.Message}})
+					writeJSONError(w, r, http.StatusUnauthorized, ge.Message)
 				case ggiderrors.ErrNotFound:
-					writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": ge.Message}})
+					writeJSONError(w, r, http.StatusNotFound, ge.Message)
 				default:
 					slog.Error("rotate-secret failed", "client_id", clientID, "error", rerr)
-					writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "secret rotation failed"}})
+					writeJSONError(w, r, http.StatusInternalServerError, "secret rotation failed")
 				}
 				return
 			}
 			slog.Error("rotate-secret failed", "client_id", clientID, "error", rerr)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "secret rotation failed"}})
+			writeJSONError(w, r, http.StatusInternalServerError, "secret rotation failed")
 			return
 		}
 		rotatedAt := time.Now().UTC()
@@ -152,7 +156,7 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 		return
 	}
 
-	writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+	writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 func extractIDFromPath(path string) string {

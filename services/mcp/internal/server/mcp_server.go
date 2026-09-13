@@ -405,6 +405,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req jsonRPCRequest
+	// (#599 R33) no body cap existed anywhere in the service: ReadTimeout
+	// bounds time, not bytes - a JWT-authenticated client could stream a
+	// multi-GB body into json.Decoder's incremental buffer within the 15s
+	// window (memory-exhaustion DoS). 4MB matches the largest legitimate
+	// MCP tool payload class.
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONRPCError(w, nil, -32700, "parse error")
 		return
