@@ -47,7 +47,7 @@ GGID is a microservices-based Identity and Access Management (IAM) platform buil
 ### 1. Gateway (`services/gateway/`)
 - **Port**: 8080
 - **Role**: API gateway, reverse proxy, middleware chain.
-- **Key middleware**: Auth token validation, API key auth, rate limiting, DLP egress scanning, audit logging, CORS, circuit breaker, request coalescing.
+- **Key middleware**: Auth token validation, API key auth, rate limiting, audit logging, CORS, circuit breaker, request coalescing. (DLP egress middleware exists as a component but is NOT yet wired into the default pipeline — see #677.)
 - **Routes**: Proxies `/api/v1/auth/*` → Auth, `/api/v1/users/*` → Identity, `/api/v1/oauth/*` → OAuth, etc.
 
 ### 2. Auth Service (`services/auth/`)
@@ -93,7 +93,7 @@ GGID is a microservices-based Identity and Access Management (IAM) platform buil
    c. Database query (PostgreSQL via pgxpool)
    d. Build response
 5. Gateway response middleware:
-   a. DLP egress scan (PII redaction)
+   a. (Reserved) DLP egress scan — component present, not yet wired (#677)
    b. Response caching (if applicable)
    c. Error page rendering (if error)
 6. Response returned to client
@@ -127,7 +127,7 @@ GGID is a microservices-based Identity and Access Management (IAM) platform buil
 - **Anomaly Detection**: ML-based pattern detection on audit events
 
 ### Layer 5: Data Protection (Gateway + Crypto)
-- **DLP Egress**: Real-time PII detection and redaction in API responses
+- **DLP Egress**: Component implemented (middleware/dlp_egress.go) but NOT mounted in the live chain — responses are NOT currently PII-redacted (#677)
 - **Envelope Encryption**: Per-tenant AES-256-GCM data keys
 - **Audit Integrity**: Hash-chained audit log (tamper-evident)
 
