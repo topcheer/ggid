@@ -25,9 +25,12 @@ type ErrorBody struct {
 func WriteError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	requestID := ""
 	if r != nil {
-		if id, ok := r.Context().Value(RequestIDContextKey{}).(string); ok && id != "" {
-			requestID = id
-		}
+		// (#640 R48) read BOTH keys via GetRequestID: the mounted RequestID
+		// middleware stores under RequestIDKey, so the old single-key read
+		// minted a fresh UUID for every middleware-rejection body while the
+		// X-Request-ID header carried the chain id - body/header ids never
+		// matched, breaking error correlation (#460 family).
+		requestID = GetRequestID(r.Context())
 	}
 	if requestID == "" {
 		requestID = uuid.New().String()
