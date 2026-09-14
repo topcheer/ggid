@@ -96,8 +96,11 @@ func (s *HTTPServer) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
 		breakGlassMu.Lock()
 		breakGlassStore[bg.ID] = bg
 		breakGlassMu.Unlock()
+		// (#649 R51) encode a copy: bg is the live stored pointer, racing
+		// the GET-side lazy-expiry mutation.
+		bgCopy := *bg
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"break_glass": bg,
+			"break_glass": &bgCopy,
 		})
 
 	case http.MethodGet:
@@ -106,8 +109,11 @@ func (s *HTTPServer) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now().UTC()
-		breakGlassMu.RLock()
-		result := []*BreakGlassAccess{}
+		// (#649 R51) the old path mutated bg.Status under RLock (two
+		// concurrent GETs both writing) and escaped live pointers encoded
+		// after release. Full Lock for the lazy expiry + copy values.
+		breakGlassMu.Lock()
+		result := []BreakGlassAccess{}
 		for _, bg := range breakGlassStore {
 			if now.After(bg.ExpiresAt) && bg.Status == "active" {
 				bg.Status = "expired"
@@ -118,9 +124,9 @@ func (s *HTTPServer) handleBreakGlass(w http.ResponseWriter, r *http.Request) {
 			if tenantID != "" && bg.TenantID != tenantID {
 				continue
 			}
-			result = append(result, bg)
+			result = append(result, *bg)
 		}
-		breakGlassMu.RUnlock()
+		breakGlassMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"active": result, "count": len(result)})
 
 	default:
