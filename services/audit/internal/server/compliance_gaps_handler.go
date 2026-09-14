@@ -31,6 +31,15 @@ var (
 // GET /api/v1/audit/compliance/gaps?framework=soc2
 // POST /api/v1/audit/compliance/gaps/{id}/update
 func (s *HTTPServer) handleComplianceGaps(w http.ResponseWriter, r *http.Request) {
+	// (#672 R59) the #635 canon: sibling config faces in this service gate
+	// with platformAdminScope (compliance_config, alert_evaluation_config)
+	// while this face had ZERO gate - and the gaps list is a GLOBAL single
+	// table (no tenant dimension), so any caller reaching the route could
+	// read cross-tenant gap detail AND mutate any gap's status.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method == http.MethodGet {
 		framework := r.URL.Query().Get("framework")
 		gapMu.RLock()

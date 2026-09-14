@@ -11,6 +11,13 @@ import (
 // POST /api/v1/audit/compliance/evidence-refresh
 func (s *HTTPServer) handleEvidenceExpiry(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/audit/compliance/evidence-refresh" && r.Method == http.MethodPost {
+		// (#672 R59) mutation face gated like every compliance sibling
+		// (#635 canon) - it was callable with zero gate while merely
+		// answering a fabricated "refreshed" success.
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			ControlIDs []string `json:"control_ids"`
 		}

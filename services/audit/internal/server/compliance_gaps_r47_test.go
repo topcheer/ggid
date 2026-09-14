@@ -15,7 +15,11 @@ func TestComplianceGap_UpdateFlow(t *testing.T) {
 	s := &HTTPServer{}
 	// find a seeded gap id via GET
 	rr := httptest.NewRecorder()
-	s.handleComplianceGaps(rr, httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/gaps", nil))
+	s.handleComplianceGaps(rr, func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/gaps", nil)
+		r.Header.Set("X-Scopes", "platform:admin")
+		return r
+	}())
 	if rr.Code != http.StatusOK {
 		t.Fatalf("list must 200, got %d", rr.Code)
 	}
@@ -34,6 +38,7 @@ func TestComplianceGap_UpdateFlow(t *testing.T) {
 	// PATCH (console's verb) with the console spelling "remediated".
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/audit/compliance/gaps/"+probe,
 		strings.NewReader(`{"status":"remediated"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#672 R59) gated
 	w := httptest.NewRecorder()
 	s.handleComplianceGaps(w, req)
 	if w.Code != http.StatusOK {
@@ -43,6 +48,7 @@ func TestComplianceGap_UpdateFlow(t *testing.T) {
 	// Unknown id: honest 404 (was silent no-op 200 "updated").
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/audit/compliance/gaps/no-such-gap-636",
 		strings.NewReader(`{"status":"resolved"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#672 R59) gated
 	w = httptest.NewRecorder()
 	s.handleComplianceGaps(w, req)
 	if w.Code != http.StatusNotFound {
@@ -52,6 +58,7 @@ func TestComplianceGap_UpdateFlow(t *testing.T) {
 	// Legacy POST .../update shape still works (index-5 parsing).
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/gaps/"+probe+"/update",
 		strings.NewReader(`{"status":"accepted_risk"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#672 R59) gated
 	w = httptest.NewRecorder()
 	s.handleComplianceGaps(w, req)
 	if w.Code != http.StatusOK {
@@ -61,9 +68,20 @@ func TestComplianceGap_UpdateFlow(t *testing.T) {
 	// Bogus status still 400 (#490 pin continuity).
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/audit/compliance/gaps/"+probe,
 		strings.NewReader(`{"status":"whatever"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#672 R59) gated
 	w = httptest.NewRecorder()
 	s.handleComplianceGaps(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("bogus status must 400, got %d", w.Code)
+	}
+}
+
+// (#672 R59) the gaps face is gated: no scope = 403.
+func TestComplianceGaps_Gated_R59(t *testing.T) {
+	s := &HTTPServer{}
+	rr := httptest.NewRecorder()
+	s.handleComplianceGaps(rr, httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/gaps", nil))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("ungated gaps read must 403, got %d", rr.Code)
 	}
 }
