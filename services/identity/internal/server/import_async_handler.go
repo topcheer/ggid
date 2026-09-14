@@ -214,6 +214,13 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 	jobID := strings.TrimPrefix(r.URL.Path, "/api/v1/identity/users/import-async/")
 	// Remove any trailing slash or query.
 	jobID = strings.TrimSuffix(jobID, "/")
+	// (#647 R50) the console fetches /{id}/errors but this handler treated
+	// the whole remainder as the jobID - constant 404 "job not found".
+	wantErrors := false
+	if strings.HasSuffix(jobID, "/errors") {
+		wantErrors = true
+		jobID = strings.TrimSuffix(jobID, "/errors")
+	}
 	if jobID == "" {
 		writeJSONError(w, http.StatusBadRequest, "job_id required in path")
 		return
@@ -222,6 +229,15 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 	job, err := h.importJobRepo.Get(r.Context(), jobID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	if wantErrors {
+		// (#647 R50) the ImportJob already carries its row errors - serve
+		// them honestly instead of 404-ing the console's error download.
+		if job.Errors == nil {
+			job.Errors = []ImportRowError{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"job_id": jobID, "errors": job.Errors, "count": len(job.Errors)})
 		return
 	}
 	// SECURITY (#235 R94): ownership comparison (tenant context was
