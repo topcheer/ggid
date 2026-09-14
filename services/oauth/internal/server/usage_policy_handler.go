@@ -44,8 +44,37 @@ func handleUsagePolicy(w http.ResponseWriter, r *http.Request) {
 		var p UsagePolicy
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+			writeJSONError(w, r, http.StatusBadRequest, "invalid JSON")
 			return
+		}
+		// (#664 R55) bounds: the identity rate-limit sibling carries the
+		// #603 clamps so a tenant config cannot become a disable-limiter
+		// switch - this oauth limiter policy had none: 0/negative persisted
+		// verbatim, free-form strategy strings landed in an exact-match
+		// dispatch target, and scope lists were unbounded.
+		if p.MaxTokensPerDay < 1 || p.MaxTokensPerDay > 10_000_000 {
+			writeJSONError(w, r, http.StatusBadRequest, "max_tokens_per_day must be within 1..10000000")
+			return
+		}
+		if p.MaxRequestsPerMin < 1 || p.MaxRequestsPerMin > 100_000 {
+			writeJSONError(w, r, http.StatusBadRequest, "max_requests_per_min must be within 1..100000")
+			return
+		}
+		switch p.RateLimitStrategy {
+		case "token_bucket", "leaky_bucket", "fixed_window":
+		default:
+			writeJSONError(w, r, http.StatusBadRequest, "rate_limit_strategy must be token_bucket|leaky_bucket|fixed_window")
+			return
+		}
+		if len(p.AllowedScopes) > 100 {
+			writeJSONError(w, r, http.StatusBadRequest, "allowed_scopes exceeds 100 entries")
+			return
+		}
+		for _, sc := range p.AllowedScopes {
+			if len(sc) > 256 || sc == "" {
+				writeJSONError(w, r, http.StatusBadRequest, "allowed_scopes entries must be 1..256 chars")
+				return
+			}
 		}
 		if mapRepoVar != nil {
 			// (#486 R275) same round-trip removal as consent_screen.
