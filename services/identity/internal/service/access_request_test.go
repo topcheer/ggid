@@ -100,7 +100,7 @@ func TestApproveAccessRequest_Success(t *testing.T) {
 	req, _ := svc.CreateAccessRequest(ctx, tenantID, requesterID,
 		domain.ResourceTypePermission, "perm:read", "need read access")
 
-	approved, err := svc.ApproveAccessRequest(ctx, req.ID, approverID)
+	approved, err := svc.ApproveAccessRequest(ctx, req.ID, approverID, req.TenantID, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestApproveAccessRequest_SelfApprovalBlocked(t *testing.T) {
 	req, _ := svc.CreateAccessRequest(ctx, uuid.New(), requesterID,
 		domain.ResourceTypeRole, "admin", "self approve")
 
-	_, err := svc.ApproveAccessRequest(ctx, req.ID, requesterID)
+	_, err := svc.ApproveAccessRequest(ctx, req.ID, requesterID, req.TenantID, true)
 	if err == nil {
 		t.Fatal("expected error for self-approval")
 	}
@@ -144,10 +144,10 @@ func TestApproveAccessRequest_AlreadyResolved(t *testing.T) {
 	req, _ := svc.CreateAccessRequest(ctx, uuid.New(), requesterID,
 		domain.ResourceTypeRole, "r1", "test")
 
-	_, _ = svc.ApproveAccessRequest(ctx, req.ID, approverID)
+	_, _ = svc.ApproveAccessRequest(ctx, req.ID, approverID, req.TenantID, true)
 
 	// Try to approve again
-	_, err := svc.ApproveAccessRequest(ctx, req.ID, approverID)
+	_, err := svc.ApproveAccessRequest(ctx, req.ID, approverID, req.TenantID, true)
 	if err == nil {
 		t.Fatal("expected error for double approval")
 	}
@@ -167,7 +167,7 @@ func TestDenyAccessRequest_Success(t *testing.T) {
 	req, _ := svc.CreateAccessRequest(ctx, uuid.New(), requesterID,
 		domain.ResourceTypeGroup, "group-dev", "need access")
 
-	denied, err := svc.DenyAccessRequest(ctx, req.ID, approverID, "insufficient justification")
+	denied, err := svc.DenyAccessRequest(ctx, req.ID, approverID, "insufficient justification", req.TenantID, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestListPendingRequests(t *testing.T) {
 		domain.ResourceTypeRole, "r3", "")
 
 	// Approve one
-	_, _ = svc.ApproveAccessRequest(ctx, req3.ID, uuid.New())
+	_, _ = svc.ApproveAccessRequest(ctx, req3.ID, uuid.New(), req3.TenantID, true)
 
 	// Should have 2 pending
 	pending, err := svc.ListPendingRequests(ctx, tenantID)
@@ -288,7 +288,7 @@ func TestApproveAccessRequest_NotFound(t *testing.T) {
 	svc := newTestAccessRequestService()
 	ctx := context.Background()
 
-	_, err := svc.ApproveAccessRequest(ctx, uuid.New(), uuid.New())
+	_, err := svc.ApproveAccessRequest(ctx, uuid.New(), uuid.New(), uuid.Nil, true)
 	if err == nil {
 		t.Fatal("expected error for non-existent request")
 	}
@@ -307,7 +307,7 @@ func TestDenyAccessRequest_SelfDenialBlocked(t *testing.T) {
 	req, _ := svc.CreateAccessRequest(ctx, uuid.New(), requesterID,
 		domain.ResourceTypeRole, "r1", "test")
 
-	_, err := svc.DenyAccessRequest(ctx, req.ID, requesterID, "self deny")
+	_, err := svc.DenyAccessRequest(ctx, req.ID, requesterID, "self deny", req.TenantID, true)
 	if err == nil {
 		t.Fatal("expected error for self-denial")
 	}
@@ -406,7 +406,7 @@ func TestAccessRequest_ExpiredPersistFailureStillAnswersExpired_R306(t *testing.
 	// Same-package: force the row into the expired window.
 	mem.requests[created.ID].ExpiresAt = time.Now().Add(-time.Minute)
 
-	_, err = svc.ApproveAccessRequest(ctx, created.ID, uuid.New())
+	_, err = svc.ApproveAccessRequest(ctx, created.ID, uuid.New(), created.TenantID, true)
 	ge, ok := errors.AsGGIDError(err)
 	if !ok || ge.Code != errors.ErrFailedPrecondition {
 		t.Fatalf("expired request must answer failed_precondition even when the persist fails, got %v", err)
@@ -430,11 +430,11 @@ func TestAccessRequest_ConcurrentResolutionSingleWinner(t *testing.T) {
 			defer wg.Done()
 			var outcome string
 			if i%2 == 0 {
-				if _, err := svc.ApproveAccessRequest(ctx, req.ID, uuid.New()); err == nil {
+				if _, err := svc.ApproveAccessRequest(ctx, req.ID, uuid.New(), req.TenantID, true); err == nil {
 					outcome = "approve"
 				}
 			} else {
-				if _, err := svc.DenyAccessRequest(ctx, req.ID, uuid.New(), "concurrent"); err == nil {
+				if _, err := svc.DenyAccessRequest(ctx, req.ID, uuid.New(), "concurrent", req.TenantID, true); err == nil {
 					outcome = "deny"
 				}
 			}

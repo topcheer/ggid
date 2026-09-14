@@ -82,6 +82,7 @@ func (s *AccessRequestService) CreateAccessRequest(
 func (s *AccessRequestService) ApproveAccessRequest(
 	ctx context.Context,
 	requestID, approverID uuid.UUID,
+	callerTenantID uuid.UUID, platformWide bool,
 ) (*domain.AccessRequest, error) {
 	// (#612 R38) the pending check and the mutation must be one atomic
 	// window: two concurrent approves (or approve+deny) both passed the
@@ -91,6 +92,13 @@ func (s *AccessRequestService) ApproveAccessRequest(
 	req, err := s.store.GetByID(ctx, requestID)
 	if err != nil {
 		return nil, errors.Wrap(errors.ErrNotFound, "access request not found", err)
+	}
+	// (#642 R49) leg (d) of the #630 quad: the policy sibling rejects
+	// cross-tenant approvals; without this a tenant:admin of tenant A
+	// resolves tenant B's requests. 404 (not 403) so foreign ids are
+	// indistinguishable from absent ones.
+	if !platformWide && req.TenantID != callerTenantID {
+		return nil, errors.New(errors.ErrNotFound, "access request not found")
 	}
 
 	if req.Status != domain.AccessRequestPending {
@@ -136,6 +144,7 @@ func (s *AccessRequestService) DenyAccessRequest(
 	ctx context.Context,
 	requestID, approverID uuid.UUID,
 	denialReason string,
+	callerTenantID uuid.UUID, platformWide bool,
 ) (*domain.AccessRequest, error) {
 	// (#612 R38) the pending check and the mutation must be one atomic
 	// window: two concurrent approves (or approve+deny) both passed the
@@ -145,6 +154,10 @@ func (s *AccessRequestService) DenyAccessRequest(
 	req, err := s.store.GetByID(ctx, requestID)
 	if err != nil {
 		return nil, errors.Wrap(errors.ErrNotFound, "access request not found", err)
+	}
+	// (#642 R49) leg (d) of the #630 quad, deny side.
+	if !platformWide && req.TenantID != callerTenantID {
+		return nil, errors.New(errors.ErrNotFound, "access request not found")
 	}
 
 	if req.Status != domain.AccessRequestPending {

@@ -150,8 +150,12 @@ func (h *HTTPHandler) approveAccessRequest(w http.ResponseWriter, r *http.Reques
 	if !ok2 {
 		return
 	}
+	// (#642 R49) leg (d) of the #630 quad: tenant:admin must not resolve
+	// another tenant's request; platform:admin stays cross-tenant.
+	callerTenant, _ := ggidtenant.FromContext(ctx)
+	platformWide := sbHasPlatformAdminScope(r.Header.Get("X-Scopes"))
 
-	req, err := h.accessRequestSvc.ApproveAccessRequest(ctx, requestID, approverID)
+	req, err := h.accessRequestSvc.ApproveAccessRequest(ctx, requestID, approverID, callerTenant.TenantID, platformWide)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -187,6 +191,9 @@ func (h *HTTPHandler) denyAccessRequest(w http.ResponseWriter, r *http.Request) 
 	if !ok2 {
 		return
 	}
+	// (#642 R49) leg (d) of the #630 quad, deny side.
+	denyCallerTenant, _ := ggidtenant.FromContext(ctx)
+	denyPlatformWide := sbHasPlatformAdminScope(r.Header.Get("X-Scopes"))
 	var body struct {
 		DenialReason string `json:"denial_reason"`
 	}
@@ -196,7 +203,7 @@ func (h *HTTPHandler) denyAccessRequest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	req, err := h.accessRequestSvc.DenyAccessRequest(ctx, requestID, approverID, body.DenialReason)
+	req, err := h.accessRequestSvc.DenyAccessRequest(ctx, requestID, approverID, body.DenialReason, denyCallerTenant.TenantID, denyPlatformWide)
 	if err != nil {
 		writeServiceError(w, err)
 		return
