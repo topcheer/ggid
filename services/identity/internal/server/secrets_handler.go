@@ -167,7 +167,12 @@ func (h *HTTPHandler) handleSecretsList(w http.ResponseWriter, r *http.Request) 
 	}
 	var refs []*SecretReference
 	if h.secretRepo != nil {
-		refs, _ = h.secretRepo.List(r.Context())
+		var err error
+		refs, err = h.secretRepo.List(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "secret store unavailable")
+			return
+		}
 	}
 	if refs == nil {
 		refs = []*SecretReference{}

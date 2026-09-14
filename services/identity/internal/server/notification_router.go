@@ -279,7 +279,12 @@ func (h *HTTPHandler) handleNotificationRules(w http.ResponseWriter, r *http.Req
 		tenantID := tc.TenantID.String()
 		var rules []*NotificationRule
 		if h.notificationRepo != nil {
-			rules, _ = h.notificationRepo.ListRules(r.Context(), tenantID)
+			var err error
+			rules, err = h.notificationRepo.ListRules(r.Context(), tenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "notification store unavailable")
+				return
+			}
 		}
 		if rules == nil {
 			rules = []*NotificationRule{}
@@ -308,7 +313,12 @@ func (h *HTTPHandler) handleNotificationLog(w http.ResponseWriter, r *http.Reque
 	}
 	var log []*NotificationLogEntry
 	if h.notificationRepo != nil {
-		log, _ = h.notificationRepo.ListLog(r.Context(), tc.TenantID.String(), 50)
+		var err error
+		log, err = h.notificationRepo.ListLog(r.Context(), tc.TenantID.String(), 50)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "notification store unavailable")
+			return
+		}
 	}
 	if log == nil {
 		log = []*NotificationLogEntry{}

@@ -361,7 +361,12 @@ func (h *HTTPHandler) handleDLP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var policies []*DLPPolicy
 		if h.dlpPolicyRepo != nil && tc != nil {
-			policies, _ = h.dlpPolicyRepo.List(r.Context(), tc.TenantID)
+			var err error
+			policies, err = h.dlpPolicyRepo.List(r.Context(), tc.TenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "dlp policy store unavailable")
+				return
+			}
 		}
 		if policies == nil {
 			policies = []*DLPPolicy{}
@@ -432,7 +437,12 @@ func (h *HTTPHandler) dlpListEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	var events []*DLPEvent
 	if h.dlpPolicyRepo != nil && tc != nil {
-		events, _ = h.dlpPolicyRepo.ListEvents(r.Context(), tc.TenantID, action)
+		var err error
+		events, err = h.dlpPolicyRepo.ListEvents(r.Context(), tc.TenantID, action)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "dlp event store unavailable")
+			return
+		}
 	}
 	if events == nil {
 		events = []*DLPEvent{}
@@ -479,7 +489,12 @@ func (h *HTTPHandler) dlpTestPolicy(w http.ResponseWriter, r *http.Request) {
 
 	var policies []*DLPPolicy
 	if h.dlpPolicyRepo != nil && tc != nil {
-		policies, _ = h.dlpPolicyRepo.List(r.Context(), tc.TenantID)
+		var err error
+		policies, err = h.dlpPolicyRepo.List(r.Context(), tc.TenantID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "dlp policy store unavailable")
+			return
+		}
 	}
 
 	result := EvaluateDLP(policies, req.Trigger, req.ResourceType, classification, userRole)
