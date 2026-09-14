@@ -188,6 +188,13 @@ func (s *HTTPServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/audit/metrics", s.handleMetrics)
 	mux.HandleFunc("/api/v1/audit/retention", s.handleRetention)
 	mux.HandleFunc("/api/v1/audit/rules", s.handleAnomalyRules)
+	// (#676 R60) console-shape subtrees (was 404-masked dead buttons).
+	mux.HandleFunc("/api/v1/audit/rules/", s.handleAuditRouteTree)
+	mux.HandleFunc("/api/v1/audit/anomalies/", s.handleAuditRouteTree)
+	mux.HandleFunc("/api/v1/audit/compliance/reports", s.handleAuditRouteTree)
+	mux.HandleFunc("/api/v1/audit/compliance/reports/", s.handleAuditRouteTree)
+	mux.HandleFunc("/api/v1/audit/pii-scan/", s.handleAuditRouteTree)
+	mux.HandleFunc("/api/v1/audit/correlation/", s.handleAuditRouteTree)
 	mux.HandleFunc("/api/v1/audit/correlate", s.handleCorrelate)
 	mux.HandleFunc("/api/v1/audit/webhooks", s.handleAuditWebhooks)
 	mux.HandleFunc("/api/v1/audit/itdr/detections", s.handleITDR)
