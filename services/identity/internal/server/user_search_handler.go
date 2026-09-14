@@ -67,9 +67,16 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if lastLoginBefore := r.URL.Query().Get("last_login_before"); lastLoginBefore != "" {
-		if t, err := time.Parse(time.RFC3339, lastLoginBefore); err == nil {
-			searchFilter.CreatedBefore = &t
+		// (#667 R57) honest 400 per the #664 family canon (impersonation-audit,
+		// audit report): a malformed value silently disabled the dormant-account
+		// filter and returned the FULL user list with 200 - the exact drift the
+		// family already fixed twice.
+		t, err := time.Parse(time.RFC3339, lastLoginBefore)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid last_login_before (RFC3339 required)")
+			return
 		}
+		searchFilter.CreatedBefore = &t
 	}
 
 	// Inject tenant context from X-Tenant-ID header so that RLS policies

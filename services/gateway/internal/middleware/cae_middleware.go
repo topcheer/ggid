@@ -25,18 +25,23 @@ var privilegedPaths = []string{
 	"/api/v1/policies/",
 	"/api/v1/crypto/",
 	"/api/v1/identity/secret-broker/",
-	"/api/v1/audit/retention/",
+	// (#667 R57) the retention family registers BARE /audit/retention (http.go:189)
+	// and hyphenated /audit/retention-policies (http.go:221) - the old trailing-
+	// slash prefix matched neither, so the risk re-evaluation layer never saw
+	// the audit-evidence deletion surface even after it was gated (#665).
+	"/api/v1/audit/retention",
+	"/api/v1/audit/retention-policies",
 }
 
 // sessionRiskCache caches risk evaluations per session (15 min re-eval interval).
 var (
-	sessionRiskCache   sync.Map // sessionID → riskEntry
-	sessionRiskTTL      = 15 * time.Minute
+	sessionRiskCache sync.Map // sessionID → riskEntry
+	sessionRiskTTL   = 15 * time.Minute
 )
 
 type riskEntry struct {
-	score     int
-	decision  string
+	score       int
+	decision    string
 	evaluatedAt time.Time
 }
 
@@ -70,7 +75,7 @@ func CAEMiddleware(riskEvalFn func(ctx context.Context, userID, sessionID string
 			userID, _ := UserIDFromRequest(r)
 			sessionID := r.Header.Get("X-Session-ID")
 			if userID == uuid.Nil {
-				// No authenticated user — let auth middleware handle it.
+				// No authenticated user - let auth middleware handle it.
 				next.ServeHTTP(w, r)
 				return
 			}

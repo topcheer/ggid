@@ -41,3 +41,15 @@ func TestUserSearch_PageDialectParsedWithoutReject(t *testing.T) {
 		t.Fatalf("preamble rejected the page/page_size dialect: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+// (#667 R57) malformed last_login_before must 400, not silently unfilter.
+func TestUserSearch_MalformedLastLoginBefore400(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/search?q=a&last_login_before=garbage", nil)
+	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	w := httptest.NewRecorder()
+	h := &HTTPHandler{}
+	h.handleUserSearch(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed last_login_before must 400, got %d: %s", w.Code, w.Body.String())
+	}
+}

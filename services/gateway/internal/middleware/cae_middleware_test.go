@@ -82,3 +82,18 @@ func TestCAEMiddleware_AllowDecision(t *testing.T) {
 		t.Error("next handler should be called on allow")
 	}
 }
+
+// (#667 R57) retention family must be privileged: bare path + hyphenated
+// policies path both force risk re-evaluation.
+func TestPrivilegedPath_RetentionFamily(t *testing.T) {
+	for _, p := range []string{
+		"/api/v1/audit/retention",
+		"/api/v1/audit/retention?days=30",
+		"/api/v1/audit/retention-policies",
+		"/api/v1/audit/retention-policies/00000000-0000-0000-0000-000000000000",
+	} {
+		if !isPrivilegedPath(p) {
+			t.Fatalf("retention path must be privileged: %s", p)
+		}
+	}
+}
