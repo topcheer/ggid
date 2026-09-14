@@ -164,9 +164,10 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Find template for user
-	biometricMu.Lock()
-	defer biometricMu.Unlock()
+	// (#673 R60) the old handler-spanning global lock serialized ALL tenants'
+	// biometric verification across DB QueryRow + two memMapRepo network
+	// round-trips + AES-GCM decryption. Lock only the in-memory fallback
+	// slice access (the Enroll path's pattern); IO and crypto run outside.
 
 	// Find template for user — try DB first, then PG memMap, fall back to in-memory.
 	var found *BiometricTemplate
@@ -202,12 +203,14 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if found == nil {
+		biometricMu.RLock()
 		for _, t := range biometrics {
 			if t.UserID == req.UserID {
 				found = t
 				break
 			}
 		}
+		biometricMu.RUnlock()
 	}
 	if found == nil {
 		writeError(w, http.StatusNotFound, "no biometric template enrolled")
@@ -243,8 +246,13 @@ func (h *Handler) handleBiometricVerify(w http.ResponseWriter, r *http.Request) 
 	}
 
 	now := time.Now().UTC()
+	// (#673 R60) counter bump on a shared in-memory template takes the brief
+	// write lock; the StoreJSON network write runs OUTSIDE the critical
+	// section (was: whole handler under one global lock).
+	biometricMu.Lock()
 	found.VerifiedAt = &now
 	found.VerifyCount++
+	biometricMu.Unlock()
 	// PG write-through: update verify metadata
 	if h.memMapRepo != nil {
 		h.memMapRepo.StoreJSON(r.Context(), "auth_biometric_json", found.ID, map[string]any{

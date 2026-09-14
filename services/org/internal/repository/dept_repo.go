@@ -104,10 +104,16 @@ func (r *DeptRepository) GetByID(ctx context.Context, id uuid.UUID, tenantID *uu
 // (#573 E1 E6 R328 batch-3) org-scoped read now pins caller tenant
 // (dual-mode nil = pre-guard validation load; was a tautology).
 func (r *DeptRepository) ListByOrg(ctx context.Context, orgID uuid.UUID, tenantID *uuid.UUID) ([]*domain.Department, error) {
+	// (#673 R60) unbounded user-facing read: every sibling list in this repo
+	// is bounded (org_repo limit/offset, membership LIMIT, role bindings
+	// LIMIT 500, rebac LIMIT 100); this one fed /departments/tree the full
+	// result set. Sibling-scale cap.
+	const maxDepartments = 1000
 	query := `
 		SELECT id, org_id, parent_id, name, path::text, manager_id, metadata, created_at
-		FROM departments WHERE org_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid) ORDER BY path`
-	rows, err := r.db.Query(ctx, query, orgID, tenantID)
+		FROM departments WHERE org_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2::uuid) ORDER BY path
+		LIMIT $3`
+	rows, err := r.db.Query(ctx, query, orgID, tenantID, maxDepartments)
 	if err != nil {
 		return nil, fmt.Errorf("list departments: %w", err)
 	}
