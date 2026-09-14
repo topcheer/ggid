@@ -321,8 +321,10 @@ func (h *HTTPHandler) registerRoutes() {
 	// source vs the JWT-self-authenticated AUTH implementation).
 	h.mux.HandleFunc("/api/v1/self-service/privacy/delete-account", h.handleGDPRDeleteAccount)
 	// Webhook CRUD.
-	h.mux.HandleFunc("/api/v1/webhooks", h.handleWebhookCRUD)
-	h.mux.HandleFunc("/api/v1/webhooks/", h.handleWebhookCRUD)
+	// (#686 R65) webhook CRUD shadow removed: gateway routes
+	// /api/v1/webhooks to AUDIT (config.go:117) whose handler is full CRUD
+	// on the same audit_webhooks table; this copy trusted a bare
+	// X-Tenant-ID header on the direct mux (#685 shadow family).
 	// Key rotation.
 	h.mux.HandleFunc("/api/v1/admin/keys/rotate", h.handleKeyRotation)
 	// Tenant Quota Engine.
