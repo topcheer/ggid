@@ -1034,14 +1034,18 @@ func (gw *Gateway) Handler() http.Handler {
 	// access-control violations and rate-limit blocks were invisible
 	// server-side (no access-log, no metrics). Execution order is now
 	// SecurityHeaders -> RequestLogger -> HostValidation -> RateLimiter.
-	handler = middleware.RequestLogger(logger)(handler)
-	handler = middleware.SecurityHeadersConfigurable(middleware.DefaultSecurityHeadersConfig())(handler)
 	// Shutdown: return 503 during graceful drain so k8s/load balancer
 	// stops sending traffic before the process exits.
 	// (#474 R265) wrapped BEFORE RequestID/PanicRecovery so the drain 503
 	// carries an X-Request-ID and is panic-protected too (it was previously
 	// the only short-circuit outside RequestID - untraceable + unprotected).
+	// (#679 R62) applied FIRST here (innermost of this group) so execution
+	// order is RequestLogger -> SecurityHeaders -> Shutdown: the drain 503
+	// now flows back through the access logger (visible server-side, #562
+	// rationale extended to drain) and carries security headers (HSTS).
 	handler = shutdown.HealthCheckMiddleware(handler)
+	handler = middleware.RequestLogger(logger)(handler)
+	handler = middleware.SecurityHeadersConfigurable(middleware.DefaultSecurityHeadersConfig())(handler)
 	// SECURITY: RequestID must be outermost so PanicRecovery has request_id
 	// available when logging panics. Execution order: RequestID → PanicRecovery → ...
 	handler = middleware.PanicRecovery(logger)(handler)
