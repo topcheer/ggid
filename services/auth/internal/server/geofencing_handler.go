@@ -353,20 +353,48 @@ var (
 // are logged loudly, a partial rows.Err() batch is DISCARDED (not merged
 // - merging dropped some tenants' deny rules), and callers get an error
 // so they can 503 instead of deciding against an empty ruleset.
+// (#683 R64) singleflight + failure backoff: the old shape held
+// geofenceLoadMu across the full-table scan on EVERY cold/failed load, so
+// under a persistent DB outage each concurrent geofence request serialized
+// on the mutex and re-ran the scan (lock-held IO -> request-queue stall,
+// #376 R180 family's unfixed face). Now: a single loader at a time, others
+// wait and reuse its result; a failed load backs off 5s before another
+// attempt so a retry storm cannot hammer the DB through this lock.
+
+var (
+	geofenceScanMu      sync.Mutex
+	geofenceLastAttempt time.Time
+)
+
 func ensureGeofenceTable(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return nil
 	}
 	geofenceLoadMu.Lock()
-	defer geofenceLoadMu.Unlock()
 	if geofenceLoaded {
+		geofenceLoadMu.Unlock()
+		return nil
+	}
+	// (#683 R64) backoff window: a recent failure makes callers fail fast
+	// instead of piling onto another full scan.
+	if !geofenceLastAttempt.IsZero() && time.Since(geofenceLastAttempt) < 5*time.Second {
+		geofenceLoadMu.Unlock()
+		return fmt.Errorf("geofence load: backing off after recent failure")
+	}
+	geofenceLastAttempt = time.Now()
+	geofenceLoadMu.Unlock()
+
+	// One loader at a time across the scan itself.
+	geofenceScanMu.Lock()
+	defer geofenceScanMu.Unlock()
+	if geofenceLoaded { // double-check: a concurrent loader may have won
 		return nil
 	}
 	rows, err := pool.Query(ctx, `
 		SELECT id, tenant_id, name, allowed_countries, denied_regions, action, priority, enabled, created_at
 		FROM geofence_rules`)
 	if err != nil {
-		log.Printf("geofence rules load failed (will retry on next request): %v", err)
+		log.Printf("geofence rules load failed (will retry after backoff): %v", err)
 		return fmt.Errorf("geofence load: %w", err)
 	}
 	defer rows.Close()
