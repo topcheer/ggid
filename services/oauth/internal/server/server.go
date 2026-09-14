@@ -1645,7 +1645,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		tenantIDStr := r.Header.Get("X-Tenant-ID")
-		tenantID, _ := uuid.Parse(tenantIDStr)
+		// (#678 R61) the discarded parse error minted uuid.Nil-tenant bearer
+		// tokens when the gateway header was missing/malformed - the token
+		// endpoint (:882-897) fail-closes on the same condition; the SAML
+		// ACS path must match (sa-15 F1).
+		tenantID, err := samlACSTenant(tenantIDStr)
+		if err != nil {
+			writeJSONError(w, r, http.StatusBadRequest, "missing or invalid tenant context")
+			return
+		}
 
 		accessToken, expiresIn, err := oauthSvc.IssueSAMLToken(tenantID, nameID, email, displayName)
 		if err != nil {
@@ -3954,4 +3962,17 @@ func handleDCRRegister(svc *service.OAuthService, w http.ResponseWriter, r *http
 		result.ClientSecret = ""
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+// errTenantContextMissing (#678 R61): SAML ACS fail-closed sentinel.
+var errTenantContextMissing = errors.New("missing or invalid tenant context")
+
+// samlACSTenant (#678 R61): fail-closed tenant resolution for the SAML ACS
+// path - uuid.Parse error or the zero UUID both reject (token-endpoint canon).
+func samlACSTenant(s string) (uuid.UUID, error) {
+	id, err := uuid.Parse(s)
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, errTenantContextMissing
+	}
+	return id, nil
 }
