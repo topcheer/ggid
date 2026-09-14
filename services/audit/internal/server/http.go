@@ -1459,6 +1459,14 @@ func computeEventHash(e *domain.AuditEvent, prevHash string) string {
 // PUT  /api/v1/audit/retention          — update retention days (JSON: {"retention_days": N, "enabled": true})
 // POST /api/v1/audit/retention?days=N   — trigger immediate cleanup
 func (s *HTTPServer) handleRetention(w http.ResponseWriter, r *http.Request) {
+	// (#665 R56) the #635 canon: every config face in this service gates
+	// mutations - retention could delete audit evidence itself: an ungated
+	// PUT {enabled:false} stopped retention enforcement and an ungated
+	// POST executed event purging. PATCH keeps honest 405 (#541 R312).
+	if r.Method != http.MethodGet && r.Method != http.MethodPatch && !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		s.retention.mu.RLock()

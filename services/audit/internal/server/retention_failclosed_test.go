@@ -34,6 +34,7 @@ func retentionReq(t *testing.T, method, target, body string) *httptest.ResponseR
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", uuid.New().String())
+	req.Header.Set("X-Scopes", "platform:admin") // (#665 R56) mutations now gated
 	w := httptest.NewRecorder()
 	s.handleRetentionPolicies(w, req)
 	return w
@@ -59,5 +60,18 @@ func TestRetentionPolicy_PostStoreErrorIsNotPhantomCreated(t *testing.T) {
 		`{"event_type":"user.login","retention_days":30,"action":"delete"}`)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("POST with failing store must 500, not phantom 201, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// (#665 R56) retention mutations now gated like every config face.
+func TestRetention_PutGated(t *testing.T) {
+	s := retentionDeadRepo(t)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/retention", strings.NewReader(`{"retention_days":30}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", uuid.New().String())
+	w := httptest.NewRecorder()
+	s.handleRetention(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("ungated retention PUT must 403, got %d", w.Code)
 	}
 }

@@ -123,6 +123,7 @@ func doRequest(srv *HTTPServer, method, path, body string) *httptest.ResponseRec
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", testTenantID.String())
+	req.Header.Set("X-Scopes", "platform:admin") // (#665 R56) retention mutations now gated
 	w := httptest.NewRecorder()
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)

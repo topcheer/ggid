@@ -46,6 +46,7 @@ func TestServer_RetentionUpdate(t *testing.T) {
 	body := `{"retention_days": 30, "enabled": true}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/retention", strings.NewReader(body))
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "platform:admin") // (#665 R56) mutations now gated
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
@@ -62,6 +63,7 @@ func TestServer_RetentionCleanup(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/retention?days=30", nil)
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "platform:admin") // (#665 R56) mutations now gated
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 

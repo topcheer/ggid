@@ -26,6 +26,12 @@ type RetentionPolicy struct {
 }
 
 func (s *HTTPServer) handleRetentionPolicies(w http.ResponseWriter, r *http.Request) {
+	// (#665 R56) #635 canon + tenant isolation: a tenant-scoped token could
+	// mint policies that delete its own audit trail.
+	if r.Method != http.MethodGet && !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// SECURITY: Enforce tenant isolation — only show/modify caller's tenant policies.
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {

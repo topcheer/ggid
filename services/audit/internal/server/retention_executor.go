@@ -24,6 +24,12 @@ func (s *HTTPServer) handleRetentionExecute(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#665 R56) executing retention deletes audit events - platform admin
+	// only, per the #635 canon.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 
 	// Header is authoritative; query param must match when present.
 	// Otherwise a caller could trigger another tenant's policy deletes.
