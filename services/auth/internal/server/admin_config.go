@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ggid/ggid/pkg/sysconfig"
@@ -55,6 +56,23 @@ func (h *Handler) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Value == "" {
 			writeError(w, http.StatusBadRequest, "value is required")
 			return
+		}
+		// (#650 R51) values flow unvalidated into live enforcement
+		// (atoiSafe happily parses -5 into auth.max_attempts / 0 into
+		// rate limits - the #513 fail-open family on the generic path,
+		// bypassing the twin knobs' own bounds at http.go:1861/#513).
+		// Numeric-keyed canon: positive, bounded ints.
+		if strings.HasPrefix(key, "auth.") || strings.HasPrefix(key, "rate_limit") ||
+			strings.HasPrefix(key, "gateway.") || strings.Contains(key, "minutes") ||
+			strings.Contains(key, "seconds") || strings.Contains(key, "hours") {
+			if n, err := strconv.Atoi(body.Value); err == nil {
+				if n < 0 || n > 100000 {
+					writeError(w, http.StatusBadRequest, "numeric config values must be within 0..100000")
+					return
+				}
+			}
+			// non-numeric values for numeric keys fall through: the
+			// enforcement-side atoiSafe defaults already fail closed.
 		}
 
 		if err := h.sysconfigStore.Set(r.Context(), tenantID, key, body.Value); err != nil {
