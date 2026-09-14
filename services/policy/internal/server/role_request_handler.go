@@ -138,7 +138,10 @@ func (s *HTTPServer) listRoleRequests(w http.ResponseWriter, r *http.Request) {
 	platformWide := isPlatformAdminHeader(r)
 
 	roleRequestStore.RLock()
-	result := []*roleRequest{}
+	// (#638 R47) shared *roleRequest pointers escaped the RLock and were
+	// encoded after release while approve/reject mutate the same structs
+	// under the write lock - torn JSON / data race. Copy into value DTOs.
+	result := []roleRequest{}
 	for _, rr := range roleRequestStore.requests {
 		if !platformWide && rr.TenantID != tenantFilter {
 			continue
@@ -149,7 +152,18 @@ func (s *HTTPServer) listRoleRequests(w http.ResponseWriter, r *http.Request) {
 		if statusFilter != "" && rr.Status != statusFilter {
 			continue
 		}
-		result = append(result, rr)
+		cp := *rr
+		if rr.ApprovalChain != nil {
+			cp.ApprovalChain = make([]map[string]any, len(rr.ApprovalChain))
+			for i, step := range rr.ApprovalChain {
+				m := make(map[string]any, len(step))
+				for k, v := range step {
+					m[k] = v
+				}
+				cp.ApprovalChain[i] = m
+			}
+		}
+		result = append(result, cp)
 	}
 	roleRequestStore.RUnlock()
 

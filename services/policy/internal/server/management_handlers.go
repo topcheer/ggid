@@ -37,8 +37,10 @@ func (s *HTTPServer) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		globalRateLimits.mu.RLock()
-		defer globalRateLimits.mu.RUnlock()
-		writeJSON(w, http.StatusOK, globalRateLimits.config)
+		// (#638 R47) encode AFTER release (#167/R67 canon).
+		snapshot := globalRateLimits.config
+		globalRateLimits.mu.RUnlock()
+		writeJSON(w, http.StatusOK, snapshot)
 	case http.MethodPut:
 		// (#606 R36) gates first: this was the ONLY ungated mutation in
 		// the policy mux after #600 (hasAdminScopeAny + tenant header,

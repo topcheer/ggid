@@ -67,8 +67,11 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 			return
 		}
 		globalSchedules.mu.RLock()
-		defer globalSchedules.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": globalSchedules.schedules})
+		// (#638 R47) encode AFTER release: a stalled client pinned the
+		// global lock and blocked every GET and PUT (#167/R67 canon).
+		snapshot := append([]map[string]any{}, globalSchedules.schedules...)
+		globalSchedules.mu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": snapshot})
 
 	case http.MethodPost:
 		var req struct {
