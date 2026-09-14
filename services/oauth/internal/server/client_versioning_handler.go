@@ -40,6 +40,20 @@ func handleClientVersioning(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid client_id"})
 		return
 	}
+	// (#646 R50) twin of the #639 rate-limits canon: uuid shape check on
+	// the path id (was only non-empty, no slash).
+	if _, uerr := uuid.Parse(clientID); uerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id must be a UUID"})
+		return
+	}
+	// (#646 R50) POST /version is a persistent mutation (Store to
+	// oauth_client_versions + versionCache append) but carried no admin
+	// gate while the rate-limits twin got one in #639 - the #643-style
+	// sibling miss. Owning-tenant auth alone must not push config blobs.
+	if r.Method == http.MethodPost && !hasAdminScopeHeader(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/versions") && r.Method == http.MethodGet {
 		var versions []map[string]any
 		if mapRepoVar != nil {
