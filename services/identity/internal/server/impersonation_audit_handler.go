@@ -88,15 +88,25 @@ func (h *HTTPHandler) handleImpersonationAudit(w http.ResponseWriter, r *http.Re
 	toStr := r.URL.Query().Get("to")
 
 	var fromTime, toTime *time.Time
+	// (#664 R56) honest 400 per the audit-service canon (evidence_package_
+	// handler.go:121): a malformed window silently widened the query to
+	// unbounded on a security-monitoring surface - an operator auditing
+	// "impersonations since X" got the full history with HTTP 200.
 	if fromStr != "" {
-		if t, err := time.Parse(time.RFC3339, fromStr); err == nil {
-			fromTime = &t
+		t, err := time.Parse(time.RFC3339, fromStr)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid 'from' timestamp (RFC3339 required)")
+			return
 		}
+		fromTime = &t
 	}
 	if toStr != "" {
-		if t, err := time.Parse(time.RFC3339, toStr); err == nil {
-			toTime = &t
+		t, err := time.Parse(time.RFC3339, toStr)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid 'to' timestamp (RFC3339 required)")
+			return
 		}
+		toTime = &t
 	}
 
 	impersonationAudit.mu.RLock()
