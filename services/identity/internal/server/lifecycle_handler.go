@@ -127,7 +127,12 @@ func (h *HTTPHandler) handleLifecycleRules(w http.ResponseWriter, r *http.Reques
 				"conditions": rule.Conditions, "actions": rule.Actions,
 				"enabled": rule.Enabled, "created_at": rule.CreatedAt,
 			}
-			h.identityPolicyMap.Store(r.Context(), "lifecycle_rules_store", rule.ID, data)
+			if err := h.identityPolicyMap.Store(r.Context(), "lifecycle_rules_store", rule.ID, data); err != nil {
+				// (#641 R48) POST dropped the Store error while the sibling GET
+				// already fails honestly (#465) - asymmetric leftover.
+				writeServiceError(w, err)
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, rule)
 

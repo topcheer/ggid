@@ -50,11 +50,16 @@ func (h *HTTPHandler) handleUserPreferences(ctx context.Context, userID uuid.UUI
 			return
 		}
 		if h.identityPolicyMap != nil {
-			h.identityPolicyMap.Store(r.Context(), "identity_user_preferences", uid, map[string]any{
+			if err := h.identityPolicyMap.Store(r.Context(), "identity_user_preferences", uid, map[string]any{
 				"locale": prefs.Locale, "timezone": prefs.Timezone, "theme": prefs.Theme,
 				"email_notifications": prefs.EmailNotif, "push_notifications": prefs.PushNotif,
 				"date_format": prefs.DateFormat, "default_landing_page": prefs.DefaultLanding,
-			})
+			}); err != nil {
+				// (#641 R48) dropped-error-then-200 (#622 family): a failed PG
+				// persist silently lost the user's preferences.
+				writeServiceError(w, err)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "user_id": userID, "preferences": prefs})
 	default:

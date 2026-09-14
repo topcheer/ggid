@@ -39,10 +39,15 @@ func (h *HTTPHandler) handleCloneTemplate(ctx context.Context, userID uuid.UUID,
 		CreatedAt:   time.Now().UTC(),
 	}
 	if h.identityPolicyMap != nil {
-		h.identityPolicyMap.Store(r.Context(), "identity_templates", tpl.ID, map[string]any{
+		if err := h.identityPolicyMap.Store(r.Context(), "identity_templates", tpl.ID, map[string]any{
 			"source_user": tpl.SourceUser, "roles": tpl.Roles,
 			"groups": tpl.Groups, "permissions": tpl.Permissions,
-		})
+		}); err != nil {
+			// (#641 R48) the GetUser error above is handled; the persist
+			// error alone was swallowed before answering 201.
+			writeServiceError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"status": "created", "template": tpl, "source_username": user.Username})
 }

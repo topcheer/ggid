@@ -319,7 +319,12 @@ func (h *HTTPHandler) handleConsentRegistry(w http.ResponseWriter, r *http.Reque
 				writeJSONError(w, http.StatusNotFound, "consent not found")
 				return
 			}
-			h.consentRepo.Withdraw(r.Context(), id, tenantID, reason)
+			if err := h.consentRepo.Withdraw(r.Context(), id, tenantID, reason); err != nil {
+				// (#641 R48) Grant above fails honestly (#531) but the Withdraw
+				// error was dropped - revocations must not be fabricated.
+				writeServiceError(w, err)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "withdrawn", "id": idStr})
 
