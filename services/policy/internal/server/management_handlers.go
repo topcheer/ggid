@@ -44,11 +44,11 @@ func (s *HTTPServer) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 		// the policy mux after #600 (hasAdminScopeAny + tenant header,
 		// same double gate canon).
 		if !hasAdminScopeAny(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+			writeJSONError(w, http.StatusForbidden, "admin scope required") // (#634 R46) typed envelope
 			return
 		}
 		if r.Header.Get("X-Tenant-ID") == "" {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+			writeJSONError(w, http.StatusForbidden, "tenant context required") // (#634 R46) typed envelope
 			return
 		}
 		var req map[string]any
