@@ -116,14 +116,14 @@ func CoalesceMiddleware(rc *RequestCoalescer) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Only coalesce safe GET requests or POST with idempotency key
-			// SECURITY: Prefer tenant from JWT-verified context over raw header.
-			tenantID := r.Header.Get("X-Tenant-ID")
-			userID := r.Header.Get("X-User-ID")
+			// SECURITY (#681 R63): tenant/user from JWT-verified context ONLY -
+			// never fall back to forgeable X-Tenant-ID/X-User-ID headers
+			// (canon cache.go cacheKey; sa-18 F2).
+			tenantID := ""
+			userID := ""
 			if tc, err := ggidtenant.FromContext(r.Context()); err == nil && tc.TenantID != uuid.Nil {
 				tenantID = tc.TenantID.String()
 			}
-			// SECURITY: Prefer user ID from JWT-verified context over raw header
-			// to prevent cross-user cache poisoning via forged X-User-ID.
 			if ctxUID, ok := r.Context().Value(UserIDKey).(string); ok && ctxUID != "" {
 				userID = ctxUID
 			}

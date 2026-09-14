@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/google/uuid"
+
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -155,18 +158,33 @@ func TestResponseCache_DifferentTenantsSeparate(t *testing.T) {
 		w.Write([]byte(`{}`))
 	}))
 
-	// Tenant A
+	// (#681 R63) verified-context tenants separate; forged headers create
+	// NO key separation anymore (canon cache.go).
+	ta, _ := uuid.NewV7()
+	tb, _ := uuid.NewV7()
 	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/same", nil)
-	req1.Header.Set("X-Tenant-ID", "tenant-a")
+	req1 = req1.WithContext(ggidtenant.WithContext(req1.Context(), &ggidtenant.Context{TenantID: ta}))
+	req1.Header.Set("X-Tenant-ID", "tenant-a") // forged: must be ignored
 	handler.ServeHTTP(httptest.NewRecorder(), req1)
 
-	// Tenant B
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/same", nil)
+	req2 = req2.WithContext(ggidtenant.WithContext(req2.Context(), &ggidtenant.Context{TenantID: tb}))
 	req2.Header.Set("X-Tenant-ID", "tenant-b")
 	handler.ServeHTTP(httptest.NewRecorder(), req2)
 
-	if atomic.LoadInt32(&calls) != 2 {
-		t.Error("different tenants should have separate cache entries")
+	// Forged headers only, no verified tenant: same anonymous key -> cached
+	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/same", nil)
+	req3.Header.Set("X-Tenant-ID", "tenant-a")
+	handler.ServeHTTP(httptest.NewRecorder(), req3)
+	req4 := httptest.NewRequest(http.MethodGet, "/api/v1/same", nil)
+	req4.Header.Set("X-Tenant-ID", "tenant-zz")
+	handler.ServeHTTP(httptest.NewRecorder(), req4)
+
+	// two verified tenants -> 2 calls; the two forged-header anons share the
+	// first verified entry's path? No: anonymous key != tenant keys -> +1
+	// (3 total); second forged anon hits the anonymous entry (+0).
+	if atomic.LoadInt32(&calls) != 3 {
+		t.Errorf("verified tenants separate + forged headers collapse: want 3 calls, got %d", atomic.LoadInt32(&calls))
 	}
 }
 

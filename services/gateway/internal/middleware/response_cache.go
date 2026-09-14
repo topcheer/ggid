@@ -82,14 +82,13 @@ func (rc *ResponseCache) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// SECURITY: Prefer tenant from JWT-verified context over raw header.
-		tenantID := r.Header.Get("X-Tenant-ID")
+		// SECURITY (#681 R63): tenant/user from JWT-verified context ONLY -
+		// never fall back to forgeable headers (canon cache.go cacheKey).
+		tenantID := ""
 		if tc, err := ggidtenant.FromContext(r.Context()); err == nil && tc.TenantID != uuid.Nil {
 			tenantID = tc.TenantID.String()
 		}
-		// SECURITY: Prefer user ID from JWT-verified context over raw header
-		// to prevent cross-user cache poisoning via forged X-User-ID.
-		userID := r.Header.Get("X-User-ID")
+		userID := ""
 		if ctxUID, ok := r.Context().Value(UserIDKey).(string); ok && ctxUID != "" {
 			userID = ctxUID
 		}
