@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -142,6 +143,12 @@ type apiKeyError struct{ msg string }
 func (e *apiKeyError) Error() string { return e.msg }
 
 func writeAPIKeyError(w http.ResponseWriter, r *http.Request, msg string) {
+	// (#680 R62) dedicated security event, mirroring the JWT-side canon
+	// (middleware.go:841-850): invalid-key probes and tenant-mismatch
+	// attempts are a direct credential-guessing vector and must be
+	// distinguishable from churn in server-side output.
+	slog.Warn("api key auth rejected", "reason", msg, "method", r.Method,
+		"path", r.URL.Path, "remote_addr", r.RemoteAddr)
 	// (#460 R256 sa-161) -> WriteError family (adds request_id).
 	WriteError(w, r, http.StatusUnauthorized, "unauthenticated", msg)
 }
