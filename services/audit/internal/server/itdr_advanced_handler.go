@@ -129,6 +129,15 @@ func validatePlaybook(pb *Playbook) string {
 }
 
 func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request) {
+	// (#663 R55) the #635 canon: every config face in this service gates
+	// mutations (compliance:90, alert-evaluation:126, hash-chain:56,
+	// export-schedule:52) - ITDR rules were the only bare live-detection
+	// surface: an ungated PUT {Enabled:false} silenced detection rules and
+	// ungated DELETE manufactured blind spots.
+	if r.Method != http.MethodGet && !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		var result []*CompositeRule

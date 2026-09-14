@@ -15,6 +15,7 @@ func TestITDRComposite_Validation(t *testing.T) {
 
 	post := func(body string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/itdr/composite-rules", strings.NewReader(body))
+		req.Header.Set("X-Scopes", "platform:admin") // (#663 R55) mutations now gated
 		rr := httptest.NewRecorder()
 		s.handleITDRComposite(rr, req)
 		return rr.Code
@@ -48,6 +49,7 @@ func TestITDRComposite_Validation(t *testing.T) {
 	// PUT unknown id -> 404 (previously silent 200).
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/itdr/composite-rules/no-such-id",
 		strings.NewReader(`{"name":"y","signals":["s1"]}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#663 R55)
 	rr := httptest.NewRecorder()
 	s.handleITDRComposite(rr, req)
 	if rr.Code != http.StatusNotFound {
@@ -57,6 +59,7 @@ func TestITDRComposite_Validation(t *testing.T) {
 	// PUT negative min_signals -> 400.
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/audit/itdr/composite-rules/some-id",
 		strings.NewReader(`{"name":"y","signals":["s1"],"min_signals":-2}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#663 R55) mutations now gated
 	rr = httptest.NewRecorder()
 	s.handleITDRComposite(rr, req)
 	if rr.Code != http.StatusBadRequest {
