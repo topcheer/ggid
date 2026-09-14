@@ -59,6 +59,24 @@ func (s *HTTPServer) handleExportScheduleConfig(w http.ResponseWriter, r *http.R
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#645 R50) #643 added the gate; the promised bounds follow the
+		// #639 canon (zero concurrency / unbounded retries).
+		if req.MaxConcurrent < 1 || req.MaxConcurrent > 100 {
+			writeJSONError(w, http.StatusBadRequest, "max_concurrent must be within 1..100")
+			return
+		}
+		if req.RetryPolicy.MaxRetries < 0 || req.RetryPolicy.MaxRetries > 20 {
+			writeJSONError(w, http.StatusBadRequest, "max_retries must be within 0..20")
+			return
+		}
+		if req.RetryPolicy.BackoffMins < 1 || req.RetryPolicy.BackoffMins > 1440 {
+			writeJSONError(w, http.StatusBadRequest, "backoff_minutes must be within 1..1440")
+			return
+		}
+		if len(req.Jobs) > 200 {
+			writeJSONError(w, http.StatusBadRequest, "too many jobs (max 200)")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated"})
 	default:

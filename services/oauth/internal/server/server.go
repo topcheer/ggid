@@ -2040,7 +2040,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	// Handle individual client operations (GET/DELETE).
-	mux.HandleFunc("/api/v1/oauth/clients/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/oauth/clients/", func(w http.ResponseWriter, r *http.Request) { // rate-limits arm moved here (#645 R50)
 		tenantIDStr := r.Header.Get("X-Tenant-ID")
 		tenantID, err := uuid.Parse(tenantIDStr)
 		if err != nil {
@@ -2109,6 +2109,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		// Sub-path: usage policy
 		if strings.HasSuffix(r.URL.Path, "/usage-policy") {
 			handleUsagePolicy(w, r)
+			return
+		}
+		// Sub-path: rate limits (#645 R50) - the old exact registration at
+		// /client-rate-limits could never reach the handler's
+		// /clients/{id}/rate-limits parsing (constant 400, dead route).
+		if strings.HasSuffix(r.URL.Path, "/rate-limits") {
+			handleClientRateLimits(w, r)
 			return
 		}
 		// Sub-path: deprecation
@@ -2958,7 +2965,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	// Previously unreachable handlers -- now registered.
 	mux.HandleFunc("/api/v1/oauth/client-cert", handleClientCert)
 	mux.HandleFunc("/api/v1/oauth/client-events", handleClientEvents)
-	mux.HandleFunc("/api/v1/oauth/client-rate-limits", handleClientRateLimits)
+	// (#645 R50) moved into the /clients/ dispatcher as a /rate-limits
+	// suffix arm - the exact registration here never matched the
+	// handler's /clients/{id}/rate-limits parsing (dead route).
 	mux.HandleFunc("/api/v1/oauth/onboarding-checklist", handleOnboardingChecklist)
 	mux.HandleFunc("/api/v1/oauth/rotation-policy", handleRotationPolicy)
 	mux.HandleFunc("/api/v1/oauth/scope-drift", handleScopeDrift)

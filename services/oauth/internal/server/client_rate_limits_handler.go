@@ -46,7 +46,9 @@ func handleClientRateLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// (#639 R48) config mutations are admin-gated per the #624 canon.
-	if r.Method == http.MethodPut && !hasAdminScopeHeader(r) {
+	// (#645 R50) POST is a mutation arm too: the switch below accepts
+	// PUT+POST, so gating only PUT let a POST skip the gate.
+	if (r.Method == http.MethodPut || r.Method == http.MethodPost) && !hasAdminScopeHeader(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
 		return
 	}
