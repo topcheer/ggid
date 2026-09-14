@@ -84,6 +84,13 @@ func validateComplianceConfig(cfg *ComplianceConfig) string {
 }
 
 func (s *HTTPServer) handleComplianceConfig(w http.ResponseWriter, r *http.Request) {
+	// (#635 R46) the PUT mutation had no gate: any authenticated caller
+	// could rewrite the config (echo-only today, but the same admin-scope
+	// canon as sibling config handlers applies).
+	if r.Method == http.MethodPut && !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		// (#167 R67) snapshot under the lock, encode AFTER release: the

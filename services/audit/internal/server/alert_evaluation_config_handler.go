@@ -121,6 +121,12 @@ func validateAlertEvalConfig(cfg *AlertEvaluationConfig) string {
 }
 
 func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.Request) {
+	// (#635 R46) the PUT mutation had no gate (echo-only config today,
+	// but sibling config handlers are admin-gated - same canon).
+	if r.Method == http.MethodPut && !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")

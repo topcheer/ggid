@@ -239,8 +239,9 @@ func TestHashChainConfig_Validation(t *testing.T) {
 func TestGlobalConfigs_Validation(t *testing.T) {
 	s := &HTTPServer{}
 
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/alert-evaluation/config",
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/alert-evaluation/config", // (#635 R46) PUT is admin-gated now
 		strings.NewReader(`{"evaluation_interval_seconds":0}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#635 R46) PUT is admin-gated
 	rr := httptest.NewRecorder()
 	s.handleAlertEvaluationConfig(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -249,6 +250,7 @@ func TestGlobalConfigs_Validation(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/audit/alert-evaluation/config",
 		strings.NewReader(`{"evaluation_interval_seconds":60,"correlation_window_minutes":30,"dedup_strategy":"nope"}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#635 R46)
 	rr = httptest.NewRecorder()
 	s.handleAlertEvaluationConfig(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -257,6 +259,7 @@ func TestGlobalConfigs_Validation(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/audit/compliance/config",
 		strings.NewReader(`{"retention_per_category":{"restricted":-5}}`))
+	req.Header.Set("X-Scopes", "platform:admin") // (#635 R46)
 	rr = httptest.NewRecorder()
 	s.handleComplianceConfig(rr, req)
 	if rr.Code != http.StatusBadRequest {
