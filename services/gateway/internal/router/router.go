@@ -1078,12 +1078,22 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 	if gw.cfg.DatabaseURL != "" {
 		h = middleware.APIMetering(gw.cfg.DatabaseURL, middleware.DefaultMeteringConfig())(h)
 	}
-	h = jwtMW(h)
+	// (#670 R58) session mount lives INSIDE the JWT boundary: the producer
+	// (SessionManager.Middleware, session.go:35) seeds SessionIDKey from the
+	// VERIFIED JWT claims (falling back to X-Session-ID); the timeout
+	// enforcer runs after it. The previous outer wrap ordered timeout BEFORE
+	// jwtMW and never mounted the producer at all - SessionIDKey was always
+	// absent so idle/absolute enforcement was dead (config faces advertised
+	// live enforcement).
+	authNext := h
+	if gw.sessionMgr != nil {
+		authNext = gw.sessionMgr.Middleware(
+			gw.sessionMgr.SessionTimeoutMiddleware(middleware.DefaultSessionTimeoutConfig())(authNext),
+		)
+	}
+	h = jwtMW(authNext)
 	if gw.apiKeyValidator != nil {
 		h = middleware.WithDBAPIKeyAuth(gw.apiKeyValidator)(h)
-	}
-	if gw.sessionMgr != nil {
-		h = gw.sessionMgr.SessionTimeoutMiddleware(middleware.DefaultSessionTimeoutConfig())(h)
 	}
 	return h
 }

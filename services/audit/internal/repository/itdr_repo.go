@@ -254,30 +254,38 @@ func (r *ITDRRepository) GetStats(ctx context.Context, tenantID uuid.UUID, since
 	}
 
 	// By status.
-	rows, _ = r.pool.Query(ctx, `SELECT status, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY status`, tenantID, since)
-	for rows.Next() {
-		var st string
-		var cnt int
-		rows.Scan(&st, &cnt)
-		stats.ByStatus[st] = cnt
+	// (#670 R58) #497 fixed only the by-severity block: these siblings kept
+	// `rows, _ =` so a failed Query returned nil Rows -> panic on rows.Next().
+	rows, qerr = r.pool.Query(ctx, `SELECT status, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY status`, tenantID, since)
+	if qerr == nil {
+		for rows.Next() {
+			var st string
+			var cnt int
+			rows.Scan(&st, &cnt)
+			stats.ByStatus[st] = cnt
+		}
+		qerr = rows.Err()
+		rows.Close()
 	}
-	if err := rows.Err(); err != nil {
-		slog.Warn("itdr stats: by-status query failed", "error", err)
+	if qerr != nil {
+		slog.Warn("itdr stats: by-status query failed", "error", qerr)
 	}
-	rows.Close()
 
 	// By rule.
-	rows, _ = r.pool.Query(ctx, `SELECT rule_id, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY rule_id`, tenantID, since)
-	for rows.Next() {
-		var rule string
-		var cnt int
-		rows.Scan(&rule, &cnt)
-		stats.ByRule[rule] = cnt
+	rows, qerr = r.pool.Query(ctx, `SELECT rule_id, COUNT(*) FROM itdr_detections WHERE tenant_id = $1 AND detected_at >= $2 GROUP BY rule_id`, tenantID, since)
+	if qerr == nil {
+		for rows.Next() {
+			var rule string
+			var cnt int
+			rows.Scan(&rule, &cnt)
+			stats.ByRule[rule] = cnt
+		}
+		qerr = rows.Err()
+		rows.Close()
 	}
-	if err := rows.Err(); err != nil {
-		slog.Warn("itdr stats: by-rule query failed", "error", err)
+	if qerr != nil {
+		slog.Warn("itdr stats: by-rule query failed", "error", qerr)
 	}
-	rows.Close()
 
 	return stats, nil
 }
