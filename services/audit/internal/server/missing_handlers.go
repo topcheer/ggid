@@ -356,8 +356,24 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 				globalAlertWebhooks.mu.Lock()
 				for _, wh := range globalAlertWebhooks.webhooks {
 					if wh["id"] == whID {
-						wh["name"], wh["url"] = origName, origURL
-						wh["events"], wh["active"] = origEvents, origActive
+						// (#637 R47) blind rollback clobbered a concurrent
+						// PUT's committed values: restore a field only if it
+						// still holds what THIS request wrote (snapshot =
+						// the values this request persisted).
+						for _, k := range []string{"name", "url", "events", "active"} {
+							if wh[k] == persistSnapshot[k] {
+								switch k {
+								case "name":
+									wh[k] = origName
+								case "url":
+									wh[k] = origURL
+								case "events":
+									wh[k] = origEvents
+								case "active":
+									wh[k] = origActive
+								}
+							}
+						}
 						break
 					}
 				}

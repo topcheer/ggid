@@ -157,7 +157,12 @@ func (s *HTTPServer) handleAlertEvaluationConfig(w http.ResponseWriter, r *http.
 			_ = json.Unmarshal(raw, &m)
 			if err := s.memMapRepo2.StoreJSON(r.Context(), "audit_alert_eval_config", alertEvalConfigDBID, m); err != nil {
 				alertEvalConfigMu.Lock()
-				globalAlertEvaluationConfig = orig
+				// (#637 R47) blind restore clobbered a concurrent PUT's
+				// committed swap: roll back only if the live pointer is
+				// still THIS request's config.
+				if globalAlertEvaluationConfig == &cfg {
+					globalAlertEvaluationConfig = orig
+				}
 				alertEvalConfigMu.Unlock()
 				writeJSONError(w, http.StatusServiceUnavailable, "failed to persist alert evaluation config")
 				return
