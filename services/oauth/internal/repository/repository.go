@@ -18,7 +18,7 @@ type ClientRepository interface {
 	// column UPDATE (#228 R91): the old full-object UpdateClient never SET
 	// client_secret_hash, so secret rotation silently no-opped on PG, and
 	// its whole-row RMW reverted concurrent enable/scope changes.
-	UpdateClientSecret(ctx context.Context, tenantID uuid.UUID, clientID, newSecretHash string) error
+	UpdateClientSecret(ctx context.Context, tenantID uuid.UUID, clientID, expectedOldHash, newSecretHash string) error
 	DeleteClient(ctx context.Context, tenantID uuid.UUID, clientID string) error
 }
 

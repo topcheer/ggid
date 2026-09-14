@@ -99,6 +99,10 @@ func (h *Handler) capCreate(w http.ResponseWriter, r *http.Request, tenantID uui
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "validation failed")
 		return
 	}
+	if msg := validateConditions(req.Conditions); msg != "" {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", msg)
+		return
+	}
 
 	policy := &repository.ConditionalAccessPolicy{
 		ID:         uuid.New(),
@@ -127,6 +131,29 @@ func (h *Handler) capCreate(w http.ResponseWriter, r *http.Request, tenantID uui
 	)
 
 	writeJSON(w, http.StatusCreated, policy)
+}
+
+// validateConditions (#669 R58): the three Conditions list fields were
+// persisted verbatim with no element cap - a 1MB body could stuff tens of
+// thousands of entries (or a 500KB single string) into the JSONB that the
+// CAE scanner iterates per policy per scan (CPU amplification). Sibling
+// canon: consent scopes 100 (#471), alert rules 100, siem destinations 50.
+func validateConditions(c repository.Conditions) string {
+	for name, list := range map[string][]string{
+		"geo_countries":       c.GeoCountries,
+		"auth_method_not_in":  c.AuthMethodNotIn,
+		"ip_not_in_allowlist": c.IPNotInAllowlist,
+	} {
+		if len(list) > 100 {
+			return name + " exceeds 100 entries"
+		}
+		for _, v := range list {
+			if len(v) > 256 {
+				return name + " entry exceeds 256 characters"
+			}
+		}
+	}
+	return ""
 }
 
 func (h *Handler) capPolicyByID(w http.ResponseWriter, r *http.Request, idStr string) {
@@ -159,6 +186,10 @@ func (h *Handler) capUpdate(w http.ResponseWriter, r *http.Request, tenantID, id
 	}
 	if err := repository.ValidateAction(req.Action); err != nil {
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "validation failed")
+		return
+	}
+	if msg := validateConditions(req.Conditions); msg != "" {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", msg)
 		return
 	}
 

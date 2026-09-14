@@ -5,10 +5,11 @@ package server
 // context tenant. Now claims/context-first, mismatch rejected.
 
 import (
-	"strings"
 	"context"
+	"github.com/ggid/ggid/services/auth/internal/repository"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -88,4 +89,19 @@ func TestGeofenceCreateValidation(t *testing.T) {
 		}
 	}
 	geofenceStore.Unlock()
+}
+
+// (#669 R58) Conditions list fields capped at 100 entries / 256 chars.
+func TestCAPolicy_ConditionsCap(t *testing.T) {
+	h := &Handler{}
+	_ = h
+	if msg := validateConditions(repository.Conditions{GeoCountries: make([]string, 101)}); msg == "" {
+		t.Fatal("101 geo entries must be rejected")
+	}
+	if msg := validateConditions(repository.Conditions{IPNotInAllowlist: []string{strings.Repeat("1", 257)}}); msg == "" {
+		t.Fatal("257-char entry must be rejected")
+	}
+	if msg := validateConditions(repository.Conditions{GeoCountries: make([]string, 100)}); msg != "" {
+		t.Fatalf("100 entries must pass, got %q", msg)
+	}
 }

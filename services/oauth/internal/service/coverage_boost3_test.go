@@ -25,10 +25,10 @@ func (m *errClientRepo3) CreateClient(context.Context, *domain.OAuthClient) erro
 func (m *errClientRepo3) GetClientByID(context.Context, uuid.UUID, string) (*domain.OAuthClient, error) {
 	return nil, m.err
 }
-func (m *errClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string) error {
+func (m *errClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string, string) error {
 	return m.err
 }
-func (m *halfWorkingClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string) error {
+func (m *halfWorkingClientRepo3) UpdateClientSecret(context.Context, uuid.UUID, string, string, string) error {
 	return m.updateErr
 }
 func (m *errClientRepo3) ListClients(context.Context, uuid.UUID, int, int) ([]*domain.OAuthClient, int, error) {

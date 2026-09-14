@@ -209,16 +209,29 @@ func (r *pgClientRepo) ListClients(ctx context.Context, tenantID uuid.UUID, page
 // reads back mutable fields, so no lost-update window and the rotated hash
 // actually reaches PG (the generic UpdateClient SET clause omits
 // client_secret_hash entirely).
-func (r *pgClientRepo) UpdateClientSecret(ctx context.Context, tenantID uuid.UUID, clientID, newSecretHash string) error {
+func (r *pgClientRepo) UpdateClientSecret(ctx context.Context, tenantID uuid.UUID, clientID, expectedOldHash, newSecretHash string) error {
+	// (#669 R58) optimistic concurrency: rotate verifies the old secret
+	// against a read (service step 2) then writes - two concurrent admins
+	// both passed verification against the SAME stored hash and the later
+	// writer silently invalidated the earlier one's new secret. The AND
+	// clause makes the read a guard: 0 rows with a known-existing client
+	// means the hash moved underneath us.
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE oauth_clients
-		SET client_secret_hash = $3, updated_at = NOW()
-		WHERE client_id = $2 AND tenant_id = $1`,
-		tenantID, clientID, newSecretHash)
+		SET client_secret_hash = $4, updated_at = NOW()
+		WHERE client_id = $2 AND tenant_id = $1 AND client_secret_hash = $3`,
+		tenantID, clientID, expectedOldHash, newSecretHash)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		// Distinguish conflict from not-found with a cheap existence probe.
+		var exists bool
+		if err := r.pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM oauth_clients WHERE client_id = $2 AND tenant_id = $1)`,
+			tenantID, clientID).Scan(&exists); err == nil && exists {
+			return ErrSecretRotatedConflict
+		}
 		return ggiderrors.NotFound("client", clientID)
 	}
 	return nil

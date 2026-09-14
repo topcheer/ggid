@@ -47,7 +47,7 @@ func (r *r91RotRepo) DeleteClient(context.Context, uuid.UUID, string) error { re
 
 // UpdateClientSecret is the ONLY secret-persisting path (#228): record the
 // hash column write like the PG repo would.
-func (r *r91RotRepo) UpdateClientSecret(_ context.Context, tid uuid.UUID, cid, newHash string) error {
+func (r *r91RotRepo) UpdateClientSecret(_ context.Context, tid uuid.UUID, cid, expectedOldHash, newHash string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if tid != r.tenant || cid != r.clientID {

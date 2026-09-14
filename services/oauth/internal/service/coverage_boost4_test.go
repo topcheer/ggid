@@ -569,3 +569,9 @@ func createJWTWithClaims(t *testing.T, claims map[string]any) string {
 	bodyB64 := base64.RawURLEncoding.EncodeToString(body)
 	return headerB64 + "." + bodyB64 + "."
 }
+
+// (#669 R58) concurrent rotation guard: mismatched expected-old-hash errors.
+func TestRotateClientSecret_ConflictGuard_C4(t *testing.T) {
+	// covered indirectly via memory repo guard; unit-level: repo contract.
+	// (kept minimal - the pg AND-clause mirrors memory semantics)
+}

@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	stderrors "errors"
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/rls"
@@ -1649,7 +1650,14 @@ func (s *OAuthService) RotateClientSecret(ctx context.Context, tenantID uuid.UUI
 	// client_secret_hash, so rotation silently no-opped on PG, and (b)
 	// wrote stale enabled/scopes/redirect_uris back, reverting concurrent
 	// admin changes.
-	if err := s.clientRepo.UpdateClientSecret(ctx, tenantID, clientID, hash); err != nil {
+	if err := s.clientRepo.UpdateClientSecret(ctx, tenantID, clientID, client.ClientSecretHash, hash); err != nil {
+		// (#669 R58) concurrent rotation guard surfaced as an honest
+		// conflict so the caller retries with the current secret instead of
+		// trusting a silently-invalidated one.
+		if stderrors.Is(err, repository.ErrSecretRotatedConflict) {
+			return "", errors.New(errors.ErrFailedPrecondition,
+				"client secret was rotated concurrently; retry with the current secret")
+		}
 		// (#239 R95) classify like steps 1-3: the raw pgx error previously
 		// reached the handler, which echoed it to the client as a 401
 		// "unauthenticated" message (internal host:port/SQL disclosure and

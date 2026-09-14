@@ -125,6 +125,11 @@ func handleClientSecretRotation(w http.ResponseWriter, r *http.Request, oauthSvc
 					writeJSONError(w, r, http.StatusUnauthorized, ge.Message)
 				case ggiderrors.ErrNotFound:
 					writeJSONError(w, r, http.StatusNotFound, ge.Message)
+				case ggiderrors.ErrFailedPrecondition:
+					// (#669 R58) concurrent rotation: the stored hash moved between
+					// verify and write - honest 409 so the caller retries with the
+					// current secret instead of trusting a silently-invalidated one.
+					writeJSONError(w, r, http.StatusConflict, ge.Message)
 				default:
 					slog.Error("rotate-secret failed", "client_id", clientID, "error", rerr)
 					writeJSONError(w, r, http.StatusInternalServerError, "secret rotation failed")

@@ -12,7 +12,10 @@ import (
 
 var (
 	ErrClientNotFound = fmt.Errorf("client not found")
-	ErrCodeNotFound   = fmt.Errorf("authorization code not found")
+	// ErrSecretRotatedConflict (#669 R58): optimistic-concurrency guard for
+	// UpdateClientSecret - the stored hash moved between read and write.
+	ErrSecretRotatedConflict = fmt.Errorf("client secret rotated concurrently")
+	ErrCodeNotFound          = fmt.Errorf("authorization code not found")
 )
 
 // MemoryClientRepository is an in-memory ClientRepository for when DB is unavailable.
@@ -64,12 +67,16 @@ func (r *MemoryClientRepository) ListClients(_ context.Context, _ uuid.UUID, pag
 }
 
 // UpdateClientSecret (#228 R91) mirrors the PG targeted-column semantics.
-func (r *MemoryClientRepository) UpdateClientSecret(_ context.Context, _ uuid.UUID, clientID, newSecretHash string) error {
+func (r *MemoryClientRepository) UpdateClientSecret(_ context.Context, _ uuid.UUID, clientID, expectedOldHash, newSecretHash string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c, ok := r.clients[clientID]
 	if !ok {
 		return ErrClientNotFound
+	}
+	// (#669 R58) optimistic concurrency, mirroring the pg guard.
+	if c.ClientSecretHash != expectedOldHash {
+		return ErrSecretRotatedConflict
 	}
 	c.ClientSecretHash = newSecretHash
 	return nil
