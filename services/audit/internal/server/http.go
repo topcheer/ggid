@@ -1766,29 +1766,52 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 			// LIMIT 1000 read + per-row unmarshal; the second loop used to
 			// repeat it verbatim in the same request.
 			rules := s.getAnomalyRules(r.Context())
+			// (#684 R64) window queries collapsed: one GROUP BY over the
+			// MAX window with a count FILTER per distinct window replaces
+			// one independent table scan per distinct window (the #175-perf
+			// family applied to its own residual).
+			var windows []int
 			for _, rule := range rules {
-				windowMins := amGetInt(rule, "window_minutes")
-				if _, done := countsByWindow[windowMins]; done {
-					continue
+				w := amGetInt(rule, "window_minutes")
+				if _, done := countsByWindow[w]; !done {
+					countsByWindow[w] = map[string]int{}
+					windows = append(windows, w)
 				}
-				counts := map[string]int{}
-				countsByWindow[windowMins] = counts
-				since := time.Now().UTC().Add(-time.Duration(windowMins) * time.Minute)
-				rows, qerr := s.pool.Query(r.Context(), `
-					SELECT action, count(*) FROM audit_events
-					WHERE tenant_id = $1 AND result = 'failure' AND created_at >= $2
-					GROUP BY action`, tenantID, since)
-				if qerr != nil {
-					continue
-				}
-				for rows.Next() {
-					var a string
-					var c int
-					if rows.Scan(&a, &c) == nil {
-						counts[a] = c
+			}
+			if len(windows) > 0 {
+				now := time.Now().UTC()
+				maxW := windows[0]
+				for _, w := range windows {
+					if w > maxW {
+						maxW = w
 					}
 				}
-				rows.Close()
+				sel := "SELECT action"
+				args := []any{tenantID, now.Add(-time.Duration(maxW) * time.Minute)}
+				for i, w := range windows {
+					sel += fmt.Sprintf(", count(*) FILTER (WHERE created_at >= $%d)", len(args)+1)
+					args = append(args, now.Add(-time.Duration(w)*time.Minute))
+					_ = i
+				}
+				rows, qerr := s.pool.Query(r.Context(), sel+` FROM audit_events
+					WHERE tenant_id = $1 AND result = 'failure' AND created_at >= $2
+					GROUP BY action`, args...)
+				if qerr == nil {
+					for rows.Next() {
+						var a string
+						cs := make([]int, len(windows))
+						dst := make([]any, len(windows))
+						for i := range cs {
+							dst[i] = &cs[i]
+						}
+						if rows.Scan(append([]any{&a}, dst...)...) == nil {
+							for i, w := range windows {
+								countsByWindow[w][a] = cs[i]
+							}
+						}
+					}
+					rows.Close()
+				}
 			}
 			for _, rule := range rules {
 				action, _ := rule["action"].(string)
