@@ -55,6 +55,31 @@ func (s *HTTPServer) handleSIEMForwarderConfig(w http.ResponseWriter, r *http.Re
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#639 R48) zero validation answered "updated" for anything;
+		// #628 canon bounds (zero batch/flush on a destination would
+		// busy-loop a real forwarder the moment this config is wired).
+		for _, d := range req.Destinations {
+			if d.BatchSize < 1 || d.BatchSize > 10000 {
+				writeJSONError(w, http.StatusBadRequest, "destination batch_size must be within 1..10000")
+				return
+			}
+			if d.FlushInterval < 1 || d.FlushInterval > 3600 {
+				writeJSONError(w, http.StatusBadRequest, "destination flush_interval_seconds must be within 1..3600")
+				return
+			}
+		}
+		if req.RetryPolicy.MaxRetries < 0 || req.RetryPolicy.MaxRetries > 20 {
+			writeJSONError(w, http.StatusBadRequest, "max_retries must be within 0..20")
+			return
+		}
+		if req.RetryPolicy.BackoffSecs < 1 || req.RetryPolicy.BackoffSecs > 600 {
+			writeJSONError(w, http.StatusBadRequest, "backoff_seconds must be within 1..600")
+			return
+		}
+		if len(req.Destinations) > 50 {
+			writeJSONError(w, http.StatusBadRequest, "too many destinations (max 50)")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated"})
 	default:

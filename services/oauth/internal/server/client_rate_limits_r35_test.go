@@ -12,14 +12,15 @@ import (
 
 func TestClientRateLimits_CapsClamped(t *testing.T) {
 	body := `{"requests_per_min": 1000000000, "burst": 99999999, "daily_quota": 999999999999}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/oauth/clients/cid_cap/rate-limits", bytes.NewReader([]byte(body)))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/oauth/clients/11111111-1111-1111-1111-111111111111/rate-limits", bytes.NewReader([]byte(body)))
+	req.Header.Set("X-Scopes", "platform:admin") // (#639 R48) PUT is admin-gated
 	w := httptest.NewRecorder()
 	handleClientRateLimits(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("clamped PUT should still succeed, got %d: %s", w.Code, w.Body.String())
 	}
 	clientRateLimitStore.RLock()
-	cfg := clientRateLimitStore.configs["cid_cap"]
+	cfg := clientRateLimitStore.configs["11111111-1111-1111-1111-111111111111"]
 	clientRateLimitStore.RUnlock()
 	if cfg == nil {
 		t.Fatal("config not stored")

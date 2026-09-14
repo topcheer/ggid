@@ -52,9 +52,18 @@ func (s *HTTPServer) handleABACConditionConfig(w http.ResponseWriter, r *http.Re
 	case http.MethodPut:
 		var req ABACConditionConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		// (#639 R48) bounds per the #628 config canon: negative or
+		// astronomical TTLs answered "updated" verbatim.
+		if req.EvaluationCacheTTL < 0 || req.EvaluationCacheTTL > 86400 {
+			writeJSONError(w, http.StatusBadRequest, "evaluation_cache_ttl_seconds must be within 0..86400")
+			return
+		}
+		if len(req.ConditionTemplates) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "too many condition templates (max 100)")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

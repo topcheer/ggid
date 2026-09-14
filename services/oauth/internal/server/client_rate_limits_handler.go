@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/google/uuid"
 )
 
 // clientRateLimitConfig holds per-client rate limit settings.
@@ -34,6 +36,18 @@ func handleClientRateLimits(w http.ResponseWriter, r *http.Request) {
 	clientID = strings.TrimSuffix(clientID, "/")
 	if clientID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id is required"})
+		return
+	}
+	// (#639 R48) the raw path segment became a package-global map key with
+	// no shape check while sibling client endpoints validate; unbounded
+	// arbitrary keys = the #631 unbounded-store family.
+	if _, uerr := uuid.Parse(clientID); uerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id must be a UUID"})
+		return
+	}
+	// (#639 R48) config mutations are admin-gated per the #624 canon.
+	if r.Method == http.MethodPut && !hasAdminScopeHeader(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
 		return
 	}
 
@@ -92,6 +106,13 @@ func handleClientRateLimits(w http.ResponseWriter, r *http.Request) {
 		}
 
 		clientRateLimitStore.Lock()
+		// (#639 R48) hard cap per the #631 canon: PUT could mint unlimited
+		// entries (seed is 4).
+		if len(clientRateLimitStore.configs) >= 10000 {
+			clientRateLimitStore.Unlock()
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "rate limit store full"})
+			return
+		}
 		clientRateLimitStore.configs[clientID] = cfg
 		clientRateLimitStore.Unlock()
 
