@@ -34,8 +34,10 @@ func TestWebhooksPUT_MissingTenant_NoMutexLeak(t *testing.T) {
 		strings.NewReader(`{"name":"n"}`))
 	rr := httptest.NewRecorder()
 	s.handleWebhooksList(rr, req)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("PUT without tenant: got %d want 403 (#151)", rr.Code)
+	if rr.Code != http.StatusBadRequest {
+		// (#688 R65) missing tenant is now 400 (invalid tenant context,
+		// SAML-ACS canon) instead of the #151-era 403; mutex-leak scope below unchanged.
+		t.Fatalf("PUT without tenant: got %d want 400 (#688)", rr.Code)
 	}
 
 	done := make(chan struct{})

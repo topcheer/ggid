@@ -6,12 +6,27 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"net/http"
 	"strings"
 	"time"
 )
 
 // handleWebhooksList - GET /api/v1/webhooks — list webhooks (returns empty array if no DB)
+
+// webhookTenantID (#688 R65) fail-closed tenant resolution for the webhook
+// CRUD family: audit_webhooks.tenant_id is a UUID column, but the raw header
+// flowed into INSERT/WHERE verbatim so a non-UUID tenant produced pgx decode
+// errors surfaced as 500s (and a malformed key silently matched nothing).
+// Parse-check + Nil rejection, mirroring the SAML ACS canon (#677).
+func webhookTenantID(r *http.Request) (string, bool) {
+	ts := r.Header.Get("X-Tenant-ID")
+	id, err := uuid.Parse(ts)
+	if err != nil || id == uuid.Nil {
+		return "", false
+	}
+	return ts, true
+}
 func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 	// Check for sub-paths: /api/v1/webhooks/{id}/test|deliveries|rotate-secret
 	pathParts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -54,7 +69,11 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		// DB-backed: query audit_webhooks table directly.
 		if s.pool != nil {
-			tenantID := r.Header.Get("X-Tenant-ID")
+			tenantID, okT := webhookTenantID(r)
+			if !okT {
+				writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+				return
+			}
 			if tenantID == "" {
 				writeJSONError(w, http.StatusForbidden, "tenant context required")
 				return
@@ -102,7 +121,11 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 		}
 		// Memory fallback — same fail-closed semantics as the DB path:
 		// tenant required, filtered, secrets masked (sa-2).
-		tenantID := r.Header.Get("X-Tenant-ID")
+		tenantID, okT := webhookTenantID(r)
+		if !okT {
+			writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+			return
+		}
 		if tenantID == "" {
 			writeJSONError(w, http.StatusForbidden, "tenant context required")
 			return
@@ -167,7 +190,11 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 		// whk_<unixnano> id made every subsequent per-id operation target a
 		// phantom. Memory append only in the pool==nil dev fallback.
 		if s.pool != nil {
-			tenantID := r.Header.Get("X-Tenant-ID")
+			tenantID, okT := webhookTenantID(r)
+			if !okT {
+				writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+				return
+			}
 			var dbID string
 			var createdAt time.Time
 			if err := s.pool.QueryRow(r.Context(), `
@@ -192,9 +219,10 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			})
 			return
 		}
+		tenantID, _ := webhookTenantID(r) // fallback branch: reuse validated form
 		webhook := map[string]any{
 			"id":         fmt.Sprintf("whk_%d", time.Now().UnixNano()),
-			"tenant_id":  r.Header.Get("X-Tenant-ID"),
+			"tenant_id":  tenantID,
 			"name":       req.Name,
 			"url":        req.URL,
 			"events":     req.Events,
@@ -213,7 +241,11 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 			whID = pathParts[len(pathParts)-1]
 		}
 		if whID != "" {
-			callerTenant := r.Header.Get("X-Tenant-ID")
+			callerTenant, okT := webhookTenantID(r)
+			if !okT {
+				writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+				return
+			}
 			if callerTenant == "" {
 				writeJSONError(w, http.StatusForbidden, "tenant context required")
 				return
@@ -281,7 +313,11 @@ func (s *HTTPServer) handleWebhooksList(w http.ResponseWriter, r *http.Request) 
 		// bare return - one header-less PUT leaked the global mutex and
 		// permanently wedged every webhook endpoint on the process.
 		// Checks now run before Lock (mirror the DELETE branch shape).
-		callerTenant := r.Header.Get("X-Tenant-ID")
+		callerTenant, okT := webhookTenantID(r)
+		if !okT {
+			writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+			return
+		}
 		if callerTenant == "" {
 			writeJSONError(w, http.StatusForbidden, "missing tenant context")
 			return
@@ -419,7 +455,11 @@ func (s *HTTPServer) handleEventCorrelationRules(w http.ResponseWriter, r *http.
 	// Reuse the existing correlation rule store
 	// (#107 R46) same tenant scoping as handleCorrelationRules - this
 	// second listing path was equally cross-tenant.
-	callerTenant := r.Header.Get("X-Tenant-ID")
+	callerTenant, okT := webhookTenantID(r)
+	if !okT {
+		writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+		return
+	}
 	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
 	if callerTenant == "" && !isPlatform {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
@@ -443,7 +483,11 @@ func (s *HTTPServer) handleEventCorrelationRules(w http.ResponseWriter, r *http.
 func (s *HTTPServer) handleWebhookTest(w http.ResponseWriter, r *http.Request, whID string) {
 	// SECURITY (R11): caller tenant required and must own the webhook —
 	// previously any caller knowing the ID could trigger deliveries.
-	callerTenant := r.Header.Get("X-Tenant-ID")
+	callerTenant, okT := webhookTenantID(r)
+	if !okT {
+		writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+		return
+	}
 	if callerTenant == "" {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
@@ -537,7 +581,11 @@ func (s *HTTPServer) handleWebhookDeliveryRetry(w http.ResponseWriter, r *http.R
 func (s *HTTPServer) handleWebhookRotateSecret(w http.ResponseWriter, r *http.Request, whID string) {
 	// SECURITY (R11): caller tenant required and must own the webhook —
 	// rotating another tenant's secret DoSes their signature verification.
-	callerTenant := r.Header.Get("X-Tenant-ID")
+	callerTenant, okT := webhookTenantID(r)
+	if !okT {
+		writeJSONError(w, http.StatusBadRequest, "missing or invalid tenant context")
+		return
+	}
 	if callerTenant == "" {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
