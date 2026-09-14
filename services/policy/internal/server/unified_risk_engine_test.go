@@ -27,17 +27,27 @@ func TestSignalRegistry_Count(t *testing.T) {
 	for _, s := range signalRegistry {
 		cats[s.Category]++
 	}
-	if cats[SigDevice] != 6 { t.Errorf("expected 6 device signals, got %d", cats[SigDevice]) }
-	if cats[SigGeo] != 5 { t.Errorf("expected 5 geo signals, got %d", cats[SigGeo]) }
-	if cats[SigNetwork] != 5 { t.Errorf("expected 5 network signals, got %d", cats[SigNetwork]) }
-	if cats[SigBehavior] != 6 { t.Errorf("expected 6 behavior signals, got %d", cats[SigBehavior]) }
-	if cats[SigSession] != 4 { t.Errorf("expected 4 session signals, got %d", cats[SigSession]) }
+	if cats[SigDevice] != 6 {
+		t.Errorf("expected 6 device signals, got %d", cats[SigDevice])
+	}
+	if cats[SigGeo] != 5 {
+		t.Errorf("expected 5 geo signals, got %d", cats[SigGeo])
+	}
+	if cats[SigNetwork] != 5 {
+		t.Errorf("expected 5 network signals, got %d", cats[SigNetwork])
+	}
+	if cats[SigBehavior] != 6 {
+		t.Errorf("expected 6 behavior signals, got %d", cats[SigBehavior])
+	}
+	if cats[SigSession] != 4 {
+		t.Errorf("expected 4 session signals, got %d", cats[SigSession])
+	}
 }
 
 func TestEvaluateRisk_AllowByDefault(t *testing.T) {
 	s := &HTTPServer{riskRepo: NewRiskRepo(nil)}
 	resp := s.EvaluateRisk(context.Background(), &RiskEvaluationRequest{
-		UserID: "test-user",
+		UserID:  "test-user",
 		Context: map[string]any{}, // no risk signals
 	})
 	if resp.Score != 0 {
@@ -56,9 +66,9 @@ func TestEvaluateRisk_HighRisk(t *testing.T) {
 	resp := s.EvaluateRisk(context.Background(), &RiskEvaluationRequest{
 		UserID: "test-user",
 		Context: map[string]any{
-			"device_jailbreak":     1.0,
-			"geo_impossible_travel": 1.0,
-			"net_threat_intel":      1.0,
+			"device_jailbreak":         1.0,
+			"geo_impossible_travel":    1.0,
+			"net_threat_intel":         1.0,
 			"beh_privilege_escalation": 1.0,
 		},
 	})

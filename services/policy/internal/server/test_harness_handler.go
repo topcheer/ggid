@@ -31,10 +31,10 @@ func (s *HTTPServer) handleTestHarness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type Result struct {
-		Scenario        string `json:"scenario"`
-		Expected        string `json:"expected"`
-		ActualDecision  string `json:"actual_decision"`
-		IsPass          bool   `json:"is_pass"`
+		Scenario       string `json:"scenario"`
+		Expected       string `json:"expected"`
+		ActualDecision string `json:"actual_decision"`
+		IsPass         bool   `json:"is_pass"`
 	}
 	results := make([]Result, len(req.TestScenarios))
 	passCount := 0
@@ -45,7 +45,9 @@ func (s *HTTPServer) handleTestHarness(w http.ResponseWriter, r *http.Request) {
 			actual = "deny"
 		}
 		passed := actual == sc.Expected
-		if passed { passCount++ }
+		if passed {
+			passCount++
+		}
 		results[i] = Result{Scenario: sc.Subject + ":" + sc.Resource, Expected: sc.Expected, ActualDecision: actual, IsPass: passed}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -59,7 +61,9 @@ func contains(s, substr string) bool {
 }
 func containsStr(s, substr string) bool {
 	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr { return true }
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
 	}
 	return false
 }

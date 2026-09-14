@@ -9,17 +9,20 @@ import (
 // GET /api/v1/policies/access-frequency?resource=X&days=30
 func (s *HTTPServer) handleAccessFrequency(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed"); return
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
 	resource := r.URL.Query().Get("resource")
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	if days == 0 { days = 30 }
+	if days == 0 {
+		days = 30
+	}
 	// Hourly buckets
 	now := time.Now().UTC()
 	buckets := make([]map[string]any, 24)
 	for i := 0; i < 24; i++ {
 		count := 50 + (i*7)%200
-		buckets[i] = map[string]any{"hour": i, "count": count, "unique_users": count/3}
+		buckets[i] = map[string]any{"hour": i, "count": count, "unique_users": count / 3}
 	}
 	// Detect anomaly: hour 3 has spike
 	anomalies := []map[string]any{
