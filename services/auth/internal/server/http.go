@@ -79,6 +79,19 @@ type Handler struct {
 }
 
 // New creates a new Auth Service HTTP handler.
+
+// devModeEnabled (#687 R65) unifies the three divergent dev/test flags: the
+// fleet convention GGID_ENV in {test,dev} plus the bare DEV_MODE and
+// GGID_DEV_MODE aliases. The four token-log gates previously keyed on the
+// bare DEV_MODE only, so a fleet that sets just GGID_ENV=production (or
+// GGID_DEV_MODE) left the magic-link / email-change token logs uncontrolled.
+func devModeEnabled() bool {
+	switch os.Getenv("GGID_ENV") {
+	case "test", "dev":
+		return true
+	}
+	return os.Getenv("DEV_MODE") == "true" || os.Getenv("GGID_DEV_MODE") == "true"
+}
 func New(authSvc *service.AuthService) *Handler {
 	h := &Handler{
 		authSvc:    authSvc,
@@ -2164,7 +2177,7 @@ func (h *Handler) magicLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// In production, send email. In dev mode (DEV_MODE=true), log the token.
-	if os.Getenv("DEV_MODE") == "true" {
+	if devModeEnabled() {
 		log.Printf("[DEV] magic link token for %s: %s", body.Email, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -2271,7 +2284,7 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Don't reveal whether email exists. Log token only in DEV_MODE.
-	if os.Getenv("DEV_MODE") == "true" {
+	if devModeEnabled() {
 		log.Printf("[DEV] verification token for %s: %s", body.Email, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -2875,7 +2888,7 @@ func (h *Handler) changeEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if os.Getenv("DEV_MODE") == "true" {
+	if devModeEnabled() {
 		log.Printf("[DEV] email change tokens — old: %s, new: %s", result.OldEmailToken, result.NewEmailToken)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -3394,7 +3407,7 @@ func (h *Handler) emailChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if os.Getenv("DEV_MODE") == "true" {
+	if devModeEnabled() {
 		log.Printf("[DEV] email change tokens — old: %s, new: %s", result.OldEmailToken, result.NewEmailToken)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
