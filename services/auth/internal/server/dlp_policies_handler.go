@@ -64,7 +64,13 @@ func (h *Handler) listDLPPolicies(w http.ResponseWriter, r *http.Request) {
 		// (#459 R251) bounded read (platform-owned tenantless rows; no
 		// tenant predicate available - LIMIT only, matches #458 batch-4).
 		policies, err := h.memMapRepo.ListJSONLimit(r.Context(), "auth_dlp_policies", 1000)
-		if err == nil && policies != nil {
+		if err != nil {
+			// (#655 R52) a DB fault must not masquerade as "zero policies":
+			// the admin audits masking coverage through this list.
+			writeError(w, http.StatusInternalServerError, "dlp policy store unavailable")
+			return
+		}
+		if policies != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"policies": policies, "total": len(policies)})
 			return
 		}
@@ -94,7 +100,13 @@ func (h *Handler) createDLPPolicy(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(rule)
 		var m map[string]any
 		json.Unmarshal(data, &m)
-		h.memMapRepo.StoreJSON(r.Context(), "auth_dlp_policies", rule.ID, m)
+		err := h.memMapRepo.StoreJSON(r.Context(), "auth_dlp_policies", rule.ID, m)
+		if err != nil {
+			// (#655 R52) fabricated success: a failed INSERT answered 201
+			// while the masking rule did not exist.
+			writeError(w, http.StatusInternalServerError, "failed to persist dlp policy")
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, rule)
 }
@@ -123,7 +135,13 @@ func (h *Handler) updateDLPPolicy(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(rule)
 		var m map[string]any
 		json.Unmarshal(data, &m)
-		h.memMapRepo.StoreJSON(r.Context(), "auth_dlp_policies", id, m)
+		err := h.memMapRepo.StoreJSON(r.Context(), "auth_dlp_policies", id, m)
+		if err != nil {
+			// (#655 R52) fabricated success: a failed UPSERT answered 200
+			// while the OLD rule kept enforcing.
+			writeError(w, http.StatusInternalServerError, "failed to persist dlp policy")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, rule)
 }
@@ -141,7 +159,13 @@ func (h *Handler) deleteDLPPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.memMapRepo != nil {
-		h.memMapRepo.DeleteJSON(r.Context(), "auth_dlp_policies", id)
+		err := h.memMapRepo.DeleteJSON(r.Context(), "auth_dlp_policies", id)
+		if err != nil {
+			// (#655 R52) fabricated success: a failed DELETE answered 204
+			// while the rule kept masking PII.
+			writeError(w, http.StatusInternalServerError, "failed to delete dlp policy")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
