@@ -11,7 +11,7 @@ import (
 
 type DSRRequest struct {
 	ID        string    `json:"id"`
-	Type      string    `json:"type"` // access, erasure, portability, rectification
+	Type      string    `json:"type"` // access, deletion|erasure, portability, rectification, restriction, objection (#633)
 	UserID    string    `json:"user_id"`
 	Status    string    `json:"status"` // pending, processing, completed, rejected
 	DueDate   time.Time `json:"due_date"`
@@ -49,10 +49,13 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 		}
 		// (#626 R43) DSR type is a closed regulatory set (GDPR Art.15-21);
 		// free text was persisted into the typed column verbatim.
+		// (#633 R46) "erasure" is the console's spelling of deletion
+		// (profile/privacy erase-my-data flow) - closing the enum without
+		// it broke every erase click with a 400.
 		switch req.Type {
-		case "access", "deletion", "portability", "rectification", "restriction", "objection":
+		case "access", "deletion", "erasure", "portability", "rectification", "restriction", "objection":
 		default:
-			writeJSONError(w, http.StatusBadRequest, "type must be one of access, deletion, portability, rectification, restriction, objection")
+			writeJSONError(w, http.StatusBadRequest, "type must be one of access, deletion, erasure, portability, rectification, restriction, objection")
 			return
 		}
 		if req.UserID == "" {
