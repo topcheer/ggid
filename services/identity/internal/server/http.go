@@ -315,8 +315,10 @@ func (h *HTTPHandler) registerRoutes() {
 	h.mux.HandleFunc("/api/v1/scim/sync/log", h.handleSCIMSyncLog)
 	h.mux.HandleFunc("/api/v1/scim/sync/", h.handleSCIMSyncTarget)
 	// Self-service endpoints.
-	h.mux.HandleFunc("/api/v1/self-service/devices", h.handleSelfServiceDevices)
-	h.mux.HandleFunc("/api/v1/self-service/sessions", h.handleSelfServiceSessions)
+	// (#685 R64) self-service devices/sessions removed: gateway owns the
+	// /api/v1/self-service prefix (routes to AUTH); this shadow copy trusted
+	// bare X-User-ID headers on the direct mux (divergent auth model + data
+	// source vs the JWT-self-authenticated AUTH implementation).
 	h.mux.HandleFunc("/api/v1/self-service/privacy/delete-account", h.handleGDPRDeleteAccount)
 	// Webhook CRUD.
 	h.mux.HandleFunc("/api/v1/webhooks", h.handleWebhookCRUD)
