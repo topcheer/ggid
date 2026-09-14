@@ -36,6 +36,18 @@ func (h *Handler) handleRotationSchedule(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// (#668 R57) zero validation made IntervalDays<=0 permanently overdue
+	// (NextDue <= now on every check) while ExecuteRotation kept answering
+	// Success:true recomputing the same negative interval - the enforcement
+	// face lied both ways. Sibling canon: TAP #573 floor+ceiling.
+	if policy.IntervalDays < 1 || policy.IntervalDays > 3650 {
+		writeError(w, http.StatusBadRequest, "interval_days must be within 1..3650")
+		return
+	}
+	if policy.NotifyBeforeDays < 0 || policy.NotifyBeforeDays > policy.IntervalDays {
+		writeError(w, http.StatusBadRequest, "notify_before_days must be within 0..interval_days")
+		return
+	}
 	sched := rotSvc.ScheduleRotation(id, policy)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)

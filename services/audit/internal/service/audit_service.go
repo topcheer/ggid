@@ -41,6 +41,11 @@ type AuditRepo interface {
 // tenants; sharding by tenant restores cross-tenant parallelism (P1-4).
 const hashChainShardCount = 64
 
+// eventDispatchSem bounds cross-event webhook delivery goroutines (#668 R57),
+// mirroring the server-side alertDispatchSem posture (#160 R65): full -> drop
+// the delivery and log, never accumulate unbounded in-flight sends.
+var eventDispatchSem = make(chan struct{}, 64)
+
 type hashChainShard struct {
 	mu       sync.Mutex
 	prevHash map[uuid.UUID]string // per-tenant last hash for chain
@@ -125,15 +130,27 @@ func (s *AuditService) InsertEvent(ctx context.Context, event *domain.AuditEvent
 	}
 
 	// Asynchronously deliver to registered webhooks (best-effort, non-blocking).
+	// (#668 R57) bounded dispatch: every audit event spawned an unbounded
+	// goroutine (Send has an internal per-call sem of 5 but nothing bounded
+	// cross-event concurrency) - a slow/dead endpoint under audit-event load
+	// (logins/token ops) accumulated in-flight goroutines at rate x (15s
+	// timeout + retry chain). Mirror the alertDispatchSem posture (#160 R65):
+	// a non-blocking semaphore; when saturated, drop the delivery and log.
 	if s.webhookEngine != nil {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("webhook delivery panic recovered", "error", r)
-				}
+		select {
+		case eventDispatchSem <- struct{}{}:
+			go func() {
+				defer func() {
+					<-eventDispatchSem
+					if r := recover(); r != nil {
+						slog.Error("webhook delivery panic recovered", "error", r)
+					}
+				}()
+				s.webhookEngine.Send(context.Background(), event.Action, event)
 			}()
-			s.webhookEngine.Send(context.Background(), event.Action, event)
-		}()
+		default:
+			slog.Warn("webhook dispatch saturated, dropping event delivery", "action", event.Action)
+		}
 	}
 
 	return nil
