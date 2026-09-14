@@ -74,7 +74,11 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 
 		ok, _ := pkgcrypto.VerifyPassword(req.Password, credHash)
 		if !ok {
-			_, _ = s.pool.Exec(ctx, `
+			// (#678 R62) the lockout write was swallowed (_, _ =) with zero
+			// observability - a transient DB failure silently disabled the
+			// 5-attempt lock counter while responses stayed ordinary
+			// invalid-credentials. Mirror the local_provider canon (#671 R59).
+			if _, werr := s.pool.Exec(ctx, `
 				UPDATE credentials
 				SET failed_attempts = failed_attempts + 1,
 				    locked_until = CASE
@@ -82,14 +86,19 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 				      ELSE locked_until END,
 				    updated_at = NOW()
 				WHERE user_id = $1 AND tenant_id = $2 AND type = 'password'`,
-				dbUserID, req.TenantID)
+				dbUserID, req.TenantID); werr != nil {
+				slog.Warn("oauth lockout accounting failed - lockout degraded for this credential",
+					"user_id", dbUserID, "tenant_id", req.TenantID, "error", werr)
+			}
 			return nil, errors.Unauthenticated("invalid credentials")
 		}
-		_, _ = s.pool.Exec(ctx, `
+		if _, rerr := s.pool.Exec(ctx, `
 			UPDATE credentials
 			SET failed_attempts = 0, locked_until = NULL, last_used_at = NOW(), updated_at = NOW()
 			WHERE user_id = $1 AND tenant_id = $2 AND type = 'password'`,
-			dbUserID, req.TenantID)
+			dbUserID, req.TenantID); rerr != nil {
+			slog.Warn("oauth lockout reset failed", "user_id", dbUserID, "tenant_id", req.TenantID, "error", rerr)
+		}
 		userID = dbUserID
 	} else {
 		return nil, errors.New(errors.ErrInternal, "database not configured")
