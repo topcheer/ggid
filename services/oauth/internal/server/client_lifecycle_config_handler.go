@@ -42,6 +42,13 @@ func handleClientLifecycleConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(clientLifecycleConfigMu.Load())
 	case http.MethodPut:
+		// (#662 R55) same family gate as consent_config (:48): an ungated
+		// PUT could rewrite global lifecycle policy - enable password grant
+		// in prod, stretch token TTL, disable secret rotation.
+		if !hasAdminScopeHeader(r) {
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var cfg ClientLifecycleConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
