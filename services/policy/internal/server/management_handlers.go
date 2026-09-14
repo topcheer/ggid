@@ -37,8 +37,14 @@ func (s *HTTPServer) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		globalRateLimits.mu.RLock()
-		// (#638 R47) encode AFTER release (#167/R67 canon).
-		snapshot := globalRateLimits.config
+		// (#648 R51) the R47 "snapshot" aliased the live map, not a copy:
+		// encoding it post-release raced a concurrent PUT writing the same
+		// map - concurrent map iteration and map write = process-fatal.
+		// Copy under the lock (the PUT response path already did).
+		snapshot := make(map[string]any, len(globalRateLimits.config))
+		for k, v := range globalRateLimits.config {
+			snapshot[k] = v
+		}
 		globalRateLimits.mu.RUnlock()
 		writeJSON(w, http.StatusOK, snapshot)
 	case http.MethodPut:
