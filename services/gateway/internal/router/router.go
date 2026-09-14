@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -1883,6 +1884,14 @@ func (gw *Gateway) handleUpdateRateLimit(w http.ResponseWriter, r *http.Request)
 		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "tier required in path")
 		return
 	}
+	// (#654 R52) enum check: UpdateTier inserts ANY string key into the
+	// tiers map (unbounded growth, GET echoes phantom tiers as real).
+	switch middleware.Tier(tierStr) {
+	case middleware.TierFree, middleware.TierPro, middleware.TierEnterprise:
+	default:
+		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "unknown tier (free|pro|enterprise)")
+		return
+	}
 
 	var req struct {
 		BurstPerMin      map[string]int `json:"burst_per_min"`
@@ -1891,6 +1900,21 @@ func (gw *Gateway) handleUpdateRateLimit(w http.ResponseWriter, r *http.Request)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid JSON")
 		return
+	}
+	// (#654 R52) bounds: existing semantics treat 0 as UNLIMITED and
+	// negatives make no sense - a typo'd 0 silently disabled a dimension
+	// globally. 1..1_000_000.
+	for dim, v := range req.BurstPerMin {
+		if v < 1 || v > 1_000_000 {
+			middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("burst_per_min.%s must be within 1..1000000", dim))
+			return
+		}
+	}
+	for dim, v := range req.SustainedPerHour {
+		if v < 1 || v > 10_000_000 {
+			middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("sustained_per_hour.%s must be within 1..10000000", dim))
+			return
+		}
 	}
 
 	cfg := middleware.MultiDimTierConfig{

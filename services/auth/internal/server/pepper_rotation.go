@@ -56,7 +56,10 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 	oldPepper := pepperState.activePepper
 	pepperState.pendingPepper = oldPepper
 	pepperState.activePepper = newPepper
-	pepperState.rotatedAt = time.Now().UTC()
+	rotatedAt := time.Now().UTC() // (#654 R52) read back inside the critical
+	// section: the old path formatted pepperState.rotatedAt after Unlock,
+	// racing a concurrent rotation's write.
+	pepperState.rotatedAt = rotatedAt
 	pepperState.usersRehashed = 0
 	pepperState.mu.Unlock()
 
@@ -73,7 +76,7 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 			}
 			return oldPepper[:8] + "..."
 		}(),
-		"rotated_at": pepperState.rotatedAt.Format(time.RFC3339),
+		"rotated_at": rotatedAt.Format(time.RFC3339),
 		"note":       "Users will be re-hashed to new pepper on next login",
 	})
 }
