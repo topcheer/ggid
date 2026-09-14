@@ -201,6 +201,7 @@ func TestMTLSConfig_GetAndUpdate(t *testing.T) {
 	// Update config
 	body := `{"require_mtls":true,"revocation_check":"OCSP","allow_self_signed":true}`
 	req = httptest.NewRequest("PUT", "/api/v1/auth/mtls/config", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "platform:admin") // (#658 R53) PUT now admin-gated
 	w = httptest.NewRecorder()
 	h.HandleMTLSConfig(w, req)
 

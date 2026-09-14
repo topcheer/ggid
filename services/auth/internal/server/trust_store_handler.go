@@ -318,6 +318,16 @@ func (h *TrustStoreHandler) certExpiryTracker(w http.ResponseWriter, r *http.Req
 // GET /api/v1/auth/mtls/config — get mTLS configuration
 // PUT /api/v1/auth/mtls/config — update mTLS configuration
 func (h *TrustStoreHandler) HandleMTLSConfig(w http.ResponseWriter, r *http.Request) {
+	// (#658 R53) both sibling faces in this file gate mutations with
+	// hasAdminScope (:46, :137 - the #410 direct-to-auth caller threat);
+	// this face had none - an ungated PUT could downgrade live mTLS policy
+	// (require_mtls=false, allow_self_signed=true, fallback_to_bearer=true).
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		if !hasAdminScope(r) {
+			writeError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cas, _ := h.store.ListCAs()
