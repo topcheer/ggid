@@ -47,6 +47,12 @@ func (s *HTTPServer) handleExportScheduleConfig(w http.ResponseWriter, r *http.R
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(result)
 	case http.MethodPut:
+		// (#643 R49) gate + zero validation fixed: gate mirrors the #635
+		// canon; basic bounds below.
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req ExportScheduleConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

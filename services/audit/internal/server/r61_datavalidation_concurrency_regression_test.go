@@ -216,6 +216,7 @@ func TestHashChainConfig_Validation(t *testing.T) {
 	s := &HTTPServer{}
 	put := func(body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/audit/hash-chain/config", strings.NewReader(body))
+		req.Header.Set("X-Scopes", "platform:admin") // (#643 R49) PUT is admin-gated
 		rr := httptest.NewRecorder()
 		s.handleAuditHashChainConfig(rr, req)
 		return rr

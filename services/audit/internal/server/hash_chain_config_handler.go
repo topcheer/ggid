@@ -49,6 +49,14 @@ func (s *HTTPServer) handleAuditHashChainConfig(w http.ResponseWriter, r *http.R
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(snapshotHashChainConfig())
 	case http.MethodPut:
+		// (#643 R49) this PUT mutates the LIVE audit hash-chain config
+		// (anchor interval, algorithm, tamper-alert channels) consumed by
+		// chain verification - ungated it let any caller alter tamper
+		// detection settings. #635 canon gate.
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var cfg AuditHashChainConfig
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
