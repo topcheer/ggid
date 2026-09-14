@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/ggid/ggid/pkg/authprovider"
 	"github.com/ggid/ggid/pkg/crypto"
@@ -55,7 +56,14 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds authprovider.Cre
 		// Increment failed attempts and persist. (#254 R103) the lock
 		// decision now happens inside the SQL statement - computing it on
 		// this stale in-memory copy let concurrent failures defer the lock.
-		_ = p.credRepo.RecordFailedAttempt(ctx, cred.ID, p.policy.MaxAttempts, p.policy.LockDuration.Seconds())
+		// (#671 R59) swallowed error made the DB-side brute-force lock window
+		// silently vanish with ZERO observability while the pre-check above
+		// keeps trusting that counter - the Redis main path propagates
+		// (http.go RecordFailedLogin), so align at minimum with a Warn.
+		if rerr := p.credRepo.RecordFailedAttempt(ctx, cred.ID, p.policy.MaxAttempts, p.policy.LockDuration.Seconds()); rerr != nil {
+			slog.Warn("db lockout accounting failed - lockout degraded for this credential",
+				"credential_id", cred.ID, "error", rerr)
+		}
 		return nil, ErrInvalidCredentials
 	}
 
@@ -79,8 +87,8 @@ var _ authprovider.Provider = (*LocalProvider)(nil)
 
 // CreateCredentialParams holds data for creating a new local credential.
 type CreateCredentialParams struct {
-	TenantID  uuid.UUID
-	UserID    uuid.UUID
+	TenantID   uuid.UUID
+	UserID     uuid.UUID
 	Identifier string
 	Password   string
 	Type       domain.CredentialType

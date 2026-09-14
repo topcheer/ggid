@@ -363,8 +363,14 @@ func MultiDimRateLimitMiddleware(limiter *MultiDimRateLimiter, tierResolver func
 // X-API-Key is read from internal context (set by upstream APIKeyAuth),
 // not the raw client header.
 func DefaultTierResolver(r *http.Request) (Tier, string, string, string, string, string) {
-	tenantID := r.Header.Get("X-Tenant-ID")
-	userID := r.Header.Get("X-User-ID")
+	// (#671 R59) tenant/user dimensions were read from the RAW client
+	// X-Tenant-ID/X-User-ID headers while the security comment above claims
+	// hardening - rotate spoofed X-User-ID per request and the user bucket
+	// never accumulates; set X-Tenant-ID=<victim> and you exhaust their
+	// tenant quota. Read from the VERIFIED context instead (fail-empty for
+	// unauthenticated requests, which bucket by IP anyway).
+	tenantID := TenantIDFromContext(r.Context())
+	userID := ExtractJWTClaims(r).Subject
 	// X-API-Key: trust internal context set by upstream auth middleware,
 	// not the raw client-supplied header.
 	apiKey := APIKeyFromContext(r.Context())

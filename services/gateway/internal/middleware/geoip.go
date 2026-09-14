@@ -54,6 +54,7 @@ func initGeoIPDB(dbPath string) {
 // When a MaxMind DB is loaded, it sets:
 //   - X-Geo-Country: <ISO code>
 //   - X-Geo-City: <city name>
+//
 // And optionally blocks/allows by country.
 //
 // When no DB is configured, it still passes through X-Geo-Country from
@@ -96,8 +97,13 @@ func GeoIPMiddleware(cfg *GeoIPConfig) func(http.Handler) http.Handler {
 					WriteError(w, r, http.StatusForbidden, "geoip_blocked", "access denied for your region")
 					return
 				}
-			} else if upstreamCountry := r.Header.Get("X-Geo-Country"); upstreamCountry != "" {
-				// Preserve upstream country header (e.g., from Cloudflare or CDN)
+			} else if upstreamCountry := r.Header.Get("X-Geo-Country"); upstreamCountry != "" && isTrustedGeoSource(r) {
+				// Preserve upstream country header ONLY from trusted reverse
+				// proxies/CDN. (#671 R59) the previous unconditional republish
+				// let any client inject X-Geo-Country when IP lookup failed
+				// (exactly the internal-source scenario) - the forged value
+				// then flowed into geo-keyed dedup/telemetry because
+				// adaptive_geo_dedup skips IP derivation when the header exists.
 				w.Header().Set("X-Geo-Country", upstreamCountry)
 			}
 
@@ -157,4 +163,17 @@ func SetCountryLookup(fn func(ip string) string) func(ip string) string {
 	old := lookupCountry
 	lookupCountry = fn
 	return old
+}
+
+// isTrustedGeoSource (#671 R59): X-Geo-Country may only be republished when
+// the connection itself originates from a private/internal network segment
+// (the reverse-proxy/CDN hop) - derived from RemoteAddr, which the trusted
+// proxy sets and clients cannot forge (unlike any header-based signal).
+func isTrustedGeoSource(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsPrivate() || ip.IsLoopback())
 }

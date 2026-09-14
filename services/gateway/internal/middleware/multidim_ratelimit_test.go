@@ -158,3 +158,14 @@ func TestMultiDimRateLimit_Concurrent(t *testing.T) {
 		t.Fatal("expected some requests to be blocked at 50 concurrent with limit 30")
 	}
 }
+
+// (#671 R59) rate-limit dimensions come from verified context, never raw headers.
+func TestDefaultTierResolver_NoClientHeaderTrust(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("X-Tenant-ID", "spoofed-tenant")
+	req.Header.Set("X-User-ID", "spoofed-user")
+	_, tenantID, userID, _, _, _ := DefaultTierResolver(req)
+	if tenantID == "spoofed-tenant" || userID == "spoofed-user" {
+		t.Fatalf("dimensions must not trust raw headers: tenant=%q user=%q", tenantID, userID)
+	}
+}

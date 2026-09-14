@@ -125,3 +125,19 @@ func TestGeoIP_Allowlist_DeniesOther(t *testing.T) {
 		t.Fatalf("expected 403, got %d", rec.Code)
 	}
 }
+
+// (#671 R59) client-injected X-Geo-Country must NOT be republished when the
+// connection is not from a trusted (private/loopback) source.
+func TestGeoIP_SpoofedGeoCountryNotRepublished(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	h := GeoIPMiddleware(nil)(next)
+	w := httptest.NewRecorder()
+	// Public RemoteAddr = untrusted; lookup will fail for a test IP.
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.RemoteAddr = "203.0.113.9:4444"
+	req.Header.Set("X-Geo-Country", "XX")
+	h.ServeHTTP(w, req)
+	if got := w.Header().Get("X-Geo-Country"); got != "" {
+		t.Fatalf("spoofed geo header must not be republished, got %q", got)
+	}
+}
