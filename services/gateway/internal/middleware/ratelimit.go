@@ -183,23 +183,14 @@ var trustedProxies = func() map[string]bool {
 }()
 
 func isTrustedProxy(host string) bool {
-	if trustedProxies[host] {
-		return true
-	}
-	// Check private network prefixes (10.x, 172.16-31.x, 192.168.x)
-	if strings.HasPrefix(host, "10.") || strings.HasPrefix(host, "192.168.") {
-		return true
-	}
-	if strings.HasPrefix(host, "172.") {
-		parts := strings.Split(host, ".")
-		if len(parts) >= 2 {
-			octet, _ := strconv.Atoi(parts[1])
-			if octet >= 16 && octet <= 31 {
-				return true
-			}
-		}
-	}
-	return false
+	// (#675 R60) the hardcoded private-range blanket trust diverged from the
+	// router's strict GGID_TRUSTED_PROXIES semantics (router.go parseTrusted
+	// - CIDRs, hot-reloaded, XFF stripped from everyone else): any in-cluster
+	// pod (RemoteAddr always private) could rotate spoofed XFF keys and make
+	// the mounted tenant bucket limiter a no-op while the Director on the
+	// SAME request correctly deemed XFF untrusted. Exact configured entries
+	// (+loopback default) only - untrusted peers key by RemoteAddr (#123 R51).
+	return trustedProxies[host]
 }
 
 // isTrustedProxyHost checks if a RemoteAddr (host:port) is from a trusted proxy.

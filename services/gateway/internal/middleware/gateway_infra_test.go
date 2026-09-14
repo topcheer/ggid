@@ -552,7 +552,9 @@ func TestClientIP_XForwardedFor(t *testing.T) {
 	// proxy; use RIGHTMOST entry (added by the trusted proxy), not the
 	// client-controlled leftmost.
 	req := httptest.NewRequest("GET", "/", nil)
-	req.RemoteAddr = "10.0.0.5:443" // trusted private-range proxy
+	req.RemoteAddr = "10.0.0.5:443"
+	trustedProxies["10.0.0.5"] = true // (#675 R60) explicit, not blanket
+	defer delete(trustedProxies, "10.0.0.5")
 	req.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
 	if ip := ClientIP(req); ip != "5.6.7.8" {
 		t.Errorf("ClientIP: want '5.6.7.8' (rightmost via trusted proxy), got '%s'", ip)
@@ -568,7 +570,9 @@ func TestClientIP_XForwardedFor(t *testing.T) {
 
 func TestClientIP_XRealIP(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
-	req.RemoteAddr = "10.0.0.5:443" // trusted proxy
+	req.RemoteAddr = "10.0.0.5:443"
+	trustedProxies["10.0.0.5"] = true // (#675 R60) explicit, not blanket
+	defer delete(trustedProxies, "10.0.0.5")
 	req.Header.Set("X-Real-IP", "9.9.9.9")
 	if ip := ClientIP(req); ip != "9.9.9.9" {
 		t.Errorf("ClientIP: want '9.9.9.9' (via trusted proxy), got '%s'", ip)
