@@ -1,7 +1,9 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -40,8 +42,14 @@ var (
 func (s *HTTPServer) handleYAMLPolicy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		// (#656 R52) the 1MB canon every sibling mutation carries.
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var p YAMLPolicy
-		body, _ := readBody(r)
+		body, rerr := readBody(r)
+		if rerr != nil {
+			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
 		if err := yaml.Unmarshal(body, &p); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid YAML")
 			return
@@ -84,8 +92,13 @@ func readBody(r *http.Request) ([]byte, error) {
 			buf = append(buf, chunk[:n]...)
 		}
 		if err != nil {
-			break
+			if errors.Is(err, io.EOF) {
+				return buf, nil
+			}
+			// (#656 R52) the old loop broke on ANY read error and returned
+			// PARTIAL bytes with nil error - a truncated body could still
+			// unmarshal into a half-created policy.
+			return buf, err
 		}
 	}
-	return buf, nil
 }
