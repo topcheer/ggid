@@ -2,10 +2,12 @@ package httpserver
 
 import (
 	"fmt"
+
+	"github.com/google/uuid"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-	"log/slog"
 )
 
 // containsAdminScope checks if X-Scopes header contains platform:admin or tenant:admin.
@@ -27,11 +29,25 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	// SECURITY: Explicit platform:admin check (defense-in-depth beyond gateway admin prefix).
+	// (#682 R63) containsAdminScope accepted tenant:admin on this platform-
+	// only cross-tenant surface and the query had NO tenant predicate - any
+	// tenant:admin read all tenants' events (sa-19 F1). Mirror the
+	// tamper_check canon: platform:admin sees global, tenant:admin is
+	// filtered to the gateway-verified caller tenant, everyone else 403.
 	scopes := r.Header.Get("X-Scopes")
-	if !containsAdminScope(scopes) {
-		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
-		return
+	isPlatform := platformAdminScope(scopes)
+	var callerTenant string
+	if !isPlatform {
+		if !containsAdminScope(scopes) {
+			writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+			return
+		}
+		ts := r.Header.Get("X-Tenant-ID")
+		if _, err := uuid.Parse(ts); err != nil {
+			writeJSONError(w, http.StatusForbidden, "tenant context required for tenant:admin")
+			return
+		}
+		callerTenant = ts
 	}
 
 	limit := 50
@@ -64,6 +80,12 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 			FROM audit_events WHERE 1=1`
 		args := []any{}
 		argIdx := 1
+		if !isPlatform {
+			// (#682 R63) tenant:admin sees only the verified caller tenant.
+			query += ` AND tenant_id = $` + intToStr(argIdx)
+			args = append(args, callerTenant)
+			argIdx++
+		}
 		if actionFilter != "" {
 			query += ` AND action = $` + intToStr(argIdx)
 			args = append(args, actionFilter)
@@ -141,6 +163,14 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// (#682 R63) this surface had NO scope gate at all: per-tenant ITDR
+	// posture keyed by tenant_id (tenant enumeration) + global incident
+	// counts readable by any authenticated caller (sa-19 F2). Same mount
+	// prefix as the gated global dashboard - omission, not design.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
 		return
 	}
 
