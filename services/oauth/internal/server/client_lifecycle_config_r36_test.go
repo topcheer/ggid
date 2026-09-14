@@ -22,6 +22,7 @@ func TestClientLifecycleConfig_Bounds(t *testing.T) {
 	for _, b := range bad {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/oauth/clients/lifecycle-config", bytes.NewReader([]byte(b)))
+		req.Header.Set("X-Scopes", "platform:admin") // (#662 R55) PUT now gated
 		handleClientLifecycleConfig(w, req)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("out-of-bounds body must 400, got %d: %s", w.Code, b)
@@ -29,7 +30,9 @@ func TestClientLifecycleConfig_Bounds(t *testing.T) {
 	}
 	good := `{"default_token_ttl_seconds": 3600, "refresh_token_rotation": "rotate"}`
 	w := httptest.NewRecorder()
-	handleClientLifecycleConfig(w, httptest.NewRequest(http.MethodPut, "/api/v1/oauth/clients/lifecycle-config", bytes.NewReader([]byte(good))))
+	goodReq := httptest.NewRequest(http.MethodPut, "/api/v1/oauth/clients/lifecycle-config", bytes.NewReader([]byte(good)))
+	goodReq.Header.Set("X-Scopes", "platform:admin") // (#662 R55) PUT now gated
+	handleClientLifecycleConfig(w, goodReq)
 	if w.Code != http.StatusOK {
 		t.Fatalf("valid body must 200, got %d", w.Code)
 	}

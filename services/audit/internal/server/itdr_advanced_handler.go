@@ -134,9 +134,12 @@ func (s *HTTPServer) handleITDRComposite(w http.ResponseWriter, r *http.Request)
 	// export-schedule:52) - ITDR rules were the only bare live-detection
 	// surface: an ungated PUT {Enabled:false} silenced detection rules and
 	// ungated DELETE manufactured blind spots.
-	if r.Method != http.MethodGet && !platformAdminScope(r.Header.Get("X-Scopes")) {
-		writeJSONError(w, http.StatusForbidden, "admin scope required")
-		return
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodDelete:
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 	}
 	switch r.Method {
 	case http.MethodGet:
