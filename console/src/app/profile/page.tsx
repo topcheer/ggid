@@ -110,9 +110,19 @@ export default function EnhancedProfilePage() {
   const unlinkAccount = async (provider: string) => {
     if (!confirm(`Unlink ${provider}?`)) return;
     try {
-      await fetch(`${API_BASE}/api/v1/auth/account-linking/${provider.toLowerCase()}`, { method: "DELETE", headers: { ...authHeader() } });
+      // (#666 R56) server contract is exact path + ?provider= query param
+      // (missing_handlers.go:308); the old /account-linking/{provider} path
+      // segment 404'd and the res.ok-blind removal made unlink a silent
+      // no-op that "revived" on refresh.
+      const res = await fetch(`${API_BASE}/api/v1/auth/account-linking?provider=${encodeURIComponent(provider.toLowerCase())}`, { method: "DELETE", headers: { ...authHeader() } });
+      if (!res.ok) {
+        alert(`Failed to unlink ${provider}: HTTP ${res.status}`);
+        return;
+      }
       setLinkedAccounts(prev => prev.filter(a => a.provider !== provider));
-    } catch { /* error */ }
+    } catch (e) {
+      alert(`Failed to unlink ${provider}`);
+    }
   }
 
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
