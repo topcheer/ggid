@@ -1120,6 +1120,15 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 			writeJSONError(w, http.StatusBadRequest, "role_id is required")
 			return
 		}
+		// (#657 R53) shape check + cap: role_id was accepted as any non-empty
+		// string (role-id-shaped garbage minted live entries GET echoes
+		// back) and the per-org slice grew without bound (O(n) dedup scan
+		// per POST). Sibling path params all parse; values here must be a
+		// uuid or a rbac-style slug, bounded length.
+		if len(req.RoleID) > 128 || !isValidRoleID(req.RoleID) {
+			writeJSONError(w, http.StatusBadRequest, "role_id must be a UUID or a permission-slug (letters, digits, ., _, -, :)")
+			return
+		}
 
 		orgRoles.Lock()
 		// Check for duplicate
@@ -1129,6 +1138,11 @@ func (s *HTTPServer) handleOrgRoles(w http.ResponseWriter, r *http.Request, orgI
 				writeJSONError(w, http.StatusConflict, "role already assigned to this organization")
 				return
 			}
+		}
+		if len(orgRoles.data[orgID]) >= 1000 { // (#657 R53) cap like roleRequestStore
+			orgRoles.Unlock()
+			writeJSONError(w, http.StatusBadRequest, "organization role list is full (max 1000)")
+			return
 		}
 		orgRoles.data[orgID] = append(orgRoles.data[orgID], req.RoleID)
 		orgRoles.Unlock()
@@ -1744,4 +1758,22 @@ func httpStatusToCode(status int) string {
 	default:
 		return string(errors.ErrInternal)
 	}
+}
+
+// isValidRoleID (#657 R53) accepts a UUID or an rbac-style permission slug
+// (letters, digits, dot, underscore, dash, colon) - rejects path fragments,
+// SQL metacharacters, and whitespace.
+func isValidRoleID(s string) bool {
+	if _, err := uuid.Parse(s); err == nil {
+		return true
+	}
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.' || c == '_' || c == '-' || c == ':':
+		default:
+			return false
+		}
+	}
+	return len(s) > 0
 }
