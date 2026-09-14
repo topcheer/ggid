@@ -16,7 +16,7 @@ type ComplianceGap struct {
 	RemediationPlan string     `json:"remediation_plan"`
 	Owner           string     `json:"owner"`
 	DueDate         *time.Time `json:"due_date,omitempty"`
-	Status          string     `json:"status"` // open, in_progress, resolved
+	Status          string     `json:"status"` // open, in_progress, resolved, remediated, accepted_risk (#636)
 }
 
 var (
@@ -46,12 +46,23 @@ func (s *HTTPServer) handleComplianceGaps(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if r.Method == http.MethodPost {
+	// (#636 R47) the console update flow PATCHes /gaps/{id} - the handler
+	// only answered POST, so every console status change 405'd. PATCH now
+	// takes the same update path as the legacy POST .../gaps/{id}/update.
+	if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 		// Update gap status
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		gapID := ""
-		if len(parts) >= 5 {
-			gapID = parts[4]
+		// (#636 R47) parts[4] was always the literal "gaps" segment for
+		// every registered shape - gapID was the constant "gaps", the
+		// match loop never hit, and unknown ids answered a silent no-op
+		// 200 "updated". The gap id lives at index 5.
+		if len(parts) >= 6 {
+			gapID = parts[5]
+		}
+		if gapID == "" {
+			writeJSONError(w, http.StatusBadRequest, "gap id required")
+			return
 		}
 		var req struct {
 			Status string `json:"status"`
@@ -64,20 +75,32 @@ func (s *HTTPServer) handleComplianceGaps(w http.ResponseWriter, r *http.Request
 		// (#490 R279) status was free-text while the documented vocab is
 		// open|in_progress|resolved - a typo'd value stored a state no
 		// consumer branch ever matches (stuck-record semantics).
+		// (#636 R47) the console union (compliance-gaps/page.tsx:16)
+		// also offers remediated + accepted_risk - closing the set
+		// without them rejected every console dropdown value (#633
+		// erasure lesson).
 		switch req.Status {
-		case "open", "in_progress", "resolved":
+		case "open", "in_progress", "resolved", "remediated", "accepted_risk":
 		default:
-			writeJSONError(w, http.StatusBadRequest, "status must be open|in_progress|resolved")
+			writeJSONError(w, http.StatusBadRequest, "status must be open|in_progress|resolved|remediated|accepted_risk")
 			return
 		}
 		gapMu.Lock()
+		found := false
 		for i := range gaps {
 			if gaps[i].ID == gapID {
 				gaps[i].Status = req.Status
+				found = true
 				break
 			}
 		}
 		gapMu.Unlock()
+		if !found {
+			// (#636 R47) fabricated success on unknown ids is the #622
+			// family: honest 404.
+			writeJSONError(w, http.StatusNotFound, "gap not found")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "gap_id": gapID, "new_status": req.Status})
 		return
 	}
