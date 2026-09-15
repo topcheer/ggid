@@ -262,6 +262,9 @@ func (h *Handler) handleKeyRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rotated", "entry": entry})
+	// (R488 sa-70 #740) global key material (jwt_signing/scep_ca/webhook_hmac)
+	// rotations left no forensic trail while ordinary API-key rotations did.
+	h.publishAuditEventWithMeta(r, "auth.key_rotation.rotate", "success", "key_rotation", keyType, uuid.Nil, map[string]any{"key_type": keyType})
 }
 
 func (h *Handler) handleKeyHistory(w http.ResponseWriter, r *http.Request) {

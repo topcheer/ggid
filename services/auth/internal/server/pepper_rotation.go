@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"github.com/google/uuid"
 	"net/http"
 	"sync"
 	"time"
@@ -82,6 +83,10 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 		"rotated_at": rotatedAt.Format(time.RFC3339),
 		"note":       "Users will be re-hashed to new pepper on next login",
 	})
+	// (R488 sa-70 #740) platform kill-switch operations must leave a
+	// forensic trail - previously a rotated pepper emitted zero audit
+	// events (ordinary API-key rotation did emit one).
+	h.publishAuditEventWithMeta(r, "auth.pepper.rotate", "success", "pepper", "active", uuid.Nil, nil)
 }
 
 // GET /api/v1/auth/password-pepper/status — returns active/pending pepper info.
@@ -118,6 +123,9 @@ func (h *Handler) handlePepperStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+	// (R488 sa-70 #740) privileged read: the status body leaks the pepper
+	// prefix and rotation timestamps - audit it like other gated reads.
+	h.publishAuditEventWithMeta(r, "auth.pepper.status", "success", "pepper", "status", uuid.Nil, nil)
 }
 
 // RecordPepperRehash increments the rehash counter (called on login when user is re-hashed).
