@@ -1247,11 +1247,11 @@ func (s *HTTPServer) handleOrgRoleByID(w http.ResponseWriter, r *http.Request, o
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "removed",
-		"role_id": roleIDStr,
-		"org_id":  orgID.String(),
-	})
+	// (#696 R68) DELETE-family canon: the four sibling org-scope deletions
+	// (org/dept/team/role-binding) return 204; this face returned 200+body,
+	// forcing clients to branch (sa-22 F1). No console consumer reads the
+	// body (verified) - align to 204.
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleOrgMemberByID handles DELETE /api/v1/orgs/{id}/members/{userId}
@@ -1292,11 +1292,8 @@ func (s *HTTPServer) handleOrgMemberByID(w http.ResponseWriter, r *http.Request,
 				writeServiceError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":  "removed",
-				"user_id": userIDStr,
-				"org_id":  orgID.String(),
-			})
+			// (#696 R68) DELETE-family canon: 204 like the four siblings.
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 	}
