@@ -44,6 +44,15 @@ func (h *Handler) handlePasswordStrength(w http.ResponseWriter, r *http.Request)
 		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "password is required")
 		return
 	}
+	// (R487 sa-66 N2) estimation cost is linear in password length (dict
+	// scan + full rune passes) and this endpoint is unauthenticated - cap
+	// the input so a 1MB body cannot buy ~10-20ms of CPU per request. The
+	// cap sits before EstimateStrength in both this handler and the
+	// registration gate (which runs BEFORE the MaxLength policy check).
+	if len(req.Password) > 256 {
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "password too long for strength estimation")
+		return
+	}
 
 	result := EstimateStrength(req.Password)
 
@@ -79,6 +88,12 @@ func (h *Handler) isBreachedPassword(password string) bool {
 // checkPasswordStrengthGate validates that a password meets the minimum
 // strength requirement (score >= 2). Returns an error message if rejected.
 func checkPasswordStrengthGate(password string) (bool, string) {
+	// (R487 sa-66 N2) cap before estimating: the gate runs on the public
+	// registration path BEFORE the MaxLength policy check, so without this
+	// a huge candidate pays the full linear-cost scan first.
+	if len(password) > 256 {
+		return false, "Password exceeds the maximum allowed length (256 characters)."
+	}
 	result := EstimateStrength(password)
 	if result.Score < 2 {
 		return false, "Password is too weak (score " + itoa(result.Score) + "/4). " + result.Warning
