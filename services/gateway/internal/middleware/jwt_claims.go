@@ -1,8 +1,8 @@
 package middleware
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -162,7 +162,24 @@ func JWTClaimExtraction(next http.Handler) http.Handler {
 		}
 
 		if len(claims.Scopes) > 0 {
-			r.Header.Set("X-Scopes", strings.Join(claims.Scopes, ","))
+			// (R491 #744) A scope element containing a comma would be
+			// re-split into multiple members by every downstream
+			// Split(",") gate (sb*/hasAuthScope family), while this side
+			// treats it as one element - a "x,platform:admin" element
+			// passed gateway checks but opened platform gates downstream.
+			// Fail-closed: drop comma-carrying elements at the serialization
+			// boundary; the issuer-side FilterSafeScopes charset fix is the
+			// root cure, this is the boundary backstop.
+			safe := make([]string, 0, len(claims.Scopes))
+			for _, sc := range claims.Scopes {
+				if strings.Contains(sc, ",") {
+					continue
+				}
+				safe = append(safe, sc)
+			}
+			if len(safe) > 0 {
+				r.Header.Set("X-Scopes", strings.Join(safe, ","))
+			}
 			isAdmin := false
 			for _, sc := range claims.Scopes {
 				if sc == "platform:admin" || sc == "tenant:admin" {
