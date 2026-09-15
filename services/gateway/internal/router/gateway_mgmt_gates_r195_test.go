@@ -18,8 +18,7 @@ func TestGateway_ManagementGETs_RequirePlatformAdmin(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/gateway/routes",
 		"/api/v1/gateway/middleware",
-		"/api/v1/gateway/rate-limits", // (#391 R196) evasion-tuning tier dump
-		"/api/v1/gateway/stats",       // (#391 R196) traffic telemetry
+		"/api/v1/gateway/stats", // (#391 R196) traffic telemetry
 	} {
 		// Anonymous: must not reach the handler.
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -33,15 +32,19 @@ func TestGateway_ManagementGETs_RequirePlatformAdmin(t *testing.T) {
 		req2 := adminRequest(http.MethodGet, path)
 		w2 := httptest.NewRecorder()
 		gw.ServeHTTP(w2, req2)
-		// (#460 R253) /rate-limits is the one management GET that legitimately
-		// 503s in the test server: multiDimLimiter is nil and the handler now
-		// reports that honestly (was: 200 + error body, the pre-migration bug).
-		wantOK := http.StatusOK
-		if strings.Contains(path, "/rate-limits") {
-			wantOK = http.StatusServiceUnavailable
+		if w2.Code != http.StatusOK {
+			t.Errorf("%s admin GET got %d, want %d", path, w2.Code, http.StatusOK)
 		}
-		if w2.Code != wantOK {
-			t.Errorf("%s admin GET got %d, want %d", path, w2.Code, wantOK)
-		}
+	}
+
+	// (#718 R75) the 5-dim rate-limit dashboard is deleted (limiter never
+	// injected, no enforcement entry). The endpoint must no longer answer the
+	// dead-dashboard 503 - whatever handles the path now, it is not a fake
+	// limiter control surface.
+	req3 := adminRequest(http.MethodGet, "/api/v1/gateway/rate-limits")
+	w3 := httptest.NewRecorder()
+	gw.ServeHTTP(w3, req3)
+	if w3.Code == http.StatusServiceUnavailable && strings.Contains(w3.Body.String(), "multi-dimensional") {
+		t.Errorf("rate-limits dead dashboard still present: %d %s", w3.Code, w3.Body.String())
 	}
 }

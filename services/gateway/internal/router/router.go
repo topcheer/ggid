@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -183,12 +182,12 @@ type Gateway struct {
 	// (#394 R202 / R204 residue) parsed trust list; atomic because
 	// Directors read it on request goroutines OUTSIDE gw.mu while a
 	// reload swaps it - a bare slice-header field would be a data race.
-	trustedProxies  atomic.Pointer[[]*net.IPNet]
-	proxies         map[string]*httputil.ReverseProxy
-	timeouts        map[string]time.Duration
-	healthChecker   *healthcheck.Checker
+	trustedProxies atomic.Pointer[[]*net.IPNet]
+	proxies        map[string]*httputil.ReverseProxy
+	timeouts       map[string]time.Duration
+	healthChecker  *healthcheck.Checker
+	// (#718 R75) multiDimLimiter field removed with the dead 5-dim endpoints.
 	rateLimiter     *middleware.TenantBucketLimiter
-	multiDimLimiter *middleware.MultiDimRateLimiter
 	postureEngine   *posture.Engine
 	postureDropFn   func(ctx context.Context, tenantID, userID string, score int)
 	reloadFunc      ReloadFunc
@@ -216,10 +215,9 @@ func (gw *Gateway) SetCAECheck(cae func(http.Handler) http.Handler) {
 	gw.caeCheck = cae
 }
 
-// SetMultiDimRateLimiter injects the 5-dimensional rate limiter.
-func (gw *Gateway) SetMultiDimRateLimiter(rl *middleware.MultiDimRateLimiter) {
-	gw.multiDimLimiter = rl
-}
+// (#718 R75) SetMultiDimRateLimiter removed: zero callers ever injected
+// the limiter - the field stayed nil and every /rate-limits endpoint
+// answered 503 forever.
 
 // New creates a new API Gateway handler.
 func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
@@ -666,12 +664,6 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// platform:admin posture.
 	if (r.URL.Path == "/api/v1/gateway/routes" && r.Method == http.MethodGet) ||
 		(r.URL.Path == "/api/v1/gateway/middleware" && r.Method == http.MethodGet) ||
-		// (#391 R196 sa-160/sa-162) the same family, one commit short of
-		// #389: AllTiers() hands an attacker the exact per-dimension
-		// throttle budget (evasion tuning), Snapshot() the traffic
-		// telemetry. /rate-limits/status stays any-auth (caller-scoped
-		// usage); the PUT arm was already gated (R227/R399).
-		(r.URL.Path == "/api/v1/gateway/rate-limits" && r.Method == http.MethodGet) ||
 		(r.URL.Path == "/api/v1/gateway/stats" && r.Method == http.MethodGet) {
 		if gw.jwks == nil {
 			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
@@ -692,10 +684,6 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if r.URL.Path == "/api/v1/gateway/routes" {
 				gw.handleGetRoutes(w, r)
-				return
-			}
-			if r.URL.Path == "/api/v1/gateway/rate-limits" {
-				gw.handleGetRateLimits(w, r)
 				return
 			}
 			if r.URL.Path == "/api/v1/gateway/stats" {
@@ -784,23 +772,10 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gw.handleTenantDetail(w, r)
 		return
 	}
-	// (#391 R196) the stats + rate-limits GET dispatches above moved into
-	// the admin-gated block; only the caller-scoped status GET remains here.
-	// 5-dimensional rate limit endpoints.
-	if r.URL.Path == "/api/v1/gateway/rate-limits/status" && r.Method == http.MethodGet {
-		gw.handleRateLimitStatus(w, r)
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/gateway/rate-limits/") && r.Method == http.MethodPut {
-		// SECURITY (R227 P1): Require admin scope for rate limit changes.
-		// (#463 R260) delegates to the canonical case-normalizing helper.
-		if !gw.hasAdminScope(r) {
-			middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "admin scope required")
-			return
-		}
-		gw.handleUpdateRateLimit(w, r)
-		return
-	}
+	// (#718 R75) the 5-dimensional rate-limit endpoints (GET/PUT
+	// /api/v1/gateway/rate-limits*) were removed: the limiter was never
+	// injected (SetMultiDimRateLimiter had zero callers) and had no
+	// enforcement entry - the dashboard managed a limiter that never ran.
 	// Device posture endpoints.
 	if r.URL.Path == "/api/v1/devices/posture/evaluate" && r.Method == http.MethodPost {
 		gw.handlePostureEvaluate(w, r)
@@ -1866,100 +1841,14 @@ func (gw *Gateway) handleHealthOverview(w http.ResponseWriter, _ *http.Request) 
 	})
 }
 
-// --- 5-Dimensional Rate Limit Endpoints ---
-
-// handleGetRateLimits returns all configured rate limit tiers.
-func (gw *Gateway) handleGetRateLimits(w http.ResponseWriter, r *http.Request) {
-	if gw.multiDimLimiter == nil {
-		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
-		return
-	}
-	_ = json.NewEncoder(w).Encode(gw.multiDimLimiter.AllTiers())
-}
-
-// handleRateLimitStatus returns current rate limit usage for the caller.
-func (gw *Gateway) handleRateLimitStatus(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if gw.multiDimLimiter == nil {
-		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
-		return
-	}
-	tier, tenantID, userID, apiKey, ip, endpoint := middleware.DefaultTierResolver(r)
-	usage := gw.multiDimLimiter.GetUsage(middleware.Tier(tier), tenantID, userID, apiKey, ip, endpoint)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"tier":  tier,
-		"usage": usage,
-	})
-}
-
-// handleUpdateRateLimit updates limits for a specific tier.
-func (gw *Gateway) handleUpdateRateLimit(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	// SECURITY (R399 P0): rate-limit tiers are platform-level config —
-	// require platform:admin scope. Previously used hasAdminScope which
-	// accepted tenant:admin, allowing tenant admins to modify global
-	// rate limits (same pattern as R429 route toggle fix).
-	if !gw.hasPlatformAdminScope(r) {
-		middleware.WriteError(w, r, http.StatusForbidden, "permission_denied", "platform:admin scope required")
-		return
-	}
-	if gw.multiDimLimiter == nil {
-		middleware.WriteError(w, r, http.StatusServiceUnavailable, "unavailable", "multi-dimensional rate limiter not configured")
-		return
-	}
-	// Extract tier from path: /api/v1/gateway/rate-limits/:tier
-	tierStr := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/rate-limits/")
-	if tierStr == "" {
-		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "tier required in path")
-		return
-	}
-	// (#654 R52) enum check: UpdateTier inserts ANY string key into the
-	// tiers map (unbounded growth, GET echoes phantom tiers as real).
-	switch middleware.Tier(tierStr) {
-	case middleware.TierFree, middleware.TierPro, middleware.TierEnterprise:
-	default:
-		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "unknown tier (free|pro|enterprise)")
-		return
-	}
-
-	var req struct {
-		BurstPerMin      map[string]int `json:"burst_per_min"`
-		SustainedPerHour map[string]int `json:"sustained_per_hour"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", "invalid JSON")
-		return
-	}
-	// (#654 R52) bounds: existing semantics treat 0 as UNLIMITED and
-	// negatives make no sense - a typo'd 0 silently disabled a dimension
-	// globally. 1..1_000_000.
-	for dim, v := range req.BurstPerMin {
-		if v < 1 || v > 1_000_000 {
-			middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("burst_per_min.%s must be within 1..1000000", dim))
-			return
-		}
-	}
-	for dim, v := range req.SustainedPerHour {
-		if v < 1 || v > 10_000_000 {
-			middleware.WriteError(w, r, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("sustained_per_hour.%s must be within 1..10000000", dim))
-			return
-		}
-	}
-
-	cfg := middleware.MultiDimTierConfig{
-		Tenant:   middleware.MultiDimRateLimit{BurstPerMin: req.BurstPerMin["tenant"], SustainedPerHour: req.SustainedPerHour["tenant"]},
-		User:     middleware.MultiDimRateLimit{BurstPerMin: req.BurstPerMin["user"], SustainedPerHour: req.SustainedPerHour["user"]},
-		APIKey:   middleware.MultiDimRateLimit{BurstPerMin: req.BurstPerMin["api_key"], SustainedPerHour: req.SustainedPerHour["api_key"]},
-		IP:       middleware.MultiDimRateLimit{BurstPerMin: req.BurstPerMin["ip"], SustainedPerHour: req.SustainedPerHour["ip"]},
-		Endpoint: middleware.MultiDimRateLimit{BurstPerMin: req.BurstPerMin["endpoint"], SustainedPerHour: req.SustainedPerHour["endpoint"]},
-	}
-	gw.multiDimLimiter.UpdateTier(middleware.Tier(tierStr), cfg)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status": "updated",
-		"tier":   tierStr,
-		"config": cfg,
-	})
-}
+// (#718 R75) the 5-dimensional rate-limit handler family (handleGetRateLimits /
+// handleRateLimitStatus / handleUpdateRateLimit) and the multiDimLimiter field
+// were removed: the limiter was constructible and administrable (three API
+// endpoints) but had zero enforcement entry points - no Middleware wrapper,
+// Check() had no callers, SetMultiDimRateLimiter was never invoked. Managing a
+// limiter that never limits is a security-knob illusion; deleted per the
+// dead-plane canon. Live per-tenant enforcement stays TenantBucketLimiter
+// (router.go New) + sliding-window tiers.
 
 // SetPostureEngine injects the device posture evaluation engine.
 func (gw *Gateway) SetPostureEngine(engine *posture.Engine) {
