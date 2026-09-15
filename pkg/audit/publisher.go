@@ -140,6 +140,18 @@ func (p *Publisher) PublishAsync(event Event) {
 		return
 	}
 
+	// (R486 sa-63 NEW-2) two-phase priority check: when Close() has fired
+	// AND the buffer has space, both cases below are ready and Go picks
+	// randomly - a winning send landed in the buffer AFTER the worker's
+	// drain loop had already exited, silently losing the event. Check
+	// done FIRST; the residual window (done closes right after this
+	// check) is covered by the worker's 50ms drain retry.
+	select {
+	case <-p.done:
+		slog.Warn("audit: event published during shutdown, dropped")
+		return
+	default:
+	}
 	select {
 	case p.ch <- data:
 	case <-p.done:
@@ -147,7 +159,7 @@ func (p *Publisher) PublishAsync(event Event) {
 		// be lost silently after Close() returns (#143 R58).
 		slog.Warn("audit: event published during shutdown, dropped")
 	default:
-		// Channel full — drop event (best-effort audit, don't block).
+		// Channel full - drop event (best-effort audit, don't block).
 		slog.Warn("audit: event buffer full, dropping event")
 	}
 }
@@ -237,7 +249,18 @@ func (p *Publisher) workerLoop() {
 				case data := <-p.ch:
 					p.publishWithRetry(data, true)
 				default:
-					return
+					// (R486 sa-63 NEW-2) a PublishAsync that raced the done
+					// check above can still land in the buffer between this
+					// default and the worker exit - re-check once after a
+					// short grace period before abandoning the queue.
+					time.Sleep(50 * time.Millisecond)
+					select {
+					case data := <-p.ch:
+						p.publishWithRetry(data, true)
+						continue
+					default:
+						return
+					}
 				}
 			}
 		}
