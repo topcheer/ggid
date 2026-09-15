@@ -88,9 +88,16 @@ func (c *IntelCollector) collect(ctx context.Context) {
 		}
 
 		for _, ind := range indicators {
-			c.repo.UpsertIndicator(ctx, &ind)
+			// (#705 R71) discarded upsert errors silently lost detection
+			// input (kb192/credential-stuffing correlation feed).
+			if uerr := c.repo.UpsertIndicator(ctx, &ind); uerr != nil {
+				slog.Warn("threat intel upsert failed", "source", src.Name, "error", uerr)
+			}
 		}
-		c.repo.UpdateLastPoll(ctx, src.ID, src.TenantID)
+		// (#705 R71) last_poll state must not silently stall either.
+		if lerr := c.repo.UpdateLastPoll(ctx, src.ID, src.TenantID); lerr != nil {
+			slog.Warn("threat intel last-poll update failed", "source", src.Name, "error", lerr)
+		}
 		slog.Info("threat intel collected", "source", src.Name, "count", len(indicators))
 	}
 }

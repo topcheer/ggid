@@ -165,6 +165,10 @@ func (s *HTTPServer) StartRetentionCleanup(ctx context.Context, interval time.Du
 					// all-tenants mode, not reachable from the HTTP path.
 					deleted, err := s.svc.CleanupOldEvents(ctx, uuid.Nil, days)
 					if err != nil {
+						// (#705 R71) the panic arm got #464's slog.Error; the
+						// DB-error arm returned silently - persistent DB failure
+						// disabled retention with zero signal, forever.
+						slog.Error("retention cleanup failed", "error", err)
 						return
 					}
 					s.retention.mu.Lock()
@@ -2062,7 +2066,12 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 					req.Header.Set("X-GGID-Signature", hex.EncodeToString(mac.Sum(nil)))
 				}
 				resp, err := noRedirectClient.Do(req)
-				if err == nil {
+				if err != nil {
+					// (#705 R71) #491 fixed the same swallow on the direct
+					// webhook path; the per-tenant DB-webhook dispatch stayed
+					// silent - a tenant's down webhook delivered nothing, no signal.
+					slog.Error("audit: per-tenant webhook dispatch POST failed", "error", err)
+				} else {
 					resp.Body.Close()
 				}
 			}
