@@ -419,6 +419,56 @@ func clientNotFound(err error) bool {
 	return ok && ggErr.Code == pkgerros.ErrNotFound
 }
 
+// tokenErrorKind classifies token-issuance failures for the RFC 6749 §5.2
+// error response and the user.login audit trail.
+type tokenErrorKind int
+
+const (
+	// tokenErrBusiness: bad user credentials / MFA step -> 400
+	// (invalid_grant or the mfa_required payload console+SDK detect);
+	// the ONLY kind audited as user.login failure.
+	tokenErrBusiness tokenErrorKind = iota
+	// tokenErrClient: RFC 6749 §5.2 client auth failure -> 401
+	// invalid_client; not a user event.
+	tokenErrClient
+	// tokenErrInfra: DB outage / pool exhaustion / anything unclassified
+	// -> 500 server_error + slog.Error. Never "authentication failed"
+	// (R485 sa-56 F1): infra storms used to be audited as user.login
+	// failures, feeding brute-force detection false positives.
+	tokenErrInfra
+)
+
+// classifyTokenError maps a token issuance error to its HTTP response and
+// audit kind. Typed pkg/errors codes decide; raw errors fail safe as infra.
+// Message matching is kept ONLY for the console/SDK payload contracts
+// (mfa_required) and the legacy client-auth wordings.
+func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
+	msg := err.Error()
+	if strings.Contains(msg, "mfa_required") || strings.Contains(msg, "mfa required") {
+		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
+			"error":             "mfa_required",
+			"error_description": "multi-factor authentication is required",
+		}
+	}
+	if strings.Contains(msg, "client authentication") || strings.Contains(msg, "client not found") || strings.Contains(msg, "invalid client credentials") {
+		return tokenErrClient, http.StatusUnauthorized, map[string]string{
+			"error":             "invalid_client",
+			"error_description": "client authentication failed",
+		}
+	}
+	if ggErr, ok := pkgerros.AsGGIDError(err); ok {
+		if ggErr.Code == pkgerros.ErrUnauthenticated {
+			return tokenErrBusiness, http.StatusBadRequest, map[string]string{
+				"error":             "invalid_grant",
+				"error_description": "authentication failed",
+			}
+		}
+	}
+	// ErrInternal typed errors AND raw errors (pgx "sorry, too many
+	// clients already", "context deadline exceeded", ...) are infra-shaped.
+	return tokenErrInfra, http.StatusInternalServerError, map[string]string{"error": "server_error"}
+}
+
 func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *service.RotatingKeyProvider, auditPub *audit.Publisher, trustValidator *TrustChainValidator, pool *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
@@ -1071,40 +1121,33 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		if tokenErr != nil {
-			// Audit: failed login attempt (security requirement)
-			if r.FormValue("grant_type") == "password" && auditPub != nil {
+			// (R485 sa-56 F1) classification BEFORE the audit publish and via
+			// typed errors, not message substrings. The old substring chain
+			// (a) missed "context deadline exceeded" / pool exhaustion and
+			// returned 400 invalid_grant for DB outages, (b) audited the
+			// failure as user.login BEFORE classifying - an infra storm fed
+			// brute-force/MFA-fatigue detection with false login failures
+			// and leaked internal error text into tenant-visible metadata,
+			// (c) returned 500 with zero log lines.
+			kind, status, body := classifyTokenError(tokenErr)
+			if status == http.StatusInternalServerError {
+				slog.Error("oauth token issuance failed", "grant_type", r.FormValue("grant_type"), "error", tokenErr)
+			}
+			if status == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", "Basic")
+			}
+			// Audit only business failures (bad credentials / MFA step) as
+			// user.login; client-auth and infra failures are not user
+			// events.
+			if kind == tokenErrBusiness && r.FormValue("grant_type") == "password" && auditPub != nil {
 				ev := audit.NewEvent("user.login", "failure", tenantID, uuid.Nil)
 				ev.ResourceType = "auth"
 				ev.IPAddress = r.RemoteAddr
 				ev.Metadata = map[string]any{"username": r.FormValue("username"), "error": tokenErr.Error()}
 				auditPub.PublishAsync(ev)
 			}
-			// Special-case MFA required: return "mfa_required" error code (not invalid_grant)
-			// so that console and SDK clients can detect the MFA step.
-			errMsg := tokenErr.Error()
-			if strings.Contains(errMsg, "mfa_required") || strings.Contains(errMsg, "mfa required") {
-				writeJSON(w, http.StatusBadRequest, map[string]string{
-					"error":             "mfa_required",
-					"error_description": "multi-factor authentication is required",
-				})
-				return
-			}
-			// RFC 6749 §5.2: client authentication failures return invalid_client (HTTP 401)
-			if strings.Contains(errMsg, "client authentication") || strings.Contains(errMsg, "client not found") || strings.Contains(errMsg, "invalid client credentials") {
-				w.Header().Set("WWW-Authenticate", "Basic")
-				writeJSON(w, http.StatusUnauthorized, map[string]string{
-					"error":             "invalid_client",
-					"error_description": "client authentication failed",
-				})
-				return
-			}
-			// Internal errors (DB failures, etc.) should return 500, not 400.
-			if strings.Contains(errMsg, "internal") || strings.Contains(errMsg, "database") ||
-				strings.Contains(errMsg, "connection") || strings.Contains(errMsg, "timeout") {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
-				return
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "authentication failed"})
+			writeJSON(w, status, body)
+			return
 		}
 
 		// DPoP proof verification (RFC 9449): if the client sends a DPoP header,
