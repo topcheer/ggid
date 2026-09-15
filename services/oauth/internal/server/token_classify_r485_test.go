@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	pkgerros "github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/services/oauth/internal/service"
 )
 
 func TestClassifyTokenError_R485(t *testing.T) {
@@ -38,6 +39,22 @@ func TestClassifyTokenError_R485(t *testing.T) {
 			tokenErrInfra, http.StatusInternalServerError, "server_error"},
 		{"typed internal", pkgerros.Internal("decrypt mfa secret", errors.New("kms down")),
 			tokenErrInfra, http.StatusInternalServerError, "server_error"},
+		// (R485 sa-61 follow-up) typed non-Internal codes are client-shaped
+		// 4xx (old behavior) - the first cut flipped ~30 such sites to 500.
+		{"typed invalid argument", pkgerros.InvalidArgument("missing assertion"),
+			tokenErrBusiness, http.StatusBadRequest, "invalid_grant"},
+		// "client not found" wording hits the legacy client-auth branch
+		// first (401) - faithful old behavior.
+		{"typed not found", pkgerros.New(pkgerros.ErrNotFound, "client not found"),
+			tokenErrClient, http.StatusUnauthorized, "invalid_client"},
+		{"typed not found other", pkgerros.New(pkgerros.ErrNotFound, "refresh token unknown"),
+			tokenErrBusiness, http.StatusBadRequest, "invalid_grant"},
+		// CIBA polling: RFC 9126 codes must surface verbatim (400), else
+		// polling clients abort on 500.
+		{"ciba pending", &service.CIBAError{Err: "authorization_pending", Desc: "not yet"},
+			tokenErrBusiness, http.StatusBadRequest, "authorization_pending"},
+		{"ciba slow down", &service.CIBAError{Err: "slow_down", Desc: "back off"},
+			tokenErrBusiness, http.StatusBadRequest, "slow_down"},
 	}
 	for _, tc := range cases {
 		kind, status, body := classifyTokenError(tc.err)

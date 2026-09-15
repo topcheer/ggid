@@ -443,6 +443,16 @@ const (
 // Message matching is kept ONLY for the console/SDK payload contracts
 // (mfa_required) and the legacy client-auth wordings.
 func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
+	// (R485 sa-61 follow-up) CIBA polling errors carry their own RFC 9126
+	// code - surface it verbatim (400), never as server_error: a 500 makes
+	// polling clients abort the loop instead of retrying pending.
+	var cibaErr *service.CIBAError
+	if errors.As(err, &cibaErr) {
+		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
+			"error":             cibaErr.Err,
+			"error_description": cibaErr.Desc,
+		}
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "mfa_required") || strings.Contains(msg, "mfa required") {
 		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
@@ -457,7 +467,12 @@ func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
 		}
 	}
 	if ggErr, ok := pkgerros.AsGGIDError(err); ok {
-		if ggErr.Code == pkgerros.ErrUnauthenticated {
+		// (R485 sa-61 follow-up) faithful old-behavior mapping for typed
+		// errors: only ErrInternal is infra. InvalidArgument (param
+		// validation), PermissionDenied ("client is disabled"), NotFound
+		// etc. are client-shaped 4xx - the first cut of this classifier
+		// flipped ~30 such sites to 500.
+		if ggErr.Code != pkgerros.ErrInternal {
 			return tokenErrBusiness, http.StatusBadRequest, map[string]string{
 				"error":             "invalid_grant",
 				"error_description": "authentication failed",
