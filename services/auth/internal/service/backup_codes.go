@@ -128,6 +128,11 @@ func (s *BackupCodeService) GenerateBackupCodes(ctx context.Context, userID uuid
 		plain string
 		hash  string
 	}
+	// (#720 R76 sa-45 P2-3) hash with the deterministic fast-lookup format:
+	// backup codes carry ~40 bits of crypto/rand entropy behind password
+	// (+MFA) auth, so the argon2 KDF is unnecessary here. This also removes
+	// the 4-way semaphore + ~2.5s rotation latency and the ~256MB argon2
+	// peak that motivated it (generation is now instant + constant memory).
 	pairs := make([]codePair, backupCodeCount)
 	for i := range pairs {
 		code, err := generateBackupCode()
@@ -135,40 +140,7 @@ func (s *BackupCodeService) GenerateBackupCodes(ctx context.Context, userID uuid
 			return nil, err
 		}
 		pairs[i].plain = code
-	}
-
-	// Hash codes with bounded parallelism — argon2id uses ~64MB per call.
-	// 10 concurrent goroutines would peak at 640MB and OOM the container
-	// (512Mi limit). A semaphore of 4 caps peak memory at ~256MB while
-	// still completing in ~2.5s (3 batches × ~0.8s), well within the
-	// gateway proxy timeout.
-	const hashConcurrency = 4
-	sem := make(chan struct{}, hashConcurrency)
-	var wg sync.WaitGroup
-	errCh := make(chan error, backupCodeCount)
-	for i := 0; i < backupCodeCount; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					errCh <- fmt.Errorf("backup code hash panic: %v", r)
-				}
-			}()
-			sem <- struct{}{}        // acquire
-			defer func() { <-sem }() // release
-			h, err := crypto.HashPassword(pairs[idx].plain)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			pairs[idx].hash = h
-		}(i)
-	}
-	wg.Wait()
-	close(errCh)
-	if e := <-errCh; e != nil {
-		return nil, fmt.Errorf("hash backup code: %w", e)
+		pairs[i].hash = crypto.HashBackupCode(code)
 	}
 
 	// Build result slices.
@@ -202,8 +174,10 @@ func (s *BackupCodeService) VerifyBackupCode(ctx context.Context, tenantID, user
 	}
 
 	for _, bc := range codes {
-		ok, _ := crypto.VerifyPassword(code, bc.CodeHash)
-		if ok {
+		// (#720) deterministic hmac1 rows match with one constant-time
+		// compare; legacy argon2 rows (pre-R76) keep the slow path until
+		// the user regenerates (rotation deletes old rows).
+		if crypto.MatchBackupCodeHash(code, bc.CodeHash) {
 			// Atomic single-use: MarkUsed has WHERE used_at IS NULL,
 			// so concurrent requests racing on the same code will get
 			// "already used" error — treat that as invalid.
@@ -211,6 +185,14 @@ func (s *BackupCodeService) VerifyBackupCode(ctx context.Context, tenantID, user
 				continue // Another goroutine already consumed this code
 			}
 			return nil
+		}
+		if crypto.IsLegacyBackupCodeHash(bc.CodeHash) {
+			if ok, _ := crypto.VerifyPassword(code, bc.CodeHash); ok {
+				if err := s.repo.MarkUsed(ctx, bc.ID); err != nil {
+					continue
+				}
+				return nil
+			}
 		}
 	}
 

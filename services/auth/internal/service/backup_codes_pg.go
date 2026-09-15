@@ -64,7 +64,7 @@ func (r *PgBackupCodeRepo) Create(ctx context.Context, codes []*BackupCode) erro
 
 func (r *PgBackupCodeRepo) ListUnused(ctx context.Context, tenantID, userID uuid.UUID) ([]*BackupCode, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT id, tenant_id, user_id, code_hash, used_at, created_at FROM backup_codes WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL`,
+		`SELECT id, tenant_id, user_id, code_hash, used_at, created_at FROM backup_codes WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL LIMIT 20`,
 		tenantID, userID,
 	)
 	if err != nil {

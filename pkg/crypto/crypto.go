@@ -8,7 +8,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -74,6 +76,40 @@ var (
 	pepperMu sync.RWMutex
 	pepper   []byte
 )
+
+// BackupCodeHashPrefix marks the deterministic fast-lookup format for
+// high-entropy backup codes (#720 R76): "hmac1:" + hex(peppered HMAC of
+// the code). Backup codes carry ~40 bits of crypto/rand entropy and are
+// only reachable after password (+MFA) authentication, so the slow KDF
+// layer is unnecessary - deterministic lookup removes the per-row serial
+// argon2 amplification (wrong code used to burn up to 10 hashes ≈ 2-8s
+// CPU on the token endpoint). Rows hashed before R76 keep the legacy
+// "$argon2" format and fall back to VerifyPassword until regenerated.
+const BackupCodeHashPrefix = "hmac1:"
+
+// HashBackupCode returns the deterministic lookup hash for a backup code.
+func HashBackupCode(code string) string {
+	return BackupCodeHashPrefix + hex.EncodeToString(applyPepper(code))
+}
+
+// MatchBackupCodeHash reports whether code matches a stored hmac1 hash
+// using a constant-time comparison.
+func MatchBackupCodeHash(code, stored string) bool {
+	if !strings.HasPrefix(stored, BackupCodeHashPrefix) {
+		return false
+	}
+	want := []byte(strings.TrimPrefix(stored, BackupCodeHashPrefix))
+	got := []byte(hex.EncodeToString(applyPepper(code)))
+	return subtle.ConstantTimeCompare(want, got) == 1
+}
+
+// IsLegacyBackupCodeHash reports whether a stored hash predates the
+// deterministic format and must be verified with VerifyPassword. This
+// repo's HashPassword emits "argon2id$..." (no leading $); the PHC-style
+// "$argon2" prefix is accepted too for hashes imported from elsewhere.
+func IsLegacyBackupCodeHash(stored string) bool {
+	return strings.HasPrefix(stored, "argon2id$") || strings.HasPrefix(stored, "$argon2")
+}
 
 // SetPepper configures the password pepper. Must be called once at startup
 // before any HashPassword/VerifyPassword calls. The pepper adds a server-side

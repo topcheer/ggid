@@ -304,7 +304,7 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 		return uuid.Nil, fmt.Errorf("empty backup code")
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, code_hash FROM backup_codes WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL`,
+		`SELECT id, code_hash FROM backup_codes WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL LIMIT 20`,
 		tenantID, userID)
 	if err != nil {
 		return uuid.Nil, err
@@ -316,7 +316,13 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 		if err := rows.Scan(&id, &hash); err != nil {
 			continue
 		}
-		if ok, _ := pkgcrypto.VerifyPassword(code, hash); ok {
+		// (#720 R76) deterministic hmac1 rows match with one constant-time
+		// compare (kills the serial-argon2 amplification: a wrong code used
+		// to burn up to 10 argon2 verifications ≈ 2-8s CPU per request on
+		// this password-grant path). Legacy argon2 rows (pre-R76) keep the
+		// slow path until the user regenerates codes (rotation deletes old
+		// rows), so the amplification window closes as users rotate.
+		if pkgcrypto.MatchBackupCodeHash(code, hash) {
 			tag, execErr := s.pool.Exec(ctx, `UPDATE backup_codes SET used_at = $1 WHERE id = $2 AND used_at IS NULL`, time.Now().UTC(), id)
 			if execErr != nil {
 				return uuid.Nil, execErr
@@ -325,6 +331,18 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 				return uuid.Nil, fmt.Errorf("invalid backup code")
 			}
 			return id, nil
+		}
+		if pkgcrypto.IsLegacyBackupCodeHash(hash) {
+			if ok, _ := pkgcrypto.VerifyPassword(code, hash); ok {
+				tag, execErr := s.pool.Exec(ctx, `UPDATE backup_codes SET used_at = $1 WHERE id = $2 AND used_at IS NULL`, time.Now().UTC(), id)
+				if execErr != nil {
+					return uuid.Nil, execErr
+				}
+				if tag.RowsAffected() == 0 {
+					return uuid.Nil, fmt.Errorf("invalid backup code")
+				}
+				return id, nil
+			}
 		}
 	}
 	return uuid.Nil, fmt.Errorf("invalid backup code")
