@@ -96,7 +96,11 @@ func (r *NewDevicePrivilegedRule) Evaluate(ctx context.Context, evt *domain.Audi
 	}
 
 	// Record this device for future checks.
-	_ = state.AddEvent(ctx, key, evt.CreatedAt.Unix(), evt.ID.String(), windowTTL)
+	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), evt.ID.String(), windowTTL); err != nil {
+		// (R484 sa-56 F3) a dropped write would let the same burst
+		// re-trigger on every event while the store is down.
+		return nil, fmt.Errorf("state store add event: %w", err)
+	}
 
 	actorID := *evt.ActorID
 	det := domain.NewDetection(evt.TenantID, r.ID(), r.DefaultSeverity(),

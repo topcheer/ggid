@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,11 +97,18 @@ func (r *compositeRuleRepo) List(ctx context.Context) ([]*CompositeRule, error) 
 		var rule CompositeRule
 		var signalsJSON, actionsJSON []byte
 		if err := rows.Scan(&rule.ID, &rule.Name, &rule.Description, &signalsJSON, &rule.MinSignals, &rule.WindowMin, &rule.Severity, &actionsJSON, &rule.Enabled, &rule.CreatedAt); err != nil {
+			// (R484 sa-56 F2) row-swallow family (#587 R29 canon): never
+			// drop silently - a partially-read list masquerading as the
+			// full dataset is worse than a 500.
+			slog.Warn("itdr composite rule row scan failed", "error", err)
 			continue
 		}
-		json.Unmarshal(signalsJSON, &rule.Signals)
-		json.Unmarshal(actionsJSON, &rule.Actions)
+		_ = json.Unmarshal(signalsJSON, &rule.Signals)
+		_ = json.Unmarshal(actionsJSON, &rule.Actions)
 		result = append(result, &rule)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list composite rules: %w", err)
 	}
 	return result, nil
 }
@@ -186,13 +194,18 @@ func (r *compositeRuleRepo) ListIncidents(ctx context.Context, status string) ([
 		var inc IncidentListEntry
 		var rulesJSON, usersJSON, ipsJSON, timelineJSON []byte
 		if err := rows.Scan(&inc.ID, &inc.Title, &inc.Severity, &inc.Status, &rulesJSON, &usersJSON, &ipsJSON, &inc.DetectionCount, &inc.FirstDetected, &inc.LastUpdated, &timelineJSON); err != nil {
+			// (R484 sa-56 F2) row-swallow family canon: log, never drop silently.
+			slog.Warn("itdr incident row scan failed", "error", err)
 			continue
 		}
-		json.Unmarshal(rulesJSON, &inc.TriggeredRules)
-		json.Unmarshal(usersJSON, &inc.UserIDs)
-		json.Unmarshal(ipsJSON, &inc.IPAddresses)
-		json.Unmarshal(timelineJSON, &inc.Timeline)
+		_ = json.Unmarshal(rulesJSON, &inc.TriggeredRules)
+		_ = json.Unmarshal(usersJSON, &inc.UserIDs)
+		_ = json.Unmarshal(ipsJSON, &inc.IPAddresses)
+		_ = json.Unmarshal(timelineJSON, &inc.Timeline)
 		result = append(result, &inc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list incidents: %w", err)
 	}
 	return result, nil
 }

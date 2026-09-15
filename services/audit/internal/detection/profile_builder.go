@@ -1,9 +1,10 @@
 package detection
 
 import (
-	"log/slog"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -14,15 +15,15 @@ import (
 
 // UserBehaviorProfile stores aggregated behavioral baseline for a user.
 type UserBehaviorProfile struct {
-	UserID           uuid.UUID        `json:"user_id"`
-	TenantID         uuid.UUID        `json:"tenant_id"`
-	LoginHours       [24]float64      `json:"login_hours"`
-	KnownIPs         map[string]float64 `json:"known_ips"`
-	KnownDevices     map[string]float64 `json:"known_devices"`
-	AvgDailyActions  float64          `json:"avg_daily_actions"`
-	ActionTypes      map[string]float64 `json:"action_types"`
-	UpdatedAt        time.Time        `json:"updated_at"`
-	EventCount       int              `json:"event_count"`
+	UserID          uuid.UUID          `json:"user_id"`
+	TenantID        uuid.UUID          `json:"tenant_id"`
+	LoginHours      [24]float64        `json:"login_hours"`
+	KnownIPs        map[string]float64 `json:"known_ips"`
+	KnownDevices    map[string]float64 `json:"known_devices"`
+	AvgDailyActions float64            `json:"avg_daily_actions"`
+	ActionTypes     map[string]float64 `json:"action_types"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+	EventCount      int                `json:"event_count"`
 }
 
 // ProfileBuilder aggregates audit events into behavioral profiles.
@@ -119,9 +120,9 @@ func normalizeMap(m map[string]float64) {
 // Cold start: if EventCount < 50, returns 0 (learning phase).
 type BaselineDeviationRule struct{}
 
-func (r *BaselineDeviationRule) ID() string         { return "baseline_deviation" }
-func (r *BaselineDeviationRule) Name() string       { return "Behavioral Baseline Deviation (UEBA)" }
-func (r *BaselineDeviationRule) MITRE() string      { return "T1078" }
+func (r *BaselineDeviationRule) ID() string                       { return "baseline_deviation" }
+func (r *BaselineDeviationRule) Name() string                     { return "Behavioral Baseline Deviation (UEBA)" }
+func (r *BaselineDeviationRule) MITRE() string                    { return "T1078" }
 func (r *BaselineDeviationRule) DefaultSeverity() domain.Severity { return domain.SeverityMedium }
 
 func (r *BaselineDeviationRule) Actions() []string {
@@ -153,13 +154,20 @@ func (r *BaselineDeviationRule) Evaluate(ctx context.Context, evt *domain.AuditE
 
 	// IP novelty check.
 	ipKey := "ueba_ip:" + evt.TenantID.String() + ":" + evt.ActorID.String() + ":" + evt.IPAddress
-	ipKnown, _ := state.EventsSince(ctx, ipKey, evt.CreatedAt.Add(-30*24*time.Hour).Unix())
+	ipKnown, err := state.EventsSince(ctx, ipKey, evt.CreatedAt.Add(-30*24*time.Hour).Unix())
+	if err != nil {
+		// (R484 sa-56 F3) store failure must not silently read as
+		// "unknown IP" (false alerts) or "known" (blind spot).
+		return nil, fmt.Errorf("state store events since: %w", err)
+	}
 	if evt.IPAddress == "" || len(ipKnown) > 0 {
 		return nil, nil // known IP at off-hours — lower priority, skip for now
 	}
 
 	// Off-hours + new IP = deviation.
-	if err := state.AddEvent(ctx, ipKey, evt.CreatedAt.Unix(), evt.ID.String(), 30*24*time.Hour); err != nil { slog.Debug("detection: AddEvent failed", "error", err) }
+	if err := state.AddEvent(ctx, ipKey, evt.CreatedAt.Unix(), evt.ID.String(), 30*24*time.Hour); err != nil {
+		slog.Debug("detection: AddEvent failed", "error", err)
+	}
 
 	actorID := *evt.ActorID
 	det := domain.NewDetection(evt.TenantID, r.ID(), r.DefaultSeverity(),

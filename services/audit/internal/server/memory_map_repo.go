@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 
@@ -107,13 +108,18 @@ func (r *auditMemoryMapRepo) listJSON(ctx context.Context, table string) ([]map[
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
+			// (R484 sa-56 F2) row-swallow family canon: log, never drop silently.
+			slog.Warn("memory map row scan failed", "error", err)
 			continue
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		_ = json.Unmarshal(data, &m)
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list memory map: %w", err)
 	}
 	return result, nil
 }
