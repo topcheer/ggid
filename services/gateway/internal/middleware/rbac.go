@@ -94,7 +94,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/auth/adaptive-auth/config",        // (#719 R76) auth config PUT/GET umbrella - in-service gate mirrors
 	"/api/v1/auth/email-template/config",       // (#719 R76)
 	"/api/v1/auth/geo-fencing/config",          // (#719 R76)
-	"/api/v1/auth/lockout-policy/config",       // (#719 R76)
+	"/api/v1/auth/lockout-policy",              // (#719 R76 + R483 sa-53 F1) anchored entry covers the /config twin; in-service gate mirrors (lockoutPolicy handler)
 	"/api/v1/auth/mfa/challenge-config",        // (#719 R76) mfa/factors prefix does NOT cover challenge-config
 	"/api/v1/auth/risk-scoring/config",         // (#719 R76)
 	"/api/v1/auth/session-binding/config",      // (#719 R76)

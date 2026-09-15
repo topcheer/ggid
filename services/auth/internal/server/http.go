@@ -1831,6 +1831,15 @@ func (h *Handler) passwordHistory(w http.ResponseWriter, r *http.Request) {
 	if userIDStr == "" {
 		userIDStr = r.Header.Get("X-User-ID")
 	}
+	// (R483 sa-53 F2) same-tenant BOLA: the query param used to override the
+	// gateway-injected identity unchecked - any tenant user could enumerate
+	// other users' password-rotation timeline (hash prefixes + timestamps).
+	// Non-admin callers may only read their own history; admins keep the
+	// cross-user view.
+	if q := r.URL.Query().Get("user_id"); q != "" && q != r.Header.Get("X-User-ID") && !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "user_id query is restricted to platform admins")
+		return
+	}
 	userID, err := uuid.Parse(userIDStr)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "valid user_id is required")
@@ -1860,6 +1869,15 @@ func validLockDuration(d time.Duration) bool {
 }
 
 func (h *Handler) lockoutPolicy(w http.ResponseWriter, r *http.Request) {
+	// (R483 sa-53 F1) whole-handler platform:admin gate - the /config twin
+	// was gated in #719 R76 but this bare face was missed by both rounds.
+	// Runtime global lockout policy is attacker-relevant config: a plain
+	// tenant user could set max_attempts=100 (bruteforce relaxation) or
+	// max_attempts=1 + 167h lock (mass lockout DoS).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		policy := h.authSvc.PasswordPolicy()
