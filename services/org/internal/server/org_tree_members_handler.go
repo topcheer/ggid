@@ -6,10 +6,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// GET /api/v1/organizations/{id}/tree?include_members=true
+// GET /api/v1/orgs/tree-with-members?org_id=<uuid>&include_members=true
 // Returns org tree with member_count, active_users, pending_invites per node.
 // Note: /api/v1/orgs/{id}/tree already exists but without member counts.
-// This handler adds member count support.
+// This handler adds member count support. (#699 R69) nodes reuse orgToJSON
+// so the org entity serializes identically across all faces.
 func (s *HTTPServer) handleOrgTreeWithMembers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -51,12 +52,10 @@ func (s *HTTPServer) handleOrgTreeWithMembers(w http.ResponseWriter, r *http.Req
 	// Build response with member counts
 	nodes := make([]map[string]any, 0, len(subTree))
 	for _, o := range subTree {
-		node := map[string]any{
-			"id":        o.ID.String(),
-			"name":      o.Name,
-			"parent_id": o.ParentID,
-			"path":      o.Path,
-		}
+		// (#699 R69) orgToJSON: same entity, same shape - the previous
+		// hand-rolled map omitted tenant_id and forced parent_id:null for
+		// roots (sibling faces omit the key), contradicting /orgs/{id}/tree.
+		node := orgToJSON(o)
 		if includeMembers {
 			// Best-effort member counts from metadata
 			mc := 0
