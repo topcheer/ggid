@@ -2,6 +2,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -13,8 +14,8 @@ type CircuitState int
 
 const (
 	CircuitClosed   CircuitState = iota // normal operation, requests flow
-	CircuitOpen                          // tripped, requests fail-fast
-	CircuitHalfOpen                      // testing if backend recovered
+	CircuitOpen                         // tripped, requests fail-fast
+	CircuitHalfOpen                     // testing if backend recovered
 )
 
 func (s CircuitState) String() string {
@@ -32,10 +33,10 @@ func (s CircuitState) String() string {
 
 // CircuitConfig holds circuit breaker configuration.
 type CircuitConfig struct {
-	MaxFailures    int           // failures before opening (default: 5)
-	Timeout        time.Duration // open→half-open cooldown (default: 30s)
-	HalfOpenMax    int           // max trial requests in half-open (default: 3)
-	HalfOpenSuccess int          // successes to close circuit (default: 2)
+	MaxFailures     int           // failures before opening (default: 5)
+	Timeout         time.Duration // open→half-open cooldown (default: 30s)
+	HalfOpenMax     int           // max trial requests in half-open (default: 3)
+	HalfOpenSuccess int           // successes to close circuit (default: 2)
 }
 
 // DefaultCircuitConfig returns sensible defaults.
@@ -227,8 +228,8 @@ func (r *CircuitRegistry) AllStats() map[string]CircuitStats {
 
 // requestCounter tracks total allowed/blocked requests per backend.
 type requestCounter struct {
-	allowed  atomic.Uint64
-	blocked  atomic.Uint64
+	allowed atomic.Uint64
+	blocked atomic.Uint64
 }
 
 // CircuitMiddleware wraps an http.Handler with circuit breaker protection.
@@ -238,6 +239,7 @@ func CircuitMiddleware(prefix string, registry *CircuitRegistry, next http.Handl
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cb := registry.Get(prefix)
 		if !cb.Allow() {
+			slog.Warn("circuit breaker open", "backend", prefix, "path", r.URL.Path) // (#691 R66)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Circuit-State", "open")
 			w.WriteHeader(http.StatusServiceUnavailable)

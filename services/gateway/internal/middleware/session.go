@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -59,12 +60,15 @@ func (sm *SessionManager) Middleware(next http.Handler) http.Handler {
 		val, err := sm.rdb.Get(ctx, key).Result()
 		if errors.Is(err, redis.Nil) {
 			// Session not in Redis — could be revoked or expired
+			slog.Warn("session rejected: revoked or expired", "session_id", sessionID, "path", r.URL.Path)
 			writeSessionError(w, "session revoked or expired")
 			return
 		}
 		if err != nil {
 			// P2-4 fix: Redis error — fail closed (don't allow revoked sessions through).
-			// Logging the error but blocking is safer than allowing potentially revoked sessions.
+			// (#691 R66) the promised log was missing — blocking without any
+			// security event made revoked-session attempts invisible.
+			slog.Warn("session validation unavailable (fail closed)", "error", err.Error(), "session_id", sessionID)
 			writeSessionError(w, "session validation unavailable — please retry")
 			return
 		}

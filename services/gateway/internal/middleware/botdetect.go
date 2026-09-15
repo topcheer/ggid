@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -142,6 +143,7 @@ func (b *BehavioralBotDetect) Middleware(next http.Handler) http.Handler {
 		}()
 
 		if !allowed {
+			slog.Warn("bot detect rejection", "path", r.URL.Path, "remote_addr", r.RemoteAddr) // (#691 R66)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", strconv.Itoa(int(b.window.Seconds())))
 			w.WriteHeader(http.StatusTooManyRequests)
