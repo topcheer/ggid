@@ -1585,27 +1585,30 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 	}
 
 	gw.mu.Lock()
-	defer gw.mu.Unlock()
-
 	backendURL, exists := gw.cfg.Routes[prefix]
 	if !exists {
+		gw.mu.Unlock()
 		middleware.WriteError(w, r, http.StatusNotFound, "not_found", "route not found")
 		return
 	}
 
-	// Check if currently enabled
+	// (#714 R74 sa-43 residue) same snapshot discipline as the three sibling
+	// admin handlers: a stalled admin client must never block inside Encode
+	// while holding gw.mu - this one held the WRITE lock, starving every
+	// reader and writer. Mutate under Lock, Encode after Unlock.
+	var resp map[string]any
 	if _, proxied := gw.proxies[prefix]; proxied {
 		// Disable: remove proxy
 		delete(gw.proxies, prefix)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		resp = map[string]any{
 			"prefix":  prefix,
 			"enabled": false,
-		})
+		}
 	} else {
 		// Enable: recreate proxy
 		parsed, err := url.Parse(backendURL)
 		if err != nil {
+			gw.mu.Unlock()
 			middleware.WriteError(w, r, http.StatusInternalServerError, "internal", "invalid backend URL")
 			return
 		}
@@ -1616,12 +1619,15 @@ func (gw *Gateway) handleAdminToggleRoute(w http.ResponseWriter, r *http.Request
 		// to header-trusting backends = privilege escalation) and the
 		// DEFAULT Transport (no timeouts, no internal signing).
 		gw.proxies[prefix] = gw.newGuardedProxy(parsed, prefix)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		resp = map[string]any{
 			"prefix":  prefix,
 			"enabled": true,
-		})
+		}
 	}
+	gw.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // guardedTransport is THE single hardened backend Transport literal
