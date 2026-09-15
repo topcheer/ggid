@@ -109,37 +109,44 @@ func (h *HTTPHandler) handleImpersonationAudit(w http.ResponseWriter, r *http.Re
 		toTime = &t
 	}
 
-	impersonationAudit.mu.RLock()
-	defer impersonationAudit.mu.RUnlock()
+	// (#693 R67) snapshot under RLock, serialize+write OUTSIDE the lock:
+	// writeJSON marshals the whole (unbounded) ledger and writes to the
+	// socket while start/stop writers block on Lock for that entire window
+	// (lock-held IO, #683/#691 family). R10's copy discipline is preserved
+	// by materializing the filtered slice under the lock.
+	result := func() []*ImpersonationRecord {
+		impersonationAudit.mu.RLock()
+		defer impersonationAudit.mu.RUnlock()
+		out := []*ImpersonationRecord{}
+		for _, rec := range impersonationAudit.records {
+			if impersonator != "" && rec.Impersonator != impersonator {
+				continue
+			}
+			if target != "" && rec.Target != target {
+				continue
+			}
+			if tenantID != rec.TenantID {
+				continue
+			}
+			if fromTime != nil && rec.StartedAt.Before(*fromTime) {
+				continue
+			}
+			if toTime != nil && rec.StartedAt.After(*toTime) {
+				continue
+			}
 
-	result := []*ImpersonationRecord{}
-	for _, rec := range impersonationAudit.records {
-		if impersonator != "" && rec.Impersonator != impersonator {
-			continue
-		}
-		if target != "" && rec.Target != target {
-			continue
-		}
-		if tenantID != rec.TenantID {
-			continue
-		}
-		if fromTime != nil && rec.StartedAt.Before(*fromTime) {
-			continue
-		}
-		if toTime != nil && rec.StartedAt.After(*toTime) {
-			continue
-		}
+			// Compute duration if ended — on a local copy, never mutate the
+			// shared record under RLock (data race, R10).
+			if rec.EndedAt != nil {
+				recCopy := *rec
+				recCopy.Duration = recCopy.EndedAt.Sub(recCopy.StartedAt).String()
+				rec = &recCopy
+			}
 
-		// Compute duration if ended — on a local copy, never mutate the
-		// shared record under RLock (data race, R10).
-		if rec.EndedAt != nil {
-			recCopy := *rec
-			recCopy.Duration = recCopy.EndedAt.Sub(recCopy.StartedAt).String()
-			rec = &recCopy
+			out = append(out, rec)
 		}
-
-		result = append(result, rec)
-	}
+		return out
+	}()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"records": result,
