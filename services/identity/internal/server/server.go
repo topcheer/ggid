@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/pkg/middleware"
@@ -289,7 +290,7 @@ func New(cfg *conf.Config) (*Server, error) {
 	})(middleware.InternalAuthPathOnly(middleware.InternalAuthConfig{
 		Secret:     mwSecret,
 		PrevSecret: mwPrevSecret,
-	})(httpHandler))
+	})(identityStripClientHeaders(httpHandler)))
 
 	httpSrv := &http.Server{
 		Addr:           cfg.HTTP.Addr,
@@ -366,3 +367,26 @@ func (s *Server) Run(ctx context.Context) error {
 // X-Scopes/X-User-ID/X-Tenant-ID) MUST stay relay-gated - regression-tested
 // in r233_identity_relay_wiring_test.go.
 var identityRelayWhitelist = []string{"/healthz", "/health", "/metrics", "/readyz", "/api/v1/tenants/resolve"}
+
+// identityStripClientHeaders (#706 R71) mirrors oauth's #563 R321 canon:
+// whitelisted paths skip the relay gate, so client-supplied identity headers
+// would pass through unstripped on entries that bypass the gateway (direct
+// :9002, second LB, route drift). No current whitelisted face consumes them
+// (tenants/resolve is GET+slug only), but any future addition must not
+// inherit header-as-identity semantics by default.
+func identityStripClientHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, p := range identityRelayWhitelist {
+			if strings.HasPrefix(r.URL.Path, p) {
+				r.Header.Del("X-User-ID")
+				r.Header.Del("X-User-Email")
+				r.Header.Del("X-User-Roles")
+				r.Header.Del("X-Tenant-ID")
+				r.Header.Del("X-Role")
+				r.Header.Del("X-Scopes")
+				break
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
