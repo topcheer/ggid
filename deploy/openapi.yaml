@@ -4198,12 +4198,12 @@ paths:
       responses:
         '200': { description: OK }
   /api/v1/org/tenants/migrate:
-    get:
+    post:
       tags: [Other]
-      summary: Migrate
+      summary: Migrate (not implemented - honest 501; formerly fabricated results, #708)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/org/vendors:
     get:
       tags: [Other]

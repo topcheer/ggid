@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,6 +102,9 @@ func TestActivateTenant_MissingTenantID(t *testing.T) {
 }
 
 func TestTenantMigrate_DryRun(t *testing.T) {
+	// (#708 R72) re-pinned: the face previously fabricated migration results
+	// (hardcoded counts, "queued" for a nonexistent queue); no migration
+	// primitive exists in the org service, so the honest contract is 501.
 	srv := newTestOrgServer()
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
@@ -113,15 +115,7 @@ func TestTenantMigrate_DryRun(t *testing.T) {
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
-	if result["status"] != "dry_run_complete" {
-		t.Errorf("expected status=dry_run_complete, got %v", result["status"])
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
