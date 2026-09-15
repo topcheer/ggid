@@ -110,6 +110,12 @@ func (s *MemoryStore) AddCA(name, pemData, uploadedBy string) (*TrustedCA, error
 	if !cert.IsCA || !cert.BasicConstraintsValid {
 		return nil, fmt.Errorf("not a CA certificate: IsCA=%v BasicConstraintsValid=%v", cert.IsCA, cert.BasicConstraintsValid)
 	}
+	// (R488 sa-71 note) RFC 5280 4.2.1.3: when the KeyUsage extension IS
+	// present it must assert keyCertSign for a CA - absent extension
+	// (KeyUsage==0) is fine, IsCA alone carries it.
+	if cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, fmt.Errorf("CA certificate lacks keyCertSign key usage")
+	}
 
 	fp := fingerprint(cert)
 	id := generateID()
