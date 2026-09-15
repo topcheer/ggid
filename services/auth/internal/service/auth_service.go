@@ -738,7 +738,15 @@ func (s *AuthService) UpdatePasswordPolicy(minLen *int, reqUpper, reqLower, reqD
 	// admin PUTs used to read-modify-write past each other (lost update).
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	policy := s.policySnapshot()
+	// (R486 sa-64 note) snapshot WITHOUT policySnapshot(): its fallback leg
+	// takes policyMu.RLock, which self-deadlocks on Go's non-reentrant
+	// RWMutex when ps == nil and we already hold the write lock.
+	var policy conf.PasswordPolicy
+	if s.passwordService != nil {
+		policy = s.passwordService.GetPolicy()
+	} else if s.cfg != nil {
+		policy = s.cfg.Password
+	}
 	if minLen != nil {
 		if *minLen < 1 || *minLen > 128 {
 			return fmt.Errorf("min_length must be between 1 and 128")
