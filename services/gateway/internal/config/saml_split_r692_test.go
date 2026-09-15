@@ -18,3 +18,19 @@ func TestSAMLRoutesSplit_R67(t *testing.T) {
 		}
 	}
 }
+
+// (#697 R68) route-ownership fixes: three documented/public faces that 404'd
+// through the gateway because the prefix routed to a service without the
+// implementation.
+func TestRouteOwnership_R68(t *testing.T) {
+	cfg := Default()
+	if got := cfg.Routes["/api/v1/idp"]; got != "http://localhost:9001" {
+		t.Errorf("idp config implemented only in AUTH, got %s", got)
+	}
+	if got := cfg.Routes["/api/v1/admin/rls"]; got != "http://localhost:9002" {
+		t.Errorf("RLS enable/status/test implemented only in IDENTITY, got %s", got)
+	}
+	if got := cfg.Routes["/api/v1/self-service/privacy"]; got != "http://localhost:9002" {
+		t.Errorf("GDPR delete-account implemented only in IDENTITY, got %s", got)
+	}
+}

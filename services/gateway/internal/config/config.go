@@ -113,7 +113,7 @@ func Default() *Config {
 			"/scim/v2":                 envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
 			"/api/v1/system":           envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
 			"/api/v1/provisioning":     envOrDefault("PROVISIONING_SERVICE_URL", "http://localhost:9090"),
-			"/api/v1/idp":              envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/api/v1/idp":              envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"), // (#697 R68) flip: implementation lives ONLY in AUTH (idpConfig http.go:342); oauth has zero /api/v1/idp faces
 			"/api/v1/webhooks":         envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/org":              envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
 			"/api/v1/zt":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
@@ -143,6 +143,7 @@ func Default() *Config {
 			"/api/v1/siem":              envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/security":          envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/admin":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/admin/rls":         envOrDefault("IDENTITY_SERVICE_URL", "http://localhost:9002"), // (#697 R68) RLS enable/status/test implemented only in identity (http.go:310-312) and published in openapi.yaml:164-178; keys/rotate shape mismatch left recorded
 			"/api/v1/admin/audit":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/admin/threats":     envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/certificates":      envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
@@ -150,16 +151,17 @@ func Default() *Config {
 			"/api/v1/settings":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
 			"/api/v1/mcp":               envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
 			// Frontend calls without service prefix — need rewrite rules in router
-			"/api/v1/api-keys":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/access-keys":    envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/sessions":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/self-service":   envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/dashboard":      envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/groups":         envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/flows":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/access-reviews": envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/activity":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/exports":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/api-keys":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/access-keys":          envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/sessions":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/self-service":         envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/self-service/privacy": envOrDefault("IDENTITY_SERVICE_URL", "http://localhost:9002"), // (#697 R68) GDPR delete-account exists only in identity (http.go:322); AUTH has no privacy face
+			"/api/v1/dashboard":            envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/groups":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/flows":                envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/access-reviews":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/activity":             envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/exports":              envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			// Provisioning service handled by gateway stub (no separate service exists)
 			"/oauth": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
 			// (#692 R67) SAML role split per router.go publicPaths' documented
