@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -28,6 +29,12 @@ var (
 
 // PasswordService handles password validation, change, and reset flows.
 type PasswordService struct {
+	// (R486 sa-63 NEW-1) policy is written whole-struct by admin PUTs
+	// while Validate() reads it on every login/register - an unsynchronized
+	// read/write is a data race, and the []string Blacklist header can tear
+	// (new ptr + old len). All access now goes through mu; Validate works
+	// on a snapshot taken under RLock.
+	mu             sync.RWMutex
 	policy         conf.PasswordPolicy
 	credentialRepo CredentialRepo
 	rdb            *redis.Client
@@ -39,20 +46,24 @@ func NewPasswordService(
 	rdb *redis.Client,
 ) *PasswordService {
 	return &PasswordService{
-		policy:        policy,
+		policy:         policy,
 		credentialRepo: credentialRepo,
-		rdb:           rdb,
+		rdb:            rdb,
 	}
 }
 
 // Validate checks a plaintext password against the configured policy.
 func (ps *PasswordService) Validate(password string) error {
+	// (R486 sa-63 NEW-1) work on a snapshot: concurrent admin UpdatePolicy
+	// writes whole-struct (incl. the Blacklist slice header) while this
+	// runs on every login/register.
+	policy := ps.GetPolicy()
 	var missing []string
-	if len(password) < ps.policy.MinLength {
-		return fmt.Errorf("%w: must be at least %d characters", ErrPasswordTooShort, ps.policy.MinLength)
+	if len(password) < policy.MinLength {
+		return fmt.Errorf("%w: must be at least %d characters", ErrPasswordTooShort, policy.MinLength)
 	}
-	if ps.policy.MaxLength > 0 && len(password) > ps.policy.MaxLength {
-		return fmt.Errorf("password too long: must be at most %d characters (NIST 800-63B)", ps.policy.MaxLength)
+	if policy.MaxLength > 0 && len(password) > policy.MaxLength {
+		return fmt.Errorf("password too long: must be at most %d characters (NIST 800-63B)", policy.MaxLength)
 	}
 
 	var hasUpper, hasLower, hasDigit, hasSpecial bool
@@ -69,16 +80,16 @@ func (ps *PasswordService) Validate(password string) error {
 		}
 	}
 
-	if ps.policy.RequireUpper && !hasUpper {
+	if policy.RequireUpper && !hasUpper {
 		missing = append(missing, "an uppercase letter")
 	}
-	if ps.policy.RequireLower && !hasLower {
+	if policy.RequireLower && !hasLower {
 		missing = append(missing, "a lowercase letter")
 	}
-	if ps.policy.RequireDigit && !hasDigit {
+	if policy.RequireDigit && !hasDigit {
 		missing = append(missing, "a digit")
 	}
-	if ps.policy.RequireSpecial && !hasSpecial {
+	if policy.RequireSpecial && !hasSpecial {
 		missing = append(missing, "a special character")
 	}
 
@@ -87,9 +98,9 @@ func (ps *PasswordService) Validate(password string) error {
 	}
 
 	// Check against blacklist of common weak passwords.
-	if len(ps.policy.Blacklist) > 0 {
+	if len(policy.Blacklist) > 0 {
 		lowerPass := strings.ToLower(password)
-		for _, weak := range ps.policy.Blacklist {
+		for _, weak := range policy.Blacklist {
 			if lowerPass == strings.ToLower(weak) {
 				return ErrPasswordTooWeak
 			}
@@ -206,11 +217,15 @@ func (ps *PasswordService) VerifyOldPassword(_ context.Context, cred *domain.Cre
 
 // UpdatePolicy updates the password policy at runtime.
 func (ps *PasswordService) UpdatePolicy(policy conf.PasswordPolicy) {
+	ps.mu.Lock()
 	ps.policy = policy
+	ps.mu.Unlock()
 }
 
 // GetPolicy returns the current password policy.
 func (ps *PasswordService) GetPolicy() conf.PasswordPolicy {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
 	return ps.policy
 }
 

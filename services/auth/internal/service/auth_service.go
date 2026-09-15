@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	ggidauth "github.com/ggid/ggid/pkg/auth"
@@ -32,7 +33,11 @@ const maxSessionsPerUser = 10
 // AuthService orchestrates the authentication workflow:
 // login, logout, register, refresh, password flows, session management, MFA.
 type AuthService struct {
-	cfg             *conf.Config
+	cfg *conf.Config
+	// (R486 sa-63 NEW-1) serializes runtime password-policy writes and
+	// guards the cfg mirror fallback reads; the hot read path goes through
+	// passwordService.GetPolicy (own RWMutex) instead of cfg.Password.
+	policyMu        sync.RWMutex
 	chain           *authprovider.Chain
 	credentialRepo  CredentialRepo
 	tokenService    *TokenService
@@ -117,12 +122,40 @@ func (s *AuthService) GetPasswordPolicy() conf.PasswordPolicy {
 
 // SetPasswordPolicy updates the password policy at runtime.
 func (s *AuthService) SetPasswordPolicy(policy conf.PasswordPolicy) {
-	if s.cfg != nil {
-		s.cfg.Password = policy
-	}
+	// (R486 sa-63 NEW-1) serialize writers: concurrent admin PUTs used to
+	// interleave the cfg mirror and the passwordService copy in opposite
+	// orders (SetPasswordPolicy: cfg→ps; UpdatePasswordPolicy: ps→cfg),
+	// leaving the two copies permanently forked and losing RMW updates.
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	s.setPasswordPolicyLocked(policy)
+}
+
+// setPasswordPolicyLocked applies the policy to the in-memory source
+// (passwordService) and the cfg mirror. Callers hold policyMu.
+func (s *AuthService) setPasswordPolicyLocked(policy conf.PasswordPolicy) {
 	if s.passwordService != nil {
 		s.passwordService.UpdatePolicy(policy)
 	}
+	if s.cfg != nil {
+		s.cfg.Password = policy
+	}
+}
+
+// policySnapshot returns the current policy from the single in-memory
+// source (passwordService), falling back to cfg when the service is
+// absent. (R486 sa-63 NEW-1) direct cfg.Password reads on the login hot
+// path raced admin writes.
+func (s *AuthService) policySnapshot() conf.PasswordPolicy {
+	if s.passwordService != nil {
+		return s.passwordService.GetPolicy()
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if s.cfg == nil {
+		return conf.PasswordPolicy{}
+	}
+	return s.cfg.Password
 }
 
 // Login authenticates a user and returns a token set.
@@ -696,12 +729,16 @@ func (s *AuthService) VerifyEmailToken(ctx context.Context, token string) (uuid.
 }
 
 // PasswordPolicy returns the current password policy configuration.
-func (s *AuthService) PasswordPolicy() conf.PasswordPolicy { return s.cfg.Password }
+func (s *AuthService) PasswordPolicy() conf.PasswordPolicy { return s.policySnapshot() }
 
 // UpdatePasswordPolicy updates runtime-configurable password policy fields.
 // Only non-nil fields are applied; nil fields keep their current value.
 func (s *AuthService) UpdatePasswordPolicy(minLen *int, reqUpper, reqLower, reqDigit, reqSpecial *bool, blacklist []string) error {
-	policy := s.passwordService.GetPolicy()
+	// (R486 sa-63 NEW-1) whole RMW under the write lock - two concurrent
+	// admin PUTs used to read-modify-write past each other (lost update).
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	policy := s.policySnapshot()
 	if minLen != nil {
 		if *minLen < 1 || *minLen > 128 {
 			return fmt.Errorf("min_length must be between 1 and 128")
@@ -723,8 +760,7 @@ func (s *AuthService) UpdatePasswordPolicy(minLen *int, reqUpper, reqLower, reqD
 	if blacklist != nil {
 		policy.Blacklist = blacklist
 	}
-	s.passwordService.UpdatePolicy(policy)
-	s.cfg.Password = policy
+	s.setPasswordPolicyLocked(policy)
 	return nil
 }
 
@@ -766,7 +802,7 @@ func (s *AuthService) IsAccountLocked(ctx context.Context, tenantID uuid.UUID, i
 	if err != nil {
 		return false
 	}
-	return count >= s.cfg.Password.MaxAttempts
+	return count >= s.policySnapshot().MaxAttempts
 }
 
 // RemainingLoginAttempts returns how many more failed attempts before lockout.
@@ -776,7 +812,7 @@ func (s *AuthService) RemainingLoginAttempts(ctx context.Context, tenantID uuid.
 	if err != nil || count < 0 {
 		count = 0
 	}
-	remaining := s.cfg.Password.MaxAttempts - count
+	remaining := s.policySnapshot().MaxAttempts - count
 	if remaining < 0 {
 		remaining = 0
 	}
@@ -785,16 +821,16 @@ func (s *AuthService) RemainingLoginAttempts(ctx context.Context, tenantID uuid.
 
 // MaxLoginAttempts returns the configured max failed login attempts before lockout.
 func (s *AuthService) MaxLoginAttempts() int {
-	if s.cfg.Password.MaxAttempts > 0 {
-		return s.cfg.Password.MaxAttempts
+	if n := s.policySnapshot().MaxAttempts; n > 0 {
+		return n
 	}
 	return 5
 }
 
 // LockoutDurationSeconds returns the configured lockout duration in seconds.
 func (s *AuthService) LockoutDurationSeconds() int {
-	if s.cfg.Password.LockDuration > 0 {
-		return int(s.cfg.Password.LockDuration.Seconds())
+	if d := s.policySnapshot().LockDuration; d > 0 {
+		return int(d.Seconds())
 	}
 	return 1800 // 30 minutes default
 }
