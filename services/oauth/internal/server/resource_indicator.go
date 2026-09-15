@@ -69,8 +69,16 @@ func handleResourceIndicator(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/oauth/resource-allowed — configure allowed resources for a client.
 func handleResourceAllowed(w http.ResponseWriter, r *http.Request) {
+	// (R482 sa-50 F2) previously ANY authenticated caller could overwrite
+	// the allowlist of ANY client_id (no gate, no ownership check, no
+	// bounds) - sibling handlers (redirect_uri_validation_config) are
+	// admin-gated; the gateway has no admin prefix for this route either.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -79,12 +87,25 @@ func handleResourceAllowed(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		writeJSONError(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	if req.ClientID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "client_id is required"})
+		writeJSONError(w, r, http.StatusBadRequest, "client_id is required")
 		return
+	}
+	// (R482) bounds: the table + in-memory resourceCache are append-only
+	// otherwise; every URI is linear-scanned on each token issuance once
+	// isResourceAllowed is wired into the grant path.
+	if len(req.Resources) > 100 {
+		writeJSONError(w, r, http.StatusBadRequest, "resources allows at most 100 entries")
+		return
+	}
+	for _, res := range req.Resources {
+		if len(res) == 0 || len(res) > 512 {
+			writeJSONError(w, r, http.StatusBadRequest, "resource entries must be 1-512 chars")
+			return
+		}
 	}
 	SetAllowedResources(req.ClientID, req.Resources)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "client_id": req.ClientID, "resources": req.Resources, "updated_at": time.Now().UTC()})

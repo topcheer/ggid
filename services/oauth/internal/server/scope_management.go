@@ -28,6 +28,13 @@ var scopeCache sync.Map // name → *CustomScope
 // Set via SetScopeAdapter during server initialization.
 
 func handleScopes(w http.ResponseWriter, r *http.Request) {
+	// (R482 sa-50 F3) previously ANY authenticated caller could register
+	// scopes (no admin gate); names with spaces/newlines pollute the
+	// strings.Split(" ") scope semantic domain used by the authorize flow.
+	if !hasAdminScopeHeader(r) {
+		writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var scope CustomScope
@@ -38,6 +45,23 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 		}
 		if scope.Name == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
+			return
+		}
+		// (R482) name bounds + format: scope tokens are matched by exact
+		// string and parsed from space-delimited authorize requests; keep
+		// them to a conservative charset and length.
+		if len(scope.Name) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name allows at most 64 chars"})
+			return
+		}
+		for _, ch := range scope.Name {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == ':' || ch == '-' || ch == '.') {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name must match [a-z0-9_:.\\-]+"})
+				return
+			}
+		}
+		if len(scope.Description) > 512 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "description allows at most 512 chars"})
 			return
 		}
 		// (#625 R43) no uniqueness check existed: re-POSTing an existing

@@ -290,8 +290,10 @@ var platformOnlyPaths = []string{
 	// REAL credential-rotation routes (auth http.go: rotation/due|execute) -
 	// key-rotation policy is platform-level key management.
 	"/api/v1/auth/credentials/rotation",
-	"/api/v1/oauth/jwks/rotate",   // (#190 R75) platform signing-key rotation - same key-rotation-is-platform-level policy
-	"/api/v1/oauth/token-events/", // (#190 R75) all-tenant token event stream (carries token_id/client_id/user_id for every tenant)
+	"/api/v1/oauth/jwks/rotate",      // (#190 R75) platform signing-key rotation - same key-rotation-is-platform-level policy
+	"/api/v1/oauth/token-events/",    // (#190 R75) all-tenant token event stream (carries token_id/client_id/user_id for every tenant)
+	"/api/v1/oauth/resource-allowed", // (R482) client resource allowlist overwrite - in-service gate mirrors this entry
+	"/api/v1/oauth/scopes/",          // (R482) custom-scope registry writes - in-service gate mirrors this entry
 	"/api/v1/impersonate",
 	"/api/v1/auth/impersonate",
 	"/api/v1/system/",
