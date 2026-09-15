@@ -4165,10 +4165,10 @@ paths:
   /api/v1/org/cost-centers:
     get:
       tags: [Other]
-      summary: Cost Centers
+      summary: Cost Centers (not implemented - honest 501; formerly hardcoded seed data, #710)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/org/department-analytics:
     get:
       tags: [Other]
