@@ -159,15 +159,29 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 	// carry the tenant - no chicken-and-egg.
 	if jti := getStringClaim(claims, "jti"); jti != "" && exp > 0 && s.pool != nil {
 		sessStmt := `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL`
+		// (#704 R71) the session-revoke UPDATE is the same swallow pattern
+		// #180 fixed for the refresh-token cascade three lines above: on
+		// failure the Redis Set + in-memory store below still let
+		// RevokeToken return nil, but the authoritative tier
+		// (sessions.revoked_at, read by IsTokenRevoked's DB tier and the
+		// session-management face) never converges - the revocation is lost
+		// after a Redis failover/restart. Warn, don't fail (multi-tier
+		// design, #42 hoist).
 		if p := s.rlsPool(); p != nil {
 			if tid, perr := uuid.Parse(getStringClaim(claims, "tenant_id")); perr == nil && tid != uuid.Nil {
 				tctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tid})
-				_, _ = rls.WithTenantExec(tctx, p, sessStmt, jti)
+				if _, err := rls.WithTenantExec(tctx, p, sessStmt, jti); err != nil {
+					slog.Warn("oauth: session revoke (tenant-scoped) failed", "err", err)
+				}
 			} else {
-				_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+				if _, err := s.pool.Exec(context.Background(), sessStmt, jti); err != nil {
+					slog.Warn("oauth: session revoke (tenant-less fallback) failed", "err", err)
+				}
 			}
 		} else {
-			_, _ = s.pool.Exec(context.Background(), sessStmt, jti)
+			if _, err := s.pool.Exec(context.Background(), sessStmt, jti); err != nil {
+				slog.Warn("oauth: session revoke failed", "err", err)
+			}
 		}
 	}
 
