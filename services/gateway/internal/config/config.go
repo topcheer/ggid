@@ -161,8 +161,16 @@ func Default() *Config {
 			"/api/v1/activity":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/exports":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			// Provisioning service handled by gateway stub (no separate service exists)
-			"/oauth":                            envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
-			"/saml":                             envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/oauth": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			// (#692 R67) SAML role split per router.go publicPaths' documented
+			// intent (SP at /saml/*, IdP at /saml/idp/*): the AUTH service hosts
+			// the real SP stack (metadata/acs/sso/config, saml_handler.go) while
+			// OAUTH hosts the IdP skeleton + the IdP-role SLO processor. Routing
+			// everything to OAUTH shadowed the real SP implementation - longest
+			// prefix keeps /saml/idp and /saml/slo on OAUTH.
+			"/saml/idp":                         envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/saml/slo":                         envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
+			"/saml":                             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/.well-known/openid-configuration": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
 			"/.well-known/oauth-authorization-server": envOrDefault("OAUTH_SERVICE_URL", "http://localhost:9005"),
 			"/.well-known/oauth-protected-resource":   envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
