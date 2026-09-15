@@ -9,15 +9,15 @@ import (
 
 // clientHealth represents the health status of an OAuth client.
 type clientHealth struct {
-	ClientID       string         `json:"client_id"`
-	ActiveTokens   int            `json:"active_tokens"`
-	RecentErrors   int            `json:"recent_errors_24h"`
-	ErrorRate      float64        `json:"error_rate_pct"`
-	CertStatus     string         `json:"cert_status"`
-	SecretStatus   string         `json:"secret_status"`
-	LastUsed       string         `json:"last_used"`
-	OverallHealth  string         `json:"overall_health"` // healthy, warning, critical
-	Checks         []map[string]any `json:"checks"`
+	ClientID      string           `json:"client_id"`
+	ActiveTokens  int              `json:"active_tokens"`
+	RecentErrors  int              `json:"recent_errors_24h"`
+	ErrorRate     float64          `json:"error_rate_pct"`
+	CertStatus    string           `json:"cert_status"`
+	SecretStatus  string           `json:"secret_status"`
+	LastUsed      string           `json:"last_used"`
+	OverallHealth string           `json:"overall_health"` // healthy, warning, critical
+	Checks        []map[string]any `json:"checks"`
 }
 
 var clientHealthStore = struct {
@@ -27,25 +27,25 @@ var clientHealthStore = struct {
 	"web-app": {
 		ClientID: "web-app", ActiveTokens: 320, RecentErrors: 2, ErrorRate: 0.6,
 		CertStatus: "valid", SecretStatus: "valid",
-		LastUsed: time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339),
+		LastUsed:      time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339),
 		OverallHealth: "healthy",
 	},
 	"mobile-ios": {
 		ClientID: "mobile-ios", ActiveTokens: 180, RecentErrors: 15, ErrorRate: 4.2,
 		CertStatus: "valid", SecretStatus: "expiring_soon",
-		LastUsed: time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339),
+		LastUsed:      time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339),
 		OverallHealth: "warning",
 	},
 	"admin-cli": {
 		ClientID: "admin-cli", ActiveTokens: 12, RecentErrors: 0, ErrorRate: 0.0,
 		CertStatus: "valid", SecretStatus: "valid",
-		LastUsed: time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339),
+		LastUsed:      time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339),
 		OverallHealth: "healthy",
 	},
 	"service-backend": {
 		ClientID: "service-backend", ActiveTokens: 5, RecentErrors: 42, ErrorRate: 12.5,
 		CertStatus: "expired", SecretStatus: "valid",
-		LastUsed: time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339),
+		LastUsed:      time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339),
 		OverallHealth: "critical",
 	},
 }}
@@ -53,7 +53,7 @@ var clientHealthStore = struct {
 // GET /api/v1/oauth/clients/{id}/health
 func handleClientHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -61,7 +61,7 @@ func handleClientHealth(w http.ResponseWriter, r *http.Request) {
 	clientID = strings.TrimSuffix(clientID, "/health")
 	clientID = strings.TrimSuffix(clientID, "/")
 	if clientID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "client_id is required"})
+		writeJSONError(w, r, http.StatusBadRequest, "client_id is required")
 		return
 	}
 
@@ -88,16 +88,16 @@ func handleClientHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"client_id":       health.ClientID,
-		"active_tokens":   health.ActiveTokens,
-		"recent_errors":   health.RecentErrors,
-		"error_rate_pct":  health.ErrorRate,
-		"cert_status":     health.CertStatus,
-		"secret_status":   health.SecretStatus,
-		"last_used":       health.LastUsed,
-		"overall_health":  health.OverallHealth,
-		"checks":          checks,
-		"checked_at":      time.Now().UTC().Format(time.RFC3339),
+		"client_id":      health.ClientID,
+		"active_tokens":  health.ActiveTokens,
+		"recent_errors":  health.RecentErrors,
+		"error_rate_pct": health.ErrorRate,
+		"cert_status":    health.CertStatus,
+		"secret_status":  health.SecretStatus,
+		"last_used":      health.LastUsed,
+		"overall_health": health.OverallHealth,
+		"checks":         checks,
+		"checked_at":     time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

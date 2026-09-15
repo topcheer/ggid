@@ -33,20 +33,20 @@ func handleClientCert(w http.ResponseWriter, r *http.Request) {
 	clientID = strings.TrimSuffix(clientID, "/cert-status")
 
 	if clientID == "" || strings.Contains(clientID, "/") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "client_id is required"})
+		writeJSONError(w, r, http.StatusBadRequest, "client_id is required")
 		return
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/rotate-cert") {
 		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 
 		// Generate ECDSA P-256 key pair for mTLS
 		privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "key generation failed"})
+			writeJSONError(w, r, http.StatusInternalServerError, "key generation failed")
 			return
 		}
 
@@ -89,7 +89,7 @@ func handleClientCert(w http.ResponseWriter, r *http.Request) {
 
 	// cert-status
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 

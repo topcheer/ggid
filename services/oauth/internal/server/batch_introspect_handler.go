@@ -21,7 +21,7 @@ type BatchIntrospectionResult struct {
 // Introspects multiple tokens in a single request using the real OAuthService.
 func handleBatchIntrospect(w http.ResponseWriter, r *http.Request, svc *service.OAuthService) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -30,11 +30,11 @@ func handleBatchIntrospect(w http.ResponseWriter, r *http.Request, svc *service.
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		writeJSONError(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	if len(req.TokenIDs) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token_ids required"})
+		writeJSONError(w, r, http.StatusBadRequest, "token_ids required")
 		return
 	}
 	// (#471 R264) cap the per-request fan-out (sibling cap convention:
@@ -42,7 +42,7 @@ func handleBatchIntrospect(w http.ResponseWriter, r *http.Request, svc *service.
 	// IntrospectToken (DB/JWT work); a 1MB body could otherwise queue
 	// tens of thousands of them.
 	if len(req.TokenIDs) > 100 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token_ids too many (max 100)"})
+		writeJSONError(w, r, http.StatusBadRequest, "token_ids too many (max 100)")
 		return
 	}
 

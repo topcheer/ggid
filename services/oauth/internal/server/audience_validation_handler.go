@@ -8,7 +8,7 @@ import (
 // POST /api/v1/oauth/tokens/validate-audience
 func handleValidateAudience(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
@@ -18,11 +18,11 @@ func handleValidateAudience(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		writeJSONError(w, r, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	if req.Token == "" || req.ResourceServer == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "token and resource_server required"})
+		writeJSONError(w, r, http.StatusBadRequest, "token and resource_server required")
 		return
 	}
 
