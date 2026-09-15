@@ -92,6 +92,23 @@ func buildVerifiedClaims(claims jwt.MapClaims) JWTCClaims {
 			}
 		}
 	}
+	// (#744 R492) Single funnel: every X-Scopes serialization point (the two
+	// proxy directors in router.go, the ZTNA router, RBAC gates) consumes the
+	// claims struct stored here via ExtractJWTClaims. Drop comma-carrying
+	// scope elements at the source: downstream gates Split(",") the joined
+	// header, so an element like "x,platform:admin" would re-split into a
+	// platform grant downstream while failing element-wise checks here.
+	// (The R491 boundary fix landed in JWTClaimExtraction, which turned out
+	// to be never mounted - this is the real funnel.)
+	if len(c.Scopes) > 0 {
+		safe := c.Scopes[:0]
+		for _, sc := range c.Scopes {
+			if !strings.Contains(sc, ",") {
+				safe = append(safe, sc)
+			}
+		}
+		c.Scopes = safe
+	}
 	if v, ok := claims["roles"].([]any); ok {
 		for _, r := range v {
 			if str, ok := r.(string); ok {
