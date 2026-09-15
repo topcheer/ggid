@@ -147,7 +147,10 @@ type CORSConfig struct {
 // DefaultCORSConfig returns a CORS config with strict-by-default origins.
 // In production, set CORS_ALLOWED_ORIGINS env var (comma-separated origins).
 // When no env var is set and not in dev mode, returns empty origins (CORS disabled).
-// In dev mode (GIN_MODE=debug or DEV_MODE=true), allows localhost origins.
+// In dev mode, allows localhost origins.
+// (#698 R69) security consent must NOT key on GIN_MODE: it is gin's logging
+// knob, so a routine GIN_MODE=debug (verbosity tuning) silently unlocked
+// credentialed localhost CORS in production. Aligned to the #687 canon.
 func DefaultCORSConfig() CORSConfig {
 	envOrigins := os.Getenv("CORS_ALLOWED_ORIGINS")
 	if envOrigins != "" {
@@ -240,9 +243,15 @@ func CORS(next http.Handler) http.Handler {
 	return CORSWithConfig(DefaultCORSConfig())(next)
 }
 
-// isDevMode returns true when GIN_MODE=debug or DEV_MODE=true.
+// isDevMode returns true under explicit dev consent (#687 canon): GGID_ENV
+// in {test,dev}, DEV_MODE=true, or GGID_DEV_MODE=true. GIN_MODE was removed
+// (#698 R69) - it is a logging-verbosity knob, not a security opt-in.
 func isDevMode() bool {
-	return os.Getenv("GIN_MODE") == "debug" || os.Getenv("DEV_MODE") == "true"
+	switch os.Getenv("GGID_ENV") {
+	case "test", "dev":
+		return true
+	}
+	return os.Getenv("DEV_MODE") == "true" || os.Getenv("GGID_DEV_MODE") == "true"
 }
 
 // devLocalhostOrigins returns common localhost origins for development.
