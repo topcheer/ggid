@@ -100,6 +100,10 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/auth/session-binding/config",      // (#719 R76)
 	"/api/v1/auth/session-timeout/config",      // (#719 R76)
 	"/api/v1/auth/webauthn/config",             // (#719 R76)
+	"/api/v1/auth/login-policy",                // (#719 R76 sa-49 follow-up) tenth face missed by the umbrella pass
+	"/api/v1/auth/password-policy",             // (#719 R76 sa-49) bare twin of the gated /password-policy/config
+	"/api/v1/auth/password/policy",             // (#719 R76 sa-49) console settings page face (admin JWT)
+	"/api/v1/security/password-policy",         // (#719 R76 sa-49) security-prefix twin; no /api/v1/security prefix existed
 	"/api/v1/identity/nhi/risk",                // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
 	"/api/v1/identity/nhi/risk-alerts",         // (#303 R124 sa-219 GAP-3) anchored: .../nhi/risk alone does not match risk-alerts (exact-or-slash anchoring)
 	"/api/v1/identity/nhi/",                    // (#306 R125) decommission arm + inventory: subsumes the two risk entries above

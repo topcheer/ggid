@@ -20,8 +20,9 @@ func TestLoginPolicyHandler(t *testing.T) {
 	loginPolicy = LoginPolicy{MaxAttempts: 5, LockoutDurationMinutes: 30}
 	loginPolicyMu.Unlock()
 
-	// GET
+	// GET (#719 R76 sa-49) handler now sits behind the platform:admin gate
 	req := httptest.NewRequest("GET", "/api/v1/auth/login-policy", nil)
+	req.Header.Set("X-Scopes", "platform:admin")
 	w := httptest.NewRecorder()
 	h.handleLoginPolicy(w, req)
 	if w.Code != http.StatusOK {
@@ -36,6 +37,7 @@ func TestLoginPolicyHandler(t *testing.T) {
 	// PUT valid
 	body := `{"max_attempts":10,"lockout_duration_minutes":60}`
 	req = httptest.NewRequest("PUT", "/api/v1/auth/login-policy", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "platform:admin")
 	w = httptest.NewRecorder()
 	h.handleLoginPolicy(w, req)
 	if w.Code != http.StatusOK {
@@ -45,6 +47,7 @@ func TestLoginPolicyHandler(t *testing.T) {
 	// PUT invalid — max_attempts < 1
 	body = `{"max_attempts":0,"lockout_duration_minutes":30}`
 	req = httptest.NewRequest("PUT", "/api/v1/auth/login-policy", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "platform:admin")
 	w = httptest.NewRecorder()
 	h.handleLoginPolicy(w, req)
 	if w.Code != http.StatusBadRequest {
@@ -53,6 +56,7 @@ func TestLoginPolicyHandler(t *testing.T) {
 
 	// Method not allowed
 	req = httptest.NewRequest("DELETE", "/api/v1/auth/login-policy", nil)
+	req.Header.Set("X-Scopes", "platform:admin")
 	w = httptest.NewRecorder()
 	h.handleLoginPolicy(w, req)
 	if w.Code != http.StatusMethodNotAllowed {

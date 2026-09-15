@@ -52,6 +52,20 @@ func TestAuthConfigUmbrella_Gates_R719(t *testing.T) {
 	r719Gate(t, "webauthn", s.handleWebAuthnConfig, true)
 	r719Gate(t, "email-template", s.handleEmailTemplateConfig, true)
 	r719Gate(t, "risk-scoring", s.handleRiskScoringConfig, true)
+	// (#719 sa-49 follow-up) tenth face + bare twins. login-policy is
+	// self-contained (200 leg assertable); the two password-policy twins
+	// reach into h.authSvc on the with-scope leg, which is nil in this
+	// bare-Handler harness - pin the 403 gate legs only there.
+	r719Gate(t, "login-policy", s.handleLoginPolicy, true)
+	if rr := r719Call(t, s.passwordPolicy, http.MethodGet, "", ""); rr.Code != http.StatusForbidden {
+		t.Fatalf("password-policy GET without scope: want 403, got %d", rr.Code)
+	}
+	if rr := r719Call(t, s.passwordPolicy, http.MethodPut, "tenant:admin", `{}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("password-policy PUT tenant scope only: want 403, got %d", rr.Code)
+	}
+	if rr := r719Call(t, s.securityPasswordPolicy, http.MethodPut, "", `{}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("security-password-policy PUT without scope: want 403, got %d", rr.Code)
+	}
 }
 
 func TestAuthConfigUmbrella_Bounds_R719(t *testing.T) {

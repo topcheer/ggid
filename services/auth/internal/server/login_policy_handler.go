@@ -22,6 +22,14 @@ var (
 
 // GET/PUT /api/v1/auth/login-policy
 func (h *Handler) handleLoginPolicy(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76 sa-49 follow-up) whole-handler platform:admin gate - this
+	// tenth face was missed by the umbrella pass: PUT mutates the shared
+	// in-memory loginPolicy with zero scope check while the gateway
+	// defaultAdminPrefixes had no /api/v1/auth/login-policy entry.
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		loginPolicyMu.RLock()

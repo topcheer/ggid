@@ -1788,6 +1788,15 @@ type PasswordPolicyConfigRequest struct {
 }
 
 func (h *Handler) passwordPolicy(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76 sa-49 follow-up) whole-handler platform:admin gate — the
+	// bare /api/v1/auth/password-policy + /api/v1/auth/password/policy
+	// routes bypassed the gate their /password-policy/config sibling has
+	// (password_policy_config.go:23); PUT/POST here drive real
+	// UpdatePasswordPolicy mutations.
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		policy := h.authSvc.PasswordPolicy()
@@ -3690,6 +3699,12 @@ func (h *Handler) sessionLimit(w http.ResponseWriter, r *http.Request) {
 // securityPasswordPolicy handles GET/PUT /api/v1/security/password-policy.
 // GET returns the current policy; PUT updates it at runtime.
 func (h *Handler) securityPasswordPolicy(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76 sa-49 follow-up) whole-handler platform:admin gate — bare
+	// twin of the auth password-policy face; runtime policy mutation.
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{
