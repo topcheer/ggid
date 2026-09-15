@@ -163,10 +163,35 @@ func RequireAdminScope(next http.Handler) http.Handler {
 			return
 		}
 
+		// (R489 sa-73) Platform-only gate runs BEFORE the IsAdminEndpoint
+		// early returns below (dynamic / static): four
+		// platformOnlyPaths entries (/api/v1/certificates, /oauth/jwks/
+		// rotate, /oauth/token-events/, /oauth/resource-allowed) have no
+		// defaultAdminPrefixes twin, so the in-branch checks were
+		// structurally unreachable for them - dead rows on this leg. This
+		// mirrors checkRouteScope's ordering (platform check precedes the
+		// admin branch). End-to-end was still fail-closed (backend gates +
+		// Director scope stripping); this restores the gateway layer.
+		claims := ExtractJWTClaims(r)
+		if isPlatformOnlyPath(r.URL.Path) {
+			if claims.Subject != "" {
+				if !hasPlatformAdminScope(claims.Scopes) {
+					writeAdminForbidden(w, r)
+					return
+				}
+			} else if scopes, ok := r.Context().Value(APIKeyScopesKey).([]string); ok && len(scopes) > 0 && !hasPlatformAdminScope(scopes) {
+				// Identified API-key caller without platform scope: 403 here.
+				// Unidentified callers (no JWT, no API key) defer to JWTAuth
+				// upstream - same pass-through contract the static admin leg
+				// always had (TestRequireAdminScope_PublicExempt).
+				writeAdminForbidden(w, r)
+				return
+			}
+		}
+
 		// Dynamic RBAC (ADR-dynamic-rbac): DB-driven route permissions take
 		// precedence when the resolver has data. Claims are extracted once and
 		// reused for both the dynamic and the fallback path.
-		claims := ExtractJWTClaims(r)
 		if res := getRBACResolver(); res != nil && res.Available() {
 			if claims.Subject == "" {
 				// SECURITY: API key requests (no JWT subject) must still be
