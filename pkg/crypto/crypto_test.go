@@ -37,8 +37,8 @@ func TestCrypto_HashPassword_VerifyPassword_RoundTrip(t *testing.T) {
 
 func TestCrypto_VerifyPassword_InvalidFormats(t *testing.T) {
 	tests := []struct {
-		name  string
-		hash  string
+		name   string
+		hash   string
 		errSub string
 	}{
 		{"invalid format", "not-a-hash", "invalid hash format"},
@@ -238,4 +238,57 @@ func TestCrypto_HashKey(t *testing.T) {
 	if string(k1) == string(k3) {
 		t.Error("different inputs should produce different hashes")
 	}
+}
+
+// (#720 R76) deterministic backup-code lookup helpers.
+func TestCrypto_BackupCodeHelpers_R720(t *testing.T) {
+	h1 := HashBackupCode("ABCD-2345")
+	h2 := HashBackupCode("ABCD-2345")
+	if h1 != h2 {
+		t.Fatal("HashBackupCode not deterministic")
+	}
+	if !strings.HasPrefix(h1, BackupCodeHashPrefix) {
+		t.Fatalf("hash lacks %s prefix: %q", BackupCodeHashPrefix, h1)
+	}
+	if !MatchBackupCodeHash("ABCD-2345", h1) {
+		t.Fatal("round-trip match failed")
+	}
+	if MatchBackupCodeHash("ABCD-2346", h1) {
+		t.Fatal("wrong code matched")
+	}
+	if MatchBackupCodeHash("ABCD-2345", "hmac1:not-actual-hex") {
+		t.Fatal("malformed stored hash matched")
+	}
+
+	// Pepper change invalidates stored hashes (peppered HMAC). SetPepper("")
+	// is a no-op by design, so switch between two real peppers.
+	orig := pepperSnapshot()
+	SetPepper("r720-pepper-a")
+	a := HashBackupCode("ABCD-2345")
+	SetPepper("r720-pepper-b")
+	b := HashBackupCode("ABCD-2345")
+	if a == b {
+		t.Fatal("hashes under different peppers identical")
+	}
+	if MatchBackupCodeHash("ABCD-2345", a) {
+		t.Fatal("hash from pepper A matched under pepper B")
+	}
+	SetPepper(orig)
+
+	// Legacy classification: this repo emits "argon2id$..." (no leading $).
+	if !IsLegacyBackupCodeHash("argon2id$2$19456$1$abc.def") {
+		t.Fatal("repo-format argon2 hash not classified legacy")
+	}
+	if !IsLegacyBackupCodeHash("$argon2id$v=19$m=65536$abc") {
+		t.Fatal("PHC-format argon2 hash not classified legacy")
+	}
+	if IsLegacyBackupCodeHash(h1) {
+		t.Fatal("hmac1 hash misclassified legacy")
+	}
+}
+
+func pepperSnapshot() string {
+	pepperMu.RLock()
+	defer pepperMu.RUnlock()
+	return string(pepper)
 }
