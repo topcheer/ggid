@@ -1389,9 +1389,11 @@ type ReloadFunc func() (*config.Config, error)
 
 // handleGetRoutes returns the current route table as JSON.
 func (gw *Gateway) handleGetRoutes(w http.ResponseWriter, _ *http.Request) {
+	// (#714 R74 sa-40 F1) build the payload under RLock, Encode outside -
+	// a stalled admin client used to block inside Encode while holding
+	// RLock, starving gw.mu writers (reload/toggle/SetSysconfigStore) -
+	// same writer-starvation family as #693/#690.
 	gw.mu.RLock()
-	defer gw.mu.RUnlock()
-
 	routes := make([]RouteInfo, 0, len(gw.cfg.Routes))
 	for prefix, backend := range gw.cfg.Routes {
 		ri := RouteInfo{
@@ -1404,11 +1406,13 @@ func (gw *Gateway) handleGetRoutes(w http.ResponseWriter, _ *http.Request) {
 		}
 		routes = append(routes, ri)
 	}
+	version := gw.routeVersion
+	gw.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(RoutesResponse{
 		Routes:  routes,
-		Version: gw.routeVersion,
+		Version: version,
 	})
 }
 
@@ -1502,9 +1506,9 @@ func (gw *Gateway) hasPlatformAdminScope(r *http.Request) bool {
 }
 
 func (gw *Gateway) handleAdminRoutes(w http.ResponseWriter, _ *http.Request) {
+	// (#714 R74 sa-40 F1) snapshot under RLock, Encode outside (values are
+	// plain strings/bools - no pointers into guarded state).
 	gw.mu.RLock()
-	defer gw.mu.RUnlock()
-
 	routes := make([]AdminRouteInfo, 0, len(gw.cfg.Routes))
 	for prefix, backend := range gw.cfg.Routes {
 		ri := AdminRouteInfo{
@@ -1520,19 +1524,23 @@ func (gw *Gateway) handleAdminRoutes(w http.ResponseWriter, _ *http.Request) {
 		}
 		routes = append(routes, ri)
 	}
+	version := gw.routeVersion
+	gw.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"routes":  routes,
-		"version": gw.routeVersion,
+		"version": version,
 	})
 }
 
 // handleAdminStats returns aggregated per-backend statistics.
 func (gw *Gateway) handleAdminStats(w http.ResponseWriter, _ *http.Request) {
+	// (#714 R74 sa-40 F1) snapshot under RLock, Encode outside. The stats
+	// collector Snapshot() takes only its own lock (no gw.mu acquisition),
+	// so calling it under RLock is safe; the built response owns its
+	// *BackendStats pointers (freshly allocated, values copied).
 	gw.mu.RLock()
-	defer gw.mu.RUnlock()
-
 	resp := &AdminStatsResponse{
 		Backends: make(map[string]*BackendStats),
 	}
@@ -1560,6 +1568,7 @@ func (gw *Gateway) handleAdminStats(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 	}
+	gw.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
