@@ -135,3 +135,35 @@ func TestAuthConfigUmbrella_Bounds_R719(t *testing.T) {
 		t.Fatalf("adaptive valid: want 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+// (#719 R482 sa-50 F1) the security-password-policy twin got its gate in
+// dfcc31395 but no bounds - unlike its UpdatePasswordPolicy sibling it wrote
+// the raw struct into SetPasswordPolicy. Pin the PUT bounds.
+func TestSecurityPasswordPolicy_PutBounds_R482(t *testing.T) {
+	s := &Handler{}
+	bad := []string{
+		`{"min_length":0,"max_attempts":5,"history_count":3}`,
+		`{"min_length":129,"max_attempts":5,"history_count":3}`,
+		`{"min_length":8,"max_attempts":0,"history_count":3}`,
+		`{"min_length":8,"max_attempts":1001,"history_count":3}`,
+		`{"min_length":8,"max_attempts":5,"history_count":-1}`,
+		`{"min_length":8,"max_attempts":5,"history_count":51}`,
+	}
+	for _, body := range bad {
+		if rr := r719Call(t, s.securityPasswordPolicy, http.MethodPut, "platform:admin", body); rr.Code != http.StatusBadRequest {
+			t.Fatalf("out-of-bounds body must 400, got %d for %s", rr.Code, body)
+		}
+	}
+	// blacklist entry-count and per-entry caps
+	many := `{"min_length":8,"max_attempts":5,"history_count":3,"blacklist":[` + strings.Repeat(`"x",`, 256) + `"x"]}`
+	if rr := r719Call(t, s.securityPasswordPolicy, http.MethodPut, "platform:admin", many); rr.Code != http.StatusBadRequest {
+		t.Fatalf("257-entry blacklist must 400, got %d", rr.Code)
+	}
+	long := strings.Repeat("y", 129)
+	if rr := r719Call(t, s.securityPasswordPolicy, http.MethodPut, "platform:admin",
+		`{"min_length":8,"max_attempts":5,"history_count":3,"blacklist":["`+long+`"]}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("129-char blacklist entry must 400, got %d", rr.Code)
+	}
+	// in-bounds reachability is proven by the bounds check NOT firing before
+	// the nil-authSvc deref: a body inside all caps cannot produce 400.
+}

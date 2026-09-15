@@ -3727,6 +3727,33 @@ func (h *Handler) securityPasswordPolicy(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
+		// (#719 R482 sa-50 F1) dfcc31395 added the gate but no bounds -
+		// this twin bypassed the UpdatePasswordPolicy clamp its sibling has
+		// (auth_service.go:706 hard-clamps MinLength 1..128). min_length=0
+		// disabled the complexity floor outright (password_service.go:51);
+		// huge values bricked password changes; blacklist was unbounded.
+		if policy.MinLength < 1 || policy.MinLength > 128 {
+			writeError(w, http.StatusBadRequest, "min_length must be 1-128")
+			return
+		}
+		if policy.MaxAttempts < 1 || policy.MaxAttempts > 1000 {
+			writeError(w, http.StatusBadRequest, "max_attempts must be 1-1000")
+			return
+		}
+		if policy.HistoryCount < 0 || policy.HistoryCount > 50 {
+			writeError(w, http.StatusBadRequest, "history_count must be 0-50")
+			return
+		}
+		if len(policy.Blacklist) > 256 {
+			writeError(w, http.StatusBadRequest, "blacklist allows at most 256 entries")
+			return
+		}
+		for _, b := range policy.Blacklist {
+			if len(b) == 0 || len(b) > 128 {
+				writeError(w, http.StatusBadRequest, "blacklist entries must be 1-128 chars")
+				return
+			}
+		}
 		newPolicy := conf.PasswordPolicy{
 			MinLength:      policy.MinLength,
 			RequireUpper:   policy.RequireUpper,
