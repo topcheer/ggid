@@ -1942,6 +1942,13 @@ func validateTimeSpan(w http.ResponseWriter, start, end *time.Time) bool {
 // alerts are dropped (alerting is lossy-tolerant, the pool is not).
 var alertDispatchSem = make(chan struct{}, 8)
 
+// directDispatchSem (#703 R70) bounds the DIRECT dispatch goroutines in
+// dispatchAlert (direct webhook POST + email log): #160 bounded the DB-webhook
+// path and #668 the InsertEvent path, but these two spawn points remained
+// unbounded - an event storm against a slow webhook endpoint accumulated
+// goroutines. Non-blocking acquire, drop-tolerant (#160 semantics).
+var directDispatchSem = make(chan struct{}, 64)
+
 // severityRank maps severity names to comparable numeric values.
 var severityRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
 
@@ -1967,7 +1974,14 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 
 	// Fire webhook (async, non-blocking)
 	if webhookURL != "" && isSafeWebhookURL(webhookURL) {
+		select { // (#703 R70) non-blocking; drop when saturated
+		case directDispatchSem <- struct{}{}:
+		default:
+			slog.Warn("direct webhook dispatch dropped: saturated")
+			return
+		}
 		go func() {
+			defer func() { <-directDispatchSem }()
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("goroutine panic", "location", "fireWebhook", "error", r)
@@ -2057,7 +2071,14 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 
 	// Email notification would use the email package; log for now
 	if emailTo != "" {
+		select { // (#703 R70) non-blocking; drop when saturated
+		case directDispatchSem <- struct{}{}:
+		default:
+			slog.Warn("email dispatch dropped: saturated")
+			return
+		}
 		go func() {
+			defer func() { <-directDispatchSem }()
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("goroutine panic", "location", "emailAlert", "error", r)
