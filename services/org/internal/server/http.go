@@ -445,9 +445,12 @@ func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, or
 	case http.MethodGet:
 		// SECURITY: use caller's verified tenant ID, not query param
 		tid := s.getTenantID(r)
+		// (#709 R72) was a hardcoded List(1,100) with zero paging params and
+		// no total: tenant member directories silently truncated at 100.
+		page, limit := parsePageParams(r, 100)
 		members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
 			TenantID: tid, OrgID: &orgID,
-		}, 1, 100)
+		}, page, limit)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -456,7 +459,12 @@ func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, or
 		for i, m := range members {
 			result[i] = membershipToJSON(m)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"members": result})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"members":   result,
+			"page":      page,
+			"limit":     limit,
+			"truncated": len(members) == limit, // (#709 R72) honest truncation signal
+		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -553,9 +561,10 @@ func (s *HTTPServer) handleOrgAccessMatrix(w http.ResponseWriter, r *http.Reques
 	// Try memberships table (actual table name in DB)
 	_ = s.orgSvc // keep reference
 	// Use memberSvc to list members
+	amPage, amLimit := parsePageParams(r, 100) // (#709 R72) was hardcoded 1,100
 	memList, memErr := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
 		TenantID: org.TenantID, OrgID: &orgID,
-	}, 1, 100)
+	}, amPage, amLimit)
 	if memErr == nil {
 		for _, m := range memList {
 			members = append(members, member{
@@ -572,7 +581,8 @@ func (s *HTTPServer) handleOrgAccessMatrix(w http.ResponseWriter, r *http.Reques
 		"org_name":      org.Name,
 		"subtree_count": len(orgs),
 		"members":       members,
-		"member_count":  len(members),
+		"member_count":  len(members), // count of the returned page (#709 R72)
+		"truncated":     len(members) == amLimit,
 	})
 }
 
@@ -1088,6 +1098,22 @@ func membershipToJSON(m *domain.Membership) map[string]any {
 }
 
 // ===== JSON converters =====
+
+// parsePageParams (#709 R72) reads ?page/?limit with defaults and the
+// service-side 200 clamp; invalid values fall back to defaults.
+func parsePageParams(r *http.Request, defLimit int) (int, int) {
+	page, limit := 1, defLimit
+	if v, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && v >= 1 {
+		page = v
+	}
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v >= 1 {
+		if v > 200 {
+			v = 200 // MembershipService clamp
+		}
+		limit = v
+	}
+	return page, limit
+}
 
 func orgToJSON(o *domain.Organization) map[string]any {
 	m := map[string]any{
