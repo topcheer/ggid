@@ -79,7 +79,13 @@ func (s *HTTPServer) handleExportSchedule(w http.ResponseWriter, r *http.Request
 
 	now := time.Now().UTC()
 	sched := ExportSchedule{
-		ScheduleID:    fmt.Sprintf("exp-%d", now.UnixNano()%100000),
+		// (#700 R69) schedules mint exps- while jobs keep exp-: both used
+		// exp- (jobs = full UnixNano, schedules = UnixNano%100000), so a
+		// schedule id was byte-indistinguishable from a job id and clients
+		// could not type-discriminate (the /download/{id} path parses ids
+		// without type context). No consumer filters on the literal prefix
+		// (verified), so the split is wire-compatible.
+		ScheduleID:    fmt.Sprintf("exps-%d", now.UnixNano()%100000),
 		Format:        req.Format,
 		ScheduleCron:  req.ScheduleCron,
 		Filters:       req.Filters,
