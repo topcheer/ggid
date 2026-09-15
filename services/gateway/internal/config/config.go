@@ -144,12 +144,20 @@ func Default() *Config {
 			"/api/v1/security":          envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/admin":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/admin/rls":         envOrDefault("IDENTITY_SERVICE_URL", "http://localhost:9002"), // (#697 R68) RLS enable/status/test implemented only in identity (http.go:310-312) and published in openapi.yaml:164-178; keys/rotate shape mismatch left recorded
-			"/api/v1/admin/audit":       envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/admin/threats":     envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/certificates":      envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/compliance":        envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/settings":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/mcp":               envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
+			// (#712 R73) KB-034 Vault/KMS + backup faces are implemented ONLY
+			// in identity (http.go:333-339), published in openapi.yaml:45-59
+			// and have console UI (/admin/secrets) - but /api/v1/admin routes
+			// to auth, which registers neither: all six paths 404ed via the
+			// gateway and were reachable only direct. Longest-prefix split,
+			// same pattern as admin/rls.
+			"/api/v1/admin/secrets": envOrDefault("IDENTITY_SERVICE_URL", "http://localhost:9002"),
+			"/api/v1/admin/backups": envOrDefault("IDENTITY_SERVICE_URL", "http://localhost:9002"),
+			"/api/v1/admin/audit":   envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/admin/threats": envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/certificates":  envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/compliance":    envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/settings":      envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/mcp":           envOrDefault("MCP_SERVICE_URL", "http://localhost:9060"),
 			// Frontend calls without service prefix — need rewrite rules in router
 			"/api/v1/api-keys":             envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/access-keys":          envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
