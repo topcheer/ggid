@@ -84,6 +84,27 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
+		// (#701 R70) same-family canon as schedule_collect_handler (:60-63):
+		// frequency whitelist (invalid falls back to weekly), report_type
+		// length cap, recipients bounded. This face previously persisted
+		// free text straight into JSONB.
+		if req.Frequency != "daily" && req.Frequency != "weekly" && req.Frequency != "monthly" {
+			req.Frequency = "weekly"
+		}
+		if len(req.ReportType) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "report_type exceeds 64 characters")
+			return
+		}
+		if len(req.Recipients) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "recipients exceeds 100 entries")
+			return
+		}
+		for _, rc := range req.Recipients {
+			if len(rc) > 254 {
+				writeJSONError(w, http.StatusBadRequest, "recipient exceeds 254 characters")
+				return
+			}
+		}
 		schedID := uuid.New().String()
 		sched := map[string]any{
 			"id":          schedID,

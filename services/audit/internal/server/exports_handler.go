@@ -62,6 +62,12 @@ func (s *HTTPServer) handleExportsV2(w http.ResponseWriter, r *http.Request) {
 		if req.Format == "" {
 			req.Format = "csv"
 		}
+		// (#701 R70) enum gate mirroring the #528 D4 canon (sibling
+		// export_schedule_handler gates json|csv; this face was missed).
+		if req.Format != "json" && req.Format != "csv" {
+			writeJSONError(w, http.StatusBadRequest, "format must be json or csv")
+			return
+		}
 		job := ExportJobV2{
 			ID:        fmt.Sprintf("exp-%d", time.Now().UnixNano()),
 			Name:      req.Name,
@@ -72,6 +78,12 @@ func (s *HTTPServer) handleExportsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		exportJobsV2Mu.Lock()
 		exportJobsV2 = append(exportJobsV2, job)
+		// (#702 R70) bounded retention (#560 cap-1000 canon, #489 evict-oldest
+		// family): an authenticated tenant could previously grow the in-memory
+		// job history (and the GET list response) without limit until restart.
+		if len(exportJobsV2) > 1000 {
+			exportJobsV2 = exportJobsV2[len(exportJobsV2)-1000:]
+		}
 		exportJobsV2Mu.Unlock()
 		writeJSON(w, http.StatusCreated, job)
 
