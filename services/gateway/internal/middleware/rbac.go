@@ -91,6 +91,15 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/auth/password-pepper/",            // (#308 R126) pepper swap breaks all password/API-key verification - platform-critical
 	"/api/v1/auth/conditional-access/policies", // (#309 R126) CAP CRUD feeds the CAE session-revoking scanner (evaluate stays any-auth)
 	"/api/v1/auth/cae/",                        // (#309 R126) CAE trigger CRUD + manual run: session-revocation control surface
+	"/api/v1/auth/adaptive-auth/config",        // (#719 R76) auth config PUT/GET umbrella - in-service gate mirrors
+	"/api/v1/auth/email-template/config",       // (#719 R76)
+	"/api/v1/auth/geo-fencing/config",          // (#719 R76)
+	"/api/v1/auth/lockout-policy/config",       // (#719 R76)
+	"/api/v1/auth/mfa/challenge-config",        // (#719 R76) mfa/factors prefix does NOT cover challenge-config
+	"/api/v1/auth/risk-scoring/config",         // (#719 R76)
+	"/api/v1/auth/session-binding/config",      // (#719 R76)
+	"/api/v1/auth/session-timeout/config",      // (#719 R76)
+	"/api/v1/auth/webauthn/config",             // (#719 R76)
 	"/api/v1/identity/nhi/risk",                // (#303 R124) NHI risk scan/alerts: real PG writes (risk scores + behavioral baselines)
 	"/api/v1/identity/nhi/risk-alerts",         // (#303 R124 sa-219 GAP-3) anchored: .../nhi/risk alone does not match risk-alerts (exact-or-slash anchoring)
 	"/api/v1/identity/nhi/",                    // (#306 R125) decommission arm + inventory: subsumes the two risk entries above

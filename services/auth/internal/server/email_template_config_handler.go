@@ -19,6 +19,13 @@ type EmailTemplateConfigResult struct {
 }
 
 func (h *Handler) handleEmailTemplateConfig(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76) whole-handler platform:admin gate (#713/#716 canon) -
+	// the GET face fabricated demo templates (incl. a {{totp_secret}}
+	// body) readable by any authenticated user.
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

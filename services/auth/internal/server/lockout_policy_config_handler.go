@@ -15,6 +15,11 @@ type LockoutPolicyConfig struct {
 }
 
 func (h *Handler) handleLockoutPolicyConfig(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76) whole-handler platform:admin gate (#713/#716 canon).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		result := LockoutPolicyConfig{
@@ -37,6 +42,24 @@ func (h *Handler) handleLockoutPolicyConfig(w http.ResponseWriter, r *http.Reque
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
+		}
+		// (#719) field bounds.
+		if req.MaxFailedAttempts < 1 || req.MaxFailedAttempts > 1000 ||
+			req.LockoutDurationMins < 1 || req.LockoutDurationMins > 1440 ||
+			req.CaptchaTriggerAfter < 0 || req.CaptchaTriggerAfter > 1000 ||
+			req.AutoUnlockAfterMins < 0 || req.AutoUnlockAfterMins > 1440 {
+			writeError(w, http.StatusBadRequest, "lockout values out of range (attempts 1..1000, duration 1..1440, captcha 0..1000, unlock 0..1440)")
+			return
+		}
+		if len(req.PerEndpointConfig) > 64 {
+			writeError(w, http.StatusBadRequest, "per_endpoint_config exceeds 64 entries")
+			return
+		}
+		for k, v := range req.PerEndpointConfig {
+			if len(k) > 128 || v < 1 || v > 1000 {
+				writeError(w, http.StatusBadRequest, "per_endpoint_config entry out of bounds")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})

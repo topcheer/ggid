@@ -15,6 +15,13 @@ type SessionTimeoutConfig struct {
 }
 
 func (h *Handler) handleSessionTimeoutConfig(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76 sa-44 F1) whole-handler platform:admin gate per the
+	// #713/#716 canon - the PUT arm echoed the decoded config back as
+	// "updated" with zero scope check (any authenticated user).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		result := SessionTimeoutConfig{
@@ -37,6 +44,24 @@ func (h *Handler) handleSessionTimeoutConfig(w http.ResponseWriter, r *http.Requ
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request")
 			return
+		}
+		// (#719) field bounds before echoing back.
+		if req.IdleTimeoutMinutes < 1 || req.IdleTimeoutMinutes > 1440 ||
+			req.AbsoluteTimeoutHours < 1 || req.AbsoluteTimeoutHours > 720 ||
+			req.WarningBeforeMinutes < 0 || req.WarningBeforeMinutes > 1440 ||
+			req.GracePeriodOnMobile < 0 || req.GracePeriodOnMobile > 1440 {
+			writeError(w, http.StatusBadRequest, "timeout values out of range (minutes 1..1440, hours 1..720, warning/grace 0..1440)")
+			return
+		}
+		if len(req.PerRoleOverride) > 64 {
+			writeError(w, http.StatusBadRequest, "per_role_override exceeds 64 entries")
+			return
+		}
+		for k, v := range req.PerRoleOverride {
+			if len(k) > 128 || v < 1 || v > 1440 {
+				writeError(w, http.StatusBadRequest, "per_role_override entry out of bounds")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})

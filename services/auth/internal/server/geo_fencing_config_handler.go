@@ -19,6 +19,11 @@ type GeoFencingRule struct {
 }
 
 func (h *Handler) handleGeoFencingConfig(w http.ResponseWriter, r *http.Request) {
+	// (#719 R76) whole-handler platform:admin gate (#713/#716 canon).
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		result := GeoFencingConfig{
@@ -39,6 +44,43 @@ func (h *Handler) handleGeoFencingConfig(w http.ResponseWriter, r *http.Request)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request")
 			return
+		}
+		// (#719) field bounds + enums.
+		if len(req.Rules) > 256 {
+			writeError(w, http.StatusBadRequest, "rules exceed 256 entries")
+			return
+		}
+		for _, rule := range req.Rules {
+			if len(rule.Country) > 64 || len(rule.Region) > 64 || len(rule.Action) > 32 {
+				writeError(w, http.StatusBadRequest, "rule country/region/action out of bounds")
+				return
+			}
+			switch rule.Action {
+			case "allow", "deny", "require_mfa", "step_up":
+			default:
+				writeError(w, http.StatusBadRequest, "rule.action must be allow|deny|require_mfa|step_up")
+				return
+			}
+			if len(rule.CIDRs) > 32 {
+				writeError(w, http.StatusBadRequest, "rule cidr_ranges exceed 32 entries")
+				return
+			}
+			for _, c := range rule.CIDRs {
+				if len(c) > 64 {
+					writeError(w, http.StatusBadRequest, "cidr entry exceeds 64 chars")
+					return
+				}
+			}
+		}
+		if len(req.WhitelistIPs) > 256 {
+			writeError(w, http.StatusBadRequest, "whitelist_ips exceeds 256 entries")
+			return
+		}
+		for _, ip := range req.WhitelistIPs {
+			if len(ip) > 64 {
+				writeError(w, http.StatusBadRequest, "whitelist_ip entry exceeds 64 chars")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "config": req})
