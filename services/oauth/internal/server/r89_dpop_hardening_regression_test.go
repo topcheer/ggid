@@ -24,7 +24,7 @@ func (e *errMapRepo) Get(context.Context, string, string) (map[string]any, error
 func (e *errMapRepo) Store(context.Context, string, string, map[string]any) error {
 	return nil
 }
-func (e *errMapRepo) List(context.Context, string) ([]map[string]any, error) {
+func (e *errMapRepo) List(context.Context, string, int) ([]map[string]any, error) {
 	return nil, stderrors.New("pg down")
 }
 func (e *errMapRepo) ListByKey(context.Context, string, string, string, int) ([]map[string]any, error) {

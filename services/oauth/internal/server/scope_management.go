@@ -68,7 +68,8 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var scopes []*CustomScope
 		if mapRepoVar != nil {
-			rows, lerr := mapRepoVar.List(r.Context(), "oauth_custom_scopes")
+			// (#721 R76) bounded scan on the append-only scopes table.
+			rows, lerr := mapRepoVar.List(r.Context(), "oauth_custom_scopes", 500)
 			if lerr != nil {
 				// (#627 R44) DB fault fabricated {"scopes":[],"count":0} (#622 family).
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load scopes"})

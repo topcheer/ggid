@@ -74,7 +74,9 @@ func handleAgentReviewList(w http.ResponseWriter, r *http.Request) {
 	}
 	var list []map[string]any
 	if mapRepoVar != nil {
-		list, _ = mapRepoVar.List(r.Context(), "oauth_agent_reviews")
+		// (#721 R76) bounded scan — the drift/review jobs append without
+		// limit, so the whole-table encode grew linearly with table size.
+		list, _ = mapRepoVar.List(r.Context(), "oauth_agent_reviews", 500)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(list)
@@ -90,15 +92,19 @@ func handleAgentReviewGet(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, r, http.StatusBadRequest, "agent id required")
 		return
 	}
-	agentID := parts[4]
+	// (#721) last segment, matching handleAgentReviewUpdate - parts[4] was
+	// "reviews" on the /api/v1/agents/reviews/{id} route, so the single-get
+	// face always fell through to 404.
+	agentID := parts[len(parts)-1]
 	if mapRepoVar != nil {
-		rows, _ := mapRepoVar.List(r.Context(), "oauth_agent_reviews")
+		// (#721 R76) single-row pushdown instead of full-table List +
+		// app-side linear scan (ListByKey pushes data->>'agent_id' into
+		// SQL, #176 R70 canon).
+		rows, _ := mapRepoVar.ListByKey(r.Context(), "oauth_agent_reviews", "agent_id", agentID, 1)
 		for _, row := range rows {
-			if aid, ok := row["agent_id"].(string); ok && aid == agentID {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(row)
-				return
-			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(row)
+			return
 		}
 	}
 	writeJSONError(w, r, http.StatusNotFound, "review not found")

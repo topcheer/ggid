@@ -41,7 +41,7 @@ var errMapNotFound = errors.New("map repo: not found")
 type oauthMapRepoAPI interface {
 	EnsureSchema(ctx context.Context) error
 	Store(ctx context.Context, table, id string, data map[string]any) error
-	List(ctx context.Context, table string) ([]map[string]any, error)
+	List(ctx context.Context, table string, limit int) ([]map[string]any, error)
 	ListByKey(ctx context.Context, table, key, value string, limit int) ([]map[string]any, error)
 	Get(ctx context.Context, table, id string) (map[string]any, error)
 	Delete(ctx context.Context, table, id string) error
@@ -143,7 +143,13 @@ func (r *oauthMapRepo) Store(ctx context.Context, table, id string, data map[str
 	return err
 }
 
-func (r *oauthMapRepo) List(ctx context.Context, table string) ([]map[string]any, error) {
+func (r *oauthMapRepo) List(ctx context.Context, table string, limit int) ([]map[string]any, error) {
+	// (#721 R76 sa-45 P2-1) limit is mandatory: every caller must bound the
+	// append-only table scan (drift/review jobs grow these tables without
+	// bound). limit <= 0 falls back to the conservative default.
+	if limit <= 0 {
+		limit = 500
+	}
 	if r.pool == nil {
 		if r.fallback == nil {
 			return []map[string]any{}, nil
@@ -164,12 +170,15 @@ func (r *oauthMapRepo) List(ctx context.Context, table string) ([]map[string]any
 		if result == nil {
 			return []map[string]any{}, nil
 		}
+		if len(result) > limit {
+			result = result[:limit]
+		}
 		return result, nil
 	}
 	if !isValidIdentifier(table) {
 		return nil, fmt.Errorf("invalid table name")
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC`, table))
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id, data, created_at FROM %s ORDER BY created_at DESC LIMIT %d`, table, limit))
 	if err != nil {
 		return nil, err
 	}
@@ -332,5 +341,5 @@ func (r *oauthMapRepo) StoreCustomScope(ctx context.Context, scopeName string, d
 }
 
 func (r *oauthMapRepo) ListCustomScopes(ctx context.Context) ([]map[string]any, error) {
-	return r.List(ctx, "oauth_custom_scopes")
+	return r.List(ctx, "oauth_custom_scopes", 500)
 }
