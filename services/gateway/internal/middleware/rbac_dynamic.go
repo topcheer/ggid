@@ -31,8 +31,13 @@ const (
 type routePermRow struct {
 	RoleName string `json:"role_name"`
 	RoleKey  string `json:"role_key"`
-	Prefix   string `json:"route_prefix"`
-	Level    string `json:"permission_level"`
+	// (R490 N1) lowercased twins, derived once at snapshot build (see
+	// storeSnapshot) so the per-request CheckAccess loop does pure map
+	// lookups with zero allocations on the hot path.
+	roleNameLower string
+	roleKeyLower  string
+	Prefix        string `json:"route_prefix"`
+	Level         string `json:"permission_level"`
 	// TenantID is provenance only - which tenant's system role seeded the
 	// row) — matching is deliberately tenant-agnostic (#80 R36) - every
 	// row here is a system_role row and all per-tenant seeds grant the
@@ -263,6 +268,13 @@ type errRBAC string
 func (e errRBAC) Error() string { return string(e) }
 
 func (r *RBACResolver) storeSnapshot(rows []routePermRow) {
+	// (R490 N1) normalize role keys once here - the only funnel both the
+	// DB scan and the Redis decode pass through. The slice is shared with
+	// the caller, so in-place mutation covers the returned rows too.
+	for i := range rows {
+		rows[i].roleNameLower = strings.ToLower(rows[i].RoleName)
+		rows[i].roleKeyLower = strings.ToLower(rows[i].RoleKey)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshot = rows
@@ -426,7 +438,8 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 			adminProtected = true
 		}
 		// Same longest prefix: keep the highest grant among the user's roles.
-		if userRoles[strings.ToLower(row.RoleName)] || userRoles[strings.ToLower(row.RoleKey)] {
+		// (R490 N1) pre-normalized at snapshot build - zero alloc lookups.
+		if userRoles[row.roleNameLower] || userRoles[row.roleKeyLower] {
 			if lvl := permLevelRank(row.Level); lvl > grant {
 				grant = lvl
 			}
