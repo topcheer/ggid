@@ -1712,6 +1712,15 @@ func FilterSafeScopes(scopes []string) []string {
 		if sc == "" {
 			continue
 		}
+		// (R491 #744) charset gate: a scope element carrying a comma (or
+		// any char outside the token charset) survives the prefix blocklist
+		// below, then gets Join(",")-serialized into X-Scopes where every
+		// downstream Split(",") gate re-splits it - "x,platform:admin"
+		// became a platform grant downstream while failing gateway checks.
+		// Reject at issuance: scope tokens are [A-Za-z0-9_:.\\-]+.
+		if !isValidScopeToken(sc) {
+			continue
+		}
 		// SECURITY: Case-insensitive comparison — gateway uses ToLower/EqualFold
 		// to check admin scopes, so "Platform:admin" would pass gateway checks
 		// while bypassing this filter if compared case-sensitively.
@@ -1724,6 +1733,25 @@ func FilterSafeScopes(scopes []string) []string {
 		filtered = append(filtered, sc)
 	}
 	return filtered
+}
+
+// isValidScopeToken reports whether a scope element is safe to embed in the
+// whitespace-separated JWT scope claim and the comma-joined X-Scopes header:
+// it must contain no comma, no whitespace, and no control/header-unsafe
+// characters (R491 #744).
+func isValidScopeToken(sc string) bool {
+	if sc == "" {
+		return false
+	}
+	for _, r := range sc {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '_' || r == ':' || r == '.' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func joinScopes(scopes []string) string {
