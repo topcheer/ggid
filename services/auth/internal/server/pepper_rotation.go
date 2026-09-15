@@ -35,7 +35,10 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 	// swap breaks VerifyPassword for every existing Argon2id hash (no
 	// dual-pepper migration), taking password login AND API-key auth down
 	// with it. Reachable by ANY authenticated tenant user before this gate.
-	if !hasAdminScope(r) {
+	// (R487 sa-65) tightened admin -> platform: the swap is process-global
+	// (every tenant at once), so a tenant:admin here is a whole-platform
+	// kill-switch - mirrors the credentials/rotation + jwks/rotate policy.
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -85,7 +88,8 @@ func (h *Handler) handlePepperRotate(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handlePepperStatus(w http.ResponseWriter, r *http.Request) {
 	// (#308 R126 sa-227) mirror gate: the status read leaks the pepper
 	// prefix + rotation timestamps - defense-in-depth with the gateway prefix.
-	if !hasAdminScope(r) {
+	// (R487 sa-65) admin -> platform, symmetric with the rotate gate.
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
