@@ -30,6 +30,16 @@ type Certificate struct {
 // GET /api/v1/certificates — list certificates
 // POST /api/v1/certificates/sign — sign/create a new certificate
 func (h *Handler) handleCertificatesV2(w http.ResponseWriter, r *http.Request) {
+	// (R488 sa-70) certificate-family face was the only ungated one left:
+	// key_rotation (#736) and pepper (#738) are platform-gated, the
+	// trust-store twin has had hasAdminScope since #424 R219 - this V2
+	// face had NOTHING, exposing an unauthenticated RSA-2048 signing
+	// oracle (50-150ms CPU per call) on the #410 direct-connect leg.
+	// Signing keys are platform-level key management, same policy family.
+	if !hasPlatformAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch {
 	case r.URL.Path == "/api/v1/certificates" && r.Method == http.MethodGet:
 		certs := []Certificate{
@@ -107,7 +117,10 @@ func (h *Handler) handleCertificatesV2(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case strings.HasPrefix(r.URL.Path, "/api/v1/certificates/") && r.Method == http.MethodDelete:
-		w.WriteHeader(http.StatusNoContent)
+		// (R488 sa-70) this face has no backing store - the old bare 204
+		// pretended a delete happened. Honest 501 until a real store lands
+		// (canon: fake implementations must fail honestly).
+		writeError(w, http.StatusNotImplemented, "certificate deletion is not implemented")
 
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

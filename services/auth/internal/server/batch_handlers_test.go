@@ -155,8 +155,9 @@ func TestFeatureFlagsHandler(t *testing.T) {
 func TestCertificatesV2Handler(t *testing.T) {
 	h := &Handler{}
 
-	// GET
+	// GET (platform gate since R488 #739)
 	req := httptest.NewRequest("GET", "/api/v1/certificates", nil)
+	req.Header.Set("X-Scopes", "platform:admin")
 	w := httptest.NewRecorder()
 	h.handleCertificatesV2(w, req)
 	if w.Code != http.StatusOK {
@@ -166,6 +167,7 @@ func TestCertificatesV2Handler(t *testing.T) {
 	// POST sign
 	body := `{"name":"test-cert","type":"TLS","domain":"test.local","cn":"test.local"}`
 	req = httptest.NewRequest("POST", "/api/v1/certificates/sign", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "platform:admin")
 	w = httptest.NewRecorder()
 	h.handleCertificatesV2(w, req)
 	if w.Code != http.StatusCreated {
