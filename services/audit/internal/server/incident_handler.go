@@ -331,6 +331,17 @@ func (s *HTTPServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (#715 R74 sa-39 P2-1) resolve half missed the #119 R50 create-side
+		// caps - notes/by ride whole into audit_incidents and the list
+		// endpoint decodes every row (200 x ~1MB amplification).
+		if len(req.ResolutionNotes) > 10<<10 {
+			writeJSONError(w, http.StatusBadRequest, "resolution_notes too long (max 10KB)")
+			return
+		}
+		if len(req.ResolvedBy) > 255 {
+			writeJSONError(w, http.StatusBadRequest, "resolved_by too long (max 255)")
+			return
+		}
 
 		// (#534 A1 R309) parse gate mirroring the handleEventByID canon -
 		// malformed ids must answer 400, not 500 after a DB round-trip.

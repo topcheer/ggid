@@ -68,6 +68,14 @@ func (s *HTTPServer) handleExportsV2(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "format must be json or csv")
 			return
 		}
+		// (#715 R74 sa-39 P2-2) name rides whole into the in-memory job table
+		// and the GET list echo - #702 capped entry COUNT, not per-entry size
+		// (1000 x ~1MB ≈ 1GB). Sibling canon: incident title 255, alert rule
+		// name 128.
+		if len(req.Name) > 255 {
+			writeJSONError(w, http.StatusBadRequest, "name too long (max 255)")
+			return
+		}
 		job := ExportJobV2{
 			ID:        fmt.Sprintf("exp-%d", time.Now().UnixNano()),
 			Name:      req.Name,

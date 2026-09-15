@@ -82,6 +82,21 @@ func (s *HTTPServer) handleSIEMForwarderConfig(w http.ResponseWriter, r *http.Re
 			writeJSONError(w, http.StatusBadRequest, "backoff_seconds must be within 1..600")
 			return
 		}
+		// (#715 R74 sa-39 P2-3) same-struct fields the #639 bounds missed:
+		// zero/negative circuit-breaker and health-check values answered
+		// "updated" while the four fields above were bounded.
+		if req.CircuitBreaker.FailureThreshold < 1 || req.CircuitBreaker.FailureThreshold > 1000 {
+			writeJSONError(w, http.StatusBadRequest, "circuit_breaker.failure_threshold must be within 1..1000")
+			return
+		}
+		if req.CircuitBreaker.ResetTimeoutSecs < 1 || req.CircuitBreaker.ResetTimeoutSecs > 86400 {
+			writeJSONError(w, http.StatusBadRequest, "circuit_breaker.reset_timeout_seconds must be within 1..86400")
+			return
+		}
+		if req.HealthCheckIntervalSecs < 1 || req.HealthCheckIntervalSecs > 86400 {
+			writeJSONError(w, http.StatusBadRequest, "health_check_interval_seconds must be within 1..86400")
+			return
+		}
 		if len(req.Destinations) > 50 {
 			writeJSONError(w, http.StatusBadRequest, "too many destinations (max 50)")
 			return
