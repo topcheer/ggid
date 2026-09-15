@@ -92,8 +92,20 @@ func GetConfig(ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uu
 	if defaultConfig != nil {
 		return &ResolvedConfig{*defaultConfig, "default"}, nil
 	}
-	return nil, fmt.Errorf("no config found for key %q at any scope", key)
+	return nil, errNoConfigForKey(key)
 }
+
+// errNoConfigForKey wraps ErrNoConfig with the key context; classify with
+// errors.Is (never by message text).
+func errNoConfigForKey(key string) error {
+	return fmt.Errorf("%w for key %q at any scope", ErrNoConfig, key)
+}
+
+// ErrNoConfig reports that a key has no enabled row at any scope and no
+// code default was supplied. Callers must classify with errors.Is rather
+// than matching the message text (R482 sa-51 F3: a wording tweak silently
+// disabled the auth-side degraded-vs-unconfigured classification).
+var ErrNoConfig = errors.New("no config found")
 
 // IsAvailable checks if a provider config exists and is enabled at any scope.
 func IsAvailable(ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uuid.UUID, clientID *string) bool {

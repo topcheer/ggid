@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/google/uuid"
@@ -28,12 +30,12 @@ type MFAEnforcementConfig struct {
 
 // BrandingConfig holds UI branding for per-scope customization.
 type BrandingConfig struct {
-	LogoURL       string `json:"logo_url,omitempty"`
-	PrimaryColor  string `json:"primary_color,omitempty"`
+	LogoURL        string `json:"logo_url,omitempty"`
+	PrimaryColor   string `json:"primary_color,omitempty"`
 	SecondaryColor string `json:"secondary_color,omitempty"`
-	FontFamily    string `json:"font_family,omitempty"`
-	DefaultMode   string `json:"default_mode,omitempty"` // light/dark
-	CustomDomain  string `json:"custom_domain,omitempty"`
+	FontFamily     string `json:"font_family,omitempty"`
+	DefaultMode    string `json:"default_mode,omitempty"` // light/dark
+	CustomDomain   string `json:"custom_domain,omitempty"`
 }
 
 // AuditRetentionConfig holds retention policy per scope.
@@ -83,12 +85,21 @@ func SetAuditRetention(ctx context.Context, pool *pgxpool.Pool, scope hierarchy.
 }
 
 // getHierarchical is a generic helper that resolves config via hierarchy.
+// (R482 sa-51 F1) the R195 degraded-observability fix landed only in the
+// password getter - during a DB outage every key below silently swapped
+// tenant config for code defaults with zero logging: cors_config,
+// mfa_enforcement, branding, audit_retention, login_policy, rate_limit,
+// breach_check. The fallback stays (availability), the silence does not.
 func getHierarchical[T any](ctx context.Context, pool *pgxpool.Pool, key string, tenantID *uuid.UUID, clientID *string, def T) T {
 	if pool == nil {
 		return def
 	}
 	resolved, err := hierarchy.GetConfig(ctx, pool, key, tenantID, clientID, nil)
 	if err != nil || resolved == nil {
+		if err != nil && !errors.Is(err, hierarchy.ErrNoConfig) {
+			slog.Error("hierarchical config lookup degraded; using code default",
+				"key", key, "tenant_id", tenantID, "error", err)
+		}
 		return def
 	}
 	var cfg T

@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/google/uuid"
@@ -30,6 +32,12 @@ func GetSessionConfig(ctx context.Context, pool *pgxpool.Pool, tenantID *uuid.UU
 	}
 	resolved, err := hierarchy.GetConfig(ctx, pool, "session_config", tenantID, clientID, nil)
 	if err != nil || resolved == nil {
+		// (R482 sa-51 F1) same degraded-observability canon as the password
+		// getter - DB outage must not silently swap tenant session policy.
+		if err != nil && !errors.Is(err, hierarchy.ErrNoConfig) {
+			slog.Error("hierarchical session config lookup degraded; using code default",
+				"tenant_id", tenantID, "error", err)
+		}
 		return def
 	}
 	var cfg SessionConfig
@@ -55,6 +63,11 @@ func GetTokenConfig(ctx context.Context, pool *pgxpool.Pool, tenantID *uuid.UUID
 	}
 	resolved, err := hierarchy.GetConfig(ctx, pool, "token_config", tenantID, clientID, nil)
 	if err != nil || resolved == nil {
+		// (R482 sa-51 F1) same degraded-observability canon.
+		if err != nil && !errors.Is(err, hierarchy.ErrNoConfig) {
+			slog.Error("hierarchical token config lookup degraded; using code default",
+				"tenant_id", tenantID, "error", err)
+		}
 		return def
 	}
 	var cfg TokenConfig

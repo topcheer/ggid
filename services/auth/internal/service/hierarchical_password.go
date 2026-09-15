@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/google/uuid"
@@ -34,13 +34,13 @@ func GetPasswordPolicyHierarchical(ctx context.Context, pool *pgxpool.Pool, tena
 
 	resolved, err := hierarchy.GetConfig(ctx, pool, "password_policy", tenantID, clientID, nil)
 	if err != nil || resolved == nil {
-		// (#R195 ledger V1) since GetConfig now distinguishes a genuinely
-		// unconfigured key (no row anywhere) from a DEGRADED store, log the
-		// degraded case: silently swapping a tenant's strict policy for the
-		// code default during a DB outage was invisible. The fallback itself
-		// stays (password operations must remain available) but it is now
-		// observable.
-		if err != nil && !strings.Contains(err.Error(), "no config found") {
+		// (#R195 ledger V1, R482 F3 sentinel switch) since GetConfig now
+		// distinguishes a genuinely unconfigured key (no row anywhere) from
+		// a DEGRADED store, log the degraded case: silently swapping a
+		// tenant's strict policy for the code default during a DB outage was
+		// invisible. The fallback itself stays (password operations must
+		// remain available) but it is now observable.
+		if err != nil && !errors.Is(err, hierarchy.ErrNoConfig) {
 			slog.Error("hierarchical password policy lookup degraded; using code default",
 				"tenant_id", tenantID, "error", err)
 		}

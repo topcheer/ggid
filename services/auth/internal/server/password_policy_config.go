@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
@@ -73,11 +74,17 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 
 		cfg := service.GetPasswordPolicyHierarchical(r.Context(), pool, tenantID, clientID, defaultCfg)
 
-		// Check source
-		resolved, _ := hierarchy.GetConfig(r.Context(), pool, "password_policy", tenantID, clientID, nil)
+		// Check source. (R482 sa-51 F2) the error was previously discarded
+		// (`_`): during a DB outage GET answered "source":"default" even
+		// when the tenant/instance had a configured policy, misleading
+		// admins into PUT-ing a new one. Distinguish degraded from absent.
 		source := "default"
-		if resolved != nil {
+		resolved, srcErr := hierarchy.GetConfig(r.Context(), pool, "password_policy", tenantID, clientID, nil)
+		switch {
+		case srcErr == nil && resolved != nil:
 			source = resolved.Source
+		case srcErr != nil && !errors.Is(srcErr, hierarchy.ErrNoConfig):
+			source = "unavailable"
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
