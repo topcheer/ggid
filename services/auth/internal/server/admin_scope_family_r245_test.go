@@ -24,9 +24,9 @@ func TestKeyRotation_GETArmsRequireAdminScope(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s: unscoped GET got %d want 403", arm.handler, w.Code)
 		}
-		// with tenant:admin the gate passes (503 = repo nil, gate proven open)
+		// with platform:admin the gate passes (503 = repo nil, gate proven open)
 		req2 := httptest.NewRequest(http.MethodGet, arm.path, nil)
-		req2.Header.Set("X-Scopes", "tenant:admin")
+		req2.Header.Set("X-Scopes", "platform:admin") // (R487) key rotation gates are platform-level now
 		w2 := httptest.NewRecorder()
 		if arm.handler == "list" {
 			h.handleKeyList(w2, req2)

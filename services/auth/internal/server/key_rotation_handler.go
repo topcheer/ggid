@@ -205,7 +205,8 @@ func (h *Handler) handleKeyList(w http.ResponseWriter, r *http.Request) {
 	// (#456 R245) same #421 R218 defense-in-depth as the rotate POST: the
 	// active-key list (incl. jwt_signing kid) is platform control-plane
 	// reconnaissance material - not for unauthenticated callers.
-	if !hasAdminScope(r) {
+	// (R487 sa-65) admin -> platform, symmetric with the rotate gate.
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -234,7 +235,10 @@ func (h *Handler) handleKeyRotate(w http.ResponseWriter, r *http.Request) {
 	// (#421 R218) defense-in-depth: the gateway admin prefix protects
 	// routed traffic, but rotating JWT-signing/SCEP-CA/webhook-HMAC keys
 	// deserves the in-service predicate too (#416/#418 convention).
-	if !hasAdminScope(r) {
+	// (R487 sa-65) admin -> platform: keys are instance-global, the gateway
+	// mirrors this route as platform-only - the #410 direct-connect leg is
+	// all this gate defends, so it must not be weaker than the mirror.
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
@@ -267,7 +271,8 @@ func (h *Handler) handleKeyHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// (#456 R245) rotation timeline = key-lifecycle reconnaissance; gate
 	// matches the rotate POST's in-service predicate.
-	if !hasAdminScope(r) {
+	// (R487 sa-65) admin -> platform, symmetric with the rotate gate.
+	if !hasPlatformAdminScope(r) {
 		writeError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
