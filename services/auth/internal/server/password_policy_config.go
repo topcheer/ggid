@@ -26,10 +26,13 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	pool := h.getPool()
-	if pool == nil {
+	if pool == nil && r.Method != http.MethodPut {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
 	}
+	// (R485 sa-59 F4) for PUT the pool check runs AFTER authorization: a
+	// tenant:admin escalation attempt must get 403, not a 503 that hides
+	// whether the scope gate would have fired.
 
 	// SECURITY: Only allow operating on the caller's own tenant (from gateway JWT).
 	callerTenant := r.Header.Get("X-Tenant-ID")
@@ -110,14 +113,23 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 			scope = hierarchy.ScopeInstance
 		}
 
-		// (#158/#247) admin gate enforced at handler entry - scope dispatch
-		// below only decides WHERE the policy lands.
+		// (R485 sa-59 F4) instance/app rows resolve for EVERY tenant
+		// (hierarchy step 3) - writing them is a platform action. A
+		// tenant:admin PUT with the scope field omitted used to default to
+		// instance scope and weaken the global policy from inside one
+		// tenant.
+		if scope != hierarchy.ScopeTenant && !hasPlatformAdminScope(r) {
+			writeError(w, http.StatusForbidden, "instance/app scope requires platform:admin")
+			return
+		}
 
 		var tenantID *uuid.UUID
 		if body.TenantID != "" {
 			// SECURITY: Verify caller's tenant matches requested tenant.
+			// (R485 sa-59 F4) cross-tenant writes are platform-level: a
+			// foreign tenant:admin used to pass via hasAdminScope.
 			if body.TenantID != callerTenant {
-				if !hasAdminScope(r) {
+				if !hasPlatformAdminScope(r) {
 					writeError(w, http.StatusForbidden, "cannot modify other tenants' password policy")
 					return
 				}
@@ -152,6 +164,10 @@ func (h *Handler) handlePasswordPolicyConfig(w http.ResponseWriter, r *http.Requ
 			return
 		}
 
+		if pool == nil {
+			writeError(w, http.StatusServiceUnavailable, "database not configured")
+			return
+		}
 		if err := service.SetPasswordPolicyHierarchical(r.Context(), pool, scope, tenantID, clientID, body.Policy); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to save policy")
 			return

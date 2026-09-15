@@ -30,7 +30,6 @@ import (
 	"github.com/ggid/ggid/pkg/social"
 	"github.com/ggid/ggid/pkg/sysconfig"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
-	"github.com/ggid/ggid/services/auth/internal/conf"
 	"github.com/ggid/ggid/services/auth/internal/repository"
 	"github.com/ggid/ggid/services/auth/internal/service"
 	"github.com/ggid/ggid/services/auth/internal/tap"
@@ -3787,17 +3786,21 @@ func (h *Handler) securityPasswordPolicy(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
-		newPolicy := conf.PasswordPolicy{
-			MinLength:      policy.MinLength,
-			RequireUpper:   policy.RequireUpper,
-			RequireLower:   policy.RequireLower,
-			RequireDigit:   policy.RequireDigit,
-			RequireSpecial: policy.RequireSpecial,
-			Blacklist:      policy.Blacklist,
-			HistoryCount:   policy.HistoryCount,
-			MaxAttempts:    policy.MaxAttempts,
-		}
-		h.authSvc.SetPasswordPolicy(newPolicy)
+		// (R485 sa-59 F1) merge, not replace: this face used to construct a
+		// whole new conf.PasswordPolicy, silently zeroing MaxLength (the
+		// long-password DoS bound), LockDuration (bruteforce lockout
+		// window) and MaxAgeDays (password aging) on every save. Mirror
+		// the bare lockout face's read-modify-write semantics.
+		cur := h.authSvc.PasswordPolicy()
+		cur.MinLength = policy.MinLength
+		cur.RequireUpper = policy.RequireUpper
+		cur.RequireLower = policy.RequireLower
+		cur.RequireDigit = policy.RequireDigit
+		cur.RequireSpecial = policy.RequireSpecial
+		cur.Blacklist = policy.Blacklist
+		cur.HistoryCount = policy.HistoryCount
+		cur.MaxAttempts = policy.MaxAttempts
+		h.authSvc.SetPasswordPolicy(cur)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "updated",
 			"policy": h.authSvc.GetPasswordPolicy(),
