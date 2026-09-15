@@ -284,7 +284,12 @@ func getBrokerSecret() string {
 // a tenant or platform admin scope (#87 R39).
 func sbHasAdminScope(scopes string) bool {
 	for _, sc := range strings.Split(scopes, ",") {
-		switch strings.TrimSpace(sc) {
+		// (R490) case-insensitive, aligned with the gateway's ToLower-based
+		// hasAdminScope/hasPlatformAdminScope (#463 family): a mixed-case
+		// scope previously passed the gateway but was denied here - the two
+		// layers rendered opposite verdicts for the same token (fail-closed
+		// direction, but inconsistent).
+		switch strings.ToLower(strings.TrimSpace(sc)) {
 		case "platform:admin", "tenant:admin":
 			return true
 		}
