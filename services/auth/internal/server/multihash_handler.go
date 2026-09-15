@@ -57,6 +57,14 @@ func rehashPassword(password, oldHash string) (*MultiHashVerifyResponse, error) 
 // handleMultiHashVerify tests a password against a multi-format hash.
 // POST /api/v1/auth/multi-hash/verify
 func (h *Handler) handleMultiHashVerify(w http.ResponseWriter, r *http.Request) {
+	// (#745 R491) Same admin gate as the rehash twin (#402 R208): verify
+	// runs the client-supplied hash through the full KDF - without the gate
+	// any self-registered user could feed a $scrypt$ with attacker-chosen
+	// N/r/p and exhaust auth-service memory (the very process login runs in).
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

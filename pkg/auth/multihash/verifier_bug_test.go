@@ -45,8 +45,8 @@ func TestVerifyPHCArgon2id_ParameterOrderBug(t *testing.T) {
 	salt := []byte("phcsalt1234567")
 
 	// Create hash with different t and mem values
-	iter := 3      // t = iterations
-	mem := 65536   // m = memory
+	iter := 3    // t = iterations
+	mem := 65536 // m = memory
 	p := 2
 	hashed := argon2.IDKey([]byte(pw), salt, uint32(iter), uint32(mem), uint8(p), 32)
 
@@ -180,13 +180,18 @@ func TestVerifyArgon2id_MalformedInputs(t *testing.T) {
 // BUG 5: verifyPBKDF2 and verifyScrypt don't validate iteration counts
 func TestVerifyPBKDF2_InvalidIterations(t *testing.T) {
 	tests := []struct {
-		name        string
-		iterations  int
-		shouldFail  bool
+		name       string
+		iterations int
+		shouldFail bool
 	}{
 		{"zero iterations", 0, true},
 		{"negative iterations", -1, true},
-		{"very large iterations", 999999999, false}, // Should accept but be slow
+		// (#745 R491) 999,999,999 iterations is now rejected by the DoS
+		// cap (2M) - the old "accept but be slow" expectation WAS the
+		// CPU-exhaustion hole this cap closes.
+		{"very large iterations", 999999999, true},
+		{"above cap", 2_000_001, true},
+		{"at cap", 2_000_000, false}, // boundary: allowed
 	}
 
 	for _, tt := range tests {

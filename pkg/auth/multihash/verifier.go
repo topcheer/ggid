@@ -113,6 +113,12 @@ func verifyPBKDF2(password, encoded string) (bool, error) {
 	if _, err := fmt.Sscanf(parts[2], "%d", &iterations); err != nil || iterations < 1 {
 		return false, fmt.Errorf("pbkdf2: invalid iterations: %w", err)
 	}
+	// (#745 R491) DoS cap: iterations and digest length come from the
+	// (possibly client-supplied) hash string; unbounded values turn the
+	// verify endpoint into a CPU-exhaustion primitive.
+	if iterations > 2_000_000 {
+		return false, fmt.Errorf("pbkdf2: excessive iterations")
+	}
 
 	saltStr := parts[3]
 	hashStr := parts[4]
@@ -140,6 +146,9 @@ func verifyPBKDF2(password, encoded string) (bool, error) {
 	if len(expectedHash) == 0 {
 		return false, fmt.Errorf("pbkdf2: empty digest")
 	}
+	if len(expectedHash) > 128 { // (#745 R491) digest-length DoS cap
+		return false, fmt.Errorf("pbkdf2: excessive digest length")
+	}
 
 	// Determine hash function by variant in parts[1].
 	h := sha256.New
@@ -166,6 +175,12 @@ func verifyScrypt(password, encoded string) (bool, error) {
 	}
 	if _, err := fmt.Sscanf(parts[4], "%d", &p); err != nil {
 		return false, fmt.Errorf("scrypt: invalid p: %w", err)
+	}
+	// (#745 R491) DoS cap: scrypt memory = 128*N*r bytes, all three factors
+	// come from the hash string - N=2^24/r=32 would allocate 64GB in one
+	// Key call. Legit hashes sit at N<=2^20, r<=8, p<=1 (OWASP N=2^17 r=8).
+	if N > 1<<20 || r > 32 || p > 8 {
+		return false, fmt.Errorf("scrypt: excessive parameters")
 	}
 
 	saltStr := parts[5]
@@ -251,6 +266,11 @@ func verifyGGIDArgon2id(password, encoded string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("argon2id: invalid GGID format: %w", err)
 	}
+	// (#745 R491) DoS cap: mem is the argon2 memory parameter in KiB -
+	// unbounded values let a crafted hash OOM the process.
+	if iter > 16 || mem > 1<<20 || par > 8 {
+		return false, fmt.Errorf("argon2id: excessive parameters")
+	}
 
 	// saltB64 may contain the hash after a dot
 	parts := strings.SplitN(saltB64, ".", 2)
@@ -309,6 +329,10 @@ func verifyPHCArgon2id(password, encoded string) (bool, error) {
 		case "p":
 			p = val
 		}
+	}
+	// (#745 R491) DoS cap, same bounds as the GGID format above.
+	if mem > 1<<20 || t > 16 || p > 8 {
+		return false, fmt.Errorf("argon2id: excessive PHC parameters")
 	}
 
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
