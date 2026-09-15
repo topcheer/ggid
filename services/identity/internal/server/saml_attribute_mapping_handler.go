@@ -22,6 +22,11 @@ type AttributeMappingResult struct {
 }
 
 func (h *HTTPHandler) handleSAMLAttributeMapping(w http.ResponseWriter, r *http.Request) {
+	// (#716 R75 sa-43 residue) whole-handler platform:admin gate (#713 canon).
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		result := AttributeMappingResult{}
@@ -45,6 +50,27 @@ func (h *HTTPHandler) handleSAMLAttributeMapping(w http.ResponseWriter, r *http.
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
+		}
+		// (#716 R75) PUT field bounds.
+		if len(req.Mappings) > 256 {
+			writeJSONError(w, http.StatusBadRequest, "too many mappings (max 256)")
+			return
+		}
+		for _, m := range req.Mappings {
+			if len(m.SourceAttribute) > 255 || len(m.TargetField) > 255 || len(m.TransformRule) > 255 {
+				writeJSONError(w, http.StatusBadRequest, "mapping field too long (max 255)")
+				return
+			}
+			if len(m.PerIdpOverride) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "too many per_idp_override entries (max 64)")
+				return
+			}
+			for k, v := range m.PerIdpOverride {
+				if len(k) > 128 || len(v) > 128 {
+					writeJSONError(w, http.StatusBadRequest, "per_idp_override entry too long (max 128)")
+					return
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated", "count": len(req.Mappings)})

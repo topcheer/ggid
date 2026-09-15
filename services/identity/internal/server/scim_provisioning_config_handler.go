@@ -19,6 +19,12 @@ type ProvisioningConfig struct {
 }
 
 func (h *HTTPHandler) handleSCIMProvisioningConfig(w http.ResponseWriter, r *http.Request) {
+	// (#716 R75 sa-43 residue) same canon as the #713 R74 config gates:
+	// platform-global echo config - whole-handler platform:admin gate.
+	if !platformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform:admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		result := ProvisioningConfig{
@@ -39,6 +45,35 @@ func (h *HTTPHandler) handleSCIMProvisioningConfig(w http.ResponseWriter, r *htt
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
+		}
+		// (#716 R75) PUT field bounds.
+		if len(req.Endpoint) > 512 {
+			writeJSONError(w, http.StatusBadRequest, "endpoint too long (max 512)")
+			return
+		}
+		if req.SyncDirection != "" && req.SyncDirection != "inbound" && req.SyncDirection != "outbound" && req.SyncDirection != "bidirectional" {
+			writeJSONError(w, http.StatusBadRequest, "sync_direction must be inbound, outbound or bidirectional")
+			return
+		}
+		if len(req.MappingRules) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "too many mapping_rules (max 64)")
+			return
+		}
+		for k, v := range req.MappingRules {
+			if len(k) > 128 || len(v) > 128 {
+				writeJSONError(w, http.StatusBadRequest, "mapping_rules entry too long (max 128)")
+				return
+			}
+		}
+		if len(req.Triggers) > 32 {
+			writeJSONError(w, http.StatusBadRequest, "too many triggers (max 32)")
+			return
+		}
+		for _, t := range req.Triggers {
+			if len(t) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "trigger entry too long (max 64)")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "updated"})
