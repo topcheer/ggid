@@ -5,6 +5,8 @@ import (
 	"math"
 	"net/http"
 	"strings"
+
+	"github.com/ggid/ggid/pkg/errors"
 )
 
 // POST /api/v1/auth/password-entropy/check
@@ -28,8 +30,10 @@ func (h *Handler) handlePasswordEntropy(w http.ResponseWriter, r *http.Request) 
 	// (#746 R491) same 256-char cap as checkPasswordStrengthGate (#737 R487):
 	// this handler runs a full rune-map scan over the input - 1MB of
 	// adversarial input costs linear time plus a huge map.
+	// (#746 R492) error envelope unified with the strength twin
+	// (password_strength_api.go): same family, same code value.
 	if len(req.Password) > 256 {
-		writeError(w, http.StatusBadRequest, "password exceeds maximum length of 256 characters")
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "VALIDATION_ERROR", "password too long for entropy estimation")
 		return
 	}
 
