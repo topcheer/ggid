@@ -95,7 +95,12 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 			}
 
 			// If no secret configured, allow (dev mode without InternalAuth).
+			// (#233 R482) production-family envs fail closed instead.
 			if len(cfg.Secret) == 0 {
+				if internalAuthFailClosedEnv() {
+					deny(w, r, "internal auth not configured")
+					return
+				}
 				warnEmptyInternalAuthSecret("InternalAuth")
 				next.ServeHTTP(w, r)
 				return
@@ -260,6 +265,16 @@ func DefaultWhitelist() []string {
 // is written by the gateway metering flusher) must not rely on the
 // gateway being the only ingress.
 func InternalAuthPaths(cfg InternalAuthConfig, paths ...string) func(http.Handler) http.Handler {
+	if len(cfg.Secret) == 0 && internalAuthFailClosedEnv() {
+		// (#233 R482) production-family env with no secret: deny everything
+		// rather than warn-and-pass-through.
+		log.Printf("ERROR: InternalAuthPaths misconfigured: empty internal secret under GGID_ENV=%q - failing closed", os.Getenv("GGID_ENV"))
+		return func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deny(w, r, "internal auth not configured")
+			})
+		}
+	}
 	if len(cfg.Secret) == 0 {
 		warnEmptyInternalAuthSecret("InternalAuthPaths")
 		return func(next http.Handler) http.Handler { return next }
@@ -285,6 +300,25 @@ func InternalAuthPaths(cfg InternalAuthConfig, paths ...string) func(http.Handle
 // them, internal_auth_test.go Secret:nil), but a production misconfiguration
 // now leaves a single visible WARNING in the log - mirroring the dev-secret
 // WARNING above. One line per process, whichever site trips first.
+// internalAuthFailClosedEnv reports whether the running environment must
+// fail closed when no internal secret is configured. Explicit production-
+// family GGID_ENV values (prod/production/live/staging) deny instead of the
+// historical warn-and-pass-through; dev/test/empty keep the legacy
+// pass-through so local runs and unit tests that build handlers without a
+// secret keep working (#233 R482 constructor-level hardening - the
+// LoadInternalSecret loader already log.Fatal's these envs, this closes
+// the direct-construction bypass).
+func internalAuthFailClosedEnv() bool {
+	switch os.Getenv("GGID_ENV") {
+	case "prod", "production", "live", "staging":
+		return true
+	default:
+		return false
+	}
+}
+
+// warnEmptyInternalAuthSecret logs (once) that a site is running without
+// internal auth. In fail-closed environments callers deny instead.
 var warnEmptyInternalAuthSecretOnce sync.Once
 
 func warnEmptyInternalAuthSecret(site string) {
@@ -294,6 +328,17 @@ func warnEmptyInternalAuthSecret(site string) {
 }
 
 func InternalAuthPathOnly(cfg InternalAuthConfig) func(http.Handler) http.Handler {
+	if len(cfg.Secret) == 0 && internalAuthFailClosedEnv() {
+		// (#233 R482) production-family env with no secret: deny everything
+		// rather than warn-and-pass-through (direct-construction bypass of
+		// the LoadInternalSecret loader guard).
+		log.Printf("ERROR: InternalAuthPathOnly misconfigured: empty internal secret under GGID_ENV=%q - failing closed", os.Getenv("GGID_ENV"))
+		return func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deny(w, r, "internal auth not configured")
+			})
+		}
+	}
 	if len(cfg.Secret) == 0 {
 		warnEmptyInternalAuthSecret("InternalAuthPathOnly")
 		return func(next http.Handler) http.Handler { return next }

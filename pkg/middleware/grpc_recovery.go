@@ -58,6 +58,10 @@ func GRPCInternalAuthStream(cfg InternalAuthConfig) grpc.StreamServerInterceptor
 	}
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if len(cfg.Secret) == 0 {
+			// (#233 R482) production-family envs fail closed.
+			if internalAuthFailClosedEnv() {
+				return status.Errorf(codes.PermissionDenied, "internal auth not configured")
+			}
 			warnEmptyInternalAuthSecret("GRPCInternalAuthStream")
 			return handler(srv, ss)
 		}
@@ -101,6 +105,10 @@ func GRPCInternalAuthUnary(cfg InternalAuthConfig) grpc.UnaryServerInterceptor {
 	}
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if len(cfg.Secret) == 0 {
+			// (#233 R482) production-family envs fail closed.
+			if internalAuthFailClosedEnv() {
+				return nil, status.Errorf(codes.PermissionDenied, "internal auth not configured")
+			}
 			warnEmptyInternalAuthSecret("GRPCInternalAuthUnary")
 			return handler(ctx, req)
 		}
