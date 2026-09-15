@@ -110,10 +110,20 @@ func (s *HTTPServer) handleFullTree(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	orgs, err := s.orgSvc.List(r.Context(), tenantID, 1, 500)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
-		return
+	// (#694 R67) orgSvc.List clamps pageSize>200 to 50 - the old single
+	// List(1,500) built the tree from at most 50 orgs. Page at the valid
+	// cap until exhausted, bounded at 2000.
+	var orgs []*domain.Organization
+	for page := 1; len(orgs) < 2000; page++ {
+		pageOrgs, err := s.orgSvc.List(r.Context(), tenantID, page, 200)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
+			return
+		}
+		orgs = append(orgs, pageOrgs...)
+		if len(pageOrgs) < 200 {
+			break
+		}
 	}
 
 	// Build nested tree structure
@@ -1320,27 +1330,40 @@ func (s *HTTPServer) handleOrgStats(w http.ResponseWriter, r *http.Request, orgI
 		return
 	}
 
-	// Count members
-	members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
-		TenantID: tenantID, OrgID: &orgID,
-	}, 1, 1000)
-	if err != nil {
-		// (#622 R42) error was dropped: member count fabricated as 0 on store fault.
-		writeJSONError(w, http.StatusInternalServerError, "failed to load members")
-		return
+	// Count members - (#694 R67) memberSvc.List clamps >200 to 50, so the
+	// old List(1,1000) undercounted at 50+; page+count, bounded at 10000.
+	memberCount := 0
+	for page := 1; memberCount < 10000; page++ {
+		pageMembers, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
+			TenantID: tenantID, OrgID: &orgID,
+		}, page, 200)
+		if err != nil {
+			// (#622 R42) error was dropped: member count fabricated as 0 on store fault.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load members")
+			return
+		}
+		memberCount += len(pageMembers)
+		if len(pageMembers) < 200 {
+			break
+		}
 	}
 
-	// Count child orgs
-	allOrgs, err := s.orgSvc.List(r.Context(), tenantID, 1, 500)
-	if err != nil {
-		// (#622 R42) error was dropped: child-org count fabricated as 0 on store fault.
-		writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
-		return
-	}
+	// Count child orgs - (#694 R67) same clamp mismatch: page+count only.
 	childCount := 0
-	for _, o := range allOrgs {
-		if o.ParentID != nil && *o.ParentID == orgID {
-			childCount++
+	for page := 1; childCount < 10000; page++ {
+		pageOrgs, err := s.orgSvc.List(r.Context(), tenantID, page, 200)
+		if err != nil {
+			// (#622 R42) error was dropped: child-org count fabricated as 0 on store fault.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
+			return
+		}
+		for _, o := range pageOrgs {
+			if o.ParentID != nil && *o.ParentID == orgID {
+				childCount++
+			}
+		}
+		if len(pageOrgs) < 200 {
+			break
 		}
 	}
 
@@ -1352,7 +1375,7 @@ func (s *HTTPServer) handleOrgStats(w http.ResponseWriter, r *http.Request, orgI
 	writeJSON(w, http.StatusOK, map[string]any{
 		"org_id":          orgID.String(),
 		"org_name":        org.Name,
-		"member_count":    len(members),
+		"member_count":    memberCount,
 		"child_org_count": childCount,
 		"role_count":      roleCount,
 		"path":            org.Path,

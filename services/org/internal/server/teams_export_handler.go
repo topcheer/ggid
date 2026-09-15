@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/csv"
 	"fmt"
+	"github.com/ggid/ggid/services/org/internal/domain"
 	"net/http"
 	"strings"
 	"time"
@@ -33,10 +34,20 @@ func (s *HTTPServer) handleTeamsExport(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOrgOwnership(w, r, orgID) {
 		return
 	}
-	teams, _, terr := s.teamSvc.List(r.Context(), orgID, 1, 10000, s.tenantPtr(r))
-	if terr != nil {
-		writeServiceError(w, terr)
-		return
+	// (#694 R67) the service clamps pageSize>200 down to 50 (services.go:274),
+	// so the old single List(1,10000) silently exported at most 50 teams.
+	// Page at the VALID cap until exhausted, bounded at 5000.
+	var teams []*domain.Team
+	for page := 1; len(teams) < 5000; page++ {
+		pageTeams, _, terr := s.teamSvc.List(r.Context(), orgID, page, 200, s.tenantPtr(r))
+		if terr != nil {
+			writeServiceError(w, terr)
+			return
+		}
+		teams = append(teams, pageTeams...)
+		if len(pageTeams) < 200 {
+			break
+		}
 	}
 	if r.URL.Query().Get("format") == "csv" {
 		w.Header().Set("Content-Type", "text/csv")
