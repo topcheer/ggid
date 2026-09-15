@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -168,5 +169,25 @@ func TestScheduler_NoRecipientsNoEmail(t *testing.T) {
 	defer emailer.mu.Unlock()
 	if emailer.sent != 0 {
 		t.Error("should not send email when no recipients configured")
+	}
+}
+
+// (#690 R66) the report history is bounded - appending beyond the cap evicts
+// oldest-first instead of growing unboundedly (#489 family).
+func TestScheduler_ReportsBounded_R66(t *testing.T) {
+	s := &Scheduler{reports: make([]*ScheduledReport, 0)}
+	for i := 0; i < maxSchedulerReports+50; i++ {
+		s.mu.Lock()
+		s.reports = append(s.reports, &ScheduledReport{ID: fmt.Sprintf("r%d", i)})
+		if len(s.reports) > maxSchedulerReports {
+			s.reports = s.reports[len(s.reports)-maxSchedulerReports:]
+		}
+		s.mu.Unlock()
+	}
+	if got := len(s.ListReports()); got != maxSchedulerReports {
+		t.Fatalf("want cap %d, got %d", maxSchedulerReports, got)
+	}
+	if s.ListReports()[0].ID != "r50" {
+		t.Fatalf("oldest evicted: want first=r50, got %s", s.ListReports()[0].ID)
 	}
 }

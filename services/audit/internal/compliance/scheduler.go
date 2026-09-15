@@ -45,6 +45,12 @@ type Scheduler struct {
 }
 
 // NewScheduler creates a new compliance report scheduler.
+
+// maxSchedulerReports (#690 R66) bounds the in-memory report history; older
+// entries are evicted oldest-first. Weekly x tenants x types stays far below
+// this; the cap only stops pathological growth.
+const maxSchedulerReports = 1024
+
 func NewScheduler(cfg ScheduleConfig, query EventQuery, emailer EmailSender) *Scheduler {
 	return &Scheduler{
 		cfg:     cfg,
@@ -122,6 +128,12 @@ func (s *Scheduler) GenerateAll(ctx context.Context) {
 
 			s.mu.Lock()
 			s.reports = append(s.reports, sr)
+			// (#690 R66) bounded retention: every cycle appends per
+			// tenant x report type with no eviction - unbounded growth on
+			// a long-lived process (#489 evict-oldest family).
+			if len(s.reports) > maxSchedulerReports {
+				s.reports = s.reports[len(s.reports)-maxSchedulerReports:]
+			}
 			s.mu.Unlock()
 
 			// Email delivery
