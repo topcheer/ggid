@@ -303,7 +303,8 @@ func sbHasAdminScope(scopes string) bool {
 // treat tenant:admin as global.
 func sbHasPlatformAdminScope(scopes string) bool {
 	for _, sc := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(sc) == "platform:admin" {
+		// (R490 #743) case-insensitive, aligned with gateway rbac.go ToLower.
+		if strings.ToLower(strings.TrimSpace(sc)) == "platform:admin" {
 			return true
 		}
 	}
@@ -313,8 +314,11 @@ func sbHasPlatformAdminScope(scopes string) bool {
 // sbScopeListed reports whether a single (gateway-injected) scope appears
 // verbatim in the comma-separated list (#274 R111).
 func sbScopeListed(scopes, target string) bool {
+	target = strings.ToLower(strings.TrimSpace(target))
 	for _, sc := range strings.Split(scopes, ",") {
-		if strings.TrimSpace(sc) == target {
+		// (R490 #743) case-insensitive on both sides, aligned with gateway
+		// helpers - callers pass lowercase targets, token scopes may not be.
+		if strings.ToLower(strings.TrimSpace(sc)) == target {
 			return true
 		}
 	}

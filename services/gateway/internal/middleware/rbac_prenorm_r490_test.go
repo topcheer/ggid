@@ -42,4 +42,16 @@ func TestCheckAccess_SnapshotPreNormalizedRoles_R490(t *testing.T) {
 	if !handled || allow {
 		t.Errorf("unrelated role: allow=%v handled=%v, want false/true", allow, handled)
 	}
+
+	// (sa-77) allocation pin: all-lowercase roles take ToLower's zero-alloc
+	// ASCII fast path, so the only allocations left are the per-request
+	// userRoles map build (~1-2). A regression back to per-row
+	// strings.ToLower in the loop would blow past this bound.
+	allocs := testing.AllocsPerRun(200, func() {
+		r.CheckAccess(context.Background(), "/api/v1/erp/orders", "GET",
+			JWTCClaims{Subject: "u1", Roles: []string{"erp manager"}})
+	})
+	if allocs > 4 {
+		t.Errorf("CheckAccess allocs = %.0f per call, want <= 4 (map build only)", allocs)
+	}
 }
