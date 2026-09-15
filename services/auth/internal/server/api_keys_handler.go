@@ -331,12 +331,16 @@ func parseCallerScopes(r *http.Request) []string {
 
 // callerHasScope reports whether the caller's own scopes cover the
 // requested scope (exact match, namespace wildcard, or global wildcard).
+// (#749 R492) Case-insensitive like the canonical hasAuthScope
+// (break_glass_handler.go, EqualFold) and the gateway ToLower family
+// (#463/#743): mixed-case scopes previously rendered opposite verdicts
+// between the auth gate and this entitlement check (fail-closed direction).
 func callerHasScope(callerScopes []string, want string) bool {
 	for _, sc := range callerScopes {
-		if sc == want || sc == "*" {
+		if strings.EqualFold(sc, want) || sc == "*" {
 			return true
 		}
-		if strings.HasSuffix(sc, ":*") && strings.HasPrefix(want, strings.TrimSuffix(sc, "*")) {
+		if strings.HasSuffix(sc, ":*") && strings.HasPrefix(strings.ToLower(want), strings.ToLower(strings.TrimSuffix(sc, "*"))) {
 			return true
 		}
 	}
