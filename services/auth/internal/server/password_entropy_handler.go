@@ -25,6 +25,13 @@ func (h *Handler) handlePasswordEntropy(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "password required")
 		return
 	}
+	// (#746 R491) same 256-char cap as checkPasswordStrengthGate (#737 R487):
+	// this handler runs a full rune-map scan over the input - 1MB of
+	// adversarial input costs linear time plus a huge map.
+	if len(req.Password) > 256 {
+		writeError(w, http.StatusBadRequest, "password exceeds maximum length of 256 characters")
+		return
+	}
 
 	// Calculate Shannon entropy
 	charFreq := make(map[rune]float64)
