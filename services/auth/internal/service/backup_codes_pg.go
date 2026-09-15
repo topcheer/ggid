@@ -90,7 +90,9 @@ func (r *PgBackupCodeRepo) MarkUsed(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("mark backup code used: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("backup code not found or already used")
+		// (R482 sa-51 F4) lost the single-use race - classify via sentinel so
+		// VerifyBackupCode can distinguish it from infra failures.
+		return fmt.Errorf("backup code not found or already used: %w", errBackupCodeConsumed)
 	}
 	return nil
 }

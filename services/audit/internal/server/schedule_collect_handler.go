@@ -60,13 +60,36 @@ func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Reques
 		if req.Framework == "" {
 			req.Framework = "soc2"
 		}
+		// (R482 sa-50 F4) the evidence-package twin 400s on an unknown
+		// framework; this face silently accepted any string.
+		switch req.Framework {
+		case "soc2", "gdpr", "hipaa":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "framework must be soc2, gdpr, or hipaa")
+			return
+		}
 
 		validFreqs := map[string]bool{"daily": true, "weekly": true, "monthly": true}
 		if !validFreqs[req.Frequency] {
-			req.Frequency = "weekly"
+			// (R482) silent normalization to "weekly" hid typos; reject
+			// instead so schedulers notice the misspelling.
+			writeJSONError(w, http.StatusBadRequest, "frequency must be daily, weekly, or monthly")
+			return
 		}
 		if len(req.ControlIDs) == 0 {
 			req.ControlIDs = []string{"CC1.1", "CC2.1", "CC6.1", "CC7.1"}
+		}
+		// (R482) bounds: 1MB body otherwise landed wholesale into the
+		// in-memory store + per-tenant growth was unbounded.
+		if len(req.ControlIDs) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "control_ids allows at most 100 entries")
+			return
+		}
+		for _, cid := range req.ControlIDs {
+			if len(cid) == 0 || len(cid) > 64 {
+				writeJSONError(w, http.StatusBadRequest, "control_id entries must be 1-64 chars")
+				return
+			}
 		}
 
 		// Compute next run time
@@ -94,6 +117,19 @@ func (s *HTTPServer) handleScheduleCollect(w http.ResponseWriter, r *http.Reques
 		}
 
 		collectScheduleStore.Lock()
+		// (R482) per-tenant cap: the store is in-memory and only DELETE
+		// recovers entries; without a cap a tenant grows it without bound.
+		perTenant := 0
+		for _, s := range collectScheduleStore.schedules {
+			if s.TenantID == callerTenant {
+				perTenant++
+			}
+		}
+		if perTenant >= 100 {
+			collectScheduleStore.Unlock()
+			writeJSONError(w, http.StatusBadRequest, "tenant already has the maximum 100 schedules")
+			return
+		}
 		collectScheduleStore.schedules[sched.ID] = sched
 		collectScheduleStore.Unlock()
 

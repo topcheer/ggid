@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -70,7 +71,7 @@ func (r *inMemBackupCodeRepo) MarkUsed(_ context.Context, id uuid.UUID) error {
 		// SECURITY: Only mark as used if not already used. Prevents concurrent
 		// requests from consuming the same backup code (MFA bypass).
 		if c.UsedAt != nil {
-			return fmt.Errorf("backup code already used")
+			return errBackupCodeConsumed
 		}
 		now := time.Now()
 		c.UsedAt = &now
@@ -178,17 +179,24 @@ func (s *BackupCodeService) VerifyBackupCode(ctx context.Context, tenantID, user
 		// compare; legacy argon2 rows (pre-R76) keep the slow path until
 		// the user regenerates (rotation deletes old rows).
 		if crypto.MatchBackupCodeHash(code, bc.CodeHash) {
-			// Atomic single-use: MarkUsed has WHERE used_at IS NULL,
-			// so concurrent requests racing on the same code will get
-			// "already used" error — treat that as invalid.
+			// Atomic single-use: MarkUsed has WHERE used_at IS NULL, so concurrent
+			// requests racing on the same code lose with errBackupCodeConsumed —
+			// only that may continue to the next candidate; infra failures
+			// propagate (the caller holds a valid code).
 			if err := s.repo.MarkUsed(ctx, bc.ID); err != nil {
-				continue // Another goroutine already consumed this code
+				if !errors.Is(err, errBackupCodeConsumed) {
+					return fmt.Errorf("consume backup code: %w", err)
+				}
+				continue
 			}
 			return nil
 		}
 		if crypto.IsLegacyBackupCodeHash(bc.CodeHash) {
 			if ok, _ := crypto.VerifyPassword(code, bc.CodeHash); ok {
 				if err := s.repo.MarkUsed(ctx, bc.ID); err != nil {
+					if !errors.Is(err, errBackupCodeConsumed) {
+						return fmt.Errorf("consume backup code: %w", err)
+					}
 					continue
 				}
 				return nil
@@ -223,6 +231,13 @@ func generateBackupCode() (string, error) {
 
 // ErrInvalidBackupCode is returned when a backup code is invalid or already used.
 var ErrInvalidBackupCode = fmt.Errorf("invalid or used backup code")
+
+// errBackupCodeConsumed reports that MarkUsed lost the single-use race (row
+// already consumed). VerifyBackupCode treats ONLY this as "try the next
+// code"; any other MarkUsed error (pool exhaustion, timeout, infra failure)
+// propagates so a caller holding a VALID code gets an honest error instead
+// of a misleading ErrInvalidBackupCode (R482 sa-51 F4).
+var errBackupCodeConsumed = errors.New("backup code already consumed")
 
 // Suppress unused import guard.
 var _ = strings.TrimSpace

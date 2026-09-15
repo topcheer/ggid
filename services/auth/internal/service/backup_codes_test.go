@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
@@ -162,3 +164,49 @@ func TestBackupCodes_NoTenantContext(t *testing.T) {
 
 // Suppress unused import guard.
 var _ = fmt.Sprintf
+
+// (R482 sa-51 F4) MarkUsed error classification pin: only the
+// already-consumed sentinel may fall through to the next candidate code;
+// an infra failure must propagate so a caller holding a valid code gets an
+// honest error instead of ErrInvalidBackupCode.
+func TestVerifyBackupCode_MarkUsedInfraErrorPropagates_R482(t *testing.T) {
+	infra := errors.New("pool exhausted")
+	repo := &fakeConsumingRepo{hash: mustBackupHashForR482(t, "r482-valid-code"), markErr: infra}
+	svc := &BackupCodeService{repo: repo}
+	err := svc.VerifyBackupCode(context.Background(), uuid.New(), uuid.New(), "r482-valid-code")
+	if err == nil {
+		t.Fatal("infra error must propagate, got nil")
+	}
+	if errors.Is(err, ErrInvalidBackupCode) && !errors.Is(err, infra) {
+		t.Fatalf("misclassified as invalid code: %v", err)
+	}
+	if !errors.Is(err, infra) {
+		t.Fatalf("error must wrap the infra cause: %v", err)
+	}
+
+	// consumed sentinel still walks to the next candidate -> honest invalid
+	repo.markErr = fmt.Errorf("row gone: %w", errBackupCodeConsumed)
+	err = svc.VerifyBackupCode(context.Background(), uuid.New(), uuid.New(), "r482-valid-code")
+	if !errors.Is(err, ErrInvalidBackupCode) {
+		t.Fatalf("consumed code must end as ErrInvalidBackupCode, got %v", err)
+	}
+}
+
+type fakeConsumingRepo struct {
+	hash    string
+	markErr error
+}
+
+func (f *fakeConsumingRepo) Create(_ context.Context, _ []*BackupCode) error {
+	return nil
+}
+func (f *fakeConsumingRepo) ListUnused(_ context.Context, _, _ uuid.UUID) ([]*BackupCode, error) {
+	return []*BackupCode{{ID: uuid.New(), CodeHash: f.hash}}, nil
+}
+func (f *fakeConsumingRepo) MarkUsed(_ context.Context, _ uuid.UUID) error     { return f.markErr }
+func (f *fakeConsumingRepo) DeleteAll(_ context.Context, _, _ uuid.UUID) error { return nil }
+
+func mustBackupHashForR482(t *testing.T, code string) string {
+	t.Helper()
+	return crypto.HashBackupCode(code)
+}
