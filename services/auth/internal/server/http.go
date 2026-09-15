@@ -1808,6 +1808,21 @@ func (h *Handler) passwordPolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		// (R484 sa-57) the /config twin bounds blacklist ≤256 entries of
+		// 1-128 chars (http.go config twin); this bare face passed the
+		// slice through unvalidated - a 1MB body holds ~500k short entries
+		// and ValidatePassword lowercases EVERY entry per password check,
+		// turning the policy into a login-path CPU amplification switch.
+		if len(req.Blacklist) > 256 {
+			writeError(w, http.StatusBadRequest, "blacklist allows at most 256 entries")
+			return
+		}
+		for _, b := range req.Blacklist {
+			if len(b) == 0 || len(b) > 128 {
+				writeError(w, http.StatusBadRequest, "blacklist entries must be 1-128 chars")
+				return
+			}
+		}
 		if err := h.authSvc.UpdatePasswordPolicy(req.MinLength, req.RequireUpper, req.RequireLower, req.RequireDigit, req.RequireSpecial, req.Blacklist); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid password policy configuration")
 			return

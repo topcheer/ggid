@@ -9,6 +9,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -52,4 +53,27 @@ func TestPasswordHistory_QueryUserIDSpoof_R483(t *testing.T) {
 	if rr2.Code == http.StatusForbidden {
 		t.Fatalf("platform:admin must not hit the ownership check, got 403")
 	}
+}
+
+// (R484 sa-57) bare password-policy blacklist bounds pin - the /config twin
+// had ≤256×1-128 since R76 but this face passed the slice through unvalidated.
+func TestPasswordPolicy_BlacklistBounds_R484(t *testing.T) {
+	s := &Handler{}
+	put := func(body string) int {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/password-policy", strings.NewReader(body))
+		req.Header.Set("X-Scopes", "platform:admin")
+		rr := httptest.NewRecorder()
+		s.passwordPolicy(rr, req)
+		return rr.Code
+	}
+	many := `{"blacklist":[` + strings.Repeat(`"pw",`, 257) + `"pw"]}`
+	if c := put(many); c != http.StatusBadRequest {
+		t.Fatalf("257 blacklist entries must 400, got %d", c)
+	}
+	if c := put(`{"blacklist":["` + strings.Repeat("x", 129) + `"]}`); c != http.StatusBadRequest {
+		t.Fatalf("129-char entry must 400, got %d", c)
+	}
+	// both bounds fire BEFORE h.authSvc is touched, so a nil-service
+	// Handler reaching 400 here proves the validator (not a later stage)
+	// rejected the payload.
 }
