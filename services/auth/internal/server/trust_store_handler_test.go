@@ -1,11 +1,18 @@
 package server
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ggid/ggid/pkg/truststore"
 )
@@ -13,11 +20,26 @@ import (
 func TestTrustStoreCA_CRUD(t *testing.T) {
 	h := NewTrustStoreHandler()
 
-	// Generate a test cert
-	certPEM, _, _, err := truststore.GenerateSelfSignedCert("test-ca.example.com")
+	// Generate a test CA (R488 #741: AddCA rejects non-CA certificates, and
+	// GenerateSelfSignedCert emits a leaf - build a proper self-signed CA).
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatalf("GenerateSelfSignedCert: %v", err)
+		t.Fatalf("GenerateKey: %v", err)
 	}
+	caTmpl := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca.example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, &caTmpl, &caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
 
 	// Upload CA
 	body := `{"name":"Test CA","pem_data":"` + strings.ReplaceAll(certPEM, "\n", "\\n") + `"}`

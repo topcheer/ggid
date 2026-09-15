@@ -1,19 +1,40 @@
 package truststore
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 )
 
-// generateTestCertPEM creates a self-signed cert PEM for testing.
+// generateTestCertPEM creates a self-signed CA cert PEM for testing.
+// (R488 #741) AddCA now rejects non-CA certificates, so every trust-store
+// fixture must be a real CA (IsCA + CertSign + BasicConstraintsValid).
 func generateTestCertPEM(t *testing.T, cn string) string {
 	t.Helper()
-	certPEM, _, _, err := GenerateSelfSignedCert(cn)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatalf("GenerateSelfSignedCert: %v", err)
+		t.Fatalf("GenerateKey: %v", err)
 	}
-	return certPEM
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func TestAddCA_Success(t *testing.T) {

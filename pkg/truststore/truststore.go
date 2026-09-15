@@ -104,6 +104,12 @@ func (s *MemoryStore) AddCA(name, pemData, uploadedBy string) (*TrustedCA, error
 	if err != nil {
 		return nil, fmt.Errorf("parse certificate: %w", err)
 	}
+	// (R488 sa-70) a leaf or otherwise non-CA certificate must not become a
+	// trust anchor: parsePEMCert only proves it is a parsable CERTIFICATE
+	// block - the CA-ness has to be asserted by the certificate itself.
+	if !cert.IsCA || !cert.BasicConstraintsValid {
+		return nil, fmt.Errorf("not a CA certificate: IsCA=%v BasicConstraintsValid=%v", cert.IsCA, cert.BasicConstraintsValid)
+	}
 
 	fp := fingerprint(cert)
 	id := generateID()
