@@ -64,6 +64,18 @@ func handleScopes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "description allows at most 512 chars"})
 			return
 		}
+		// (R482 sa-52 C2) attributes carried no count/length caps (1MB body
+		// cap + admin gate remain the outer bounds).
+		if len(scope.Attributes) > 32 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "attributes allows at most 32 entries"})
+			return
+		}
+		for _, a := range scope.Attributes {
+			if len(a) == 0 || len(a) > 128 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "attribute entries must be 1-128 chars"})
+				return
+			}
+		}
 		// (#625 R43) no uniqueness check existed: re-POSTing an existing
 		// scope silently overwrote its description/required/attributes
 		// (last-writer-wins) while answering 201 created.

@@ -105,3 +105,21 @@ func TestScopeCreate_GateAndNameBounds_R482(t *testing.T) {
 		t.Fatalf("valid POST must 201, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+// (R482 sa-52 C2) attributes bounds pin.
+func TestScopeCreate_AttributesBounds_R482(t *testing.T) {
+	attrs := `"` + strings.Repeat("a", 32) + `"`
+	many := `{"name":"attrs.many.r482","attributes":[` + strings.Repeat(attrs+",", 32) + attrs + `]}`
+	rr := httptest.NewRecorder()
+	handleScopes(rr, adminScopedReq(http.MethodPost, "/api/v1/oauth/scopes", strings.NewReader(many)))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("33 attributes must 400, got %d", rr.Code)
+	}
+	long := strings.Repeat("b", 129)
+	rr = httptest.NewRecorder()
+	handleScopes(rr, adminScopedReq(http.MethodPost, "/api/v1/oauth/scopes",
+		strings.NewReader(`{"name":"attrs.long.r482","attributes":["`+long+`"]}`)))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("129-char attribute must 400, got %d", rr.Code)
+	}
+}
