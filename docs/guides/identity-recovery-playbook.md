@@ -49,8 +49,8 @@ POST /api/v1/audit/export
 ### Step 3: Remediate (T+30min)
 
 ```bash
-# Rotate all signing keys
-POST /api/v1/admin/keys/rotate-all
+# Rotate signing keys (auth service, per key type - no rotate-all endpoint)
+POST /api/v1/admin/keys/rotate/jwt_signing
 # → New JWT signing keys, old keys revoked after grace period
 
 # Check for unauthorized admin accounts

@@ -19,10 +19,10 @@ T+24h: Destroy old private key
 ### GGID Rotation Command
 
 ```bash
-# Trigger rotation
-curl -X POST https://api.ggid.example.com/api/v1/admin/keys/rotate \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -d '{"type":"jwt-signing","grace_period_hours":24}'
+# Trigger rotation (auth service; path segment selects the key type,
+# 7-day grace period, admin scope required)
+curl -X POST https://api.ggid.example.com/api/v1/admin/keys/rotate/jwt_signing \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ## SAML Certificate Rotation

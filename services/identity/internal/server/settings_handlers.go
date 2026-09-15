@@ -123,7 +123,10 @@ func (h *HTTPHandler) handleSettingsJWKS(w http.ResponseWriter, r *http.Request)
 
 // POST /api/v1/settings/jwks/rotate
 func (h *HTTPHandler) handleSettingsJWKSRotate(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "rotated", "new_kid": "key-2"})
+	// (#717 R75 sa-41 F1) previously answered a hardcoded
+	// {"status":"rotated","new_kid":"key-2"} with zero key operations -
+	// honest 501 per the #53 fabricated-action canon.
+	writeJSONError(w, http.StatusNotImplemented, "JWKS rotation is not implemented")
 }
 
 // GET /api/v1/settings/login-flows
@@ -186,7 +189,10 @@ func (h *HTTPHandler) handleSettingsSIEM(w http.ResponseWriter, r *http.Request)
 
 // POST /api/v1/settings/siem/test
 func (h *HTTPHandler) handleSettingsSIEMTest(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "latency_ms": 45})
+	// (#717 R75 sa-41 F1) previously answered a fabricated
+	// {"status":"ok","latency_ms":45} without touching any SIEM endpoint -
+	// honest 501 per the #53 fabricated-action canon.
+	writeJSONError(w, http.StatusNotImplemented, "SIEM test connection is not implemented")
 }
 
 // GET/PUT /api/v1/settings/sso

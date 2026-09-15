@@ -238,13 +238,12 @@ func (h *HTTPHandler) handleKeyRotation(w http.ResponseWriter, r *http.Request) 
 		req.KeyType = "jwt-signing"
 	}
 
-	// Generate new key ID
-	newKeyID := "key_" + uuid.NewString()[:8]
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":   "rotated",
-		"key_id":   newKeyID,
-		"key_type": req.KeyType,
-		"message":  "Key rotation initiated. New key is active, old key valid for 24h grace period.",
-	})
+	// (#717 R75 sa-41 F1) this identity twin fabricated success: it minted
+	// a random key id and answered 200 "rotated" with a 24h-grace message
+	// while performing ZERO key operations (no generation, no persistence,
+	// no grace registration) - and the ops runbook pointed at it. The real,
+	// repo-backed rotation lives in the auth service; honest 501 per the
+	// #53 fabricated-action canon.
+	writeJSONError(w, http.StatusNotImplemented,
+		"key rotation is not implemented in identity; use the auth service POST /api/v1/admin/keys/rotate/{jwt_signing|scep_ca|webhook_hmac}")
 }
