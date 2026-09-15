@@ -975,9 +975,20 @@ func (s *HTTPServer) listTeams(w http.ResponseWriter, r *http.Request) {
 
 	// (#374 R179) the handler used to hardcode (1, 100) and omit any
 	// total - teams beyond the 100th were unreachable AND undetectable.
+	// (#711 R73) paging vocab unified with the #709 canon (?limit, 200
+	// clamp); ?page_size stays as a legacy alias for pre-canon callers.
 	page := parseIntDefault(r.URL.Query().Get("page"), 1)
-	pageSize := parseIntDefault(r.URL.Query().Get("page_size"), 50)
-	teams, total, err := s.teamSvc.List(r.Context(), orgID, page, pageSize, s.tenantPtr(r))
+	limit := parseIntDefault(r.URL.Query().Get("limit"), 50)
+	if v := r.URL.Query().Get("page_size"); v != "" && r.URL.Query().Get("limit") == "" {
+		limit = parseIntDefault(v, 50)
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	teams, total, err := s.teamSvc.List(r.Context(), orgID, page, limit, s.tenantPtr(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
