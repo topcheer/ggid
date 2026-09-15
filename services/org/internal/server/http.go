@@ -865,6 +865,26 @@ func (s *HTTPServer) handleTeamByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// validateTeamFields (#689 R66) length caps at the handler boundary:
+// teams.name is VARCHAR(100) (mig 001:65) - an over-long name used to
+// reach pgx and surface as a 500; description is TEXT but unbounded up to
+// the 1MB body limit. 400 with a clear message instead.
+func validateTeamFields(w http.ResponseWriter, name, description string) bool {
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name is required")
+		return false
+	}
+	if len(name) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "name exceeds 100 characters")
+		return false
+	}
+	if len(description) > 4096 {
+		writeJSONError(w, http.StatusBadRequest, "description exceeds 4096 characters")
+		return false
+	}
+	return true
+}
+
 func (s *HTTPServer) createTeam(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrgID       string `json:"org_id"`
@@ -890,6 +910,9 @@ func (s *HTTPServer) createTeam(w http.ResponseWriter, r *http.Request) {
 	createdBy, err := uuid.Parse(req.CreatedBy)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid created_by")
+		return
+	}
+	if !validateTeamFields(w, req.Name, req.Description) {
 		return
 	}
 
@@ -1011,6 +1034,15 @@ func (s *HTTPServer) updateTeam(w http.ResponseWriter, r *http.Request, id uuid.
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	// (#689 R66) conditional caps: partial updates keep omitted fields.
+	if req.Name != "" && len(req.Name) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "name exceeds 100 characters")
+		return
+	}
+	if len(req.Description) > 4096 {
+		writeJSONError(w, http.StatusBadRequest, "description exceeds 4096 characters")
 		return
 	}
 	if req.Name != "" {
