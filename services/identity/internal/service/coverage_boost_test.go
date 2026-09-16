@@ -988,3 +988,32 @@ func TestCreateUser_NonASCIIEmailRejected(t *testing.T) {
 		}
 	}
 }
+
+// (#809 R42) ProvisionFromLDAP: a SetPrimaryEmail failure must NOT set
+// user.PrimaryEmailID (the in-memory mirror must not claim a linkage the DB
+// never wrote) and must NOT fail the whole provision - user + email rows
+// already exist. The fix replaced a `_, _ =` swallow; this pins the new
+// semantics.
+func TestProvisionFromLDAP_SetPrimaryEmailFailure_R809(t *testing.T) {
+	repo := newErrorInjectRepo()
+	repo.setPrimaryEmailErr2 = errors.New("set primary failed")
+	svc := NewIdentityService(repo)
+
+	result := &authprovider.AuthResult{
+		ExternalID: "CN=pprof,DC=corp,DC=local",
+		Provider:   authprovider.ProviderLDAP,
+		NewUser:    true,
+		Attributes: map[string]any{
+			"sAMAccountName": "pprof",
+			"mail":           "pprof@corp.local",
+			"cn":             "P Prof",
+		},
+	}
+	user, err := svc.ProvisionFromLDAP(testCtx(testTenantID), result)
+	if err != nil {
+		t.Fatalf("provision must not fail on linkage error: %v", err)
+	}
+	if user == nil || user.PrimaryEmailID != nil {
+		t.Fatalf("PrimaryEmailID must stay nil when the linkage write failed, got %+v", user)
+	}
+}
