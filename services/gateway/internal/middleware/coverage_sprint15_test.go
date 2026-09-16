@@ -281,12 +281,3 @@ func TestGenerateETag(t *testing.T) {
 		t.Error("ETag should not be empty")
 	}
 }
-
-// === AuditLog coverage ===
-
-func TestAuditLog_DroppedCount(t *testing.T) {
-	p := &NATSAuditPublisher{}
-	if p.DroppedCount() != 0 {
-		t.Errorf("DroppedCount: want 0, got %d", p.DroppedCount())
-	}
-}

@@ -317,7 +317,9 @@ func (r *ProtectedAppRouter) evaluatePolicy(app *ProtectedApp, req *http.Request
 		req.Header.Del(h)
 	}
 
-	// Re-derive identity from JWT claims (injected by middleware.JWTClaimExtraction).
+	// Re-derive identity from JWT claims stored in context by JWTAuth's
+	// buildVerifiedClaims (the claims funnel; JWTClaimExtraction was removed
+	// in #752 - it had never been mounted).
 	jwtClaims := middleware.ExtractJWTClaims(req)
 	userID := jwtClaims.Subject
 	userRole := ""

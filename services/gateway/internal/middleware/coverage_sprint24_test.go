@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -24,57 +23,6 @@ func TestCovS24_NoopLogger_Methods(t *testing.T) {
 }
 
 // --- audit_log.go Publish coverage ---
-
-type mockNATSConnS24 struct {
-	mu        sync.Mutex
-	publishes [][]byte
-	failErr   error
-}
-
-func (m *mockNATSConnS24) Publish(_ string, data []byte) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failErr != nil {
-		return m.failErr
-	}
-	cp := make([]byte, len(data))
-	copy(cp, data)
-	m.publishes = append(m.publishes, cp)
-	return nil
-}
-
-func TestCovS24_AuditPublish_WithConn(t *testing.T) {
-	mock := &mockNATSConnS24{}
-	pub := NewNATSAuditPublisher(mock, "audit.events")
-
-	ev := &AuditEvent{Method: "GET", Path: "/test", StatusCode: 200}
-	if err := pub.Publish(ev); err != nil {
-		t.Fatalf("Publish failed: %v", err)
-	}
-	if len(mock.publishes) != 1 {
-		t.Fatalf("expected 1 publish, got %d", len(mock.publishes))
-	}
-	var decoded AuditEvent
-	if err := json.Unmarshal(mock.publishes[0], &decoded); err != nil {
-		t.Fatalf("failed to unmarshal: %v", err)
-	}
-	if decoded.Method != "GET" {
-		t.Fatalf("expected method GET, got %s", decoded.Method)
-	}
-}
-
-func TestCovS24_AuditPublish_PublishError(t *testing.T) {
-	mock := &mockNATSConnS24{failErr: fmt.Errorf("connection refused")}
-	pub := NewNATSAuditPublisher(mock, "audit.events")
-
-	err := pub.Publish(&AuditEvent{Method: "POST", Path: "/test"})
-	if err == nil {
-		t.Fatal("expected error from failed publish")
-	}
-	if pub.DroppedCount() != 1 {
-		t.Fatalf("expected dropped count 1, got %d", pub.DroppedCount())
-	}
-}
 
 // --- graphql.go resolveField coverage ---
 

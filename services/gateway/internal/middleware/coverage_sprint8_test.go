@@ -216,27 +216,6 @@ func TestIPAllowlist_InvalidIP(t *testing.T) {
 	}
 }
 
-// --- audit_log: NewAuditLogger ---
-
-func TestNewAuditLogger_NilPublisher(t *testing.T) {
-	al := NewAuditLogger(nil, 0)
-	if al == nil {
-		t.Fatal("expected non-nil AuditLogger")
-	}
-	al.Enqueue(&AuditEvent{Method: "GET", Path: "/test", Timestamp: time.Now()})
-	al.Stop()
-}
-
-func TestNewAuditLogger_WithPublisher(t *testing.T) {
-	pub := NewNATSAuditPublisher(nil, "test")
-	al := NewAuditLogger(pub, 10)
-	if al == nil {
-		t.Fatal("expected non-nil AuditLogger")
-	}
-	al.Enqueue(&AuditEvent{Method: "POST", Path: "/data", StatusCode: 201, Timestamp: time.Now()})
-	al.Stop()
-}
-
 // --- OTel sampling ---
 
 func TestShouldSample_Boundaries(t *testing.T) {

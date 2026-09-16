@@ -78,68 +78,22 @@ func TestExtractJWTClaims_NoAuthHeader(t *testing.T) {
 	}
 }
 
-func TestJWTClaimExtraction_SetsHeaders(t *testing.T) {
-	// R226 P0: unsigned JWT no longer parsed — headers not set.
-	token := makeJWT(map[string]any{
-		"sub":       "user-1",
-		"tenant_id": "t-1",
-		"scope":     "read",
-	})
-
-	var capturedHeaders http.Header
-	handler := JWTClaimExtraction(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedHeaders = r.Header
-		w.WriteHeader(200)
-	}))
-
-	req := httptest.NewRequest("GET", "/api/data", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	// R226 P0: unsigned JWT must not inject headers.
-	if capturedHeaders.Get("X-User-ID") != "" {
-		t.Errorf("R226 P0: unsigned JWT must not set X-User-ID, got '%s'", capturedHeaders.Get("X-User-ID"))
-	}
-	if capturedHeaders.Get("X-Tenant-ID") != "" {
-		t.Errorf("R226 P0: unsigned JWT must not set X-Tenant-ID, got '%s'", capturedHeaders.Get("X-Tenant-ID"))
-	}
-}
-
-func TestJWTClaimExtraction_NoToken(t *testing.T) {
-	called := false
-	handler := JWTClaimExtraction(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(200)
-	}))
-
-	req := httptest.NewRequest("GET", "/api/data", nil)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if !called {
-		t.Error("Should still call next handler")
-	}
-}
-
 func TestClaimsFromContext(t *testing.T) {
-	// R226 P0: JWTClaimExtraction uses ExtractJWTClaims which no longer
-	// parses unsigned JWT — must return empty without JWTAuth context.
-	token := makeJWT(map[string]any{"sub": "ctx-test"})
-
+	// R226 P0 semantics preserved after #752 removed the never-mounted
+	// JWTClaimExtraction harness: ClaimsFromContext must return empty
+	// when no verified claims were stored in the context.
 	var ctxClaims JWTCClaims
-	handler := JWTClaimExtraction(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctxClaims = ClaimsFromContext(r.Context())
 		w.WriteHeader(200)
-	}))
+	})
 
 	req := httptest.NewRequest("GET", "/api/data", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 
 	if ctxClaims.Subject != "" {
-		t.Errorf("R226 P0: unsigned JWT must return empty, got sub='%s'", ctxClaims.Subject)
+		t.Errorf("R226 P0: no verified claims must return empty, got sub='%s'", ctxClaims.Subject)
 	}
 }
 
