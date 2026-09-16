@@ -16,6 +16,10 @@ const PLATFORM_ONLY = new Set([
   "/admin/key-rotation",
   "/admin/backup",
   "/admin/health",
+  // (#792 completeness R34, sa-134) /admin/tenants calls /api/v1/tenants
+  // (rbac.go:332 platformOnly) - menu-hidden in the Platform group but the
+  // direct link had no guard: same dead-end pattern this layout closes.
+  "/admin/tenants",
 ]);
 
 export default function AdminLayout({
