@@ -1677,6 +1677,11 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		req.Header.Del("X-Is-Admin")
 		req.Header.Del("X-Step-Up-Token")
 		req.Header.Del("X-Impersonated")
+		// (#772 R500) sa-106: the reload/toggle Director copy drifted from
+		// the primary (#599 R34 added X-Tenant-Verified hygiene only there)
+		// - a client-forged X-Tenant-Verified: true survived to upstreams
+		// after any admin reload/toggle switched routes to this proxy.
+		req.Header.Del("X-Tenant-Verified")
 		jwtClaims := middleware.ExtractJWTClaims(req)
 		if len(jwtClaims.Scopes) > 0 {
 			req.Header.Set("X-Scopes", strings.Join(jwtClaims.Scopes, ","))
@@ -1706,6 +1711,13 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		req.Header.Set("X-Real-IP", clientIP)
 		if tenantID, ok := middleware.TenantIDFromRequest(req); ok {
 			req.Header.Set("X-Tenant-ID", tenantID)
+			// (#772 R500) mirror the primary Director's verified flag
+			// (true/false, never client-supplied).
+			if middleware.TenantVerifiedFromRequest(req) {
+				req.Header.Set("X-Tenant-Verified", "true")
+			} else {
+				req.Header.Set("X-Tenant-Verified", "false")
+			}
 			// Match the primary Director: unconditionally overwrite the
 			// client-provided tenant_id query param.
 			q := req.URL.Query()

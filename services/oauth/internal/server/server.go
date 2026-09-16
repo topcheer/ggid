@@ -1339,7 +1339,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 		}
-		_ = oauthSvc.RevokeToken(token, tokenTypeHint)
+		// (#770 R500) discarding the error and writing 200 unconditionally made a
+		// failed revocation of an ACTIVE token look successful (the
+		// public-client path just verified this token is live). Mirror the
+		// backchannel logout sibling: infra failure -> 503.
+		if err := oauthSvc.RevokeToken(token, tokenTypeHint); err != nil {
+			slog.Error("oauth: token revocation failed", "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "revocation_failed", "message": "token revocation failed"}})
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 
@@ -1372,7 +1380,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				return
 			}
 		}
-		_ = oauthSvc.RevokeToken(token, tokenTypeHint)
+		// (#770 R500) discarding the error and writing 200 unconditionally made a
+		// failed revocation of an ACTIVE token look successful (the
+		// public-client path just verified this token is live). Mirror the
+		// backchannel logout sibling: infra failure -> 503.
+		if err := oauthSvc.RevokeToken(token, tokenTypeHint); err != nil {
+			slog.Error("oauth: token revocation failed", "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "revocation_failed", "message": "token revocation failed"}})
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 

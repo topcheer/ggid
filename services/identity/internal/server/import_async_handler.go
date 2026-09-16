@@ -428,6 +428,18 @@ func validateRecords(records []ImportUserRecord) *ValidationReport {
 			})
 			continue
 		}
+		// (#770 R500) display_name had no app-layer check while
+		// username/password did: a >200-char CSV cell passed dry-run as
+		// "valid" then failed at INSERT time on users.display_name
+		// VARCHAR(200) with a generic DB error - the dry-run report lied.
+		if len(rec.DisplayName) > 200 {
+			report.Invalid++
+			report.Errors = append(report.Errors, ImportRowError{
+				Row: rowNum, Username: rec.Username, Error: "display name too long (max 200 chars)",
+			})
+			continue
+		}
+		rec.DisplayName = strings.TrimSpace(rec.DisplayName)
 
 		// Row is valid.
 		report.Valid++

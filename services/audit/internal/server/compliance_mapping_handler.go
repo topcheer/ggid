@@ -3,6 +3,7 @@ package httpserver
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/ggid/ggid/services/audit/internal/repository"
 	"github.com/google/uuid"
@@ -87,6 +88,15 @@ func (s *HTTPServer) handleComplianceMapping(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	framework := r.URL.Query().Get("framework")
+	// (#771 R500) normalize + bound the parameter: unbounded strings flowed
+	// straight into the repo query, the Warn log and the 400 error message
+	// (amplification), and " soc2 " was rejected despite being a legitimate
+	// spelling variant.
+	framework = strings.ToLower(strings.TrimSpace(framework))
+	if len(framework) > 32 {
+		writeJSONError(w, http.StatusBadRequest, "invalid framework")
+		return
+	}
 
 	// Try PG repo first
 	degraded := false
