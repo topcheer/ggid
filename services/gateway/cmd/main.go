@@ -131,6 +131,11 @@ func main() {
 	// Create gateway router
 	gw := router.New(cfg, jwks)
 	gw.SetSysconfigStore(store)
+	// (#718 F2 R34) resolve tenants.plan so stage-2 tier overrides
+	// (pro/enterprise) are reachable for verified tenants.
+	planResolver := newPgPlanResolver(cfg.DatabaseURL)
+	defer planResolver.Close()
+	gw.SetTenantPlanResolver(planResolver)
 
 	// CAE: wire jti blocklist for continuous access evaluation
 	jtiBL := auth.NewJTIBlocklist(rdb)

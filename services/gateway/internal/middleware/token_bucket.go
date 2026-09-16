@@ -138,14 +138,22 @@ func DefaultBucketRateLimitConfig() *BucketRateLimitConfig {
 	return cfg
 }
 
+// TenantPlanResolver resolves a tenant's service plan ("free"/"pro"/
+// "enterprise") for tier selection. Implemented by the gateway main from
+// the tenants table; the empty string means unknown (caller falls back).
+type TenantPlanResolver interface {
+	TenantPlan(tenantID string) string
+}
+
 // TenantBucketLimiter enforces per-tenant + IP token-bucket rate limits.
 type TenantBucketLimiter struct {
-	cfg         *BucketRateLimitConfig
-	mu          sync.RWMutex
-	buckets     map[string]*TokenBucket // key: tenantID:ip
-	store       sysconfig.Store
-	cleanupDone chan struct{}
-	cleanupOnce sync.Once
+	cfg          *BucketRateLimitConfig
+	mu           sync.RWMutex
+	buckets      map[string]*TokenBucket // key: tenantID:ip
+	store        sysconfig.Store
+	planResolver TenantPlanResolver // (#718 F2 R34)
+	cleanupDone  chan struct{}
+	cleanupOnce  sync.Once
 }
 
 // NewTenantBucketLimiter creates a new per-tenant bucket limiter.
@@ -164,6 +172,13 @@ func (tbl *TenantBucketLimiter) SetSysconfigStore(store sysconfig.Store) {
 	tbl.mu.Lock()
 	defer tbl.mu.Unlock()
 	tbl.store = store
+}
+
+// SetTenantPlanResolver injects the tenants.plan resolver (#718 F2 R34).
+func (tbl *TenantBucketLimiter) SetTenantPlanResolver(pr TenantPlanResolver) {
+	tbl.mu.Lock()
+	defer tbl.mu.Unlock()
+	tbl.planResolver = pr
 }
 
 // getBucket returns (or creates) the token bucket for the given key.
@@ -305,6 +320,21 @@ func (tbl *TenantBucketLimiter) TenantMiddleware(next http.Handler) http.Handler
 		tier := string(TierFromContext(r.Context()))
 		if tier == "" {
 			tier = "free"
+			// (#718 F2 R34) WithTier had zero non-test callers, so every
+			// authenticated request was clamped to the free burst - pro and
+			// enterprise overrides in TierOverrides were structurally
+			// unreachable. Resolve the plan from the tenants table (cached in
+			// the resolver) for VERIFIED tenants only: an unverified
+			// X-Tenant-ID must not borrow a paid tier's limits (same gate as
+			// the sysconfig consult below).
+			if tbl.planResolver != nil && TenantVerifiedFromRequest(r) {
+				switch plan := tbl.planResolver.TenantPlan(tenantID); plan {
+				case string(TierPro):
+					tier = string(TierPro)
+				case string(TierEnterprise):
+					tier = string(TierEnterprise)
+				}
+			}
 		}
 		key := bucketKey("t:"+tenantID, userKey)
 		bucket := tbl.getBucket(key, tier, r)

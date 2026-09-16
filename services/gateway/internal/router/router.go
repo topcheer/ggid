@@ -279,6 +279,15 @@ func (gw *Gateway) SetSysconfigStore(store sysconfig.Store) {
 	}
 }
 
+// SetTenantPlanResolver injects the tenants.plan resolver (#718 F2 R34).
+func (gw *Gateway) SetTenantPlanResolver(pr middleware.TenantPlanResolver) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if gw.rateLimiter != nil {
+		gw.rateLimiter.SetTenantPlanResolver(pr)
+	}
+}
+
 func (gw *Gateway) buildHealthChecker() {
 	services := make(map[string]string)
 	for prefix, backendURL := range gw.cfg.Routes {
