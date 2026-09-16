@@ -27,3 +27,43 @@ func TestCAEUpdateTriggerRequiredFields(t *testing.T) {
 		t.Fatalf("PUT trigger without event/action: got %d want 400 (#395)", w.Code)
 	}
 }
+
+// (#778 R502) out-of-vocabulary event/action values were persisted as
+// silently-dead configuration. POST must reject unknown vocab and oversize
+// fields the same way.
+func TestCAECreateTrigger_VocabularyGate(t *testing.T) {
+	h := &Handler{}
+	tc := &tenant.Context{TenantID: uuid.New()}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"unknown event", `{"event":"not_a_real_event","action":"revoke"}`},
+		{"unknown action", `{"event":"ip_change","action":"explode"}`},
+		{"oversize condition", `{"event":"ip_change","action":"revoke","condition":"` + strings.Repeat("x", 257) + `"}`},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/cae/triggers", strings.NewReader(c.body))
+		req = req.WithContext(tenant.WithContext(req.Context(), tc))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.handleCAE(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d want 400", c.name, w.Code)
+		}
+	}
+	// A valid pair still passes the gate (may 500 later without repo - the
+	// gate itself must not over-reject).
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/cae/triggers",
+		strings.NewReader(`{"event":"ip_change","action":"revoke","condition":"risk>0.8"}`))
+	req = req.WithContext(tenant.WithContext(req.Context(), tc))
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.handleCAE(w, req)
+	if w.Code == http.StatusBadRequest {
+		t.Fatalf("valid trigger rejected by vocabulary gate: %s", w.Body.String())
+	}
+}

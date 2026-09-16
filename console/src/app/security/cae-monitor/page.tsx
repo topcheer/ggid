@@ -104,10 +104,11 @@ function StatusTab() {
     load();
   }, []);
 
-  if (loading || !stats) return <Spinner />;
-
-  // (#774 R501) show the outage instead of an all-zero dashboard.
+  // (#774 R501 + #777 R502) the outage check must run BEFORE the spinner
+  // guard: on API failure stats stays null forever, so `!stats` used to
+  // swallow the error banner and spin indefinitely.
   if (err) return <ApiErrorBanner msg={err} onDismiss={() => setErr(null)} />;
+  if (loading || !stats) return <Spinner />;
 
   return (
     <div className="space-y-4">
@@ -254,11 +255,14 @@ function TriggersTab() {
     const updated = { ...tr, enabled: !tr.enabled };
     setTriggers(triggers.map((x) => x.id === id ? updated : x));
     try {
-      await fetch(`/api/v1/auth/cae/triggers?id=${id}`, {
+      const res = await fetch(`/api/v1/auth/cae/triggers?id=${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", ...authHeader(), "X-Tenant-ID": localStorage.getItem("ggid_tenant_id") || "" },
         body: JSON.stringify({ event: tr.event, condition: tr.condition, action: tr.action, enabled: !tr.enabled }),
       });
+      // (#777 R502) non-2xx resolves normally - without this check the
+      // optimistic flip survived server rejections until a reload.
+      if (!res.ok) { loadTriggers(); return; }
     } catch { /* optimistic update, revert on error */ loadTriggers(); }
   };
 
@@ -266,10 +270,12 @@ function TriggersTab() {
     if (!confirm(t("caeMonitor.triggers.confirmDelete"))) return;
     setTriggers(triggers.filter((x) => x.id !== id));
     try {
-      await fetch(`/api/v1/auth/cae/triggers?id=${id}`, {
+      const res = await fetch(`/api/v1/auth/cae/triggers?id=${id}`, {
         method: "DELETE",
         headers: { ...authHeader(), "X-Tenant-ID": localStorage.getItem("ggid_tenant_id") || "" },
       });
+      // (#777 R502) same as toggle: server-rejected deletes must roll back.
+      if (!res.ok) { loadTriggers(); return; }
     } catch { loadTriggers(); }
   };
 

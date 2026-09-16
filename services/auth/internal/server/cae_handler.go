@@ -18,6 +18,28 @@ func (h *Handler) SetCAERepo(repo *repository.CAERepository) {
 }
 
 // handleCAE handles GET /cae/status, POST /cae/run, GET /cae/log, and trigger CRUD.
+// (#778 R502) trigger event/action vocabulary - mirrors the console
+// dropdowns (TRIGGER_EVENTS/TRIGGER_ACTIONS). Out-of-vocab values were
+// persisted as silently-dead configuration the operator believed active.
+var caeTriggerEvents = map[string]bool{
+	"device_change": true, "ip_change": true, "risk_spike": true,
+	"policy_match": true, "token_expiry": true,
+}
+
+var caeTriggerActions = map[string]bool{
+	"revoke": true, "step_up": true, "challenge": true, "continue": true,
+}
+
+func validCAETrigger(event, action, condition string) bool {
+	if !caeTriggerEvents[event] || !caeTriggerActions[action] {
+		return false
+	}
+	if len(event) > 64 || len(action) > 64 || len(condition) > 256 {
+		return false
+	}
+	return true
+}
+
 func (h *Handler) handleCAE(w http.ResponseWriter, r *http.Request) {
 	// (#309 R126) the CAE control surface (trigger CRUD + manual run)
 	// drives the scanner that revokes sessions - admin-only. Status/log
@@ -80,6 +102,10 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "event and action required")
 			return
 		}
+		if !validCAETrigger(req.Event, req.Action, req.Condition) {
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown event/action or field too long")
+			return
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
@@ -127,6 +153,11 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 		// dead triggers that never match any event.
 		if req.Event == "" || req.Action == "" {
 			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "event and action required")
+			return
+		}
+		// (#778 R502) PUT gets the same vocabulary gate as POST.
+		if !validCAETrigger(req.Event, req.Action, req.Condition) {
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown event/action or field too long")
 			return
 		}
 		enabled := true

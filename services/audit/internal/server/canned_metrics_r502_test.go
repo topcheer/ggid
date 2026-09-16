@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,39 @@ func TestSIEMMetrics_MethodNotAllowed(t *testing.T) {
 	s.handleSIEMMetrics(w, req)
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", w.Code)
+	}
+}
+
+// (#778 R502) framework normalization parity with compliance_mapping: "SOC2 "
+// and tail-space variants fold to the canonical key; oversize is rejected;
+// months is clamped into 1..36 (echoed, not silently passed through).
+func TestScoreHistory_FrameworkNormalizationAndMonthsClamp(t *testing.T) {
+	s := &HTTPServer{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/score-history?framework=%20SOC2%20&months=-5", nil)
+	w := httptest.NewRecorder()
+	s.handleScoreHistory(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("normalized variant must pass: got %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Framework string `json:"framework"`
+		Months    int    `json:"months"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Framework != "soc2" {
+		t.Fatalf("framework not normalized: %q", resp.Framework)
+	}
+	if resp.Months != 6 {
+		t.Fatalf("months not clamped: %d", resp.Months)
+	}
+
+	oversize := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/score-history", nil)
+	oversize.URL.RawQuery = "framework=" + strings.Repeat("a", 64)
+	w2 := httptest.NewRecorder()
+	s.handleScoreHistory(w2, oversize)
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("oversize framework must 400, got %d", w2.Code)
 	}
 }
