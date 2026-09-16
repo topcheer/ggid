@@ -166,7 +166,7 @@ func (r *BaselineDeviationRule) Evaluate(ctx context.Context, evt *domain.AuditE
 
 	// Off-hours + new IP = deviation.
 	if err := state.AddEvent(ctx, ipKey, evt.CreatedAt.Unix(), evt.ID.String(), 30*24*time.Hour); err != nil {
-		slog.Debug("detection: AddEvent failed", "error", err)
+		slog.Warn("detection: AddEvent failed", "error", err)
 	}
 
 	actorID := *evt.ActorID

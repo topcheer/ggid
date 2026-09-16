@@ -256,12 +256,18 @@ function ActionsTab({ onRun }: { onRun: () => void }) {
 
   const runNow = async () => {
     setRunning(true);
+    // (#765 R498) surface real failures: network errors and non-2xx both
+    // previously showed the success message.
+    let ok = true;
     try {
-      await fetch(`${API_BASE}/api/v1/audit/ccm/run`, { method: "POST", headers: { ...authHeader() } });
-    } catch { /* ok */ }
+      const res = await fetch(`${API_BASE}/api/v1/audit/ccm/run`, { method: "POST", headers: { ...authHeader() } });
+      if (!res.ok) ok = false;
+    } catch {
+      ok = false;
+    }
     setRunning(false);
     onRun();
-    setMsg(t("ccm.actions.runSuccess"));
+    setMsg(ok ? t("ccm.actions.runSuccess") : t("ccm.actions.runFailed") ?? "run failed");
     setTimeout(() => setMsg(null), 3000);
   };
 

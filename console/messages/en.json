@@ -2035,6 +2035,7 @@
       "exportJson": "JSON",
       "running": "Running checks...",
       "runSuccess": "Compliance checks completed",
+      "runFailed": "Compliance checks failed to run",
       "lastRun": "Last Run",
       "nextRun": "Next Scheduled Run",
       "schedule": "Schedule: every"

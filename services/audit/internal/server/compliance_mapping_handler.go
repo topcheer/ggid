@@ -1,10 +1,11 @@
 package httpserver
 
 import (
+	"log/slog"
 	"net/http"
 
-	"github.com/google/uuid"
 	"github.com/ggid/ggid/services/audit/internal/repository"
+	"github.com/google/uuid"
 )
 
 // ComplianceControlMapping is the enriched mapping with framework metadata,
@@ -88,8 +89,18 @@ func (s *HTTPServer) handleComplianceMapping(w http.ResponseWriter, r *http.Requ
 	framework := r.URL.Query().Get("framework")
 
 	// Try PG repo first
+	degraded := false
 	if s.complianceMappingRepo != nil && framework != "" {
 		mappings, err := s.complianceMappingRepo.ListByFramework(r.Context(), defaultTenantID(), framework)
+		if err != nil {
+			// (#763 R498) DB failure previously fell through silently to the
+			// hardcoded static mappings with zero logging - auditors got a
+			// stale snapshot as if it were live data. Log it and mark the
+			// response so the degradation is observable.
+			slog.Warn("compliance-mapping: repo query failed, serving static fallback",
+				"framework", framework, "error", err)
+			degraded = true
+		}
 		if err == nil && len(mappings) > 0 {
 			writeComplianceMappingResponse(w, framework, mappings)
 			return
@@ -103,7 +114,7 @@ func (s *HTTPServer) handleComplianceMapping(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusBadRequest, "unsupported framework: "+framework)
 			return
 		}
-		writeEnhancedComplianceResponse(w, framework, mappings)
+		writeEnhancedComplianceResponse(w, framework, mappings, degraded)
 		return
 	}
 
@@ -118,7 +129,7 @@ func (s *HTTPServer) handleComplianceMapping(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-func writeEnhancedComplianceResponse(w http.ResponseWriter, framework string, mappings []ComplianceControlMapping) {
+func writeEnhancedComplianceResponse(w http.ResponseWriter, framework string, mappings []ComplianceControlMapping, degraded bool) {
 	covered, partial, gaps := 0, 0, 0
 	trustCategories := make(map[string]int)
 	for _, m := range mappings {
@@ -133,9 +144,13 @@ func writeEnhancedComplianceResponse(w http.ResponseWriter, framework string, ma
 		trustCategories[m.TrustCategory]++
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"framework":       framework,
+		"framework": framework,
+		// (#763 R498) true when the static fallback was served because the
+		// PG repo query failed (not merely empty) - distinguishes a degraded
+		// snapshot from a bootstrap one.
+		"degraded":         degraded,
 		"trust_principles": frameworkTrustPrinciples[framework],
-		"controls":        mappings,
+		"controls":         mappings,
 		"summary": map[string]int{
 			"total":   len(mappings),
 			"covered": covered,

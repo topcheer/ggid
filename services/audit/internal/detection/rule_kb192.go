@@ -60,7 +60,7 @@ func (r *ConsentPhishingRule) Evaluate(ctx context.Context, evt *domain.AuditEve
 		}
 		if state != nil {
 			if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), evt.ID.String(), 30*24*time.Hour); err != nil {
-				slog.Debug("detection: AddEvent failed", "error", err)
+				slog.Warn("detection: AddEvent failed", "error", err)
 			}
 		}
 	}
@@ -159,7 +159,7 @@ func (r *TokenTheftRule) Evaluate(ctx context.Context, evt *domain.AuditEvent, s
 
 	// Record current fingerprint.
 	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), fingerprint, 10*time.Minute); err != nil {
-		slog.Debug("detection: AddEvent failed", "error", err)
+		slog.Warn("detection: AddEvent failed", "error", err)
 	}
 
 	// Check for different IP + different UA (strong theft signal).
@@ -226,7 +226,7 @@ func (r *SessionHijackRule) Evaluate(ctx context.Context, evt *domain.AuditEvent
 		return nil, fmt.Errorf("state store events since: %w", err)
 	}
 	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), fingerprint, time.Hour); err != nil {
-		slog.Debug("detection: AddEvent failed", "error", err)
+		slog.Warn("detection: AddEvent failed", "error", err)
 	}
 
 	for _, prev := range prevFPs {
@@ -347,7 +347,7 @@ func (r *FederationAnomalyRule) Evaluate(ctx context.Context, evt *domain.AuditE
 
 	// Record this IdP.
 	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), idpEntityID, 90*24*time.Hour); err != nil {
-		slog.Debug("detection: AddEvent failed", "error", err)
+		slog.Warn("detection: AddEvent failed", "error", err)
 	}
 
 	// Check if IdP was seen before.
