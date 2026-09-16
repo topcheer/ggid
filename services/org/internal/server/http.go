@@ -110,20 +110,14 @@ func (s *HTTPServer) handleFullTree(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// (#694 R67) orgSvc.List clamps pageSize>200 to 50 - the old single
-	// List(1,500) built the tree from at most 50 orgs. Page at the valid
-	// cap until exhausted, bounded at 2000.
-	var orgs []*domain.Organization
-	for page := 1; len(orgs) < 2000; page++ {
-		pageOrgs, err := s.orgSvc.List(r.Context(), tenantID, page, 200)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
-			return
-		}
-		orgs = append(orgs, pageOrgs...)
-		if len(pageOrgs) < 200 {
-			break
-		}
+	// (#572-family R36) single round trip bounded at 2000 - replaced the
+	// serial OFFSET paging loop (up to 10 round trips/request, O(n^2) scan
+	// cost); the #694 R67 correctness bound is preserved inside
+	// ListAllForTree.
+	orgs, err := s.orgSvc.ListAllForTree(r.Context(), tenantID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
+		return
 	}
 
 	// Build nested tree structure

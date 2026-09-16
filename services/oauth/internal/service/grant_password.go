@@ -186,7 +186,9 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		// empty permission claims while returning success.
 		return nil, errors.Internal("fetch user permissions", permErr)
 	}
-	roles, rolesErr := s.fetchUserRoles(ctx, tenantID, userID)
+	// (#572-family R36) single round trip: names + keys used to be two
+	// identical-join queries back-to-back on every login.
+	roles, roleKeys, rolesErr := s.fetchUserRolesAndKeys(ctx, tenantID, userID)
 	if rolesErr != nil {
 		// (#335 R147) fail-closed: DB error must not mint a token with
 		// empty role claims while returning success.
@@ -203,10 +205,6 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		requestedScopes = intersectScopes(req.Scope, client.Scopes)
 	}
 	filteredScopes := FilterSafeScopes(requestedScopes)
-	roleKeys, rkErr := s.fetchUserRoleKeys(ctx, tenantID, userID)
-	if rkErr != nil {
-		return nil, errors.Internal("fetch user role keys", rkErr)
-	}
 	scopeStr := strings.TrimSpace(joinScopes(filteredScopes) + " " + strings.Join(roleKeys, " "))
 	// Map legacy "admin" scope to "tenant:admin" for gateway RBAC compatibility.
 	scopeStr = normalizeAdminScope(scopeStr)

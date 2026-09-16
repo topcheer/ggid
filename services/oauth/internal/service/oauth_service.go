@@ -733,52 +733,24 @@ func (s *OAuthService) mergeOAuthScopes(ctx context.Context, tenantID, userID uu
 
 // fetchUserRoles retrieves the role names assigned to a user (e.g. "ERP Manager").
 // These are emitted as a separate `roles` JWT claim, distinct from OAuth scope.
-func (s *OAuthService) fetchUserRoles(ctx context.Context, tenantID, userID uuid.UUID) ([]string, error) {
+// fetchUserRolesAndKeys (#572-family R36) returns role display names AND
+// stable keys in ONE round trip - the password grant used to call
+// fetchUserRoles then fetchUserRoleKeys back-to-back: same join, same
+// WHERE, only the projected column differed, doubling every login's DB
+// cost. (#29) user_roles + roles are RLS-FORCED (036): tenant-in-ctx
+// routing via rlsPool(); fakes fall back to raw Query. (#335 R147)
+// fail-closed: a DB error must not mint a token with zero role-derived
+// claims while returning HTTP 200.
+func (s *OAuthService) fetchUserRolesAndKeys(ctx context.Context, tenantID, userID uuid.UUID) (names, keys []string, err error) {
 	if s.pool == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT r.name
-		FROM user_roles ur
-		JOIN roles r ON r.id = ur.role_id
-		WHERE ur.user_id = $1 AND r.tenant_id = $2`,
-		userID, tenantID)
-	if err != nil {
-		// (#335 R147) fail-closed: a DB error previously minted tokens with
-		// zero role-derived scopes while returning HTTP 200 (silent
-		// de-privilege of real admins, no log anywhere).
-		return nil, fmt.Errorf("fetch user roles: %w", err)
-	}
-	defer rows.Close()
-	roles := []string{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			continue
-		}
-		roles = append(roles, name)
-	}
-	return roles, nil
-}
-
-// fetchUserRoleKeys returns the role keys (e.g. "platform:admin") for a user.
-// Unlike fetchUserRoles which returns display names, this returns the stable
-// key field used for RBAC scope detection.
-func (s *OAuthService) fetchUserRoleKeys(ctx context.Context, tenantID, userID uuid.UUID) ([]string, error) {
-	if s.pool == nil {
-		return nil, nil
-	}
-	// (#29) user_roles + roles are RLS-FORCED (036) - a raw query runs with
-	// an empty app.tenant_id and silently matches zero rows under enforced
-	// RLS, stripping every role-derived scope from issued access tokens.
-	// Tenant-in-ctx routing via rlsPool(); fakes fall back to raw Query.
 	const roleSQL = `
-		SELECT r.key
+		SELECT r.name, r.key
 		FROM user_roles ur
 		JOIN roles r ON r.id = ur.role_id
 		WHERE ur.user_id = $1 AND r.tenant_id = $2`
 	var rows pgx.Rows
-	var err error
 	if p := s.rlsPool(); p != nil {
 		tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tenantID})
 		rows, err = rls.WithTenantQuery(tctx, p, roleSQL, userID, tenantID)
@@ -786,22 +758,28 @@ func (s *OAuthService) fetchUserRoleKeys(ctx context.Context, tenantID, userID u
 		rows, err = s.pool.Query(ctx, roleSQL, userID, tenantID)
 	}
 	if err != nil {
-		// (#335 R147) fail-closed, mirroring fetchUserRoles: after #332 the
-		// DB role keys are the ONLY source of admin scopes on the auth-code
-		// path - minting a token without them on a DB error silently locks
-		// every admin out while returning success.
-		return nil, fmt.Errorf("fetch user role keys: %w", err)
+		return nil, nil, fmt.Errorf("fetch user roles: %w", err)
 	}
 	defer rows.Close()
-	keys := []string{}
+	names, keys = []string{}, []string{}
 	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
+		var name, key string
+		if err := rows.Scan(&name, &key); err != nil {
 			continue
 		}
+		names = append(names, name)
 		keys = append(keys, key)
 	}
-	return keys, nil
+	return names, keys, nil
+}
+
+// fetchUserRoleKeys returns the role keys (e.g. "platform:admin") for a
+// user - the stable key field used for RBAC scope detection. Thin wrapper
+// over the combined fetchUserRolesAndKeys (#572-family R36); the extra
+// projected column is free compared to the second round trip it replaced.
+func (s *OAuthService) fetchUserRoleKeys(ctx context.Context, tenantID, userID uuid.UUID) ([]string, error) {
+	_, keys, err := s.fetchUserRolesAndKeys(ctx, tenantID, userID)
+	return keys, err
 }
 
 // evaluateConditionalAccess loads enabled conditional access policies from the DB
@@ -932,7 +910,7 @@ func (s *OAuthService) issueAccessTokenWithAMR(userID, tenantID uuid.UUID, audie
 	if permErr != nil {
 		return "", 0, fmt.Errorf("fetch user permissions: %w", permErr)
 	}
-	roles, rolesErr := s.fetchUserRoles(context.Background(), tenantID, userID)
+	roles, _, rolesErr := s.fetchUserRolesAndKeys(context.Background(), tenantID, userID)
 	if rolesErr != nil {
 		return "", 0, fmt.Errorf("fetch user roles: %w", rolesErr)
 	}

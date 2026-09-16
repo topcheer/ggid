@@ -187,6 +187,15 @@ func (s *OrgService) GetSubTree(ctx context.Context, tenantID, rootID uuid.UUID)
 	return s.repo.GetSubTree(ctx, tenantID, rootID)
 }
 
+// ListAllForTree (#572-family R36) returns every org of the tenant in ONE
+// round trip, bounded at 2000 - the tree endpoint used to loop List() at the
+// valid page cap (up to 10 serial OFFSET round trips per request, O(n^2)
+// scan cost as pages grow). Bypasses the paged List() clamp on purpose:
+// this is the internal full-tree loader, not a user-facing list API.
+func (s *OrgService) ListAllForTree(ctx context.Context, tenantID uuid.UUID) ([]*domain.Organization, error) {
+	return s.repo.ListByTenant(ctx, tenantID, 2000, 0)
+}
+
 func (s *OrgService) Update(ctx context.Context, org *domain.Organization) (*domain.Organization, error) {
 	if err := s.repo.Update(ctx, org); err != nil {
 		return nil, err
