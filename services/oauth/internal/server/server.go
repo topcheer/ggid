@@ -2612,21 +2612,25 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		if pool != nil && userID != "" && len(scopesToCascade) > 0 {
 			engine := consent.NewEngine(pool)
 			var tok, sess int
-			var cascadeErr error
+			var cascadeErrs []error
 			for _, sc := range scopesToCascade {
 				result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, sc)
 				if err != nil {
-					// (#252 R101) aggregate: report failure honestly instead
-					// of a success-shaped result while tokens stay live.
-					cascadeErr = err
-					break
+					// (#252 R101 + #775 sa-110) aggregate EVERY scope's
+					// failure and KEEP GOING: the consent record is already
+					// deleted, so a fail-fast break left the remaining
+					// scopes with no recovery path (the record can never be
+					// re-read for a retry). Best-effort completion + one
+					// honest failure response.
+					cascadeErrs = append(cascadeErrs, fmt.Errorf("scope %s: %w", sc, err))
+					continue
 				}
 				tok += result.AffectedTokens
 				sess += result.AffectedSessions
 			}
-			if cascadeErr != nil {
-				slog.Error("consent cascade failed", "error", cascadeErr, "user_id", userID, "scopes", scopesToCascade)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "failed", "error": "token/session revocation failed; consent remains withdrawn but active sessions may persist"})
+			if len(cascadeErrs) > 0 {
+				slog.Error("consent cascade partially failed", "error", errors.Join(cascadeErrs...), "user_id", userID, "scopes", scopesToCascade, "affected_tokens", tok, "affected_sessions", sess)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "partial", "affected_tokens": tok, "affected_sessions": sess, "error": "token/session revocation failed for some scopes; consent remains withdrawn but active sessions may persist"})
 				return
 			}
 			cascadeResult = map[string]any{
