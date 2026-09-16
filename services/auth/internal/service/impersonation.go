@@ -250,6 +250,8 @@ var (
 	jtiBlocklistMu sync.RWMutex
 	jtiBlocklist   = make(map[string]time.Time) // jti -> revokedAt
 	jtiCleanupDone chan struct{}
+	// (#786 V5 R32) makes StopJTICleanup idempotent/concurrent-safe.
+	jtiCleanupCloseOnce sync.Once
 )
 
 // jtiTTL is how long a revoked JTI stays in the blocklist.
@@ -283,13 +285,14 @@ func init() {
 
 // StopJTICleanup stops the background JTI cleanup goroutine.
 func StopJTICleanup() {
-	if jtiCleanupDone != nil {
-		select {
-		case <-jtiCleanupDone:
-		default:
+	// (#786 V5 R32) the select-default check-then-close was not atomic:
+	// two concurrent callers could both take default and double-close
+	// (same family as #783 D2). Latent today (zero callers) but exported.
+	jtiCleanupCloseOnce.Do(func() {
+		if jtiCleanupDone != nil {
 			close(jtiCleanupDone)
 		}
-	}
+	})
 }
 
 func cleanupJTIBlocklist() {

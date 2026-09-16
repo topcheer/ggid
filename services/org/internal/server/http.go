@@ -380,6 +380,12 @@ func (s *HTTPServer) updateOrg(w http.ResponseWriter, r *http.Request, id uuid.U
 		return
 	}
 	if req.Name != "" {
+		// (#785 V1 R32) sibling of the #689 R66 teams fix: an over-long name
+		// reached pgx and surfaced as a 500 (organizations.name VARCHAR(200)).
+		if len(req.Name) > 200 {
+			writeJSONError(w, http.StatusBadRequest, "name too long (max 200)")
+			return
+		}
 		org.Name = req.Name
 	}
 	updated, err := s.orgSvc.Update(r.Context(), org)
@@ -427,6 +433,12 @@ func (s *HTTPServer) handleOrgMembers(w http.ResponseWriter, r *http.Request, or
 		userID, err := uuid.Parse(req.UserID)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		// (#785 V3 R32) memberships.title VARCHAR(100) - same overflow
+		// family as V1/V2.
+		if len(req.Title) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "title too long (max 100)")
 			return
 		}
 		// SECURITY: use tenant from verified header, not from request body
@@ -1026,13 +1038,23 @@ func (s *HTTPServer) updateDept(w http.ResponseWriter, r *http.Request, id uuid.
 		}
 	}
 	if req.Name != "" {
+		// (#785 V2 R32) same VARCHAR(200) family as V1.
+		if len(req.Name) > 200 {
+			writeJSONError(w, http.StatusBadRequest, "name too long (max 200)")
+			return
+		}
 		dept.Name = req.Name
 	}
 	if req.ManagerID != "" {
 		mid, err := uuid.Parse(req.ManagerID)
-		if err == nil {
-			dept.ManagerID = &mid
+		if err != nil {
+			// (#785 V2 R32) malformed manager_id used to be silently
+			// swallowed: 200 returned, manager unchanged - the caller
+			// believed the reassignment succeeded.
+			writeJSONError(w, http.StatusBadRequest, "invalid manager_id")
+			return
 		}
+		dept.ManagerID = &mid
 	}
 	updated, err := s.deptSvc.Update(r.Context(), dept, s.getTenantID(r))
 	if err != nil {

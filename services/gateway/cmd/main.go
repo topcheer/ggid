@@ -194,6 +194,11 @@ func main() {
 
 	// Cancel background context (JWKS refresh goroutines)
 	cancel()
+	// (#786 V4 R32) stop the API-key validator janitor and release its
+	// pool - previously leaked until process exit.
+	if apiKeyValidator != nil {
+		apiKeyValidator.Close()
+	}
 	// Stop rate limiter cleanup goroutine
 	gw.StopRateLimiterCleanup()
 	log.Println("API Gateway stopped gracefully")

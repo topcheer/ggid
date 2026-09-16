@@ -30,6 +30,10 @@ type DBAPIKeyValidator struct {
 	pool  *pgxpool.Pool
 	cache sync.Map // keyID string → *cachedKey
 	ttl   time.Duration
+	// (#786 V4 R32) janitor exit path + pool release, previously missing.
+	janitorCtx    context.Context
+	cancelJanitor context.CancelFunc
+	closeOnce     sync.Once
 }
 
 type cachedKey struct {
@@ -61,6 +65,12 @@ func NewDBAPIKeyValidator(ctx context.Context, dbURL string) *DBAPIKeyValidator 
 		pool: pool,
 		ttl:  5 * time.Second,
 	}
+	// (#786 V4 R32) the janitor had no exit path and the pool no Close -
+	// the ctx param was used only for pgxpool.New and then dropped. Derive
+	// a cancellable child so Close can stop both.
+	janitorCtx, cancelJanitor := context.WithCancel(ctx)
+	v.janitorCtx = janitorCtx
+	v.cancelJanitor = cancelJanitor
 	// (#265 R108) eviction janitor: the TTL was only checked on Load, so
 	// expired entries (and, before this fix, attacker-planted negative
 	// entries) were never removed - the map grew without bound and
@@ -75,15 +85,30 @@ func NewDBAPIKeyValidator(ctx context.Context, dbURL string) *DBAPIKeyValidator 
 func (v *DBAPIKeyValidator) janitor() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
-		now := time.Now()
-		v.cache.Range(func(k, val any) bool {
-			if ck, ok := val.(*cachedKey); ok && now.Sub(ck.cachedAt) >= v.ttl {
-				v.cache.Delete(k)
-			}
-			return true
-		})
+	for {
+		select {
+		case <-ticker.C:
+			now := time.Now()
+			v.cache.Range(func(k, val any) bool {
+				if ck, ok := val.(*cachedKey); ok && now.Sub(ck.cachedAt) >= v.ttl {
+					v.cache.Delete(k)
+				}
+				return true
+			})
+		case <-v.janitorCtx.Done():
+			return
+		}
 	}
+}
+
+// Close stops the janitor goroutine and releases the connection pool.
+// (#786 V4 R32) previously neither existed: graceful shutdown leaked the
+// pool and relied on process exit for the goroutine.
+func (v *DBAPIKeyValidator) Close() {
+	v.closeOnce.Do(func() {
+		v.cancelJanitor()
+		v.pool.Close()
+	})
 }
 
 // Validate implements APIKeyValidator. It extracts the key ID from the
