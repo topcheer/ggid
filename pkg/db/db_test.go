@@ -155,3 +155,14 @@ func TestPoolInterface(t *testing.T) {
 	var _ Row = (*pgxRow)(nil)
 	var _ Row = (*sqlRow)(nil)
 }
+
+// (#794 R35 companion) both real pools must implement the optional Beginner
+// capability so MigrateUp takes the atomic apply+record path on every
+// production driver; the compile-time assertion guards against a future pool
+// implementation silently falling back to the non-atomic legacy path.
+func TestBeginnerCapability(t *testing.T) {
+	var _ Beginner = (*pgxPool)(nil)
+	var _ Beginner = (*sqlPool)(nil)
+	var _ Tx = (*pgxTx)(nil)
+	var _ Tx = (*sqlTx)(nil)
+}
