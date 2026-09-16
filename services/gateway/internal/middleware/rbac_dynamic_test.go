@@ -160,7 +160,7 @@ func TestRBACResolver_PlatformOnlyPathsRequirePlatformAdmin(t *testing.T) {
 		"/api/v1/impersonate",
 		"/api/v1/auth/impersonate",
 		"/api/v1/tenants",
-		"/api/v1/system/settings",     // (#21) was missing from this slice
+		"/api/v1/system/settings",      // (#21) was missing from this slice
 		"/api/v1/org/tenants/suspend",  // (#16-merged, was untested here)
 		"/api/v1/org/tenants/activate", // (#16-merged, was untested here)
 	}
@@ -386,8 +386,11 @@ func TestRequireAdminScope_DynamicAndFallback(t *testing.T) {
 	}
 
 	// Fallback path: non-admin path passes.
+	// (#796 R36) sample path updated: /api/v1/flows became an admin route
+	// (joiner-flow alias escape fix) - a plain profile path is the new
+	// non-admin sample.
 	req = mkCtx("Viewer")
-	req.URL.Path = "/api/v1/flows"
+	req.URL.Path = "/api/v1/users"
 	rec = httptest.NewRecorder()
 	RequireAdminScope(okHandler).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
