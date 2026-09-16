@@ -1,9 +1,6 @@
 package server
 
-import (
-	"encoding/json"
-	"net/http"
-)
+import "net/http"
 
 type GDPRDataExport struct {
 	ExportID       string         `json:"export_id"`
@@ -22,23 +19,14 @@ func (h *HTTPHandler) handleGDPRExport(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	result := GDPRDataExport{
-		ExportID:       "export-001",
-		UserID:         "u-0342",
-		Status:         "processing",
-		Format:         "json",
-		DataCategories: []string{"profile", "auth_events", "audit_trail", "consent_records", "sessions"},
-		ExpiresAt:      "2025-01-22T10:00:00Z",
-		RequestedAt:    "2025-01-15T10:00:00Z",
-		Summary: map[string]int{
-			"profile":         1,
-			"auth_events":     342,
-			"audit_trail":     1850,
-			"consent_records": 4,
-			"sessions":        28,
-		},
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(result)
+	// (#808 R42) This handler used to return a 202 with fully FABRICATED
+	// data: a hardcoded export id, someone else's user id ("u-0342"), an
+	// already-expired 2025 expiry, and invented per-category counts - while
+	// a real implementation lives at /api/v1/users/{id}/data-export
+	// (data_export_handler.go). A GDPR Art.15/20 export request that is
+	// silently dropped while reporting acceptance is worse than an honest
+	// failure: it poisons compliance audits. Honest 501 until this route is
+	// wired to the real implementation (r23 precedent).
+	writeJSONError(w, http.StatusNotImplemented,
+		"GDPR export is not implemented on this route; use /api/v1/users/{id}/data-export")
 }

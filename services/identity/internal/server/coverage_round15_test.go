@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -120,20 +121,20 @@ func TestReassignUser(t *testing.T) {
 func TestHandleGDPRExport(t *testing.T) {
 	h := NewHTTPHandler(nil)
 
-	t.Run("POST returns accepted", func(t *testing.T) {
+	t.Run("POST returns honest 501 (#808 R42)", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/gdpr/export", nil)
 		req.Header.Set("X-Tenant-ID", "00000000-0000-0000-0000-000000000001")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+		// (#808 R42) the route used to return a 202 with fully fabricated
+		// data (someone else's user id, invented counts) while silently
+		// dropping the Art.15/20 request. Honest 501 now; the real export
+		// lives at /api/v1/users/{id}/data-export.
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("expected 501, got %d: %s", rec.Code, rec.Body.String())
 		}
-		var body map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("invalid JSON: %v", err)
-		}
-		if body["status"] != "processing" {
-			t.Fatalf("expected processing, got %v", body["status"])
+		if !strings.Contains(rec.Body.String(), "data-export") {
+			t.Fatalf("error should point at the real implementation, got: %s", rec.Body.String())
 		}
 	})
 
