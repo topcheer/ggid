@@ -137,20 +137,18 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if s.memMapRepo2 != nil {
-			// (#771 R500) #768 regression (sa-105): the DELETE path had no
-			// tenant predicate while GET/POST got one - read the row back and
-			// verify ownership before deleting (bare-id DeleteJSON would hit
-			// any tenant's row).
-			rows, gerr := s.memMapRepo2.ListJSONByColumn(r.Context(), "dashboard_widgets", "id", widgetID, 1)
-			if gerr != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to delete widget")
-				return
-			}
-			if len(rows) == 0 {
+			// (#771 R500 + R501) #768 regression (sa-105): the DELETE path had
+			// no tenant predicate while GET/POST got one. R501 (sa-109): the
+			// first fix read back via ListJSONByColumn("id"), which matches
+			// data->>'id' - but POST stores no "id" key inside the JSON body,
+			// so the read NEVER matched and every DELETE 404'd. Use GetJSON
+			// (WHERE id = $1, the PK column, O(1)) instead.
+			rec, gerr := s.memMapRepo2.GetJSON(r.Context(), "dashboard_widgets", widgetID)
+			if gerr != nil || rec == nil {
 				writeJSONError(w, http.StatusNotFound, "widget not found")
 				return
 			}
-			if amGetString(rows[0], "tenant_id") != tenantID {
+			if amGetString(rec, "tenant_id") != tenantID {
 				// Not this tenant's widget (or a legacy untagged row) - do not
 				// reveal existence, answer as not found.
 				writeJSONError(w, http.StatusNotFound, "widget not found")

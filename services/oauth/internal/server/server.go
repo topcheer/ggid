@@ -2550,6 +2550,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		// Delete the consent record from the store (ownership-checked).
+		var consentRecScopes []string
 		if mapRepoVar != nil {
 			rec, gerr := mapRepoVar.Get(r.Context(), "oauth_consents", consentID)
 			if gerr == nil && rec != nil {
@@ -2561,6 +2562,24 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				if !rtok || !ruok || rtid != tenantID || ruid != userID {
 					writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "consent not found"}})
 					return
+				}
+				// (#775 R501) harvest the granted scopes so a full
+				// withdrawal (no ?scope=) cascades over all of them.
+				switch sv := rec["scopes"].(type) {
+				case []string:
+					consentRecScopes = sv
+				case []any:
+					for _, it := range sv {
+						if str, ok := it.(string); ok && str != "" {
+							consentRecScopes = append(consentRecScopes, str)
+						}
+					}
+				case string:
+					for _, str := range strings.Fields(sv) {
+						if str != "" {
+							consentRecScopes = append(consentRecScopes, str)
+						}
+					}
 				}
 			}
 			// (#252 R101) the delete failure was only Warn'd before an
@@ -2575,27 +2594,55 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		scope := r.URL.Query().Get("scope")
 
+		// (#775 R501) sa-108: with no ?scope= the cascade was skipped
+		// entirely yet the response said {"status":"revoked"} - a full
+		// consent withdrawal left every refresh token carrying the
+		// withdrawn scopes alive indefinitely (the refresh flow never
+		// re-checks consent records). The scope parameter now NARROWS the
+		// cascade instead of gating it: absent scope -> withdraw every
+		// scope recorded on the consent.
+		var scopesToCascade []string
+		if scope != "" {
+			scopesToCascade = []string{scope}
+		} else if consentRecScopes != nil {
+			scopesToCascade = consentRecScopes
+		}
+
 		var cascadeResult map[string]any
-		if pool != nil && userID != "" && scope != "" {
+		if pool != nil && userID != "" && len(scopesToCascade) > 0 {
 			engine := consent.NewEngine(pool)
-			result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, scope)
-			if err != nil {
-				// (#252 R101) this branch is live now: the cascade
-				// aggregates revocation failures instead of reporting a
-				// success-shaped result while tokens stay live.
-				slog.Error("consent cascade failed", "error", err, "user_id", userID, "scope", scope)
+			var tok, sess int
+			var cascadeErr error
+			for _, sc := range scopesToCascade {
+				result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, sc)
+				if err != nil {
+					// (#252 R101) aggregate: report failure honestly instead
+					// of a success-shaped result while tokens stay live.
+					cascadeErr = err
+					break
+				}
+				tok += result.AffectedTokens
+				sess += result.AffectedSessions
+			}
+			if cascadeErr != nil {
+				slog.Error("consent cascade failed", "error", cascadeErr, "user_id", userID, "scopes", scopesToCascade)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "failed", "error": "token/session revocation failed; consent remains withdrawn but active sessions may persist"})
 				return
-			} else {
-				cascadeResult = map[string]any{
-					"status":            "revoked",
-					"cascade":           "completed",
-					"affected_tokens":   result.AffectedTokens,
-					"affected_sessions": result.AffectedSessions,
-				}
 			}
+			cascadeResult = map[string]any{
+				"status":            "revoked",
+				"cascade":           "completed",
+				"affected_tokens":   tok,
+				"affected_sessions": sess,
+			}
+		} else if pool == nil {
+			// Honest degraded shape: the record is withdrawn but no token
+			// revocation ran (dev/fallback mode without a DB pool).
+			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_pool"}
 		} else {
-			cascadeResult = map[string]any{"status": "revoked"}
+			// No scope could be derived (record missing or carried no
+			// scopes): say so instead of pretending a cascade completed.
+			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_scope"}
 		}
 		writeJSON(w, http.StatusOK, cascadeResult)
 	})
