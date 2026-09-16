@@ -304,6 +304,15 @@ func (h *Handler) bulkPatchUser(ctx context.Context, op BulkOperationRequest) (B
 		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "400"},
 			fmt.Errorf("invalid patch data: %w", err)
 	}
+	// (#798 D3 R37) the embedded Operations array needs its own cap: the
+	// bulk envelope limits ops (1000) and body (10MB) but a SINGLE bulk op
+	// could carry tens of thousands of embedded patch operations (~40 bytes
+	// each) into applyOperations - the single-op PATCH path caps at 32 and
+	// this channel is the same engine.
+	if len(patchReq.Operations) > 32 {
+		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "400"},
+			fmt.Errorf("too many embedded patch operations (max 32)")
+	}
 
 	// (#797 R37) optimistic concurrency for the bulk channel (the second
 	// GetUser this block used to issue carried no guard either).

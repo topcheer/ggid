@@ -76,3 +76,40 @@ func mustUUID(t *testing.T, s string) uuid.UUID {
 	}
 	return id
 }
+
+// (#798 D3 R37) the bulk channel's EMBEDDED patch operations carry the same
+// 32 cap as the single-op path: the envelope's 1000-op limit is not a
+// per-op-operations limit.
+func TestBulkPatch_EmbeddedOpsCap_R798(t *testing.T) {
+	h := newBulkTestHandler()
+	createBody := `{"Operations": [{"method": "POST", "path": "/Users", "bulkId": "c",
+		"data": {"userName": "emb", "emails": [{"value": "emb@test.com"}]}}]}`
+	reqC := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(createBody))
+	reqC.Header.Set("X-Tenant-ID", testTenantID)
+	wC := httptest.NewRecorder()
+	h.handleBulk(wC, reqC)
+	body := wC.Body.String()
+	idBegin := strings.Index(body, "/scim/v2/Users/")
+	if idBegin < 0 {
+		t.Fatal("create failed: " + body)
+	}
+	rest := body[idBegin+len("/scim/v2/Users/"):]
+	userID := rest[:strings.IndexAny(rest, "\"")]
+
+	var sb strings.Builder
+	sb.WriteString(`{"Operations": [{"method": "PATCH", "path": "/Users/` + userID + `", "bulkId": "p", "data": {"Operations": [`)
+	for i := 0; i < 33; i++ {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		sb.WriteString(`{"op": "replace", "path": "displayName", "value": "x"}`)
+	}
+	sb.WriteString(`]}}]}`)
+	req := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(sb.String()))
+	req.Header.Set("X-Tenant-ID", testTenantID)
+	w := httptest.NewRecorder()
+	h.handleBulk(w, req)
+	if !strings.Contains(w.Body.String(), `"status":"400"`) && !strings.Contains(w.Body.String(), `"status": "400"`) {
+		t.Fatalf("embedded ops cap: got %s, want per-op 400", w.Body.String())
+	}
+}

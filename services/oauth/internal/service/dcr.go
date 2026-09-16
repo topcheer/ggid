@@ -226,7 +226,7 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 		ClientName:              client.Name,
 		RedirectURIs:            req.RedirectURIs,
 		GrantTypes:              filteredGrants,
-		ResponseTypes:           req.ResponseTypes,
+		ResponseTypes:           filteredRT, // (#798 D2) echo what was REGISTERED, not the raw request (RFC 7591 3.2.1)
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
 		Scope:                   strings.Join(scopes, " "),
 	}, nil
