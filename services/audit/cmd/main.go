@@ -168,14 +168,23 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if db != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			if err := db.Ping(ctx); err != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				w.Write([]byte("not ready"))
-				return
-			}
+		// (#806 R40) db==nil is a legitimate assembly (ITDR-optional mode),
+		// but the probe used to report a bare 200 "ok" - indistinguishable
+		// from a fully-wired instance. org/policy are strict fail-closed
+		// (#361 R171); audit keeps serving in degraded mode but now SAYS so,
+		// so orchestrators and operators can tell the two readinesses apart.
+		if db == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"status":"degraded","db":"not_configured"}`))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("not ready"))
+			return
 		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ready"))
