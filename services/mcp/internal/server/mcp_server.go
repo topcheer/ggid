@@ -4,7 +4,10 @@ package server
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,11 +20,11 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/services/mcp/internal/client"
+	"github.com/ggid/ggid/services/mcp/internal/tools"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	ggmiddleware "github.com/ggid/ggid/pkg/middleware"
-	"github.com/ggid/ggid/services/mcp/internal/tools"
 )
 
 // Server is the MCP protocol server.
@@ -87,10 +90,15 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 	})
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      s.buildHandler(mux), // (#789 M3 R33 + completeness) was the bare recoverMiddleware(mux) - twice: the chain once shipped unwired
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		Addr:        addr,
+		Handler:     s.buildHandler(mux), // (#789 M3 R33 + completeness) was the bare recoverMiddleware(mux) - twice: the chain once shipped unwired
+		ReadTimeout: 15 * time.Second,
+		// (#800 R38) tools/call round-trips through the gateway client; a 15s
+		// write cap killed the connection mid-call and the recoverMiddleware
+		// -32603 envelope went to a dead socket (client saw a TCP reset, not a
+		// protocol error). 60s matches the org/policy timeout rationale
+		// (no streaming routes; tool calls can legitimately outlast 15s).
+		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 	if ctx == nil {
@@ -138,9 +146,22 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 		authHeader := r.Header.Get("Authorization")
 
 		// Static API key check (for service-to-service / MCP clients without JWT).
-		if s.apiKey != "" && authHeader == "Bearer "+s.apiKey {
-			next(w, r)
-			return
+		// (#800 R38) two fixes: (1) constant-time comparison - a bare == on the
+		// Authorization header leaks a timing side channel byte-by-byte;
+		// (2) the static key used to drop straight into next() with NO identity
+		// in the context, so audit logs could not distinguish callers and tools
+		// ran on env-default scopes. Now a synthetic service identity
+		// (sub=svc:mcp + key fingerprint) is injected; a full per-key identity
+		// model remains a design-level change tracked on the issue.
+		if s.apiKey != "" {
+			got := authHeader
+			want := "Bearer " + s.apiKey
+			keyMatches := subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+			if keyMatches {
+				ctx := context.WithValue(r.Context(), ctxKeyUserID{}, "svc:mcp:"+keyFingerprint(s.apiKey))
+				next(w, r.WithContext(ctx))
+				return
+			}
 		}
 
 		if !strings.HasPrefix(authHeader, "Bearer ") {
@@ -326,6 +347,14 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // Context keys for MCP auth.
+// keyFingerprint (#800 R38) derives a short stable identity for a static
+// service key so audit rows can distinguish WHICH shared key authorized a
+// call without ever logging the key itself.
+func keyFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
 type ctxKeyUserID struct{}
 type ctxKeyTenantID struct{}
 type ctxKeyScopes struct{}
