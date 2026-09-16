@@ -123,23 +123,19 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Use password_hash if provided, otherwise hash plaintext password.
-		secretHash := user.PasswordHash
-		if secretHash == "" && user.Password != "" {
-			// Plaintext password: hash it with argon2id.
-			h, err := ggidcrypto.HashPassword(user.Password)
-			if err != nil {
-				result.Failed++
-				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "failed to hash password"})
-				continue
-			}
-			secretHash = h
-		}
-		if secretHash == "" {
+		// (#802 R39) A plaintext password used to be pre-hashed HERE with
+		// argon2id purely to prove it was non-empty - the hash was then
+		// DISCARDED (the credentials UPDATE below only runs on the
+		// password_hash path) while CreateUser hashed the plaintext AGAIN
+		// internally. 10k plaintext users = 10k wasted memory-hard hashes
+		// (~10-17 min of CPU) serialized inside the import loop. The check
+		// only ever needed emptiness.
+		if user.Password == "" && user.PasswordHash == "" {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "password or password_hash is required"})
 			continue
 		}
+		secretHash := user.PasswordHash
 
 		if req.DryRun {
 			result.Imported++
