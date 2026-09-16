@@ -1944,3 +1944,43 @@ func TestSigCacheEnforceCap_Evicts(t *testing.T) {
 	}
 	_ = before
 }
+
+// (#791 R34) detect must evaluate ONLY the caller's tenant rules (plus
+// platform-seeded empty-tenant legacy rules): the evaluation loop previously
+// ran the full rule set, surfacing other tenants' rule metadata via
+// ?check=true when action strings collided.
+func TestDetectAnomalies_ForeignTenantRulesExcluded_R34(t *testing.T) {
+	foreign := uuid.New().String()
+	mine := testTenantID.String()
+	anomalyRules = []map[string]any{
+		{"id": "foreign-rule", "name": "Foreign Rule", "action": "user.login",
+			"threshold": 1, "window_minutes": 60, "severity": "critical",
+			"tenant_id": foreign},
+		{"id": "legacy-global", "name": "Legacy Global", "action": "user.login",
+			"threshold": 1, "window_minutes": 60, "severity": "warning"}, // no tenant = platform-seeded
+	}
+	defer func() { anomalyRules = []map[string]any{} }()
+	srv := newTestServer(nil, nil)
+	w := doRequest(srv, "GET", "/api/v1/audit/rules?check=true&tenant_id="+mine, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	alerts, _ := resp["alerts"].([]any)
+	ids := map[string]bool{}
+	for _, a := range alerts {
+		if m, ok := a.(map[string]any); ok {
+			ids[m["rule_id"].(string)] = true
+		}
+	}
+	if ids["foreign-rule"] {
+		t.Fatal("foreign-tenant rule was evaluated - rule metadata leaks across tenants")
+	}
+	// The platform-seeded legacy rule (no tenant_id) stays eligible.
+	if !ids["legacy-global"] {
+		t.Fatal("legacy platform rule should remain eligible for evaluation")
+	}
+}

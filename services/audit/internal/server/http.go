@@ -1769,7 +1769,21 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 			// (#590 R30) fetch once: each getAnomalyRules call is a full
 			// LIMIT 1000 read + per-row unmarshal; the second loop used to
 			// repeat it verbatim in the same request.
-			rules := s.getAnomalyRules(r.Context())
+			allRules := s.getAnomalyRules(r.Context())
+			// (#791 R34) the GET arm filters rules to the caller's tenant
+			// (rt == callerTenant, :1613-1620, #103 R44) but this evaluation
+			// loop ran the FULL rule set: a tenant-admin's ?check=true could
+			// surface other tenants' rule_id/name/severity/threshold when an
+			// action string collided. Same filter as GET; empty-tenant
+			// legacy rules (platform-seeded) stay eligible for all - they
+			// carry no tenant metadata to leak.
+			rules := make([]map[string]any, 0, len(allRules))
+			for _, rule := range allRules {
+				rt, _ := rule["tenant_id"].(string)
+				if rt == "" || rt == tenantIDStr {
+					rules = append(rules, rule)
+				}
+			}
 			// (#684 R64) window queries collapsed: one GROUP BY over the
 			// MAX window with a count FILTER per distinct window replaces
 			// one independent table scan per distinct window (the #175-perf
@@ -1849,6 +1863,12 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 		if tenantIDStr != "" && (headerTenant == "" || tenantIDStr == headerTenant) {
 			if tenantID, err := uuid.Parse(tenantIDStr); err == nil {
 				for _, rule := range s.getAnomalyRules(r.Context()) {
+					// (#791 R34) same tenant filter as the pool arm and the
+					// GET arm (:1613-1620) - the nil-pool fallback also ran
+					// the FULL rule set for a tenant-scoped check.
+					if rt, _ := rule["tenant_id"].(string); rt != "" && rt != tenantIDStr {
+						continue
+					}
 					action, _ := rule["action"].(string)
 					threshold := amGetInt(rule, "threshold")
 					windowMins := amGetInt(rule, "window_minutes")
