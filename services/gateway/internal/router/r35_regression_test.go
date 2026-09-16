@@ -95,3 +95,28 @@ func TestProtectedAppRouter_UpstreamErrorStatusCaptured(t *testing.T) {
 		t.Fatalf("expected client to see 500, got %d", w.Code)
 	}
 }
+
+// (#772 R500) sa-106: the reload/toggle Director copy drifted from the
+// primary - X-Tenant-Verified was neither stripped nor re-derived there, so
+// after any admin reload a client-forged X-Tenant-Verified: true survived
+// to upstreams. Lock the header hygiene on the guarded copy.
+func TestNewGuardedProxy_StripsForgedTenantVerifiedHeader(t *testing.T) {
+	gw := newTestGateway(t)
+	parsed, err := url.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	proxy := gw.newGuardedProxy(parsed, "/api/v1/users/")
+
+	req := httptest.NewRequest("GET", "http://upstream/api/v1/users/x", nil)
+	req.Header.Set("X-Tenant-Verified", "true")
+	proxy.Director(req) // mutates req in place
+
+	if v := req.Header.Get("X-Tenant-Verified"); v != "" {
+		// With no verified claims in context the header must be GONE
+		// (stripped, not preserved as the forged "true", and not set to
+		// "false" either - the primary only re-derives inside the
+		// tenant-known branch).
+		t.Fatalf("forged X-Tenant-Verified survived the guarded Director: %q", v)
+	}
+}
