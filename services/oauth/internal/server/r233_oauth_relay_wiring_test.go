@@ -73,8 +73,15 @@ func TestRelayAuthPathOnly_StripsUnsignedIdentity_R321_R35(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/oauth/consent", nil)
 	req.Header.Set("X-User-ID", "spoofed-victim-id")
 	req.Header.Set("X-Tenant-ID", "spoofed-tenant")
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	if served && seen != "" {
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	// sa-139 completeness caveat: pin BOTH halves - the whitelisted path MUST
+	// be served (consent loop fix depends on it) AND the forged header must
+	// not survive.
+	if !served {
+		t.Fatalf("whitelisted unsigned request was not served (code %d) - consent approve path must stay reachable (#796)", rr.Code)
+	}
+	if seen != "" {
 		t.Fatalf("forged X-User-ID survived on unsigned whitelisted request: %q (#563/#796)", seen)
 	}
 
