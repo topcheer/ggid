@@ -745,8 +745,15 @@ func (s *IdentityService) ProvisionFromLDAP(ctx context.Context, result *authpro
 	if email != "" {
 		pEmail, err := s.AddUserEmail(ctx, user.ID, email)
 		if err == nil {
-			_, _ = s.repo.SetPrimaryEmail(ctx, tc.TenantID, user.ID, pEmail.ID)
-			user.PrimaryEmailID = &pEmail.ID
+			// (#809 R42) user + email rows exist; losing the primary-email
+			// linkage silently breaks every lookup-by-primary-email with no
+			// trace. Log it - the funnel rejection branch below already
+			// logs, this branch had nothing.
+			if _, primErr := s.repo.SetPrimaryEmail(ctx, tc.TenantID, user.ID, pEmail.ID); primErr != nil {
+				slog.Warn("ldap provision: failed to set primary email", "error", primErr, "user_id", user.ID)
+			} else {
+				user.PrimaryEmailID = &pEmail.ID
+			}
 		} else {
 			// Funnel rejection (dupe/format) must not silently strand a user
 			// without its primary-email record linkage.

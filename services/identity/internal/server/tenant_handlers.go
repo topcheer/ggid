@@ -426,11 +426,21 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 			"rp_origins":      req.WebAuthnRPOrigins,
 			"rp_display_name": "GGID",
 		})
-		_, _ = h.svc.Pool().Exec(ctx, `
+		// (#809 R42) The WebAuthn config is operator-provided bootstrap input;
+		// swallowing the write failure left bootstrap "successful" while
+		// passkey login was silently broken with no trace. The neighbouring
+		// initialized-flag write logs instead of swallowing - same rule here,
+		// except this input is explicit operator intent, so failure fails the
+		// bootstrap honestly.
+		if _, waErr := h.svc.Pool().Exec(ctx, `
 			INSERT INTO sys_config (key, value, updated_by)
 			VALUES ('webauthn_config', $1, $2)
 			ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = NOW(), updated_by = $2`,
-			waConfig, user.ID)
+			waConfig, user.ID); waErr != nil {
+			slog.Error("bootstrap: failed to persist webauthn config", "error", waErr, "user", user.ID)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to persist webauthn config"})
+			return
+		}
 	}
 
 	// Mark system as initialized (best-effort: handleSystemInitialized counts
