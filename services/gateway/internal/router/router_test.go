@@ -1,12 +1,14 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/ggid/ggid/services/gateway/internal/config"
+	"github.com/ggid/ggid/services/gateway/internal/middleware"
 )
 
 func testGatewayNoJWKS(t *testing.T) *Gateway {
@@ -255,3 +257,40 @@ func findSubstring(s, substr string) bool {
 	}
 	return false
 }
+
+// (#718 F2 R34 companion) SetTenantPlanResolver must actually reach the
+// rate limiter - the wiring pattern this pins has gone dead before (the
+// multiDim chain once shipped built-but-unwired). Black-box probe: with the
+// resolver wired and a VERIFIED tenant whose plan is pro, the stage-2
+// TenantMiddleware must use the pro burst; without the wiring every tenant
+// clamps to the free burst and this goes 429 early.
+func TestGateway_SetTenantPlanResolver_Wired_R34(t *testing.T) {
+	gw := testGatewayNoJWKS(t)
+	if gw.rateLimiter == nil {
+		t.Fatal("rateLimiter not initialized in New()")
+	}
+	gw.SetTenantPlanResolver(planProbe{})
+	handler := gw.rateLimiter.TenantMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	// Default config: free = 20 burst, pro = 100. 50 verified requests
+	// pass under pro and exhaust free long before.
+	pass := 0
+	for i := 0; i < 50; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/x", nil)
+		ctx := context.WithValue(req.Context(), middleware.TenantIDKey, "11111111-1111-1111-1111-111111111111")
+		ctx = context.WithValue(ctx, middleware.TenantVerifiedKey, true)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req.WithContext(ctx))
+		if rr.Code == http.StatusOK {
+			pass++
+		}
+	}
+	if pass < 50 {
+		t.Fatalf("plan resolver not wired: only %d/50 requests passed - tenant is being clamped to the free burst", pass)
+	}
+}
+
+type planProbe struct{}
+
+func (planProbe) TenantPlan(string) string { return "pro" }
