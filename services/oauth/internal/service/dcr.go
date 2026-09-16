@@ -83,7 +83,13 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 
 	// SECURITY: Validate redirect URI schemes — only http/https allowed.
 	// Prevents javascript:/data:/file: schemes that enable XSS/open redirect.
+	// (#798 R37) also cap each element at 2048 bytes: the R150 fix capped the
+	// seven scalar metadata fields but missed the one ARRAY field - a client
+	// could park ~200KB per URI (×5) of arbitrary bytes in the DB.
 	for _, uri := range req.RedirectURIs {
+		if len(uri) > dcrMaxRedirectURILen {
+			return nil, errors.New(errors.ErrInvalidArgument, "redirect_uri too long (max 2048 chars)")
+		}
 		parsed, err := url.Parse(uri)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return nil, errors.New(errors.ErrInvalidArgument, "redirect_uri must use http or https scheme: "+uri)
@@ -135,6 +141,37 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 		filteredGrants = []string{"authorization_code", "refresh_token"}
 	}
 
+	// (#798 R37) response_types enum whitelist + grant_types derivation,
+	// mirroring the admin-path R32 twin: arbitrary strings (e.g. "foo") were
+	// persisted verbatim. Filtering (not rejecting) mirrors the grant_types
+	// semantics three lines above: an undeprivable response type is dropped,
+	// keeping legacy registrations (e.g. client_credentials clients that
+	// sent "token") working.
+	codeAllowed := false
+	for _, g := range filteredGrants {
+		if g == "authorization_code" {
+			codeAllowed = true
+		}
+	}
+	var filteredRT []string
+	for _, rt := range req.ResponseTypes {
+		switch rt {
+		case "code":
+			if codeAllowed {
+				filteredRT = append(filteredRT, rt)
+			}
+		case "token":
+			// requires implicit grant, which DCR never offers
+		case "id_token":
+			filteredRT = append(filteredRT, rt)
+		default:
+			// unknown enum value: drop (never persist verbatim)
+		}
+	}
+	if len(filteredRT) == 0 && codeAllowed {
+		filteredRT = []string{"code"}
+	}
+
 	client := &domain.OAuthClient{
 		ID:                      uuid.New(),
 		TenantID:                tc.TenantID,
@@ -142,7 +179,7 @@ func (s *OAuthService) DynamicClientRegister(ctx context.Context, req *DynamicRe
 		Name:                    defaultIfEmpty(req.ClientName, "Dynamic Client"),
 		Type:                    domain.ClientTypeConfidential,
 		GrantTypes:              filteredGrants,
-		ResponseTypes:           req.ResponseTypes,
+		ResponseTypes:           filteredRT,
 		RedirectURIs:            req.RedirectURIs,
 		Scopes:                  scopes,
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
@@ -214,3 +251,7 @@ type TokenExchangeRequestRFC8693 struct {
 // ExchangeToken implements RFC 8693 token exchange.
 //
 // Deprecated: this legacy entry point previously performed no client
+
+// DCR redirect-URI element cap (#798 R37): mirrors the R150 scalar caps but
+// for the one array field.
+const dcrMaxRedirectURILen = 2048

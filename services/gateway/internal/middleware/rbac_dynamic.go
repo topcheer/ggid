@@ -208,6 +208,10 @@ func (r *RBACResolver) load(ctx context.Context, force bool) ([]routePermRow, er
 	fresh := r.everLoaded && time.Since(r.loadedAt) < rbacMemCacheTTL
 	snap := r.snapshot
 	ever := r.everLoaded
+	// (R37 race fix) capture loadedAt under the same RLock: the stale-memory
+	// fallback below read r.loadedAt unlocked while Invalidate()/storeSnapshot
+	// write it under mu - time.Time is multi-word, torn reads are a data race.
+	loadedAtSnap := r.loadedAt
 	r.mu.RUnlock()
 
 	if fresh && !force {
@@ -250,7 +254,7 @@ func (r *RBACResolver) load(ctx context.Context, force bool) ([]routePermRow, er
 		// Stale memory fallback — only if cache is not too old (max 60s staleness).
 		// SECURITY: 5min window was too long — permission revocations during Redis
 		// outage would take up to 5min to take effect. Reduced to 60s.
-		if ever && time.Since(r.loadedAt) < 60*time.Second {
+		if ever && time.Since(loadedAtSnap) < 60*time.Second {
 			return snap, nil
 		}
 		return nil, errNoRBACData

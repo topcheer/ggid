@@ -671,9 +671,20 @@ type SCIMPatchOp struct {
 }
 
 func (h *Handler) patchUser(ctx context.Context, w http.ResponseWriter, r *http.Request, userID uuid.UUID) {
+	// (#798 R37) body cap aligned to the repo-wide 1MB convention (was
+	// 10MB - 10x every other handler) and operations count capped (was
+	// unbounded; the same file caps filters/events at 32).
+	if r.ContentLength > 1<<20 {
+		writeSCIMError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
 	var patchReq SCIMPatchRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20)).Decode(&patchReq); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&patchReq); err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalid PATCH request body")
+		return
+	}
+	if len(patchReq.Operations) > 32 {
+		writeSCIMError(w, http.StatusBadRequest, "too many patch operations (max 32)")
 		return
 	}
 
@@ -695,9 +706,14 @@ func (h *Handler) patchUser(ctx context.Context, w http.ResponseWriter, r *http.
 		case path == "displayname" || path == "name.givenname":
 			if opLower == "replace" || opLower == "add" {
 				var val string
-				if err := json.Unmarshal(op.Value, &val); err == nil {
-					displayName = val
+				if err := json.Unmarshal(op.Value, &val); err != nil {
+					// (#798 R37) RFC 7644 §3.5.2: a value of the wrong type is
+					// 400 invalidValue, not a silent no-op that lets the client
+					// believe the patch applied.
+					writeSCIMError(w, http.StatusBadRequest, "invalid value type for "+op.Path+": expected string")
+					return
 				}
+				displayName = val
 			} else if opLower == "remove" {
 				displayName = ""
 			}
@@ -705,9 +721,12 @@ func (h *Handler) patchUser(ctx context.Context, w http.ResponseWriter, r *http.
 		case path == "active":
 			if opLower == "replace" {
 				var val bool
-				if err := json.Unmarshal(op.Value, &val); err == nil {
-					active = val
+				if err := json.Unmarshal(op.Value, &val); err != nil {
+					// (#798 R37) same: wrong type -> 400 invalidValue.
+					writeSCIMError(w, http.StatusBadRequest, "invalid value type for "+op.Path+": expected boolean")
+					return
 				}
+				active = val
 			}
 		}
 	}
