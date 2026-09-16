@@ -107,7 +107,27 @@ func (h *Handler) handleFeatureFlags(w http.ResponseWriter, r *http.Request) {
 		if req.EnvOverride == nil {
 			req.EnvOverride = map[string]bool{}
 		}
+		// (#807 R41) validation: rollout bounds, name/key length, and
+		// duplicate suppression. Previously negative and >100 rollouts were
+		// accepted, unbounded names could be stored, and the SAME flag name
+		// could be appended indefinitely (append-only slice + audit log
+		// growth per duplicate).
+		if req.RolloutPct < 0 || req.RolloutPct > 100 {
+			writeError(w, http.StatusBadRequest, "rollout_percentage must be 0-100")
+			return
+		}
+		if len(req.Name) > 255 || len(req.Key) > 255 {
+			writeError(w, http.StatusBadRequest, "flag name/key exceeds maximum length")
+			return
+		}
 		flagMu.Lock()
+		for _, f := range featureFlags {
+			if f.flagName() == req.flagName() {
+				flagMu.Unlock()
+				writeError(w, http.StatusConflict, "flag already exists")
+				return
+			}
+		}
 		featureFlags = append(featureFlags, req)
 		flagAuditLog = append(flagAuditLog, FlagAuditEntry{
 			FlagName: req.flagName(), Action: "created", Timestamp: time.Now(), Actor: "admin",

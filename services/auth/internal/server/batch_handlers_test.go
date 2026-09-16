@@ -182,3 +182,31 @@ func TestCertificatesV2Handler(t *testing.T) {
 		t.Error("expected cert_pem in response")
 	}
 }
+
+// (#807 R41) POST validation arms: rollout bounds, name/key length, and
+// duplicate suppression (previously append-only duplicates).
+func TestFeatureFlagsHandler_PostValidation_R807(t *testing.T) {
+	h := &Handler{}
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/v1/admin/feature-flags", strings.NewReader(body))
+		req.Header.Set("X-Scopes", "tenant:admin")
+		w := httptest.NewRecorder()
+		h.handleFeatureFlags(w, req)
+		return w
+	}
+	if w := post(`{"name":"bad-rollout","enabled":false,"rollout_pct":-1}`); w.Code != http.StatusBadRequest {
+		t.Errorf("negative rollout: got %d want 400", w.Code)
+	}
+	if w := post(`{"name":"bad-rollout2","enabled":false,"rollout_pct":101}`); w.Code != http.StatusBadRequest {
+		t.Errorf("rollout>100: got %d want 400", w.Code)
+	}
+	if w := post(`{"name":"` + strings.Repeat("x", 256) + `","enabled":false,"rollout_pct":0}`); w.Code != http.StatusBadRequest {
+		t.Errorf("overlong name: got %d want 400", w.Code)
+	}
+	if w := post(`{"name":"dup-flag","enabled":false,"rollout_pct":0}`); w.Code != http.StatusCreated {
+		t.Fatalf("first create: got %d want 201", w.Code)
+	}
+	if w := post(`{"name":"dup-flag","enabled":true,"rollout_pct":50}`); w.Code != http.StatusConflict {
+		t.Errorf("duplicate create: got %d want 409", w.Code)
+	}
+}
