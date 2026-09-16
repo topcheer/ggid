@@ -186,11 +186,18 @@ func (f *SIEMForwarder) runFlushLoop(ctx context.Context) {
 	ticker := time.NewTicker(f.config.FlushInterval)
 	defer ticker.Stop()
 
+	// (#779 sa-116) capture the stop channel once: re-reading f.stopCh at
+	// every select could observe a NEWER channel swapped in by a concurrent
+	// Start during the Stop wait window, missing this cycle's close signal.
+	f.mu.Lock()
+	stopCh := f.stopCh
+	f.mu.Unlock()
+
 	for {
 		select {
 		case <-ticker.C:
 			f.flush()
-		case <-f.stopCh:
+		case <-stopCh:
 			f.flush() // final flush
 			return
 		case <-ctx.Done():

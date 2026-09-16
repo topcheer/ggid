@@ -347,12 +347,16 @@ func TestSIEMForwarder_RestartFlushLoopAlive_R503(t *testing.T) {
 	f.buffer = append(f.buffer, Event{TenantID: uuid.New(), Action: "a", Result: "success", Metadata: map[string]any{"k": "v"}})
 	f.mu.Unlock()
 
+	// (#779 sa-116) assert BEFORE Stop: if the latch bug regresses, loop#2
+	// dies instantly and its FINAL flush could still deliver the seeded
+	// event after Stop - checking only after Stop would mask the failure.
 	deadline := time.Now().Add(3 * time.Second)
 	for atomic.LoadInt32(&hits) == 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	f.Stop()
 	if atomic.LoadInt32(&hits) == 0 {
-		t.Fatalf("restart flush loop is dead: second cycle forwarded nothing (stopCh latched closed)")
+		f.Stop()
+		t.Fatalf("restart flush loop is dead: second cycle forwarded nothing before shutdown (stopCh latched closed)")
 	}
+	f.Stop()
 }
