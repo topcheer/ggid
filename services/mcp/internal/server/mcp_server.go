@@ -20,6 +20,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	ggmiddleware "github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/services/mcp/internal/tools"
 )
 
@@ -72,6 +73,15 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 	})
+	// (#789 M3 R33) the chain was bare: only recover wrapped the mux. Every
+	// other in-repo service mounts at least RequestID + SecurityHeaders + a
+	// global body cap (audit/cmd/main.go:258-271 three-piece minimum). MCP is
+	// externally reachable - wire the standard chain (recover innermost so
+	// panics still get IDs and headers).
+	var handler http.Handler = s.recoverMiddleware(mux)
+	handler = ggmiddleware.BodyLimit(16 << 20)(handler) // 16MB global cap (per-route /mcp 4MB stays stricter)
+	handler = ggmiddleware.SecurityHeaders(handler)
+	handler = ggmiddleware.RequestID(handler)
 	srv := &http.Server{
 		Addr:         addr,
 		Handler:      s.recoverMiddleware(mux),

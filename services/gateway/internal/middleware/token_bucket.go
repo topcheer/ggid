@@ -188,13 +188,20 @@ func (tbl *TenantBucketLimiter) getBucket(key string, tier string, r *http.Reque
 		// (#123 R51) consult sysconfig ONLY when a verified tenant is in the
 		// context (stage-2, post-auth). The pre-auth stage previously fell
 		// back to the literal "default" - tenant-custom limits never applied.
-		if tenantID, _ := TenantIDFromRequest(r); tenantID != "" {
-			sc := tbl.store.Get(tenantID)
-			if sc.GatewayRateLimitTokens > 0 {
-				maxTokens = sc.GatewayRateLimitTokens
-			}
-			if sc.GatewayRateLimitRefillPerSec > 0 {
-				refill = sc.GatewayRateLimitRefillPerSec
+		// (#789 M2-residual R33) the comment said "verified" but the code used
+		// the UNVERIFIED TenantIDFromRequest - anonymous requests could borrow
+		// any tenant's (possibly looser) sysconfig limits. Gate on the
+		// verified-tenant check the comment always claimed.
+		if TenantVerifiedFromRequest(r) {
+			tenantID, _ := TenantIDFromRequest(r)
+			if tenantID != "" {
+				sc := tbl.store.Get(tenantID)
+				if sc.GatewayRateLimitTokens > 0 {
+					maxTokens = sc.GatewayRateLimitTokens
+				}
+				if sc.GatewayRateLimitRefillPerSec > 0 {
+					refill = sc.GatewayRateLimitRefillPerSec
+				}
 			}
 		}
 	}
@@ -215,12 +222,32 @@ func bucketKey(tenantID, ip string) string {
 	return tenantID + ":" + ip
 }
 
+// isInfraPath reports whether the path is gateway infrastructure that must
+// never be rate-limited: health probes, readiness, metrics scrape, JWKS and
+// docs. Kept in sync with the public-paths set in router/router.go:963.
+// (#789 M1 R33) the old inline check exempted only the legacy /healthz.
+func isInfraPath(p string) bool {
+	switch {
+	case p == "/healthz", strings.HasPrefix(p, "/healthz/"):
+		return true
+	case p == "/readyz", p == "/metrics", p == "/.well-known/jwks.json":
+		return true
+	case p == "/docs", p == "/openapi.json":
+		return true
+	}
+	return false
+}
+
 // Middleware returns HTTP middleware that enforces token-bucket rate limits
 // keyed by tenant_id + client IP.
 func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip health checks
-		if r.URL.Path == "/healthz" || r.URL.Path == "/docs" || r.URL.Path == "/openapi.json" {
+		// (#789 M1 R33) the exemption list had only the legacy /healthz -
+		// the real infra endpoints (router.go:457-504: /healthz/live, ready,
+		// deep, /readyz, /metrics, /.well-known/jwks.json) were all being
+		// rate-limited under the anonymous bucket: aggressive probe pacing or
+		// scrape bursts could 429 kubelet (restart loop) and blind Prometheus.
+		if isInfraPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

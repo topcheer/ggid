@@ -771,7 +771,7 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 		if stderrors.Is(err, service.ErrPasswordExpired) {
 			// Reset failed logins since credentials are valid
 			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
-				h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, req.Username)
+				_ = h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, req.Username) // (#788 E3 R33) best-effort: a failed clear must not fail an otherwise-successful login
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"user_id":              userID,
@@ -808,7 +808,7 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 
 	// Reset failed login counter on credential success.
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
-		h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, req.Username)
+		_ = h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, req.Username) // (#788 E3 R33) best-effort on the login path
 	}
 	// (#272 R110 sa-163 follow-up) the success attempt record is DEFERRED
 	// until after MFA resolution: the trail is a Redis ZADD (append, not

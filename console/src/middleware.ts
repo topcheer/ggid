@@ -16,6 +16,10 @@ const SKIP_PATHS = [
 // Avoids hitting the API on every request for the same subdomain.
 const cache = new Map<string, { valid: boolean; ts: number }>();
 const CACHE_TTL = 60_000; // 1 minute
+// (#789 M4 R33) expired entries were never deleted and every distinct Host
+// slug inserted a new one - attacker-controlled Host rotation grew the map
+// without bound in the long-lived process. Hard cap as a backstop.
+const CACHE_MAX_ENTRIES = 10_000;
 
 function getTenantSlugFromHost(host: string): string | null {
   // host format: slug.ggid-console.iot2.win or ggid-console.iot2.win
@@ -48,13 +52,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Check cache
+  // Check cache (delete-on-expire so stale entries don't accumulate - #789 M4 R33)
   const cached = cache.get(slug);
-  if (cached && Date.now() - cached.ts < CACHE_TTL) {
-    if (!cached.valid) {
-      return tenantNotFound();
+  if (cached) {
+    if (Date.now() - cached.ts < CACHE_TTL) {
+      if (!cached.valid) {
+        return tenantNotFound();
+      }
+      return NextResponse.next();
     }
-    return NextResponse.next();
+    cache.delete(slug);
   }
 
   // Resolve tenant via API
@@ -65,6 +72,10 @@ export async function middleware(request: NextRequest) {
       { signal: AbortSignal.timeout(3000) }
     );
     const valid = resp.ok;
+    if (cache.size >= CACHE_MAX_ENTRIES) {
+      // Defensive: drop everything rather than grow without bound.
+      cache.clear();
+    }
     cache.set(slug, { valid, ts: Date.now() });
     if (!valid) {
       return tenantNotFound();

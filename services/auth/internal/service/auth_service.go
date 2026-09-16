@@ -871,9 +871,14 @@ func (s *AuthService) RecordFailedLogin(ctx context.Context, tenantID uuid.UUID,
 }
 
 // ResetFailedLogins clears the failed attempt counter after successful login.
-func (s *AuthService) ResetFailedLogins(ctx context.Context, tenantID uuid.UUID, identifier string) {
+func (s *AuthService) ResetFailedLogins(ctx context.Context, tenantID uuid.UUID, identifier string) error {
+	// (#788 E3 R33) the Redis Del error was swallowed here - callers could
+	// not tell a failed reset from a successful one.
 	key := fmt.Sprintf("ggid:lockout:%s:%s", tenantID, strings.ToLower(identifier))
-	s.rateLimiter.rdb.Del(ctx, key)
+	if s.rateLimiter == nil || s.rateLimiter.rdb == nil {
+		return nil
+	}
+	return s.rateLimiter.rdb.Del(ctx, key).Err()
 }
 
 // ResetLoginAttempts clears ALL brute-force counters for a username across

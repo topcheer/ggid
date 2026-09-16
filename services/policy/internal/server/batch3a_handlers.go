@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -172,19 +173,13 @@ func (s *HTTPServer) handlePrivilegedAccessBatchRevoke(w http.ResponseWriter, r 
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	id := uuid.New().String()
-	data := map[string]any{
-		"id": id, "revoked": len(req.AccountIDs), "reason": req.Reason,
-		"status": "completed", "revoked_at": time.Now().UTC(),
-	}
-	if s.policyMap != nil {
-		storeErr := s.policyMap.Store(r.Context(), "priv_access_revocations", id, data)
-		if storeErr != nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, data)
+	// (#787 E1 R33) this handler never revoked anything: it counted the
+	// REQUEST ids as "revoked: N, status: completed" and stored a record
+	// nothing reads (priv_access_revocations has zero consumers repo-wide).
+	// Fabricated write-success on an incident-response path - honest 501
+	// until a real revocation mechanism exists.
+	_ = req
+	writeJSONError(w, http.StatusNotImplemented, "privileged-access batch revocation is not implemented; no revocation mechanism exists")
 }
 
 // GET /api/v1/policy/recommendations/
@@ -195,10 +190,20 @@ func (s *HTTPServer) handlePolicyRecommendations(w http.ResponseWriter, r *http.
 		return
 	}
 	// Query real roles to compute recommendations.
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2 R33) swallowed error read DB outage as "no recommendations"
+		slog.Error("policy recommendations: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	// (#191 R75) one batched query instead of 2-per-role (~1001 sequential
 	// roundtrips for a 500-role sweep).
-	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	if err != nil {
+		slog.Error("policy recommendations: permissions fetch failed", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	recommendations := []map[string]any{}
 	// Detect roles with zero permissions (candidates for cleanup).
 	for _, role := range allRoles {
@@ -224,13 +229,23 @@ func (s *HTTPServer) handleRiskScoreSummary(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2 R33) DB outage must not read as "zero risk"
+		slog.Error("risk-score summary: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	totalRoles := len(allRoles)
 	// Simple risk model: more roles = higher aggregate risk.
 	highRisk := 0
 	mediumRisk := 0
 	lowRisk := 0
-	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	if err != nil {
+		slog.Error("risk-score summary: permissions fetch failed", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	for _, role := range allRoles {
 		perms := permsByRole[role.ID]
 		switch {
@@ -273,7 +288,12 @@ func (s *HTTPServer) handleRiskScoreRecalculate(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2 R33) never report completed from a failed load
+		slog.Error("risk-score recalculate: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	id := uuid.New().String()
 	data := map[string]any{
 		"id": id, "status": "completed", "recalculated": len(allRoles),
@@ -296,9 +316,19 @@ func (s *HTTPServer) handleRoleMiningAnalysis(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2 R33)
+		slog.Error("role-mining analysis: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	// Find roles with identical permission sets.
-	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	if err != nil {
+		slog.Error("role-mining analysis: permissions fetch failed", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	permSets := map[string][]map[string]any{}
 	for _, role := range allRoles {
 		perms := permsByRole[role.ID]
@@ -363,8 +393,18 @@ func (s *HTTPServer) handleRolesHierarchy(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
-	permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2 R33)
+		slog.Error("roles hierarchy: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
+	permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+	if err != nil {
+		slog.Error("roles hierarchy: permissions fetch failed", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	hierarchy := []map[string]any{}
 	for _, role := range allRoles {
 		perms := permsByRole[role.ID]

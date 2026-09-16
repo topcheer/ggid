@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -84,7 +85,15 @@ func (h *Handler) handleMFAStatus(w http.ResponseWriter, r *http.Request) {
 
 	mfaSvc := h.authSvc.MFAService()
 	enrolled := mfaSvc.HasMFAEnabled(r.Context(), tenantID, userID)
-	devices, _ := mfaSvc.ListDevices(r.Context(), userID)
+	devices, err := mfaSvc.ListDevices(r.Context(), userID)
+	if err != nil {
+		// (#788 E4 R33) storage failure must not read as "no MFA devices"
+		// - HasMFAEnabled fail-closes on error, so the old response shape
+		// (enrolled:true + methods:[]) was a misleading degraded report.
+		slog.Error("mfa status: device list unavailable", "error", err, "user_id", userID)
+		writeError(w, http.StatusServiceUnavailable, "mfa device list unavailable")
+		return
+	}
 	methods := make([]string, 0, len(devices))
 	for range devices {
 		// All MFA devices in the DB are TOTP-based.

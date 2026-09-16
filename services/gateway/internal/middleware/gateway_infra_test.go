@@ -460,6 +460,22 @@ func TestTenantBucketLimiter_HealthCheckSkipped(t *testing.T) {
 			t.Errorf("Health check %d: want 200, got %d", i, rr.Code)
 		}
 	}
+	// (#789 M1 R33) the exemption list once contained only the legacy
+	// /healthz while the gateway actually serves these - probes and scrapes
+	// were being rate-limited under the anonymous bucket.
+	for _, path := range []string{
+		"/healthz/live", "/healthz/ready", "/readyz", "/healthz/deep",
+		"/metrics", "/.well-known/jwks.json", "/docs", "/openapi.json",
+	} {
+		for i := 0; i < 10; i++ { // 10 > DefaultMaxTokens(1): unexempted would 429
+			req := httptest.NewRequest("GET", path, nil)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Errorf("infra path %s hit %d: want 200, got %d", path, i, rr.Code)
+			}
+		}
+	}
 }
 
 func TestTenantBucketLimiter_PerTenantIsolation(t *testing.T) {

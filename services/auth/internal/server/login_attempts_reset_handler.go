@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -48,11 +49,19 @@ func (h *Handler) handleLoginAttemptsReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Reset failed login counter in Redis.
-	h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, username)
-
-	// Audit the admin action.
+	// Audit the admin action (declared before use - the failure branch below
+	// audits "failure" and must not reference a later variable).
 	adminID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+
+	// Reset failed login counter in Redis.
+	if err := h.authSvc.ResetFailedLogins(r.Context(), tc.TenantID, username); err != nil {
+		// (#788 E3 R33) the error was previously discarded: 200 "cleared" +
+		// an unconditional audit "success" while the counter was NOT reset.
+		slog.Error("login-attempts reset failed", "error", err, "username", username)
+		h.publishAuditEvent("auth.login_attempts.reset", "failure", tc.TenantID, adminID)
+		writeError(w, http.StatusInternalServerError, "failed to reset login attempts")
+		return
+	}
 	h.publishAuditEvent("auth.login_attempts.reset", "success", tc.TenantID, adminID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
