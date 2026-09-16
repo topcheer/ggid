@@ -70,6 +70,7 @@ export default function FeatureFlagsPage() {
   const toggleFlag = async (key: string) => {
     const flag = flags.find(f => f.key === key);
     if (!flag) return;
+    const prevEnabled = flag.enabled;
     setFlags(prev => prev.map(f => f.key === key ? { ...f, enabled: !f.enabled } : f));
     // Persist to API
     try {
@@ -77,7 +78,13 @@ export default function FeatureFlagsPage() {
         method: "POST",
         body: JSON.stringify({ key, enabled: !flag.enabled }),
       });
-    } catch { /* rollback silently on error */ }
+    } catch (e) {
+      // (#799 R38, #795 family) rollback the optimistic flip and surface the
+      // failure - the old empty catch left the UI showing the OPPOSITE of
+      // the server state with no hint anything went wrong.
+      setFlags(prev => prev.map(f => f.key === key ? { ...f, enabled: prevEnabled } : f));
+      setError(e instanceof Error ? e.message : "切换失败，已回滚");
+    }
   };
 
   const startEdit = (f: FlagDef) => { setEditingKey(f.key); setFName(f.name); setFKey(f.key); setFDesc(f.desc); setFDefault(f.enabled); setFRollout(f.rollout); setTab("create"); };
@@ -90,7 +97,15 @@ export default function FeatureFlagsPage() {
         method: "POST",
         body: JSON.stringify({ key: fKey, name: fName, description: fDesc, enabled: fDefault, rollout_percentage: fRollout }),
       });
-    } catch { /* ignore API errors */ }
+    } catch (e) {
+      // (#799 R38, #795 family) keep the form open and surface the error -
+      // the old flow swallowed the failure and still updated the local list
+      // + closed the form: a create/update failure rendered as success
+      // (fresh-page refresh made the phantom flag vanish).
+      setError(e instanceof Error ? e.message : "保存失败");
+      setSaving(false);
+      return;
+    }
     if (editingKey) { setFlags(prev => prev.map(f => f.key === editingKey ? { ...f, name: fName, desc: fDesc, enabled: fDefault, rollout: fRollout } : f)); }
     else { setFlags(prev => [...prev, { key: fKey, name: fName, desc: fDesc, enabled: fDefault, rollout: fRollout, tenants: { default: fDefault } }]); }
     setSaving(false); setTab("list");
