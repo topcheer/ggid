@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"log/slog"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -54,7 +55,12 @@ func (s *HTTPServer) handlePolicyExportImport(w http.ResponseWriter, r *http.Req
 			}
 		}
 
-		allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+		allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500) // (#787 E2-residual R33)
+		if err != nil {
+			slog.Error("export: role service unavailable", "error", err)
+			writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+			return
+		}
 		roles := []map[string]any{}
 		if allRoles != nil {
 			for _, role := range allRoles {

@@ -434,7 +434,12 @@ func (s *HTTPServer) handleRolesInheritance(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	if err != nil { // (#787 E2-residual R33)
+		slog.Error("role inheritance chains: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	chains := []map[string]any{}
 	for _, role := range allRoles {
 		if role.ParentRoleID != nil {

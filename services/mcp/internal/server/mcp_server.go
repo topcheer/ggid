@@ -84,7 +84,7 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 	handler = ggmiddleware.RequestID(handler)
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      s.recoverMiddleware(mux),
+		Handler:      handler, // (#787 completeness R33) was still the bare recoverMiddleware(mux) - the chain built above was dead code
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,

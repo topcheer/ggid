@@ -430,7 +430,12 @@ func (s *HTTPServer) handleEffectivePermissions(w http.ResponseWriter, r *http.R
 	}
 
 	// Count how many are direct vs inherited
-	directPerms, _ := s.roleSvc.GetRolePermissions(r.Context(), roleID)
+	directPerms, err := s.roleSvc.GetRolePermissions(r.Context(), roleID) // (#787 E2-residual R33)
+	if err != nil {
+		slog.Error("role permissions: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 	directSet := map[uuid.UUID]bool{}
 	for _, p := range directPerms {
 		directSet[p.ID] = true

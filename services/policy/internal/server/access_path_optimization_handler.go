@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -35,11 +36,21 @@ func (s *HTTPServer) handleAccessPathOptimization(w http.ResponseWriter, r *http
 	}
 
 	// Try to get roles for the user from the role service
-	allRoles, _ := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500)
+	allRoles, err := s.roleSvc.ListRoles(r.Context(), uuid.Nil, 1, 500) // (#787 E2-residual R33)
+	if err != nil {
+		slog.Error("access-path optimization: role service unavailable", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+		return
+	}
 
 	findings := []optimizationFinding{}
 	if len(allRoles) >= 2 {
-		permsByRole, _ := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+		permsByRole, err := s.roleSvc.GetPermissionsForRoles(r.Context(), allRoles)
+		if err != nil {
+			slog.Error("access-path optimization: permissions fetch failed", "error", err)
+			writeJSONError(w, http.StatusServiceUnavailable, "role service unavailable")
+			return
+		}
 		permSets := map[string][]string{}
 		for _, role := range allRoles {
 			perms := permsByRole[role.ID]

@@ -524,7 +524,12 @@ func (h *Handler) handleDeviceBindings(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		fingerprints, _ := h.authSvc.GetKnownDevices(r.Context(), userID.String())
+		fingerprints, err := h.authSvc.GetKnownDevices(r.Context(), userID.String())
+		if err != nil { // (#788 E4-residual R33) storage failure must not read as "no known devices"
+			slog.Error("known devices: list unavailable", "error", err, "user_id", userID)
+			writeError(w, http.StatusServiceUnavailable, "device list unavailable")
+			return
+		}
 		devices := make([]map[string]interface{}, 0, len(fingerprints))
 		for _, fp := range fingerprints {
 			devices = append(devices, map[string]interface{}{
