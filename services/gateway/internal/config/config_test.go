@@ -23,19 +23,23 @@ func TestConfig_Default(t *testing.T) {
 func TestConfig_DefaultHasAllServiceRoutes(t *testing.T) {
 	cfg := Default()
 	expectedRoutes := []string{
-			"/api/v1/auth",
-			"/api/v1/users",
-			"/api/v1/roles",
-			"/api/v1/permissions",
-			"/api/v1/policies",
-			"/api/v1/orgs",
-			"/api/v1/audit",
-			"/api/v1/access-requests",
-			"/api/v1/agents",
-			"/api/v1/oauth",
-			"/oauth",
-			"/saml",
-		}
+		"/api/v1/auth",
+		"/api/v1/users",
+		"/api/v1/roles",
+		"/api/v1/permissions",
+		"/api/v1/policies",
+		"/api/v1/orgs",
+		"/api/v1/audit",
+		"/api/v1/access-requests",
+		"/api/v1/agents",
+		"/api/v1/oauth",
+		"/oauth",
+		"/saml",
+		// (#757 R496) risk/soar were published in both spec surfaces but
+		// missing from Routes - guard against reintroduction.
+		"/api/v1/risk",
+		"/api/v1/soar",
+	}
 	for _, route := range expectedRoutes {
 		if _, ok := cfg.Routes[route]; !ok {
 			t.Errorf("expected route %s in default config", route)
