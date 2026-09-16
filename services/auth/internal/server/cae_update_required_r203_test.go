@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,5 +67,34 @@ func TestCAECreateTrigger_VocabularyGate(t *testing.T) {
 	h.handleCAE(w, req)
 	if w.Code == http.StatusBadRequest {
 		t.Fatalf("valid trigger rejected by vocabulary gate: %s", w.Body.String())
+	}
+}
+
+// (#781 R503) the whole file used to hard-code "BAD_REQUEST" while every
+// other auth 400 answers errors.ErrInvalidArgument ("invalid_argument") -
+// clients branching on the code string split between the two families.
+func TestCAETrigger_ErrorCodeContract(t *testing.T) {
+	h := &Handler{}
+	tc := &tenant.Context{TenantID: uuid.New()}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/cae/triggers",
+		strings.NewReader(`{"event":"not_a_real_event","action":"revoke"}`))
+	req = req.WithContext(tenant.WithContext(req.Context(), tc))
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.handleCAE(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("got %d want 400", w.Code)
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if body.Error.Code != "invalid_argument" {
+		t.Fatalf("code drift: got %q want invalid_argument (#781)", body.Error.Code)
 	}
 }
