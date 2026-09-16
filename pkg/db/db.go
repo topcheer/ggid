@@ -52,6 +52,21 @@ type Pool interface {
 	Driver() DBDriver
 }
 
+// Tx is a transaction handle for pools that implement Beginner.
+type Tx interface {
+	Exec(ctx context.Context, sql string, args ...any) (CommandTag, error)
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
+}
+
+// Beginner is an OPTIONAL capability interface (#794 R35): pools that
+// support transactions implement it so MigrateUp can apply each migration
+// and record its version atomically. Pools without it (test fakes, exotic
+// wrappers) fall back to the legacy two-statement path.
+type Beginner interface {
+	Begin(ctx context.Context) (Tx, error)
+}
+
 // Rows is the unified interface for query results.
 type Rows interface {
 	Next() bool
@@ -74,6 +89,27 @@ type CommandTag struct {
 type pgxPool struct {
 	pool *pgxpool.Pool
 }
+
+// Begin implements Beginner (#794 R35) - transactional migrations.
+func (p *pgxPool) Begin(ctx context.Context) (Tx, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pgxTx{tx: tx}, nil
+}
+
+type pgxTx struct{ tx pgx.Tx }
+
+func (t *pgxTx) Exec(ctx context.Context, sql string, args ...any) (CommandTag, error) {
+	tag, err := t.tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return CommandTag{}, err
+	}
+	return CommandTag{RowsAffected: tag.RowsAffected()}, nil
+}
+func (t *pgxTx) Commit(ctx context.Context) error   { return t.tx.Commit(ctx) }
+func (t *pgxTx) Rollback(ctx context.Context) error { return t.tx.Rollback(ctx) }
 
 func (p *pgxPool) Query(ctx context.Context, sql string, args ...any) (Rows, error) {
 	rows, err := p.pool.Query(ctx, sql, args...)
@@ -114,6 +150,28 @@ type sqlPool struct {
 	db     *sql.DB
 	driver DBDriver
 }
+
+// Begin implements Beginner (#794 R35) - transactional migrations.
+func (p *sqlPool) Begin(ctx context.Context) (Tx, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &sqlTx{tx: tx}, nil
+}
+
+type sqlTx struct{ tx *sql.Tx }
+
+func (t *sqlTx) Exec(ctx context.Context, query string, args ...any) (CommandTag, error) {
+	res, err := t.tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return CommandTag{}, err
+	}
+	n, _ := res.RowsAffected()
+	return CommandTag{RowsAffected: n}, nil
+}
+func (t *sqlTx) Commit(ctx context.Context) error   { return t.tx.Commit() }
+func (t *sqlTx) Rollback(ctx context.Context) error { return t.tx.Rollback() }
 
 func (p *sqlPool) Query(ctx context.Context, query string, args ...any) (Rows, error) {
 	rows, err := p.db.QueryContext(ctx, query, args...)

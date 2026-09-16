@@ -143,6 +143,27 @@ func MigrateUp(ctx context.Context, p Pool, migrationsDir string) (int, error) {
 	}
 
 	applied := 0
+	// (#794 R35) each migration used to be two independent Execs (SQL, then
+	// the version INSERT): a crash between them left schema changed but the
+	// version unrecorded, so replays re-ran non-idempotent SQL; two replicas
+	// could also interleave DDL. When the pool supports transactions, take a
+	// session advisory lock (PG only) and wrap apply+record in one tx.
+	var beginner Beginner
+	hasTx := false
+	if b, ok := p.(Beginner); ok {
+		beginner = b
+		hasTx = true
+		if p.Driver() == DriverPostgres {
+			// pg_advisory_lock: session-level, released on disconnect/commit.
+			// Fixed lock id derived from the schema_migrations domain.
+			if _, err := p.Exec(ctx, `SELECT pg_advisory_lock(8874001)`); err != nil {
+				return applied, fmt.Errorf("acquire migration advisory lock: %w", err)
+			}
+			defer func() {
+				_, _ = p.Exec(ctx, `SELECT pg_advisory_unlock(8874001)`)
+			}()
+		}
+	}
 	for _, mig := range migrations {
 		if mig.Version <= currentVersion {
 			continue
@@ -156,16 +177,18 @@ func MigrateUp(ctx context.Context, p Pool, migrationsDir string) (int, error) {
 			return applied, fmt.Errorf("read migration %d: %w", mig.Version, err)
 		}
 
-		// Execute the migration SQL
-		_, err = p.Exec(ctx, string(sql))
-		if err != nil {
-			return applied, fmt.Errorf("execute migration %d (%s): %w", mig.Version, mig.Name, err)
-		}
-
-		// Record the migration
-		_, err = p.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, mig.Version)
-		if err != nil {
-			return applied, fmt.Errorf("record migration %d: %w", mig.Version, err)
+		if hasTx {
+			if err := applyMigrationAtomic(ctx, beginner, mig, sql); err != nil {
+				return applied, err
+			}
+		} else {
+			// Legacy path for pools without Beginner support.
+			if _, err := p.Exec(ctx, string(sql)); err != nil {
+				return applied, fmt.Errorf("execute migration %d (%s): %w", mig.Version, mig.Name, err)
+			}
+			if _, err := p.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, mig.Version); err != nil {
+				return applied, fmt.Errorf("record migration %d: %w", mig.Version, err)
+			}
 		}
 
 		applied++
@@ -278,4 +301,25 @@ func MigrateStatus(ctx context.Context, p Pool, migrationsDir string) ([]Migrati
 		statuses = append(statuses, status)
 	}
 	return statuses, nil
+}
+
+// applyMigrationAtomic applies one migration's SQL and records its version
+// in a single transaction (#794 R35): either both land or neither does.
+func applyMigrationAtomic(ctx context.Context, b Beginner, mig Migration, sql []byte) error {
+	tx, err := b.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx for migration %d: %w", mig.Version, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+
+	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		return fmt.Errorf("execute migration %d (%s): %w", mig.Version, mig.Name, err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, mig.Version); err != nil {
+		return fmt.Errorf("record migration %d: %w", mig.Version, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration %d: %w", mig.Version, err)
+	}
+	return nil
 }
