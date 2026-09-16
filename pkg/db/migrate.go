@@ -153,16 +153,17 @@ func MigrateUp(ctx context.Context, p Pool, migrationsDir string) (int, error) {
 	if b, ok := p.(Beginner); ok {
 		beginner = b
 		hasTx = true
-		if p.Driver() == DriverPostgres {
-			// pg_advisory_lock: session-level, released on disconnect/commit.
-			// Fixed lock id derived from the schema_migrations domain.
-			if _, err := p.Exec(ctx, `SELECT pg_advisory_lock(8874001)`); err != nil {
-				return applied, fmt.Errorf("acquire migration advisory lock: %w", err)
-			}
-			defer func() {
-				_, _ = p.Exec(ctx, `SELECT pg_advisory_unlock(8874001)`)
-			}()
+		// (#794 R36) connection-affine lock: the previous pool.Exec session
+		// lock could be UNLOCKED from a different pooled connection (silent
+		// false return, lock stuck until that connection closed, blocking
+		// other migrators). Instead hold an open transaction that took
+		// pg_advisory_xact_lock - the lock lives exactly as long as the tx,
+		// on one connection, no unlock call needed.
+		releaseLock, err := acquireMigrationLock(ctx, p)
+		if err != nil {
+			return applied, err
 		}
+		defer releaseLock()
 	}
 	for _, mig := range migrations {
 		if mig.Version <= currentVersion {
@@ -225,6 +226,16 @@ func MigrateDown(ctx context.Context, p Pool, migrationsDir string, steps int) (
 	})
 
 	rolledBack := 0
+	// (#794 R36) same Beginner detection + advisory lock as MigrateUp.
+	var beginner Beginner
+	if b, ok := p.(Beginner); ok {
+		beginner = b
+		releaseLock, err := acquireMigrationLock(ctx, p)
+		if err != nil {
+			return 0, err
+		}
+		defer releaseLock()
+	}
 	for _, mig := range migrations {
 		if mig.Version > currentVersion {
 			continue
@@ -241,14 +252,24 @@ func MigrateDown(ctx context.Context, p Pool, migrationsDir string, steps int) (
 			return rolledBack, fmt.Errorf("read down migration %d: %w", mig.Version, err)
 		}
 
-		_, err = p.Exec(ctx, string(sql))
-		if err != nil {
-			return rolledBack, fmt.Errorf("execute down migration %d: %w", mig.Version, err)
-		}
-
-		_, err = p.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, mig.Version)
-		if err != nil {
-			return rolledBack, fmt.Errorf("remove migration record %d: %w", mig.Version, err)
+		if beginner != nil {
+			// (#794 R36) down migrations get the same atomicity as up: the
+			// down SQL and the version-record DELETE land in one tx, so a
+			// crash between them can no longer leave the schema rolled back
+			// while the version row survives (replay would skip a migration
+			// whose DDL is gone).
+			if err := rollbackMigrationAtomic(ctx, beginner, mig, sql); err != nil {
+				return rolledBack, err
+			}
+		} else {
+			_, err = p.Exec(ctx, string(sql))
+			if err != nil {
+				return rolledBack, fmt.Errorf("execute down migration %d: %w", mig.Version, err)
+			}
+			_, err = p.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, mig.Version)
+			if err != nil {
+				return rolledBack, fmt.Errorf("remove migration record %d: %w", mig.Version, err)
+			}
 		}
 
 		rolledBack++
@@ -320,6 +341,59 @@ func applyMigrationAtomic(ctx context.Context, b Beginner, mig Migration, sql []
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %d: %w", mig.Version, err)
+	}
+	return nil
+}
+
+// migrationLockID is the fixed advisory-lock key for the schema_migrations
+// domain (#794).
+const migrationLockID = 8874001
+
+// acquireMigrationLock (#794 R36) takes pg_advisory_xact_lock on PG inside a
+// dedicated HELD-OPEN transaction and returns a release func. Holding the tx
+// pins both the lock and its release to one pooled connection: closing the
+// tx (release func) releases the lock automatically - no unlock call that
+// could land on a different connection. Non-PG drivers return a no-op.
+func acquireMigrationLock(ctx context.Context, p Pool) (func(), error) {
+	if p.Driver() != DriverPostgres {
+		return func() {}, nil
+	}
+	b, ok := p.(Beginner)
+	if !ok {
+		// No transaction support: no lock (legacy pools keep prior behavior).
+		return func() {}, nil
+	}
+	// Lock-only tx: pg_advisory_xact_lock is released when this tx ends,
+	// whichever way. It never touches data, so it can stay open while the
+	// per-migration txs run on other connections.
+	lockTx, err := b.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin migration lock tx: %w", err)
+	}
+	if _, err := lockTx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
+		_ = lockTx.Rollback(ctx)
+		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	return func() { _ = lockTx.Rollback(ctx) }, nil
+}
+
+// rollbackMigrationAtomic (#794 R36) applies one down migration and deletes
+// its version record in a single transaction.
+func rollbackMigrationAtomic(ctx context.Context, b Beginner, mig Migration, sql []byte) error {
+	tx, err := b.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx for down migration %d: %w", mig.Version, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+
+	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		return fmt.Errorf("execute down migration %d (%s): %w", mig.Version, mig.Name, err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, mig.Version); err != nil {
+		return fmt.Errorf("remove migration record %d: %w", mig.Version, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit down migration %d: %w", mig.Version, err)
 	}
 	return nil
 }
