@@ -4,34 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
-
-	"github.com/google/uuid"
 )
 
-// WebhookDelivery tracks delivery attempts for webhook events.
-type WebhookDelivery struct {
-	ID          string     `json:"id"`
-	WebhookID   string     `json:"webhook_id"`
-	EventID     string     `json:"event_id"`
-	EventType   string     `json:"event_type"`
-	Status      string     `json:"status"`
-	Attempts    int        `json:"attempts"`
-	LastError   string     `json:"last_error,omitempty"`
-	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
-	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-}
-
-// RecordWebhookDelivery adds a delivery record to PG.
-func RecordWebhookDelivery(webhookID, eventID, eventType string) *WebhookDelivery {
-	id := uuid.New().String()
-	d := &WebhookDelivery{
-		ID: id, WebhookID: webhookID, EventID: eventID, EventType: eventType,
-		Status: "pending", Attempts: 0, CreatedAt: time.Now().UTC(),
-	}
-	return d
-}
+// (#58 R31) RecordWebhookDelivery and the WebhookDelivery struct were removed:
+// zero callers repo-wide, and the "adds a delivery record to PG" comment
+// lied - the function only constructed a struct in memory and never touched
+// the database. Delivery status/retry go through memMapRepo2 below.
 
 func (s *HTTPServer) handleWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/audit/webhooks/")
@@ -115,7 +93,13 @@ func (s *HTTPServer) retryWebhookDelivery(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			row["status"] = "retrying"
-			s.memMapRepo2.StoreJSON(r.Context(), "webhook_deliveries", amGetString(row, "id"), row)
+			// (#58 R31) StoreJSON's error was discarded - on a table without
+			// the data column every retry silently reported success while
+			// persisting nothing. Fail honestly instead.
+			if serr := s.memMapRepo2.StoreJSON(r.Context(), "webhook_deliveries", amGetString(row, "id"), row); serr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to persist retry state")
+				return
+			}
 			retried++
 		}
 	}

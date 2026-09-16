@@ -36,6 +36,7 @@ type Endpoint struct {
 // Delivery records a single webhook delivery attempt.
 type Delivery struct {
 	ID           string          `json:"id"`
+	TenantID     string          `json:"tenant_id,omitempty"` // (#58 R31) persisted for tenant scoping
 	EndpointID   string          `json:"endpoint_id"`
 	EventType    string          `json:"event_type"`
 	Payload      json.RawMessage `json:"payload"`
@@ -73,7 +74,23 @@ func NewEngine(pool *pgxpool.Pool) *Engine {
 	}
 }
 
-// EnsureSchema creates webhook tables.
+// (#58 R31) Named so tests can pin the SQL shape against the migration
+// truth (050+065 endpoints; 024/028+072 deliveries).
+const insertEndpointSQL = `INSERT INTO webhook_endpoints (id, tenant_id, url, events, secret, max_retries, batch_size, enabled, created_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`
+
+const deleteEndpointSQL = `DELETE FROM webhook_endpoints WHERE id = $1 AND tenant_id = $2`
+
+const insertDeliverySQL = `INSERT INTO webhook_deliveries (id, tenant_id, webhook_id, event_type, payload, status, attempts, response_code, next_retry_at, delivered_at, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+
+// EnsureSchema creates webhook tables, mirroring the migration truth
+// (050+065 for webhook_endpoints, 024/028+072 for webhook_deliveries) and
+// self-healing pre-existing drifted tables. The old CREATE drifted from the
+// migrations (no tenant_id on endpoints; endpoint_id instead of webhook_id;
+// defaults 5/100 vs the migrations' 3/10) and, because CREATE IF NOT EXISTS
+// silently no-ops on migration-created tables, the drift could never
+// self-correct (#58 e).
 func (e *Engine) EnsureSchema(ctx context.Context) error {
 	if e.pool == nil {
 		return nil
@@ -81,30 +98,77 @@ func (e *Engine) EnsureSchema(ctx context.Context) error {
 	_, err := e.pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS webhook_endpoints (
 			id TEXT PRIMARY KEY,
+			tenant_id UUID,
 			url TEXT NOT NULL,
-			events TEXT[] NOT NULL DEFAULT '{}',
+			events TEXT[] DEFAULT '{}',
 			secret TEXT,
-			max_retries INT NOT NULL DEFAULT 5,
-			batch_size INT NOT NULL DEFAULT 100,
-			enabled BOOLEAN NOT NULL DEFAULT TRUE,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			max_retries INT DEFAULT 3,
+			batch_size INT DEFAULT 10,
+			enabled BOOLEAN DEFAULT TRUE,
+			created_at TIMESTAMPTZ DEFAULT now()
 		);
+		ALTER TABLE webhook_endpoints ADD COLUMN IF NOT EXISTS tenant_id UUID;
+		CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_tenant
+			ON webhook_endpoints(tenant_id, created_at DESC);
 		CREATE TABLE IF NOT EXISTS webhook_deliveries (
 			id TEXT PRIMARY KEY,
-			endpoint_id TEXT NOT NULL,
-			event_type TEXT NOT NULL,
-			payload JSONB NOT NULL DEFAULT '{}',
-			status TEXT NOT NULL DEFAULT 'pending',
-			attempts INT NOT NULL DEFAULT 0,
+			tenant_id UUID,
+			webhook_id TEXT,
+			event_type TEXT,
+			payload JSONB DEFAULT '{}',
+			status TEXT DEFAULT 'pending',
 			response_code INT,
+			attempts INT DEFAULT 0,
+			error TEXT,
+			created_at TIMESTAMPTZ DEFAULT now(),
+			data JSONB,
 			next_retry_at TIMESTAMPTZ,
-			delivered_at TIMESTAMPTZ,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			delivered_at TIMESTAMPTZ
 		);
-		CREATE INDEX IF NOT EXISTS idx_webhook_del_ep ON webhook_deliveries(endpoint_id, created_at DESC);
+		ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS data JSONB;
+		ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
+		ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+		CREATE INDEX IF NOT EXISTS idx_webhook_del_ep ON webhook_deliveries(webhook_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_webhook_del_status ON webhook_deliveries(status, next_retry_at) WHERE status = 'pending';
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+	// (#58 b) Nothing ever SELECTed webhook_endpoints, so a restart silently
+	// lost every configured endpoint. Load them into the in-memory map here.
+	return e.loadEndpoints(ctx)
+}
+
+// loadEndpoints reads endpoint configuration from webhook_endpoints into
+// the in-memory map (#58 b: the table was write-only garbage before).
+func (e *Engine) loadEndpoints(ctx context.Context) error {
+	if e.pool == nil {
+		return nil
+	}
+	rows, err := e.pool.Query(ctx, `
+		SELECT id, COALESCE(tenant_id::text, ''), url, COALESCE(events, '{}'),
+			COALESCE(secret, ''), COALESCE(max_retries, 3), COALESCE(batch_size, 10),
+			enabled, created_at
+		FROM webhook_endpoints`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	loaded := map[string]*Endpoint{}
+	for rows.Next() {
+		ep := &Endpoint{}
+		if err := rows.Scan(&ep.ID, &ep.TenantID, &ep.URL, &ep.Events, &ep.Secret, &ep.MaxRetries, &ep.BatchSize, &ep.Enabled, &ep.CreatedAt); err != nil {
+			return fmt.Errorf("scan webhook endpoint: %w", err)
+		}
+		loaded[ep.ID] = ep
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.endpoints = loaded
+	e.mu.Unlock()
+	return nil
 }
 
 // CreateEndpoint registers a new webhook endpoint.
@@ -128,9 +192,21 @@ func (e *Engine) CreateEndpoint(ep *Endpoint) *Endpoint {
 
 	if e.pool != nil {
 		eventsJSON, _ := json.Marshal(ep.Events)
-		e.pool.Exec(context.Background(),
-			`INSERT INTO webhook_endpoints (id, url, events, secret, max_retries, batch_size, enabled, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			ep.ID, ep.URL, eventsJSON, ep.Secret, ep.MaxRetries, ep.BatchSize, ep.Enabled, ep.CreatedAt)
+		// (#58 a) tenant_id was never written, so every row landed with a
+		// NULL tenant and the tenant-scoped DELETE could never match it.
+		// TEXT has no implicit cast to UUID (R26 lesson): parse explicitly.
+		var tenantVal any
+		if tid, perr := uuid.Parse(ep.TenantID); perr == nil {
+			tenantVal = tid
+		}
+		// webhook_endpoints is shared with the identity provisioning-webhook
+		// repo (050+065): same primary-key domain, so skip on collision
+		// instead of failing the whole registration.
+		if _, ierr := e.pool.Exec(context.Background(),
+			insertEndpointSQL,
+			ep.ID, tenantVal, ep.URL, eventsJSON, ep.Secret, ep.MaxRetries, ep.BatchSize, ep.Enabled, ep.CreatedAt); ierr != nil {
+			slog.Warn("webhook endpoint persist failed", "id", ep.ID, "error", ierr)
+		}
 	}
 	return ep
 }
@@ -166,7 +242,15 @@ func (e *Engine) DeleteEndpoint(tenantID, id string) {
 	}
 	e.mu.Unlock()
 	if e.pool != nil {
-		e.pool.Exec(context.Background(), `DELETE FROM webhook_endpoints WHERE id = $1 AND tenant_id = $2`, id, tenantID)
+		// (#58 a) The DELETE error was discarded: on a pre-065 table (no
+		// tenant_id column) every deletion failed silently. Log it now.
+		var tenantVal any
+		if tid, perr := uuid.Parse(tenantID); perr == nil {
+			tenantVal = tid
+		}
+		if _, derr := e.pool.Exec(context.Background(), deleteEndpointSQL, id, tenantVal); derr != nil {
+			slog.Warn("webhook endpoint delete failed", "id", id, "error", derr)
+		}
 	}
 }
 
@@ -255,6 +339,7 @@ func (e *Engine) Send(ctx context.Context, eventType string, payload any) []*Del
 func (e *Engine) deliver(ctx context.Context, ep *Endpoint, eventType string, payload []byte) *Delivery {
 	d := &Delivery{
 		ID:         uuid.New().String(),
+		TenantID:   ep.TenantID,
 		EndpointID: ep.ID,
 		EventType:  eventType,
 		Payload:    payload,
@@ -356,7 +441,10 @@ func (e *Engine) GetDeliveries(ctx context.Context, endpointID string, limit int
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, endpoint_id, event_type, payload, status, attempts, response_code, next_retry_at, delivered_at, created_at FROM webhook_deliveries`
+	// (#58 R31) endpoint_id -> webhook_id: migration truth (024/028) named
+	// the column webhook_id; the engine's drifted name failed at SQL level
+	// on migration-created tables.
+	q := `SELECT id, webhook_id, event_type, payload, status, attempts, response_code, next_retry_at, delivered_at, created_at FROM webhook_deliveries`
 	args := []any{}
 	if endpointID != "" {
 		q += ` WHERE endpoint_id = $1`
@@ -394,7 +482,7 @@ func (e *Engine) Replay(ctx context.Context, deliveryID string) (*Delivery, erro
 	var d Delivery
 	var payloadBytes []byte
 	err := e.pool.QueryRow(ctx,
-		`SELECT id, endpoint_id, event_type, payload, status FROM webhook_deliveries WHERE id = $1`, deliveryID).
+		`SELECT id, webhook_id, event_type, payload, status FROM webhook_deliveries WHERE id = $1`, deliveryID).
 		Scan(&d.ID, &d.EndpointID, &d.EventType, &payloadBytes, &d.Status)
 	if err != nil {
 		return nil, fmt.Errorf("delivery not found: %w", err)
@@ -440,10 +528,15 @@ func (e *Engine) persistDelivery(ctx context.Context, d *Delivery) {
 	if e.pool == nil {
 		return
 	}
+	// (#58 R31) webhook_id (migration truth) + tenant_id so rows are
+	// tenant-scoped like the generic JSON path expects.
+	var tenantVal any
+	if tid, perr := uuid.Parse(d.TenantID); perr == nil {
+		tenantVal = tid
+	}
 	_, err := e.pool.Exec(ctx,
-		`INSERT INTO webhook_deliveries (id, endpoint_id, event_type, payload, status, attempts, response_code, next_retry_at, delivered_at, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		d.ID, d.EndpointID, d.EventType, d.Payload, d.Status, d.Attempts, d.ResponseCode, d.NextRetryAt, d.DeliveredAt, d.CreatedAt)
+		insertDeliverySQL,
+		d.ID, tenantVal, d.EndpointID, d.EventType, d.Payload, d.Status, d.Attempts, d.ResponseCode, d.NextRetryAt, d.DeliveredAt, d.CreatedAt)
 	if err != nil {
 		slog.Warn("webhook delivery persist failed", "error", err)
 	}
