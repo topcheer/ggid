@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// domainRe (#782 F4 R32) validates a hostname-shaped allowed_domain entry:
+// alnum/hyphen labels separated by dots, no scheme/path (RFC 1035 subset).
+var domainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?$`)
 
 // RegistrationConfig controls per-tenant self-registration behavior.
 type RegistrationConfig struct {
@@ -178,6 +183,29 @@ func (h *Handler) updateRegistrationConfig(w http.ResponseWriter, r *http.Reques
 	req.TenantID = tenantID
 	if req.DefaultRole == "" {
 		req.DefaultRole = "viewer"
+	}
+	// (#782 F4 R32) default_role was any string (dead column today, but
+	// persisted and echoed); enum now. allowed_domains got no format or
+	// count validation.
+	switch req.DefaultRole {
+	case "viewer", "user", "admin":
+	default:
+		writeError(w, http.StatusBadRequest, "default_role must be one of viewer|user|admin")
+		return
+	}
+	if len(req.AllowedDomains) > 32 {
+		writeError(w, http.StatusBadRequest, "too many allowed_domains (max 32)")
+		return
+	}
+	for _, d := range req.AllowedDomains {
+		if len(d) > 253 {
+			writeError(w, http.StatusBadRequest, "allowed domain too long (max 253): "+d)
+			return
+		}
+		if !domainRe.MatchString(d) {
+			writeError(w, http.StatusBadRequest, "allowed domain must be a valid hostname: "+d)
+			return
+		}
 	}
 
 	if h.registrationConfigRepo != nil {

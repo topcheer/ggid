@@ -2061,6 +2061,54 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					return
 				}
 			}
+			// (#782 F1 R32) The three sibling arrays had none of the caps their
+			// redirect_uris sibling got (#168): scopes had a charset/blocklist
+			// (FilterSafeScopes) but no count/element cap, and grant/response
+			// types passed through raw - 1KB garbage strings persisted and
+			// echoed in every ListClients page. Enum mirrors what the token
+			// endpoint actually dispatches on (server.go:999-1083 + :1107).
+			if len(body.GrantTypes) > 16 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many grant_types (max 16)"}})
+				return
+			}
+			validGrants := map[string]bool{
+				"authorization_code": true, "refresh_token": true, "client_credentials": true, "password": true,
+				"urn:ietf:params:oauth:grant-type:device_code": true, "urn:ietf:params:oauth:grant-type:jwt-bearer": true, "urn:ietf:params:oauth:grant-type:token-exchange": true,
+			}
+			for _, g := range body.GrantTypes {
+				if len(g) > 128 || !validGrants[g] {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "unsupported or too long (max 128) grant_type: " + g}})
+					return
+				}
+			}
+			if len(body.ResponseTypes) > 16 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many response_types (max 16)"}})
+				return
+			}
+			for _, rt := range body.ResponseTypes {
+				if len(rt) > 128 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "response_type too long (max 128): " + rt}})
+					return
+				}
+				// space-separated combination per OAuth2/OIDC; each word must
+				// be a standard response type.
+				for _, word := range strings.Fields(rt) {
+					if word != "code" && word != "token" && word != "id_token" {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "unsupported response_type word: " + word}})
+						return
+					}
+				}
+			}
+			if len(body.Scopes) > 64 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many scopes (max 64)"}})
+				return
+			}
+			for _, s := range body.Scopes {
+				if len(s) > 256 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "scope too long (max 256): " + s}})
+					return
+				}
+			}
 
 			result, err := oauthSvc.CreateClient(ctx, &service.CreateClientInput{
 				TenantID:                tenantID,

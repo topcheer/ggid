@@ -54,9 +54,34 @@ func (h *Handler) handleImpersonationConfig(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if cfg.MaxDurationMinutes < 1 {
-			writeError(w, http.StatusBadRequest, "max_duration_minutes must be at least 1")
+		if cfg.MaxDurationMinutes < 1 || cfg.MaxDurationMinutes > 480 {
+			// (#782 F3 R32) lower bound only before: 10^12-minute impersonation
+			// sessions were accepted. 8h aligns with the #87 R39 24h consent
+			// family tightened.
+			writeError(w, http.StatusBadRequest, "max_duration_minutes must be within [1,480]")
 			return
+		}
+		// (#782 F3 R32) AuditLevel any-string -> enum; role arrays capped.
+		switch cfg.AuditLevel {
+		case "", "none", "summary", "full":
+		default:
+			writeError(w, http.StatusBadRequest, "audit_level must be one of none|summary|full")
+			return
+		}
+		for _, list := range []struct {
+			name string
+			vals []string
+		}{{"allowed_impersonators", cfg.AllowedImpersonators}, {"restrict_to_roles", cfg.RestrictToRoles}} {
+			if len(list.vals) > 64 {
+				writeError(w, http.StatusBadRequest, list.name+" too many entries (max 64)")
+				return
+			}
+			for _, v := range list.vals {
+				if len(v) > 256 {
+					writeError(w, http.StatusBadRequest, list.name+" entry too long (max 256)")
+					return
+				}
+			}
 		}
 		impersonationConfigMu.Lock()
 		globalImpersonationConfig = &cfg
