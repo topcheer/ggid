@@ -62,17 +62,33 @@ func (o *oidcConnector) HandleCallback(ctx context.Context, code, _, redirectURI
 		return nil, fmt.Errorf("parse oidc id_token: %w", err)
 	}
 
+	return userInfoFromOIDCClaims(o.id, claims), nil
+}
+
+// userInfoFromOIDCClaims maps parsed id_token claims to UserInfo.
+// (#546 A5 R34) google/apple populate EmailVerified; the OIDC path left it
+// false even when the IdP asserted email_verified=true. The consumer
+// (social_handler email linking) is fail-closed on this flag, so the gap
+// only blocked legitimate links - but mirror the siblings for honesty.
+func userInfoFromOIDCClaims(providerID string, claims map[string]any) *UserInfo {
 	externalID, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
 	name, _ := claims["name"].(string)
 	picture, _ := claims["picture"].(string)
+	emailVerified := false
+	if v, ok := claims["email_verified"].(bool); ok {
+		emailVerified = v
+	} else if v, ok := claims["email_verified"].(string); ok { // some IdPs send "true"
+		emailVerified = v == "true"
+	}
 
 	return &UserInfo{
-		Provider:   o.id,
-		ExternalID: externalID,
-		Email:      email,
-		Name:       name,
-		AvatarURL:  picture,
-		RawClaims:  claims,
-	}, nil
+		Provider:      providerID,
+		ExternalID:    externalID,
+		Email:         email,
+		Name:          name,
+		AvatarURL:     picture,
+		EmailVerified: emailVerified,
+		RawClaims:     claims,
+	}
 }
