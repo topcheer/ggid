@@ -27,6 +27,9 @@ export default function SIEMMetricsPage() {
   const t = useTranslations();
 
   const [data, setData] = useState<SIEMMetrics | null>(null);
+  // (#776 R502) the API now answers 501 honestly (no fabricated numbers);
+  // surface that instead of rendering an empty dashboard forever.
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -36,8 +39,9 @@ export default function SIEMMetricsPage() {
     try {
       const params = startDate && endDate ? `?start=${startDate}&end=${endDate}` : "";
       const res = await fetch(`/api/v1/audit/siem/metrics${params}`, { headers: { ...authHeader(), "X-Tenant-ID": localStorage.getItem("ggid_tenant_id") || "" } });
-      if (res.ok) setData(await res.json());
-    } catch { /* noop */ }
+      if (res.ok) { setData(await res.json()); setError(null); }
+      else setError(t("auditSiemMetrics.loadError"));
+    } catch { setError(t("auditSiemMetrics.loadError")); }
     finally { setLoading(false); }
   }, [startDate, endDate]);
 
@@ -56,6 +60,11 @@ export default function SIEMMetricsPage() {
 
   return (
     <div className="space-y-6">
+      {error && (
+        <div role="alert" className="flex items-center gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
+          <AlertCircle className="h-4 w-4 shrink-0" />{error}
+        </div>
+      )}
       <div>
         <h1 className="text-2xl font-bold flex items-center gap-2"><Send className="w-6 h-6 text-blue-500" /> {t("auditSiemMetrics.title")}</h1>
         <p className="text-sm text-gray-500 mt-1">Monitor SIEM forwarding health, latency, and per-destination status.</p>

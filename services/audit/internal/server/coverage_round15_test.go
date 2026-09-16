@@ -11,12 +11,14 @@ func TestHandleQueryMetrics(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/audit/query-metrics", s.handleQueryMetrics)
 
-	t.Run("GET returns metrics", func(t *testing.T) {
+	t.Run("GET answers 501 honestly", func(t *testing.T) {
+		// (#776 R502) canned numbers removed - the endpoint has no real
+		// source, so it must fail honestly instead of fabricating metrics.
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/query-metrics", nil)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusNotImplemented {
+			t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
 		}
 	})
 

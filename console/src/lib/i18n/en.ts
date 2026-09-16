@@ -1902,6 +1902,7 @@ export const en: Record<string, string> = {
   "auditSiemForwarding.title": "SIEM Forwarding",
   "auditSiemMapping.title": "SIEM Field Mapping",
   "auditSiemMetrics.title": "SIEM Metrics",
+  "auditSiemMetrics.loadError": "Failed to load SIEM metrics",
   "auditStreamProcessing.title": "Audit Stream Processing",
   "auditTamperCheck.title": "Audit Tamper Check",
   "auditTamperDetectionConfig.title": "Audit Tamper Detection Configuration",
