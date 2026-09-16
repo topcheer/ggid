@@ -10,9 +10,15 @@ import (
 
 // abacRegexCache caches compiled regexes for ABAC rule conditions (#547 B1
 // R316): the handler used to recompile the pattern per request per regex
-// condition. The rule set is admin-bounded, so the cache grows with the
-// configured rules only. Invalid patterns are NOT cached - the #59 R29
-// rejection semantics stay live per evaluation.
+// condition. (#803 R39) the original "rule set is admin-bounded" premise was
+// WRONG: evaluate takes conditions from the request BODY, so the cache key
+// (the regex pattern) is attacker-controllable by any authenticated caller -
+// an unbounded sync.Map let each new pattern (~10-100x its size once
+// compiled) live forever. Capped now: past the cap, random entries are
+// evicted (same approach as the rebac_cache precedent). Invalid patterns are
+// NOT cached - the #59 R29 rejection semantics stay live per evaluation.
+const abacRegexCacheMax = 1024
+
 var abacRegexCache sync.Map // map[string]*regexp.Regexp
 
 func compileABACRegex(pattern string) (*regexp.Regexp, error) {
@@ -22,6 +28,18 @@ func compileABACRegex(pattern string) (*regexp.Regexp, error) {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err
+	}
+	// (#803 R39) bounded insert: count is cheap relative to Compile; on
+	// overflow drop a deterministic pseudo-random victim so a flood of
+	// one-shot patterns cannot pin memory. Correctness is unaffected - a
+	// cache miss only costs a recompile.
+	n := 0
+	abacRegexCache.Range(func(_, _ any) bool { n++; return n < abacRegexCacheMax })
+	if n >= abacRegexCacheMax {
+		abacRegexCache.Range(func(k, _ any) bool {
+			abacRegexCache.Delete(k)
+			return false // evict exactly one
+		})
 	}
 	abacRegexCache.Store(pattern, re)
 	return re, nil
