@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ggidmw "github.com/ggid/ggid/pkg/middleware"
 )
 
 func TestOAuthRelayWhitelist_CoversProtocolNotAdmin(t *testing.T) {
@@ -46,30 +48,46 @@ func whitelistCovers(wl []string, path string) bool {
 	return false
 }
 
-// (#563 R321) the envoy yaml's claimed second layer is real: whitelisted
-// (envoy-direct) prefixes must strip client identity headers server-side.
-func TestStripClientIdentityHeaders_R321(t *testing.T) {
+// (#796 R35) the standalone R321 strip layer was removed (it sat OUTSIDE
+// RelayAuthPathOnly and deleted X-User-ID even for relay-signed requests,
+// breaking the header-only consent approve path - empty-user consent tokens).
+// The #563 spoofing protection now lives solely in the inner RelayAuthPathOnly:
+// this test pins that semantics - unsigned forged identity headers on
+// whitelisted (envoy-direct) prefixes are stripped THERE, while admin
+// surfaces stay hard-gated by the relay signature.
+func TestRelayAuthPathOnly_StripsUnsignedIdentity_R321_R35(t *testing.T) {
 	var seen string
+	var served bool
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.Header.Get("X-User-ID")
+		served = true
 		w.WriteHeader(http.StatusOK)
 	})
-	h := stripClientIdentityHeaders(next)
+	h := ggidmw.RelayAuthPathOnly(ggidmw.InternalAuthConfig{
+		Secret:    []byte("test-internal-secret"),
+		Whitelist: oauthRelayWhitelist,
+	})(next)
 
+	// Unsigned request on a whitelisted prefix: forged headers must vanish
+	// before the handler sees them (the #563 R321 guarantee).
 	req := httptest.NewRequest(http.MethodGet, "/oauth/consent", nil)
 	req.Header.Set("X-User-ID", "spoofed-victim-id")
 	req.Header.Set("X-Tenant-ID", "spoofed-tenant")
-	req.Header.Set("X-Scopes", "admin")
 	h.ServeHTTP(httptest.NewRecorder(), req)
-
-	if seen != "" {
-		t.Fatalf("X-User-ID survived the strip on whitelisted path: %q (#563 R321)", seen)
+	if served && seen != "" {
+		t.Fatalf("forged X-User-ID survived on unsigned whitelisted request: %q (#563/#796)", seen)
 	}
-	// Non-whitelisted (relay-gated) paths must NOT be stripped.
+
+	// Admin surface (not whitelisted): no valid relay signature -> 401, never served.
+	served = false
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/clients", nil)
 	req2.Header.Set("X-User-ID", "gateway-set-id")
-	h.ServeHTTP(httptest.NewRecorder(), req2)
-	if seen != "gateway-set-id" {
-		t.Fatalf("relay-gated path wrongly stripped: %q (#563 R321)", seen)
+	rr2 := httptest.NewRecorder()
+	h.ServeHTTP(rr2, req2)
+	if served {
+		t.Fatalf("relay-gated admin path served without signature (#233)")
+	}
+	if rr2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on unsigned admin path, got %d", rr2.Code)
 	}
 }
