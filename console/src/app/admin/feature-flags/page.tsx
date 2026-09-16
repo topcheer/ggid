@@ -113,6 +113,15 @@ export default function FeatureFlagsPage() {
 
   return (
     <div className="space-y-6">
+      {/* (#799 R38) error surface - setError was written but never rendered,
+          leaving failures invisible to the admin. */}
+      {error && (
+        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-300">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span className="flex-1">{error}</span>
+          <button onClick={() => setError(null)} className="shrink-0 text-red-500 hover:text-red-700 dark:hover:text-red-200"><X className="h-4 w-4" /></button>
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <div><h1 className="flex items-center gap-2 text-2xl font-bold text-gray-900 dark:text-white"><Flag className="h-6 w-6 text-indigo-500" /> {t("flags.title")}</h1><p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("flags.subtitle")}</p></div>
         <button onClick={startNew} className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-blue-500"><Plus className="h-3 w-3" /> {t("flags.create")}</button>
