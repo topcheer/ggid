@@ -17,6 +17,11 @@ package repository
 // ON DELETE CASCADE FK (001_all_up.sql:319) and self-cleans. passkey_credentials
 // has zero INSERT sites today (dead table, see #381) but is kept in the list
 // so the drift cannot resurrect if it goes live.
+// api_keys is deliberately absent (#784 R31): it is a TENANT-level service
+// key - 047_api_keys.sql has no user_id column and the auth create handler
+// has no user-ownership concept - so `DELETE ... WHERE user_id=` on it 42703s
+// and aborted every lock/disable/delete/GDPR tx. Do not re-add without first
+// adding a real user_id column in a migration.
 var UserOwnedTables = []string{
 	"credentials",
 	"passkey_credentials",
@@ -25,7 +30,6 @@ var UserOwnedTables = []string{
 	"webauthn_credentials",
 	"backup_codes",
 	"sessions",
-	"api_keys",
 	"refresh_tokens",
 	"oauth_authorization_codes",
 	"password_history",

@@ -20,7 +20,7 @@ func TestUserOwnedTables_CriticalMembers(t *testing.T) {
 	}
 	must := []string{
 		"credentials", "passkey_credentials", "user_roles", "mfa_devices",
-		"webauthn_credentials", "backup_codes", "sessions", "api_keys",
+		"webauthn_credentials", "backup_codes", "sessions",
 		"refresh_tokens", "oauth_authorization_codes", "password_history",
 		"email_verification_tokens", "user_emails", "scim_group_members",
 		"oidc_refresh_tokens", "oidc_id_tokens",
@@ -33,6 +33,13 @@ func TestUserOwnedTables_CriticalMembers(t *testing.T) {
 	// user_external_identities self-cleans via ON DELETE CASCADE (001_all_up.sql) - keep it OUT.
 	if have["user_external_identities"] {
 		t.Error("user_external_identities carries ON DELETE CASCADE and must not be hand-cleaned")
+	}
+	// (#784 R31) api_keys is a tenant-level service key (047 has no user_id
+	// column): a `WHERE user_id=` delete on it 42703s and aborts the whole
+	// lifecycle tx. It must never re-enter this list without a real user_id
+	// column landing in a migration first.
+	if have["api_keys"] {
+		t.Error("api_keys is tenant-level (no user_id column, 047): a user_id-scoped delete 42703s - add the column first if per-user cleanup is wanted")
 	}
 }
 

@@ -529,10 +529,11 @@ RETURNING %s`, userColumns)
 			tx.Rollback(ctx)
 			return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "cascade revoke refresh tokens", err)
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM api_keys WHERE user_id = $1 AND tenant_id = $2`, id, tenantID); err != nil {
-			tx.Rollback(ctx)
-			return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "cascade delete api keys", err)
-		}
+		// (#784 R31) The old `DELETE FROM api_keys WHERE user_id = ...` hit a
+		// column that does not exist (047_api_keys.sql has no user_id; api_keys
+		// are tenant-level service keys) - 42703 aborted this whole tx, so
+		// every lock/disable operation 500'd. Tenant-level keys survive user
+		// lock by design; revoke them through their own admin surface.
 	}
 
 	if err := tx.Commit(ctx); err != nil {

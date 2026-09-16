@@ -87,9 +87,13 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 			denied++
 			slog.Warn("CAE: session denied", "session_id", sessionID, "user_id", userID, "policy", action)
 
-			// Revoke the session: delete it from the DB and invalidate tokens.
-			if _, err := pool.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, sessionID); err != nil {
-				slog.Error("CAE: failed to delete session", "session_id", sessionID, "error", err)
+			// (#784 R31) Soft-revoke instead of hard DELETE: the refresh path
+			// (grant_refresh) looks up sessions.revoked_at and its ErrNoRows
+			// branch fails OPEN - deleting the row made this CAE deny
+			// ineffective (revocation bypassed) and distorted active-session
+			// stats. Row survival is the session-lifecycle invariant.
+			if _, err := pool.Exec(ctx, `UPDATE sessions SET revoked_at = NOW() WHERE id = $1`, sessionID); err != nil {
+				slog.Error("CAE: failed to revoke session", "session_id", sessionID, "error", err)
 			}
 
 			// Publish session revocation event for other services.

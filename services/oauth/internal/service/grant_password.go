@@ -259,7 +259,11 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 				INSERT INTO sessions (id, tenant_id, user_id, token_hash, jti, token_exp, ip_address, user_agent, expires_at, created_at)
 				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, '')::inet, $8, $9, NOW())`,
 				sessionID, tenantID, userID,
-				"jwt:"+signed[:min(64, len(signed))],
+				// (#784 R31) hashTokenSHA256, not a "jwt:"+plaintext prefix: the
+				// signed JWT's first 64 chars are full base64 header + payload
+				// prefix - plaintext-derived material in a column named token_hash,
+				// and a format that never intersects auth's sha256 hex rows.
+				hashTokenSHA256(signed),
 				tokenJTI, expiresAt,
 				ctxIP(ctx), ctxUserAgent(ctx),
 				expiresAt)
