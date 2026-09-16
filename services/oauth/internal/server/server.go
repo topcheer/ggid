@@ -2531,124 +2531,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method not allowed"}})
 			return
 		}
-		// Parse consent ID from path: /api/v1/oauth/consent/{id}
-		parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
-		if len(parts) < 1 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "consent id required"}})
-			return
-		}
-		consentID := parts[len(parts)-1]
-
-		// SECURITY: authenticate and verify ownership BEFORE deleting --
-		// previously the record was deleted before any identity check,
-		// allowing cross-tenant consent deletion (R-cron P1-3 BOLA).
-		userID := r.Header.Get("X-User-ID")
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if userID == "" || tenantID == "" {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "authentication required"}})
-			return
-		}
-
-		// Delete the consent record from the store (ownership-checked).
-		var consentRecScopes []string
-		if mapRepoVar != nil {
-			rec, gerr := mapRepoVar.Get(r.Context(), "oauth_consents", consentID)
-			if gerr == nil && rec != nil {
-				// Fail-closed: a record lacking tenant/user ownership fields
-				// can never be deleted by anyone (prevents vacuous pass when
-				// a future writer omits these fields).
-				rtid, rtok := rec["tenant_id"].(string)
-				ruid, ruok := rec["user_id"].(string)
-				if !rtok || !ruok || rtid != tenantID || ruid != userID {
-					writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "consent not found"}})
-					return
-				}
-				// (#775 R501) harvest the granted scopes so a full
-				// withdrawal (no ?scope=) cascades over all of them.
-				switch sv := rec["scopes"].(type) {
-				case []string:
-					consentRecScopes = sv
-				case []any:
-					for _, it := range sv {
-						if str, ok := it.(string); ok && str != "" {
-							consentRecScopes = append(consentRecScopes, str)
-						}
-					}
-				case string:
-					for _, str := range strings.Fields(sv) {
-						if str != "" {
-							consentRecScopes = append(consentRecScopes, str)
-						}
-					}
-				}
-			}
-			// (#252 R101) the delete failure was only Warn'd before an
-			// unconditional 200 {status:revoked} - users believed consent
-			// was withdrawn while the record lived on.
-			if err := mapRepoVar.Delete(r.Context(), "oauth_consents", consentID); err != nil {
-				slog.Error("consent delete failed", "error", err, "consent_id", consentID)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "error": "consent record delete failed"})
-				return
-			}
-		}
-
-		scope := r.URL.Query().Get("scope")
-
-		// (#775 R501) sa-108: with no ?scope= the cascade was skipped
-		// entirely yet the response said {"status":"revoked"} - a full
-		// consent withdrawal left every refresh token carrying the
-		// withdrawn scopes alive indefinitely (the refresh flow never
-		// re-checks consent records). The scope parameter now NARROWS the
-		// cascade instead of gating it: absent scope -> withdraw every
-		// scope recorded on the consent.
-		var scopesToCascade []string
-		if scope != "" {
-			scopesToCascade = []string{scope}
-		} else if consentRecScopes != nil {
-			scopesToCascade = consentRecScopes
-		}
-
-		var cascadeResult map[string]any
-		if pool != nil && userID != "" && len(scopesToCascade) > 0 {
-			engine := consent.NewEngine(pool)
-			var tok, sess int
-			var cascadeErrs []error
-			for _, sc := range scopesToCascade {
-				result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, sc)
-				if err != nil {
-					// (#252 R101 + #775 sa-110) aggregate EVERY scope's
-					// failure and KEEP GOING: the consent record is already
-					// deleted, so a fail-fast break left the remaining
-					// scopes with no recovery path (the record can never be
-					// re-read for a retry). Best-effort completion + one
-					// honest failure response.
-					cascadeErrs = append(cascadeErrs, fmt.Errorf("scope %s: %w", sc, err))
-					continue
-				}
-				tok += result.AffectedTokens
-				sess += result.AffectedSessions
-			}
-			if len(cascadeErrs) > 0 {
-				slog.Error("consent cascade partially failed", "error", errors.Join(cascadeErrs...), "user_id", userID, "scopes", scopesToCascade, "affected_tokens", tok, "affected_sessions", sess)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "partial", "affected_tokens": tok, "affected_sessions": sess, "error": "token/session revocation failed for some scopes; consent remains withdrawn but active sessions may persist"})
-				return
-			}
-			cascadeResult = map[string]any{
-				"status":            "revoked",
-				"cascade":           "completed",
-				"affected_tokens":   tok,
-				"affected_sessions": sess,
-			}
-		} else if pool == nil {
-			// Honest degraded shape: the record is withdrawn but no token
-			// revocation ran (dev/fallback mode without a DB pool).
-			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_pool"}
-		} else {
-			// No scope could be derived (record missing or carried no
-			// scopes): say so instead of pretending a cascade completed.
-			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_scope"}
-		}
-		writeJSON(w, http.StatusOK, cascadeResult)
+		handleConsentRevoke(w, r, pool)
 	})
 
 	// Introspection cache config
@@ -4100,4 +3983,129 @@ func samlACSTenant(s string) (uuid.UUID, error) {
 		return uuid.Nil, errTenantContextMissing
 	}
 	return id, nil
+}
+
+// handleConsentRevoke implements DELETE /api/v1/oauth/consent/{id} (extracted
+// from the mux closure in R501 so the revoke path is directly unit-testable —
+// consent_store_wiring_test family precedent).
+func handleConsentRevoke(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+	{
+		parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
+		if len(parts) < 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "consent id required"}})
+			return
+		}
+		consentID := parts[len(parts)-1]
+
+		// SECURITY: authenticate and verify ownership BEFORE deleting --
+		// previously the record was deleted before any identity check,
+		// allowing cross-tenant consent deletion (R-cron P1-3 BOLA).
+		userID := r.Header.Get("X-User-ID")
+		tenantID := r.Header.Get("X-Tenant-ID")
+		if userID == "" || tenantID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "authentication required"}})
+			return
+		}
+
+		// Delete the consent record from the store (ownership-checked).
+		var consentRecScopes []string
+		if mapRepoVar != nil {
+			rec, gerr := mapRepoVar.Get(r.Context(), "oauth_consents", consentID)
+			if gerr == nil && rec != nil {
+				// Fail-closed: a record lacking tenant/user ownership fields
+				// can never be deleted by anyone (prevents vacuous pass when
+				// a future writer omits these fields).
+				rtid, rtok := rec["tenant_id"].(string)
+				ruid, ruok := rec["user_id"].(string)
+				if !rtok || !ruok || rtid != tenantID || ruid != userID {
+					writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "consent not found"}})
+					return
+				}
+				// (#775 R501) harvest the granted scopes so a full
+				// withdrawal (no ?scope=) cascades over all of them.
+				switch sv := rec["scopes"].(type) {
+				case []string:
+					consentRecScopes = sv
+				case []any:
+					for _, it := range sv {
+						if str, ok := it.(string); ok && str != "" {
+							consentRecScopes = append(consentRecScopes, str)
+						}
+					}
+				case string:
+					for _, str := range strings.Fields(sv) {
+						if str != "" {
+							consentRecScopes = append(consentRecScopes, str)
+						}
+					}
+				}
+			}
+			// (#252 R101) the delete failure was only Warn'd before an
+			// unconditional 200 {status:revoked} - users believed consent
+			// was withdrawn while the record lived on.
+			if err := mapRepoVar.Delete(r.Context(), "oauth_consents", consentID); err != nil {
+				slog.Error("consent delete failed", "error", err, "consent_id", consentID)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "error": "consent record delete failed"})
+				return
+			}
+		}
+
+		scope := r.URL.Query().Get("scope")
+
+		// (#775 R501) sa-108: with no ?scope= the cascade was skipped
+		// entirely yet the response said {"status":"revoked"} - a full
+		// consent withdrawal left every refresh token carrying the
+		// withdrawn scopes alive indefinitely (the refresh flow never
+		// re-checks consent records). The scope parameter now NARROWS the
+		// cascade instead of gating it: absent scope -> withdraw every
+		// scope recorded on the consent.
+		var scopesToCascade []string
+		if scope != "" {
+			scopesToCascade = []string{scope}
+		} else if consentRecScopes != nil {
+			scopesToCascade = consentRecScopes
+		}
+
+		var cascadeResult map[string]any
+		if pool != nil && userID != "" && len(scopesToCascade) > 0 {
+			engine := consent.NewEngine(pool)
+			var tok, sess int
+			var cascadeErrs []error
+			for _, sc := range scopesToCascade {
+				result, err := engine.WithdrawCascade(r.Context(), userID, tenantID, sc)
+				if err != nil {
+					// (#252 R101 + #775 sa-110) aggregate EVERY scope's
+					// failure and KEEP GOING: the consent record is already
+					// deleted, so a fail-fast break left the remaining
+					// scopes with no recovery path (the record can never be
+					// re-read for a retry). Best-effort completion + one
+					// honest failure response.
+					cascadeErrs = append(cascadeErrs, fmt.Errorf("scope %s: %w", sc, err))
+					continue
+				}
+				tok += result.AffectedTokens
+				sess += result.AffectedSessions
+			}
+			if len(cascadeErrs) > 0 {
+				slog.Error("consent cascade partially failed", "error", errors.Join(cascadeErrs...), "user_id", userID, "scopes", scopesToCascade, "affected_tokens", tok, "affected_sessions", sess)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "cascade": "partial", "affected_tokens": tok, "affected_sessions": sess, "error": "token/session revocation failed for some scopes; consent remains withdrawn but active sessions may persist"})
+				return
+			}
+			cascadeResult = map[string]any{
+				"status":            "revoked",
+				"cascade":           "completed",
+				"affected_tokens":   tok,
+				"affected_sessions": sess,
+			}
+		} else if pool == nil {
+			// Honest degraded shape: the record is withdrawn but no token
+			// revocation ran (dev/fallback mode without a DB pool).
+			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_pool"}
+		} else {
+			// No scope could be derived (record missing or carried no
+			// scopes): say so instead of pretending a cascade completed.
+			cascadeResult = map[string]any{"status": "revoked", "cascade": "skipped_no_scope"}
+		}
+		writeJSON(w, http.StatusOK, cascadeResult)
+	}
 }

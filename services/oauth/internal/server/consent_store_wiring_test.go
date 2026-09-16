@@ -254,3 +254,64 @@ func TestConsentSQL_ShapePinned(t *testing.T) {
 	mustContain(consentHistorySQL, "consentHistorySQL", shape...)
 	mustContain(consentListSQL, "consentListSQL", shape...)
 }
+
+// (#775 R501) scopeless DELETE used to answer a bare {"status":"revoked"}
+// while silently skipping the token/session cascade — withdrawn scopes
+// survived on refresh tokens indefinitely. The scope param now NARROWS the
+// cascade; with no pool the response must say so honestly.
+func TestConsentRevoke_ScopelessDelete_HonestCascadeShape(t *testing.T) {
+	orig := mapRepoVar
+	mapRepoVar = newOAuthMapRepo(nil)
+	t.Cleanup(func() { mapRepoVar = orig })
+
+	uid, tid := uuid.New().String(), uuid.New().String()
+	if err := mapRepoVar.Store(context.Background(), "oauth_consents", "c-775", map[string]any{
+		"tenant_id": tid, "user_id": uid, "scopes": []string{"openid", "profile"},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/oauth/consent/c-775", nil)
+	req.Header.Set("X-User-ID", uid)
+	req.Header.Set("X-Tenant-ID", tid)
+	w := httptest.NewRecorder()
+	handleConsentRevoke(w, req, nil)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Status  string `json:"status"`
+		Cascade string `json:"cascade"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Status != "revoked" || resp.Cascade != "skipped_no_pool" {
+		t.Fatalf("expected honest skipped_no_pool shape, got status=%q cascade=%q", resp.Status, resp.Cascade)
+	}
+}
+
+// Cross-tenant ownership fail-closed gate must survive the extraction.
+func TestConsentRevoke_CrossTenant_404(t *testing.T) {
+	orig := mapRepoVar
+	mapRepoVar = newOAuthMapRepo(nil)
+	t.Cleanup(func() { mapRepoVar = orig })
+
+	uid, tid := uuid.New().String(), uuid.New().String()
+	if err := mapRepoVar.Store(context.Background(), "oauth_consents", "c-775b", map[string]any{
+		"tenant_id": tid, "user_id": uid, "scopes": []string{"openid"},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/oauth/consent/c-775b", nil)
+	req.Header.Set("X-User-ID", uid)
+	req.Header.Set("X-Tenant-ID", uuid.New().String()) // different tenant
+	w := httptest.NewRecorder()
+	handleConsentRevoke(w, req, nil)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 fail-closed, got %d", w.Code)
+	}
+}
