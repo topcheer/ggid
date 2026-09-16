@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"time"
 
@@ -42,6 +43,16 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 	// Store the token hash in the revocation list.
 	tokenHash := hashTokenSHA256(tokenStr)
 
+	// (#770 R500 sa-107) durable-tier tracker: an in-memory-only revocation
+	// is a same-pod illusion in multi-instance deployments (other pods'
+	// IsTokenRevoked never sees the sync.Map). When at least one durable
+	// tier (Redis or a DB write) is CONFIGURED yet every one of them
+	// failed, return an error so the /revoke handler can answer 503
+	// instead of a false 200.
+	durableOK := false
+	// JWT path durable tiers (Redis blacklist + sessions/cascade writes).
+	jwtDurableConfigured := s.rdb != nil || s.pool != nil
+
 	// Handle refresh token revocation: if the hint says refresh_token, or
 	// if the token doesn't parse as a JWT, try revoking it as a refresh
 	// token in the DB before falling back to the JWT blacklist path.
@@ -53,6 +64,8 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 			// SHA-256 of a high-entropy token, so this is safe).
 			if err := s.tokenRepo.RevokeRefreshToken(context.Background(), uuid.Nil, tokenHash); err != nil {
 				slog.Warn("oauth: failed to revoke refresh token in DB", "err", err)
+			} else {
+				durableOK = true
 			}
 		}
 		// Also blacklist the hash in Redis (covers cross-instance checks).
@@ -61,6 +74,8 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 			// invalid token revocation attempts. 24h is sufficient for propagation.
 			if err := s.rdb.Set(context.Background(), "oauth:revoked:"+tokenHash, "0", 24*time.Hour); err != nil {
 				slog.Warn("oauth: failed to blacklist revoked token hash in redis", "err", err)
+			} else {
+				durableOK = true
 			}
 			// SECURITY: Also delete Auth service refresh token key (ggid:rt:)
 			// to revoke tokens issued by /api/v1/auth/login via the OAuth endpoint.
@@ -82,8 +97,19 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 					`UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`,
 					tokenHash); uerr != nil {
 					slog.Warn("oauth: failed to revoke auth refresh token in DB", "err", uerr)
+				} else {
+					durableOK = true
 				}
+			} else {
+				durableOK = true
 			}
+		}
+		if durableOK {
+			return nil
+		}
+		// Refresh path durable tiers (tokenRepo + Redis + auth DB mirror).
+		if s.rdb != nil || s.pool != nil || s.tokenRepo != nil {
+			return fmt.Errorf("oauth: refresh-token revocation failed on every durable tier")
 		}
 		return nil
 	}
@@ -99,6 +125,9 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 			if e := s.rdb.Set(context.Background(), "oauth:revoked:"+tokenHash, "0", 24*time.Hour); e == nil {
 				return nil
 			}
+			// (#770 R500) Redis failed on an UNPARSEABLE token: the token
+			// cannot pass JWT validation anywhere, so the revocation is
+			// advisory only - keep RFC 7009's 200 (no probe signal).
 		}
 		revokedTokens.Store(tokenHash, int64(0))
 		return nil
@@ -133,12 +162,16 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND client_id = $3 AND revoked = false`,
 						tenantID, userID, clientID); err != nil {
 						slog.Warn("oauth: refresh-token cascade revoke (client-scoped) failed", "err", err)
+					} else {
+						durableOK = true
 					}
 				} else {
 					if _, err := s.pool.Exec(ctx,
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND revoked = false`,
 						tenantID, userID); err != nil {
 						slog.Warn("oauth: refresh-token cascade revoke (all clients) failed", "err", err)
+					} else {
+						durableOK = true
 					}
 				}
 			}
@@ -172,15 +205,21 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 				tctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tid})
 				if _, err := rls.WithTenantExec(tctx, p, sessStmt, jti); err != nil {
 					slog.Warn("oauth: session revoke (tenant-scoped) failed", "err", err)
+				} else {
+					durableOK = true
 				}
 			} else {
 				if _, err := s.pool.Exec(context.Background(), sessStmt, jti); err != nil {
 					slog.Warn("oauth: session revoke (tenant-less fallback) failed", "err", err)
+				} else {
+					durableOK = true
 				}
 			}
 		} else {
 			if _, err := s.pool.Exec(context.Background(), sessStmt, jti); err != nil {
 				slog.Warn("oauth: session revoke failed", "err", err)
+			} else {
+				durableOK = true
 			}
 		}
 	}
@@ -188,6 +227,7 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 	// Try Redis next (for HA/multi-instance propagation).
 	if s.rdb != nil {
 		if e := s.rdb.Set(context.Background(), "oauth:revoked:"+tokenHash, strconv.FormatInt(exp, 10), ttl); e == nil {
+			durableOK = true
 			// Also add JTI to the Gateway CAE blocklist ZSET so the gateway
 			// can reject revoked tokens on every request (continuous access evaluation).
 			if jti := getStringClaim(claims, "jti"); jti != "" && exp > 0 {
@@ -201,6 +241,12 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 	}
 	revokedTokens.Store(tokenHash, exp)
 
+	// (#770 R500 sa-107) every configured durable tier failed: the
+	// sync.Map entry above only covers THIS pod. Report the failure so
+	// /revoke answers 503 instead of a cross-instance false 200.
+	if jwtDurableConfigured && !durableOK {
+		return fmt.Errorf("oauth: token revocation failed on every durable tier")
+	}
 	return nil
 }
 

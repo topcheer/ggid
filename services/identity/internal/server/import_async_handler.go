@@ -428,7 +428,7 @@ func validateRecords(records []ImportUserRecord) *ValidationReport {
 			})
 			continue
 		}
-		// (#770 R500) display_name had no app-layer check while
+		// (R500 sa-102①) display_name had no app-layer check while
 		// username/password did: a >200-char CSV cell passed dry-run as
 		// "valid" then failed at INSERT time on users.display_name
 		// VARCHAR(200) with a generic DB error - the dry-run report lied.
