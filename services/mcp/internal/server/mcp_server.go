@@ -62,6 +62,19 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 	return s.serve(addr, ctx)
 }
 
+// buildHandler mounts the standard middleware chain around mux:
+// RequestID(SecurityHeaders(BodyLimit(16MB)(recover))). Recover is innermost
+// so panicking handlers still get request IDs and security headers.
+// (#789 M3 R33) the chain once shipped unwired - srv.Handler kept the bare
+// mux wrapper while this chain was built beside it (dead code).
+func (s *Server) buildHandler(mux http.Handler) http.Handler {
+	var handler http.Handler = s.recoverMiddleware(mux)
+	handler = ggmiddleware.BodyLimit(16 << 20)(handler) // 16MB global cap (per-route /mcp 4MB stays stricter)
+	handler = ggmiddleware.SecurityHeaders(handler)
+	handler = ggmiddleware.RequestID(handler)
+	return handler
+}
+
 func (s *Server) serve(addr string, ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.jwtAuth(s.handleMCP))
@@ -73,18 +86,9 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 	})
-	// (#789 M3 R33) the chain was bare: only recover wrapped the mux. Every
-	// other in-repo service mounts at least RequestID + SecurityHeaders + a
-	// global body cap (audit/cmd/main.go:258-271 three-piece minimum). MCP is
-	// externally reachable - wire the standard chain (recover innermost so
-	// panics still get IDs and headers).
-	var handler http.Handler = s.recoverMiddleware(mux)
-	handler = ggmiddleware.BodyLimit(16 << 20)(handler) // 16MB global cap (per-route /mcp 4MB stays stricter)
-	handler = ggmiddleware.SecurityHeaders(handler)
-	handler = ggmiddleware.RequestID(handler)
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      handler, // (#787 completeness R33) was still the bare recoverMiddleware(mux) - the chain built above was dead code
+		Handler:      s.buildHandler(mux), // (#789 M3 R33 + completeness) was the bare recoverMiddleware(mux) - twice: the chain once shipped unwired
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
