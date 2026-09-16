@@ -616,6 +616,12 @@ func (s *HTTPServer) createOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// (#785 V-completeness R32) create-side cap: the update-side cap landed
+	// earlier this round; organizations.name VARCHAR(200).
+	if len(req.Name) > 200 {
+		writeJSONError(w, http.StatusBadRequest, "name too long (max 200)")
+		return
+	}
 
 	org := &domain.Organization{TenantID: tenantID, Name: req.Name}
 	if req.ParentID != "" {
@@ -753,6 +759,12 @@ func (s *HTTPServer) createDept(w http.ResponseWriter, r *http.Request) {
 	orgID, err := uuid.Parse(req.OrgID)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid org_id")
+		return
+	}
+	// (#785 V-completeness R32) departments.name VARCHAR(200) - the create
+	// side had no cap (update side landed earlier this round).
+	if len(req.Name) > 200 {
+		writeJSONError(w, http.StatusBadRequest, "name too long (max 200)")
 		return
 	}
 	// SECURITY: verify org belongs to caller's tenant before creating dept
@@ -1481,6 +1493,13 @@ func (s *HTTPServer) handleBulkAddMembers(w http.ResponseWriter, r *http.Request
 	if req.Role == "" {
 		req.Role = "member"
 	}
+	// (#785 V-completeness R32) req.Role is stored as Membership.Title
+	// (VARCHAR(100)) - same overflow family, and per-row "import failed"
+	// instead of a clean 400.
+	if len(req.Role) > 100 {
+		writeJSONError(w, http.StatusBadRequest, "role/title too long (max 100)")
+		return
+	}
 
 	added := 0
 	errors := []map[string]any{}
@@ -1696,7 +1715,7 @@ func (s *HTTPServer) handleMemberImport(w http.ResponseWriter, r *http.Request, 
 	}
 	tenantID := s.getTenantID(r)
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20)) // (#785 V-completeness R32) CSV import had no body cap (siblings all 1MB; CSV gets 2MB for headers)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
 		return
@@ -1752,6 +1771,10 @@ func (s *HTTPServer) handleMemberImport(w http.ResponseWriter, r *http.Request, 
 			if t != "" {
 				title = t
 			}
+		}
+		if len(title) > 100 { // (#785 V-completeness R32) VARCHAR(100)
+			importErrors = append(importErrors, map[string]any{"line": lineNo + 2, "user_id": uidStr, "error": "title too long (max 100)"})
+			continue
 		}
 		membership := &domain.Membership{
 			ID:       uuid.New(),

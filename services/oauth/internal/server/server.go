@@ -2331,6 +2331,37 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					}
 				}
 			}
+			// (#782 F1 R32 completeness) the PUT/PATCH update path mirrored the
+			// arrays raw - the create-side enum/caps were bypassable by updating
+			// an existing client. Same enum as create (token-endpoint dispatch set).
+			if update.GrantTypes != nil {
+				if len(*update.GrantTypes) > 16 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many grant_types (max 16)"}})
+					return
+				}
+				validGrants := map[string]bool{
+					"authorization_code": true, "refresh_token": true, "client_credentials": true, "password": true,
+					"urn:ietf:params:oauth:grant-type:device_code": true, "urn:ietf:params:oauth:grant-type:jwt-bearer": true, "urn:ietf:params:oauth:grant-type:token-exchange": true,
+				}
+				for _, g := range *update.GrantTypes {
+					if len(g) > 128 || !validGrants[g] {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "unsupported or too long (max 128) grant_type: " + g}})
+						return
+					}
+				}
+			}
+			if update.Scopes != nil {
+				if len(*update.Scopes) > 64 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many scopes (max 64)"}})
+					return
+				}
+				for _, sc := range *update.Scopes {
+					if len(sc) > 256 {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "scope too long (max 256): " + sc}})
+						return
+					}
+				}
+			}
 			upd := &service.ClientMetadataUpdate{
 				Name:                    update.Name,
 				TokenEndpointAuthMethod: update.TokenEndpointAuthMethod,
