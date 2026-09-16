@@ -7,6 +7,13 @@ import (
 )
 
 // GET /api/v1/audit/compliance/score-history?framework=soc2&months=6
+//
+// (#754 R33) the #778 parameter faces (framework normalization, months
+// clamp) are kept and pinned by canned_metrics_r502_test.go, but the
+// hardcoded history (72/76/88 with "trend: improving") was never computed
+// from anything - fabricated compliance scores are worse than absence
+// (same canon as the #750/#776 sibling faces). Explicit empty state until
+// a real scoring source exists (issue option: "接真repo查询或显式空态").
 func (s *HTTPServer) handleScoreHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -29,13 +36,10 @@ func (s *HTTPServer) handleScoreHistory(w http.ResponseWriter, r *http.Request) 
 	if months <= 0 || months > 36 {
 		months = 6
 	}
-	history := []map[string]any{
-		{"month": "2026-02", "score": 72, "covered": 5, "partial": 2, "gap": 0},
-		{"month": "2026-03", "score": 76, "covered": 6, "partial": 1, "gap": 0},
-		{"month": "2026-04", "score": 79, "covered": 6, "partial": 1, "gap": 0},
-		{"month": "2026-05", "score": 83, "covered": 7, "partial": 0, "gap": 0},
-		{"month": "2026-06", "score": 85, "covered": 7, "partial": 0, "gap": 0},
-		{"month": "2026-07", "score": 88, "covered": 7, "partial": 0, "gap": 0},
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"framework": framework, "months": months, "history": history, "trend": "improving", "current_score": 88, "previous_score": 85})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"framework": framework,
+		"months":    months,
+		"history":   []map[string]any{},
+		"note":      "no compliance scoring source is implemented; history is empty rather than synthesized",
+	})
 }

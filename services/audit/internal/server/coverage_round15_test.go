@@ -65,8 +65,10 @@ func TestHandleDailyAggregations(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/aggregations/daily", nil)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		// (#754 R33) the zero-filled synthesized buckets were replaced by
+		// an honest 501 - no aggregation source exists.
+		if rr.Code != http.StatusNotImplemented {
+			t.Fatalf("expected 501 (honest not-implemented), got %d: %s", rr.Code, rr.Body.String())
 		}
 	})
 

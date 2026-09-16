@@ -73,8 +73,9 @@ func TestScoreHistory_FrameworkNormalizationAndMonthsClamp(t *testing.T) {
 		t.Fatalf("normalized variant must pass: got %d %s", w.Code, w.Body.String())
 	}
 	var resp struct {
-		Framework string `json:"framework"`
-		Months    int    `json:"months"`
+		Framework string           `json:"framework"`
+		Months    int              `json:"months"`
+		History   []map[string]any `json:"history"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -84,6 +85,11 @@ func TestScoreHistory_FrameworkNormalizationAndMonthsClamp(t *testing.T) {
 	}
 	if resp.Months != 6 {
 		t.Fatalf("months not clamped: %d", resp.Months)
+	}
+	// (#754 R33) the history must be an explicit empty state - the old
+	// hardcoded 72/76/88 scores were fabricated, never computed.
+	if len(resp.History) != 0 {
+		t.Fatalf("history must be empty until a real scoring source exists, got %d entries", len(resp.History))
 	}
 
 	oversize := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/score-history", nil)
