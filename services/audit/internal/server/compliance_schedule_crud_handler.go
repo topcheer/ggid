@@ -23,11 +23,25 @@ type complianceSchedule struct {
 // POST/GET/DELETE /api/v1/audit/compliance-schedules
 // DB-backed: uses compliance_schedules table. Falls back to in-memory when pool is nil.
 func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http.Request) {
+	// (#766 R499) fail-closed tenant from the gateway-injected X-Tenant-ID
+	// header (mirror aggregation_handler #84 R38): the table previously had
+	// no tenant column at all - the list returned the GLOBAL table and
+	// DELETE/GET by bare id hit any tenant's row (cross-tenant BOLA).
+	tenantID := r.Header.Get("X-Tenant-ID")
+	if tenantID == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if s.pool != nil {
 			rows, err := s.pool.Query(r.Context(), `
-				SELECT id::text, data::text, created_at FROM compliance_schedules ORDER BY created_at DESC`)
+				SELECT id::text, data::text, created_at FROM compliance_schedules
+				WHERE tenant_id = $1 ORDER BY created_at DESC`, tenantID)
 			if err != nil {
 				// (#161 R65) a failed DB read used to silently fall through to
 				// the in-memory list (permanently stale in PG mode - POST only
@@ -116,14 +130,14 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 		if s.pool != nil {
 			dataJSON, _ := json.Marshal(sched)
 			_, err := s.pool.Exec(r.Context(), `
-				INSERT INTO compliance_schedules (id, data) VALUES ($1, $2)`, schedID, dataJSON)
+				INSERT INTO compliance_schedules (id, tenant_id, data) VALUES ($1, $2, $3)`, schedID, tenantID, dataJSON)
 			if err != nil {
 				// Table might not exist — create it
 				_, _ = s.pool.Exec(r.Context(), `
 					CREATE TABLE IF NOT EXISTS compliance_schedules (
-						id TEXT PRIMARY KEY, data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT NOW()
+						id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', data JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT NOW()
 					)`)
-				_, err = s.pool.Exec(r.Context(), `INSERT INTO compliance_schedules (id, data) VALUES ($1, $2)`, schedID, dataJSON)
+				_, err = s.pool.Exec(r.Context(), `INSERT INTO compliance_schedules (id, tenant_id, data) VALUES ($1, $2, $3)`, schedID, tenantID, dataJSON)
 				if err != nil {
 					writeJSONError(w, http.StatusInternalServerError, "failed to save")
 					return
@@ -142,7 +156,7 @@ func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http
 			// (#112 R47) propagate the error and 404 on zero rows - the old
 			// code returned 204 unconditionally (DB failure kept the schedule
 			// firing; unknown ids were "deleted").
-			ct, err := s.pool.Exec(r.Context(), `DELETE FROM compliance_schedules WHERE id = $1`, id)
+			ct, err := s.pool.Exec(r.Context(), `DELETE FROM compliance_schedules WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 			if err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "failed to delete schedule")
 				return

@@ -38,6 +38,15 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, "invalid dashboard or widget id")
 		return
 	}
+	// (#768 R499) widgets previously attached to any dashboard string key
+	// with no tenant scoping: a cross-tenant admin could read (and write
+	// over) another tenant's "main"-style widgets. Fail-closed tenant from
+	// the gateway-injected header, same family as aggregation_handler #84.
+	tenantID := r.Header.Get("X-Tenant-ID")
+	if _, err := uuid.Parse(tenantID); err != nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
 
 	switch r.Method {
 	case http.MethodPost:
@@ -81,7 +90,7 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 		}
 		if s.memMapRepo2 != nil {
 			s.memMapRepo2.StoreJSON(r.Context(), "dashboard_widgets", widget.ID, map[string]any{
-				"dashboard_id": widget.DashboardID, "title": widget.Title,
+				"tenant_id": tenantID, "dashboard_id": widget.DashboardID, "title": widget.Title,
 				"query": widget.Query, "chart_type": widget.ChartType,
 				"refresh_interval": widget.RefreshInterval, "position": widget.Position,
 			})
@@ -103,6 +112,12 @@ func (s *HTTPServer) handleDashboardWidgets(w http.ResponseWriter, r *http.Reque
 			for _, row := range rows {
 				if amGetString(row, "dashboard_id") != dashboardID {
 					continue // belt-and-suspenders: SQL already filtered
+				}
+				// (#768 R499) tenant predicate: legacy rows without a
+				// tenant_id are invisible to scoped readers (they predate
+				// tenant tagging; a platform cleanup can backfill).
+				if amGetString(row, "tenant_id") != tenantID {
+					continue
 				}
 				result = append(result, &DashboardWidget{
 					ID: amGetString(row, "id"), DashboardID: amGetString(row, "dashboard_id"),

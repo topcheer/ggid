@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ggid/ggid/services/audit/internal/repository"
+	"github.com/google/uuid"
 )
 
 func TestThreatIntelSources_NilRepo(t *testing.T) {
@@ -96,5 +97,28 @@ func TestGetAdapter(t *testing.T) {
 	domainAdapter := getAdapter("domain")
 	if _, ok := domainAdapter.(*OTXAdapter); !ok {
 		t.Fatalf("expected *OTXAdapter for 'domain', got %T", domainAdapter)
+	}
+}
+
+// (#767 R499) the stored api_endpoint is polled server-side by the
+// collector - unvalidated URLs were a persistent SSRF surface. Pins the
+// intake guard (reuses the package's R256-hardened validateWebhookURL).
+func TestThreatIntelSources_SSRFIntake(t *testing.T) {
+	s := &HTTPServer{}
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/threat-intel/sources", strings.NewReader(body))
+		req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+		w := httptest.NewRecorder()
+		s.handleThreatIntelSources(w, req, uuid.MustParse("11111111-1111-1111-1111-111111111111"))
+		return w
+	}
+	if w := post(`{"name":"m","source_type":"otx","api_endpoint":"http://169.254.169.254/latest/meta-data"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("metadata endpoint must 400, got %d", w.Code)
+	}
+	if w := post(`{"name":"m","source_type":"otx","api_endpoint":"http://127.0.0.1:8080/x"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("loopback endpoint must 400, got %d", w.Code)
+	}
+	if w := post(`{"name":"m","source_type":"otx","api_endpoint":"file:///etc/passwd"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("non-http scheme must 400, got %d", w.Code)
 	}
 }

@@ -65,6 +65,16 @@ func (s *HTTPServer) handleThreatIntelSources(w http.ResponseWriter, r *http.Req
 			writeJSONError(w, http.StatusBadRequest, "name, source_type, and api_endpoint are required")
 			return
 		}
+		// (#767 R499) the stored endpoint is polled server-side by the
+		// threat-intel collector (adapters fetch it with the API key header
+		// on a default Transport) - an unvalidated URL is a persistent SSRF
+		// surface (169.254.169.254, cluster-internal services). Reuse the
+		// package's R256-hardened webhook guard rather than adding a fifth
+		// copy of the family (unification tracked as F3 backlog).
+		if err := validateWebhookURL(req.APIEndpoint); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "api_endpoint: "+err.Error())
+			return
+		}
 		if req.PollInterval == "" {
 			req.PollInterval = "1 hour"
 		}
