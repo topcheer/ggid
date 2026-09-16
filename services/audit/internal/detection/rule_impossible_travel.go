@@ -1,9 +1,9 @@
 package detection
 
 import (
-	"log/slog"
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 
@@ -14,11 +14,11 @@ import (
 // Uses haversine distance to compute speed; >900 km/h is flagged.
 type ImpossibleTravelRule struct{}
 
-func (r *ImpossibleTravelRule) ID() string         { return "impossible_travel" }
-func (r *ImpossibleTravelRule) Name() string       { return "Impossible Travel" }
-func (r *ImpossibleTravelRule) MITRE() string      { return "T1078" }
+func (r *ImpossibleTravelRule) ID() string                       { return "impossible_travel" }
+func (r *ImpossibleTravelRule) Name() string                     { return "Impossible Travel" }
+func (r *ImpossibleTravelRule) MITRE() string                    { return "T1078" }
 func (r *ImpossibleTravelRule) DefaultSeverity() domain.Severity { return domain.SeverityHigh }
-func (r *ImpossibleTravelRule) Actions() []string  { return []string{"user.login"} }
+func (r *ImpossibleTravelRule) Actions() []string                { return []string{"user.login"} }
 
 func (r *ImpossibleTravelRule) Evaluate(ctx context.Context, evt *domain.AuditEvent, state StateStore, cfg domain.RuleConfig) (*domain.Detection, error) {
 	// Only successful logins.
@@ -40,7 +40,11 @@ func (r *ImpossibleTravelRule) Evaluate(ctx context.Context, evt *domain.AuditEv
 	// Store latest location per user.
 	key := "it:" + evt.ActorID.String()
 	member := fmt.Sprintf("%.6f,%.6f,%d", lat, lon, evt.CreatedAt.Unix())
-	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), member, 24*time.Hour); err != nil { slog.Debug("detection: AddEvent failed", "error", err) }
+	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), member, 24*time.Hour); err != nil {
+		// (#751 R493) same as credential_stuffing: write failure must be
+		// visible in production, not Debug-level silence.
+		slog.Warn("detection: AddEvent failed", "error", err)
+	}
 
 	// Check previous location.
 	since := evt.CreatedAt.Add(-2 * time.Hour).Unix()
@@ -60,8 +64,8 @@ func (r *ImpossibleTravelRule) Evaluate(ctx context.Context, evt *domain.AuditEv
 		}
 
 		// Compute speed.
-		dist := haversine(prevLat, prevLon, lat, lon) // km
-		timeDiff := math.Abs(float64(evt.CreatedAt.Unix() - prevTs)) / 3600.0 // hours
+		dist := haversine(prevLat, prevLon, lat, lon)                       // km
+		timeDiff := math.Abs(float64(evt.CreatedAt.Unix()-prevTs)) / 3600.0 // hours
 		if timeDiff < 0.01 {
 			continue
 		}
@@ -71,14 +75,14 @@ func (r *ImpossibleTravelRule) Evaluate(ctx context.Context, evt *domain.AuditEv
 			det := domain.NewDetection(evt.TenantID, r.ID(), r.DefaultSeverity(), "Impossible travel detected")
 			det.ActorID = &actorID
 			det.Detail = map[string]any{
-				"speed_kmh":      speed,
-				"distance_km":    dist,
-				"max_speed_kmh":  maxSpeed,
-				"from_lat":       prevLat,
-				"from_lon":       prevLon,
-				"to_lat":         lat,
-				"to_lon":         lon,
-				"ip_address":     evt.IPAddress,
+				"speed_kmh":     speed,
+				"distance_km":   dist,
+				"max_speed_kmh": maxSpeed,
+				"from_lat":      prevLat,
+				"from_lon":      prevLon,
+				"to_lat":        lat,
+				"to_lon":        lon,
+				"ip_address":    evt.IPAddress,
 			}
 			return det, nil
 		}

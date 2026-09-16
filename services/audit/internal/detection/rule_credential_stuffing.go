@@ -1,9 +1,9 @@
 package detection
 
 import (
-	"log/slog"
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/ggid/ggid/services/audit/internal/domain"
@@ -12,11 +12,11 @@ import (
 // CredentialStuffingRule: same IP, 10+ different accounts in 10 minutes.
 type CredentialStuffingRule struct{}
 
-func (r *CredentialStuffingRule) ID() string         { return "credential_stuffing" }
-func (r *CredentialStuffingRule) Name() string       { return "Credential Stuffing" }
-func (r *CredentialStuffingRule) MITRE() string      { return "T1110.004" }
+func (r *CredentialStuffingRule) ID() string                       { return "credential_stuffing" }
+func (r *CredentialStuffingRule) Name() string                     { return "Credential Stuffing" }
+func (r *CredentialStuffingRule) MITRE() string                    { return "T1110.004" }
 func (r *CredentialStuffingRule) DefaultSeverity() domain.Severity { return domain.SeverityCritical }
-func (r *CredentialStuffingRule) Actions() []string  { return []string{"user.login"} }
+func (r *CredentialStuffingRule) Actions() []string                { return []string{"user.login"} }
 
 func (r *CredentialStuffingRule) Evaluate(ctx context.Context, evt *domain.AuditEvent, state StateStore, cfg domain.RuleConfig) (*domain.Detection, error) {
 	if evt.Result != "failure" || evt.IPAddress == "" {
@@ -40,7 +40,12 @@ func (r *CredentialStuffingRule) Evaluate(ctx context.Context, evt *domain.Audit
 		return nil, nil
 	}
 
-	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), member, time.Duration(windowMin)*time.Minute); err != nil { slog.Debug("detection: AddEvent failed", "error", err) }
+	if err := state.AddEvent(ctx, key, evt.CreatedAt.Unix(), member, time.Duration(windowMin)*time.Minute); err != nil {
+		// (#751 R493) write failure silently shrinks the sliding window - the
+		// threshold may never fire with zero production signal. Aligned with
+		// the read path (EventsSince below), which returns error -> Engine Warn.
+		slog.Warn("detection: AddEvent failed", "error", err)
+	}
 	members, err := state.EventsSince(ctx, key, evt.CreatedAt.Add(-time.Duration(windowMin)*time.Minute).Unix())
 	if err != nil {
 		return nil, err
