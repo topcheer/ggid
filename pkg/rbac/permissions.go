@@ -287,6 +287,26 @@ type CommandTag interface {
 	RowsAffected() int64
 }
 
+// ValidatePermissionKeys returns the subset of keys that is NOT present in
+// the SystemPermissions registry (empty result = all valid). Shared seam for
+// admin-facing permission writers: delegated-admin grants and consent
+// siblings bind permission strings verbatim from request bodies, and without
+// a registry check a tenant:admin can mint delegations carrying arbitrary
+// strings like "platform:*" (#546 A2).
+func ValidatePermissionKeys(keys []string) []string {
+	known := make(map[string]struct{}, len(SystemPermissions))
+	for _, sp := range SystemPermissions {
+		known[sp.Key] = struct{}{}
+	}
+	var unknown []string
+	for _, k := range keys {
+		if _, ok := known[k]; !ok {
+			unknown = append(unknown, k)
+		}
+	}
+	return unknown
+}
+
 // DefaultRolePermissionKeys returns the permission keys that should be assigned
 // to each system role at bootstrap time. This ensures that a freshly bootstrapped
 // instance has working roles with appropriate permissions without manual setup.

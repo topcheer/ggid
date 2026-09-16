@@ -37,7 +37,16 @@ func TestDelegatedAdmin_PermissionsValidated_R302(t *testing.T) {
 		body: `{"delegate":"u1","scope_type":"tenant","permissions":[""]}`, want: http.StatusBadRequest,
 	}, {
 		name: "valid",
-		body: `{"delegate":"u1","scope_type":"tenant","permissions":["users:read"]}`, want: http.StatusCreated,
+		// (#546 A2 R35) registry keys are three-part resource:action:scope;
+		// the old placeholder "users:read" predates registry validation and
+		// would now be rejected as unknown.
+		body: `{"delegate":"u1","scope_type":"tenant","permissions":["users:read:tenant"]}`, want: http.StatusCreated,
+	}, {
+		name: "unknown permission key rejected (#546 A2)",
+		body: `{"delegate":"u1","scope_type":"tenant","permissions":["platform:*"]}`, want: http.StatusBadRequest,
+	}, {
+		name: "mixed unknown among valid (#546 A2)",
+		body: `{"delegate":"u1","scope_type":"tenant","permissions":["users:read:tenant","made:up:key"]}`, want: http.StatusBadRequest,
 	}} {
 		rr := httptest.NewRecorder()
 		s.handleDelegatedAdmin(rr, delegatedAdminReq302(tc.body))

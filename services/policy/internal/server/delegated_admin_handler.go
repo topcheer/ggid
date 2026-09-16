@@ -3,8 +3,10 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
+	ggidrbac "github.com/ggid/ggid/pkg/rbac"
 	"github.com/google/uuid"
 )
 
@@ -79,6 +81,15 @@ func (s *HTTPServer) handleDelegatedAdmin(w http.ResponseWriter, r *http.Request
 				writeJSONError(w, http.StatusBadRequest, "empty permission in permissions")
 				return
 			}
+		}
+		// (#546 A2 R35) registry validation: the body's permission strings were
+		// bound verbatim - a tenant:admin could mint delegations carrying
+		// arbitrary strings (e.g. "platform:*"). Reject keys unknown to the
+		// shared SystemPermissions registry.
+		if unknown := ggidrbac.ValidatePermissionKeys(req.Permissions); len(unknown) > 0 {
+			writeJSONError(w, http.StatusBadRequest,
+				"unknown permission keys: "+strings.Join(unknown, ", "))
+			return
 		}
 		now := time.Now().UTC()
 		da := &DelegatedAdmin{
