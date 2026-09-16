@@ -208,9 +208,17 @@ func (m *testPermRepo) ListByTenant(_ context.Context, tid uuid.UUID, limit, off
 }
 
 // testUserRoleRepo implements service.UserRoleRepo.
-type testUserRoleRepo struct{}
+type testUserRoleRepo struct {
+	// (#793 R35) assignment counter: bulk-assign used to be a fabricated
+	// write (in-process map, zero consumers) - tests asserting repo.Assign
+	// calls pin the real path.
+	assigned int
+}
 
-func (m *testUserRoleRepo) Assign(_ context.Context, _ *domain.UserRole) error { return nil }
+func (m *testUserRoleRepo) Assign(_ context.Context, _ *domain.UserRole) error {
+	m.assigned++
+	return nil
+}
 func (m *testUserRoleRepo) Revoke(_ context.Context, _, _ uuid.UUID, _ domain.ScopeType, _ uuid.UUID) error {
 	return nil
 }
@@ -326,6 +334,7 @@ type testHarness struct {
 	policySvc      *service.PolicyService
 	evaluator      *service.Evaluator
 	userRoleReader *testUserRoleReader
+	userRoleRepo   *testUserRoleRepo
 	tenantID       uuid.UUID
 }
 
@@ -341,8 +350,9 @@ func newTestHarness() *testHarness {
 	policyRepo := &testPolicyRepo{policies: map[uuid.UUID]*domain.Policy{}}
 	userRoleReader := &testUserRoleReader{userRoles: map[uuid.UUID][]uuid.UUID{}}
 	policyReader := &testPolicyReader{}
+	userRoleRepo := &testUserRoleRepo{}
 
-	roleSvc := service.NewRoleService(roleRepo, permRepo, &testUserRoleRepo{})
+	roleSvc := service.NewRoleService(roleRepo, permRepo, userRoleRepo)
 	policySvc := service.NewPolicyService(policyRepo)
 	evaluator := service.NewEvaluator(roleRepo, userRoleReader, policyReader)
 
@@ -367,6 +377,7 @@ func newTestHarness() *testHarness {
 		policySvc:      policySvc,
 		evaluator:      evaluator,
 		userRoleReader: userRoleReader,
+		userRoleRepo:   userRoleRepo,
 		tenantID:       harnessTID,
 	}
 }
@@ -1641,4 +1652,28 @@ func TestHandleRoleByID_UpdateValidation(t *testing.T) {
 	longDesc := strings.Repeat("d", 501)
 	w = doReq("PATCH", "/api/v1/roles/"+role.ID.String(), `{"description":"`+longDesc+`"}`)
 	assertStatus(t, w, http.StatusBadRequest)
+}
+
+// (#793 R35 companion) bulk-assign must WRITE through the real role service.
+// The old implementation wrote only an in-process map (zero consumers, wiped
+// on restart) and still answered 200 completed - this test fails on that
+// fabricated path because repo.Assign is never called.
+func TestHandleBulkAssign_RealWriteThrough_R35(t *testing.T) {
+	h := newTestHarness()
+	role, _ := h.roleSvc.CreateRole(context.Background(), h.tenantID, "x", "X", "", nil)
+	uid1, uid2, uid3 := uuid.New(), uuid.New(), uuid.New()
+	body := `{"user_ids":["` + uid1.String() + `","` + uid2.String() + `","not-a-uuid"]}`
+	_ = uid3
+	w := doReq("POST", "/api/v1/roles/"+role.ID.String()+"/bulk-assign", body)
+	assertStatus(t, w, http.StatusOK)
+	resp := parseJSON(t, w)
+	if resp["assigned"].(float64) != 2 {
+		t.Errorf("expected 2 assigned, got %v", resp["assigned"])
+	}
+	if resp["errors"].(float64) != 1 {
+		t.Errorf("expected 1 error (invalid UUID), got %v", resp["errors"])
+	}
+	if h.userRoleRepo.assigned != 2 {
+		t.Fatalf("fabricated write: roleSvc.AssignRole reached the repo only %d times for 2 valid users (old in-process map path answers 200 with 0 repo calls)", h.userRoleRepo.assigned)
+	}
 }

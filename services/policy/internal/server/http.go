@@ -801,30 +801,34 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 
 	assigned := 0
 	skipped := 0
-	errors := []map[string]any{}
+	errs := []map[string]any{}
 
+	grantedBy, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 	for _, uidStr := range req.UserIDs {
 		uid, err := uuid.Parse(uidStr)
 		if err != nil {
-			errors = append(errors, map[string]any{
+			errs = append(errs, map[string]any{
 				"user_id": uidStr,
 				"error":   "invalid UUID",
 			})
 			continue
 		}
-
-		// Assign role to user via AssignPermissionsToRole pattern
-		// We use the identity service in practice; here we store locally
-		// using a thread-safe map on the server.
-		bulkAssignments.Lock()
-		key := fmt.Sprintf("%s:%s", uid, roleID)
-		if _, exists := bulkAssignments.data[key]; exists {
-			bulkAssignments.Unlock()
-			skipped++
+		// (#793 R35) the loop previously wrote ONLY the in-process
+		// bulkAssignments map (zero consumers, wiped on restart) and
+		// answered 200 completed - a fabricated write with a fabricated
+		// success envelope. Route every item through the REAL
+		// roleSvc.AssignRole - the same service call the single-assign
+		// handler makes - so tenant-consistency and self-assignment checks
+		// apply and the rows actually land. Repo Assign is an upsert
+		// (ON CONFLICT DO UPDATE), so re-assigning an existing grant is an
+		// idempotent refresh, counted as assigned.
+		if err := s.roleSvc.AssignRole(r.Context(), uid, roleID, "tenant", tenantID, grantedBy, nil); err != nil {
+			errs = append(errs, map[string]any{
+				"user_id": uidStr,
+				"error":   err.Error(),
+			})
 			continue
 		}
-		bulkAssignments.data[key] = time.Now().UTC()
-		bulkAssignments.Unlock()
 		assigned++
 	}
 
@@ -833,17 +837,11 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 		"role_id":         roleID.String(),
 		"assigned":        assigned,
 		"skipped":         skipped,
-		"errors":          len(errors),
-		"error_details":   errors,
+		"errors":          len(errs),
+		"error_details":   errs,
 		"total_requested": len(req.UserIDs),
 	})
 }
-
-// bulkAssignments tracks role→user assignments (in-memory).
-var bulkAssignments = struct {
-	sync.RWMutex
-	data map[string]time.Time
-}{data: make(map[string]time.Time)}
 
 func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: Use gateway-verified X-Tenant-ID header, not body tenant_id.
