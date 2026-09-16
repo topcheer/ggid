@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/ggid/ggid/services/audit/internal/repository"
@@ -14,6 +15,9 @@ type IntelCollector struct {
 	repo   *repository.ThreatIntelRepository
 	client *http.Client
 	stop   chan struct{}
+	// (#783 D4 R32) Stop is currently uncalled in production (the loop
+	// exits via ctx.Done), but a bare close is a misuse trap - guard it.
+	stopOnce sync.Once
 }
 
 // NewIntelCollector creates a collector with the given repo.
@@ -114,5 +118,5 @@ func (c *IntelCollector) cleanup(ctx context.Context) {
 }
 
 func (c *IntelCollector) Stop() {
-	close(c.stop)
+	c.stopOnce.Do(func() { close(c.stop) })
 }

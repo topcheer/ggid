@@ -11,14 +11,15 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 // TracingConfig configures distributed tracing for the gateway.
 type TracingConfig struct {
-	ServiceName    string // e.g. "ggid-gateway"
-	OTLPEndpoint   string // e.g. "localhost:4317" (empty = disabled)
-	TraceIDHeader  string // W3C Traceparent header (default: traceparent)
+	ServiceName    string  // e.g. "ggid-gateway"
+	OTLPEndpoint   string  // e.g. "localhost:4317" (empty = disabled)
+	TraceIDHeader  string  // W3C Traceparent header (default: traceparent)
 	SampleRate     float64 // 0.0-1.0 (1.0 = sample all)
 	ExportInterval time.Duration
 }
@@ -36,24 +37,24 @@ func DefaultTracingConfig() TracingConfig {
 
 // Span represents a distributed tracing span.
 type Span struct {
-	TraceID     string    `json:"trace_id"`
-	SpanID      string    `json:"span_id"`
-	ParentID    string    `json:"parent_span_id,omitempty"`
-	Name        string    `json:"name"`
-	StartTime   time.Time `json:"start_time"`
-	EndTime     time.Time `json:"end_time,omitempty"`
-	StatusCode  int       `json:"status_code"`
-	Attributes  map[string]string `json:"attributes,omitempty"`
+	TraceID    string            `json:"trace_id"`
+	SpanID     string            `json:"span_id"`
+	ParentID   string            `json:"parent_span_id,omitempty"`
+	Name       string            `json:"name"`
+	StartTime  time.Time         `json:"start_time"`
+	EndTime    time.Time         `json:"end_time,omitempty"`
+	StatusCode int               `json:"status_code"`
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // TraceContext holds tracing state for a request.
 type TraceContext struct {
-	TraceID    string
-	SpanID     string
-	ParentID   string
-	Sampled    bool
-	Span       *Span
-	Exporter   *TraceExporter
+	TraceID  string
+	SpanID   string
+	ParentID string
+	Sampled  bool
+	Span     *Span
+	Exporter *TraceExporter
 }
 
 type traceContextKey struct{}
@@ -63,6 +64,10 @@ type TraceExporter struct {
 	spans  chan *Span
 	config TracingConfig
 	done   chan struct{}
+	// (#783 D1 R32) bare close(e.done) panicked on double Shutdown - the
+	// only one of nine gateway middleware lifecycle methods without a
+	// sync.Once guard.
+	shutdownOnce sync.Once
 }
 
 // NewTraceExporter creates a background span exporter.
@@ -112,7 +117,7 @@ func (e *TraceExporter) run() {
 
 // Shutdown stops the exporter and flushes remaining spans.
 func (e *TraceExporter) Shutdown() {
-	close(e.done)
+	e.shutdownOnce.Do(func() { close(e.done) })
 }
 
 func (e *TraceExporter) export(spans []*Span) {

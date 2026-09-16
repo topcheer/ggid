@@ -62,9 +62,9 @@ type WebSocketConfig struct {
 func DefaultWebSocketConfig() *WebSocketConfig {
 	return &WebSocketConfig{
 		SupportedSubprotocols: []string{"chat", "notification", "graphql-ws"},
-		PingInterval:         30 * time.Second,
-		PongTimeout:          10 * time.Second,
-		HandshakeTimeout:     10 * time.Second,
+		PingInterval:          30 * time.Second,
+		PongTimeout:           10 * time.Second,
+		HandshakeTimeout:      10 * time.Second,
 	}
 }
 
@@ -79,6 +79,9 @@ type WSKeepalive struct {
 	timeout  time.Duration
 	lastPong time.Time
 	stop     chan struct{}
+	// (#783 D2 R32) the select-default check-then-act was not atomic:
+	// two concurrent Stops both took default and double-closed.
+	stopOnce sync.Once
 }
 
 // NewWSKeepalive creates a keepalive manager with the given interval
@@ -133,12 +136,7 @@ func (k *WSKeepalive) RecordPong() {
 
 // Stop terminates the keepalive loop.
 func (k *WSKeepalive) Stop() {
-	select {
-	case <-k.stop:
-		// already closed
-	default:
-		close(k.stop)
-	}
+	k.stopOnce.Do(func() { close(k.stop) })
 }
 
 // LastPong returns the timestamp of the last pong received.
