@@ -51,3 +51,30 @@ func TestTokenReuseCheck_TenantScoped(t *testing.T) {
 		t.Errorf("wrong event leaked: %+v", resp.Events[0])
 	}
 }
+
+// (#755 R495) hours param must fail honestly (400) on garbage and on values
+// above the 8760h cap - previously Sscanf errors were silently dropped and
+// unbounded values overflowed time.Duration into a negative window.
+func TestTokenReuseCheck_HoursValidation(t *testing.T) {
+	h := &Handler{}
+	cases := []struct {
+		query    string
+		wantCode int
+	}{
+		{"", http.StatusOK},                       // default 24
+		{"hours=24", http.StatusOK},               // valid
+		{"hours=8760", http.StatusOK},             // cap boundary
+		{"hours=abc", http.StatusBadRequest},      // garbage -> honest 400
+		{"hours=0", http.StatusBadRequest},        // non-positive
+		{"hours=-5", http.StatusBadRequest},       // negative
+		{"hours=99999999", http.StatusBadRequest}, // overflow range
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/token-reuse-check?"+tc.query, nil)
+		w := httptest.NewRecorder()
+		h.handleTokenReuseCheck(w, req)
+		if w.Code != tc.wantCode {
+			t.Errorf("query %q: want %d, got %d", tc.query, tc.wantCode, w.Code)
+		}
+	}
+}

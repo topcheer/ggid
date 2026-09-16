@@ -2,8 +2,8 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -36,11 +36,24 @@ func (h *Handler) handleTokenReuseCheck(w http.ResponseWriter, r *http.Request) 
 		hoursStr := r.URL.Query().Get("hours")
 		hours := 24
 		if hoursStr != "" {
-			var n int
-			fmt.Sscanf(hoursStr, "%d", &n)
-			if n > 0 {
-				hours = n
+			n, err := strconv.Atoi(hoursStr)
+			if err != nil || n < 1 {
+				// (#755 R495) garbage input previously fell through
+				// Sscanf with the error silently dropped (fail-open to
+				// the 24h default). Honest failure instead.
+				writeError(w, http.StatusBadRequest, "hours must be a positive integer")
+				return
 			}
+			// (#755 R495) unbounded hours overflowed time.Duration for
+			// values > ~2.56M (int64 nanoseconds wrap negative), pushing
+			// the cutoff into the future and excluding every event - the
+			// same negative-window failure mode fixed for login_velocity
+			// in #168 R67. Cap at one year; same family as the 168h cap.
+			if n > 8760 {
+				writeError(w, http.StatusBadRequest, "hours must be <= 8760 (1 year)")
+				return
+			}
+			hours = n
 		}
 
 		userFilter := r.URL.Query().Get("user_id")

@@ -122,3 +122,30 @@ func TestExecute_CompletionTime(t *testing.T) {
 		t.Fatal("execution should complete quickly")
 	}
 }
+
+// (#756 R495) notifySOC must refuse non-public webhook targets - the
+// self-contained SSRF guard (dormant-leg defense-in-depth, mirrors the
+// server-side validateWebhookURL family).
+func TestNotifySOC_WebhookSSRFGuard(t *testing.T) {
+	e := NewEngine(nil)
+	cases := []struct {
+		url     string
+		wantRej bool
+	}{
+		{"http://127.0.0.1/hook", true},
+		{"http://localhost/hook", true},
+		{"http://169.254.169.254/meta", true},
+		{"http://10.0.0.5/hook", true},
+		{"http://[::1]/hook", true},
+		{"file:///etc/passwd", true},
+		{"ftp://example.com/x", true},
+		{"not a url", true},
+		{"", true}, // missing URL
+	}
+	for _, tc := range cases {
+		err := e.notifySOC(context.Background(), PlaybookAction{Webhook: tc.url}, TriggerEvent{RuleID: "r", Severity: "high", TenantID: "t"})
+		if (err != nil) != tc.wantRej {
+			t.Errorf("url %q: wantRej=%v got err=%v", tc.url, tc.wantRej, err)
+		}
+	}
+}

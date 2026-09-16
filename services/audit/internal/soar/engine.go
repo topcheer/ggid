@@ -272,6 +272,17 @@ func (e *Engine) notifySOC(ctx context.Context, action PlaybookAction, event Tri
 	if webhookURL == "" {
 		return fmt.Errorf("notify_soc requires webhook URL")
 	}
+	// (#756 R495) SSRF guard. Every other webhook sender in this service
+	// validates the target URL (alerting/alert.go:342, webhook/engine.go:455,
+	// and 6 HTTP intake points via validateWebhookURL). The soar Engine is
+	// dormant today (no production wiring), but a casual mount would make
+	// notifySOC an unvalidated outbound sink - the same trap the removed
+	// gateway WebSocketProxy posed. Self-contained check (this package must
+	// not import server/webhook): public-scheme + host resolution refused
+	// for loopback/private/link-local targets.
+	if err := validateSOCWebhookURL(webhookURL); err != nil {
+		return fmt.Errorf("notify_soc webhook rejected: %w", err)
+	}
 
 	payload := map[string]any{
 		"event":     "soar_alert",
