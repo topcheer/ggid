@@ -95,15 +95,15 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "invalid JSON")
 			return
 		}
 		if req.Event == "" || req.Action == "" {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "event and action required")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "event and action required")
 			return
 		}
 		if !validCAETrigger(req.Event, req.Action, req.Condition) {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown event/action or field too long")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "unknown event/action or field too long")
 			return
 		}
 		enabled := true
@@ -129,12 +129,12 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		triggerIDStr := r.URL.Query().Get("id")
 		if triggerIDStr == "" {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "id query param required")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "id query param required")
 			return
 		}
 		triggerID, parseErr := uuid.Parse(triggerIDStr)
 		if parseErr != nil {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid trigger id")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "invalid trigger id")
 			return
 		}
 		var req struct {
@@ -145,19 +145,19 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "invalid JSON")
 			return
 		}
 		// (#395 R203) same required-field contract as the create arm just
 		// above: the PUT used to accept an empty event/action and persist
 		// dead triggers that never match any event.
 		if req.Event == "" || req.Action == "" {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "event and action required")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "event and action required")
 			return
 		}
 		// (#778 R502) PUT gets the same vocabulary gate as POST.
 		if !validCAETrigger(req.Event, req.Action, req.Condition) {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "unknown event/action or field too long")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "unknown event/action or field too long")
 			return
 		}
 		enabled := true
@@ -175,12 +175,12 @@ func (h *Handler) caeTriggers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		triggerIDStr := r.URL.Query().Get("id")
 		if triggerIDStr == "" {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "id query param required")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "id query param required")
 			return
 		}
 		triggerID, parseErr := uuid.Parse(triggerIDStr)
 		if parseErr != nil {
-			errors.WriteSimpleAPIError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid trigger id")
+			errors.WriteSimpleAPIError(w, http.StatusBadRequest, string(errors.ErrInvalidArgument), "invalid trigger id")
 			return
 		}
 		if h.caeRepo != nil {

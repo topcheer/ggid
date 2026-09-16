@@ -260,10 +260,10 @@ function TriggersTab() {
         headers: { "Content-Type": "application/json", ...authHeader(), "X-Tenant-ID": localStorage.getItem("ggid_tenant_id") || "" },
         body: JSON.stringify({ event: tr.event, condition: tr.condition, action: tr.action, enabled: !tr.enabled }),
       });
-      // (#777 R502) non-2xx resolves normally - without this check the
-      // optimistic flip survived server rejections until a reload.
-      if (!res.ok) { loadTriggers(); return; }
-    } catch { /* optimistic update, revert on error */ loadTriggers(); }
+      // (#777 R502 + #781 R503) non-2xx resolves normally - roll back AND
+      // tell the user: the silent revert left the flip as unexplained magic.
+      if (!res.ok) { setSaveErr(t("caeMonitor.saveError")); loadTriggers(); return; }
+    } catch { /* optimistic update, revert on error */ setSaveErr(t("caeMonitor.saveError")); loadTriggers(); }
   };
 
   const deleteTrigger = async (id: string) => {
@@ -274,9 +274,9 @@ function TriggersTab() {
         method: "DELETE",
         headers: { ...authHeader(), "X-Tenant-ID": localStorage.getItem("ggid_tenant_id") || "" },
       });
-      // (#777 R502) same as toggle: server-rejected deletes must roll back.
-      if (!res.ok) { loadTriggers(); return; }
-    } catch { loadTriggers(); }
+      // (#777 R502 + #781 R503) same as toggle: roll back + notify.
+      if (!res.ok) { setSaveErr(t("caeMonitor.saveError")); loadTriggers(); return; }
+    } catch { setSaveErr(t("caeMonitor.saveError")); loadTriggers(); }
   };
 
   const addTrigger = async (tr: Trigger) => {

@@ -329,6 +329,18 @@ func (s *HTTPServer) handleITDRKillChain(w http.ResponseWriter, r *http.Request)
 
 // handleITDRPlaybooks handles playbook CRUD.
 func (s *HTTPServer) handleITDRPlaybooks(w http.ResponseWriter, r *http.Request) {
+	// (#780 R503) the #635 canon holds for every config face in this
+	// service (composite:131-143 gates POST/PUT/DELETE) - playbooks were
+	// the remaining bare mutation surface: an ungated POST/PUT could
+	// author playbooks, an ungated DELETE could erase them. Defense-in-
+	// depth behind the gateway AdminOnly prefix.
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodDelete:
+		if !platformAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodGet:
 		playbooksMu.RLock()
@@ -365,6 +377,43 @@ func (s *HTTPServer) handleITDRPlaybooks(w http.ResponseWriter, r *http.Request)
 		playbooks[pb.ID] = &pb
 		playbooksMu.Unlock()
 		writeJSON2(w, http.StatusCreated, pb)
+		return
+	case http.MethodPut:
+		// (#780 R503) SOAR PUT /playbooks/:id delegates here with ?id=
+		// (soar_routes.go:30-37) - the arm did not exist, so every update
+		// fell through to 405 despite the route advertising PUT.
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			writeJSONError(w, http.StatusBadRequest, "id required")
+			return
+		}
+		var pb Playbook
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := json.NewDecoder(r.Body).Decode(&pb); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid body")
+			return
+		}
+		if pb.Name == "" || pb.Trigger == "" {
+			writeJSONError(w, http.StatusBadRequest, "name and trigger required")
+			return
+		}
+		if v := validatePlaybook(&pb); v != "" {
+			writeJSONError(w, http.StatusBadRequest, v)
+			return
+		}
+		playbooksMu.Lock()
+		old, ok := playbooks[id]
+		if !ok {
+			playbooksMu.Unlock()
+			writeJSONError(w, http.StatusNotFound, "playbook not found")
+			return
+		}
+		pb.ID = old.ID
+		pb.Enabled = old.Enabled
+		pb.CreatedAt = old.CreatedAt
+		playbooks[id] = &pb
+		playbooksMu.Unlock()
+		writeJSON2(w, http.StatusOK, pb)
 		return
 	}
 	// (#541 W1 R312) same no-default fix as the composite switch above.

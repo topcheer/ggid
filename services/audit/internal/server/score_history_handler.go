@@ -20,7 +20,7 @@ func (s *HTTPServer) handleScoreHistory(w http.ResponseWriter, r *http.Request) 
 		framework = "soc2"
 	}
 	if len(framework) > 32 {
-		writeJSONError(w, http.StatusBadRequest, "framework too long")
+		writeJSONError(w, http.StatusBadRequest, "invalid framework")
 		return
 	}
 	// months is bounded to a sane planning window; the old code accepted

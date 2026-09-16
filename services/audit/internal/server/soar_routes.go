@@ -36,13 +36,10 @@ func (s *HTTPServer) handleSOARRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPost {
-			// Test playbook — simulate execution.
-			writeJSON2(w, http.StatusOK, map[string]any{
-				"playbook_id": playbookID,
-				"status":      "tested",
-				"steps_run":   0,
-				"message":     "playbook test completed (no live actions)",
-			})
+			// (#780 R503) canned "tested" removed: no test executor exists,
+			// and a 200 status:"tested" made operators believe a run passed
+			// (same canon as #601/#776 - unimplemented executors answer 501).
+			writeJSONError(w, http.StatusNotImplemented, "playbook test executor is not implemented; no steps were run")
 			return
 		}
 	}
