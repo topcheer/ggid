@@ -15,7 +15,7 @@ type UserInfo struct {
 	Email         string
 	Name          string
 	AvatarURL     string
-	EmailVerified bool            // whether the IdP has verified the email
+	EmailVerified bool           // whether the IdP has verified the email
 	RawClaims     map[string]any // full claims from the IdP
 }
 

@@ -28,7 +28,7 @@ func NewLinkedInConnector(clientID, clientSecret string) Connector {
 	}
 }
 
-func (c *linkedinConnector) ID() string         { return "linkedin" }
+func (c *linkedinConnector) ID() string          { return "linkedin" }
 func (c *linkedinConnector) DisplayName() string { return "LinkedIn" }
 
 func (c *linkedinConnector) GetAuthURL(_ context.Context, state, redirectURI string) (string, error) {
@@ -56,12 +56,12 @@ func (c *linkedinConnector) HandleCallback(ctx context.Context, code, state, red
 	}
 
 	var profile struct {
-		Sub         string `json:"sub"`
-		Name        string `json:"name"`
-		GivenName   string `json:"given_name"`
-		FamilyName  string `json:"family_name"`
-		Email       string `json:"email"`
-		Picture     string `json:"picture"`
+		Sub        string `json:"sub"`
+		Name       string `json:"name"`
+		GivenName  string `json:"given_name"`
+		FamilyName string `json:"family_name"`
+		Email      string `json:"email"`
+		Picture    string `json:"picture"`
 	}
 	if err := json.Unmarshal(body, &profile); err != nil {
 		return nil, fmt.Errorf("parse linkedin profile: %w", err)

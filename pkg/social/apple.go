@@ -83,10 +83,10 @@ func (c *appleConnector) HandleCallback(ctx context.Context, code, state, redire
 
 	return &UserInfo{
 		Provider:      "apple",
-		ExternalID:     profile.Sub,
+		ExternalID:    profile.Sub,
 		Email:         profile.Email,
 		Name:          profile.Name,
-		EmailVerified:  profile.EmailVerified == "true",
+		EmailVerified: profile.EmailVerified == "true",
 	}, nil
 }
 

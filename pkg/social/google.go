@@ -73,12 +73,12 @@ func (g *googleConnector) HandleCallback(ctx context.Context, code, _, redirectU
 
 	return &UserInfo{
 		Provider:      "google",
-		ExternalID:     claims.ID,
+		ExternalID:    claims.ID,
 		Email:         claims.Email,
 		Name:          claims.Name,
-		AvatarURL:      claims.Picture,
-		EmailVerified:  claims.Verified,
-		RawClaims:      rawClaims,
+		AvatarURL:     claims.Picture,
+		EmailVerified: claims.Verified,
+		RawClaims:     rawClaims,
 	}, nil
 }
 

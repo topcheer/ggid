@@ -30,7 +30,7 @@ func NewGitHubConnector(clientID, clientSecret string) Connector {
 	}
 }
 
-func (g *githubConnector) ID() string         { return "github" }
+func (g *githubConnector) ID() string          { return "github" }
 func (g *githubConnector) DisplayName() string { return "GitHub" }
 
 func (g *githubConnector) GetAuthURL(_ context.Context, state, redirectURI string) (string, error) {

@@ -21,10 +21,10 @@ func TestV4Google_FullMock_V4(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"id":            "google-123",
-			"email":         "user@gmail.com",
-			"name":          "Google User",
-			"picture":       "https://lh3.googleusercontent.com/photo.jpg",
+			"id":             "google-123",
+			"email":          "user@gmail.com",
+			"name":           "Google User",
+			"picture":        "https://lh3.googleusercontent.com/photo.jpg",
 			"verified_email": true,
 		})
 	}))

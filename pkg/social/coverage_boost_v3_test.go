@@ -23,9 +23,9 @@ func makeMockJWT(payload map[string]any) string {
 
 func TestAppleHandleCallback_FullMock(t *testing.T) {
 	idToken := makeMockJWT(map[string]any{
-		"sub":             "apple-123",
-		"email":           "user@apple.example.com",
-		"email_verified":  "true",
+		"sub":              "apple-123",
+		"email":            "user@apple.example.com",
+		"email_verified":   "true",
 		"is_private_email": "false",
 	})
 

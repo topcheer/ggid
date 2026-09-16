@@ -28,7 +28,7 @@ func NewSlackConnector(clientID, clientSecret string) Connector {
 	}
 }
 
-func (c *slackConnector) ID() string         { return "slack" }
+func (c *slackConnector) ID() string          { return "slack" }
 func (c *slackConnector) DisplayName() string { return "Slack" }
 
 func (c *slackConnector) GetAuthURL(_ context.Context, state, redirectURI string) (string, error) {

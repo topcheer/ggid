@@ -19,7 +19,7 @@ func NewDiscordConnector(clientID, clientSecret string) Connector {
 		config: &oauth2.Config{
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
-		Scopes:       []string{"identify", "email"},
+			Scopes:       []string{"identify", "email"},
 			Endpoint: oauth2.Endpoint{
 				AuthURL:  "https://discord.com/api/oauth2/authorize",
 				TokenURL: "https://discord.com/api/oauth2/token",
@@ -28,7 +28,7 @@ func NewDiscordConnector(clientID, clientSecret string) Connector {
 	}
 }
 
-func (c *discordConnector) ID() string         { return "discord" }
+func (c *discordConnector) ID() string          { return "discord" }
 func (c *discordConnector) DisplayName() string { return "Discord" }
 
 func (c *discordConnector) GetAuthURL(_ context.Context, state, redirectURI string) (string, error) {

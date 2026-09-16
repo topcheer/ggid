@@ -68,11 +68,11 @@ func (m *microsoftConnector) HandleCallback(ctx context.Context, code, _, redire
 	}
 
 	var claims struct {
-		ID           string `json:"id"`
-		DisplayName  string `json:"displayName"`
-		GivenName    string `json:"givenName"`
-		Surname      string `json:"surname"`
-		Email        string `json:"mail"`
+		ID                string `json:"id"`
+		DisplayName       string `json:"displayName"`
+		GivenName         string `json:"givenName"`
+		Surname           string `json:"surname"`
+		Email             string `json:"mail"`
 		UserPrincipalName string `json:"userPrincipalName"`
 	}
 	if err := json.Unmarshal(body, &claims); err != nil {
