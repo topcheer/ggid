@@ -486,7 +486,14 @@ func (s *HTTPServer) handleOrgTree(w http.ResponseWriter, r *http.Request, orgID
 		writeServiceError(w, err)
 		return
 	}
-	depts, _ := s.deptSvc.ListByOrg(r.Context(), orgID, s.tenantPtr(r))
+	// (#801 R38) the dept list error was discarded (200 + empty departments
+	// with no log) - users could not tell "no departments" from "query
+	// failed". Propagate honestly.
+	depts, derr := s.deptSvc.ListByOrg(r.Context(), orgID, s.tenantPtr(r))
+	if derr != nil {
+		writeServiceError(w, derr)
+		return
+	}
 
 	orgs := make([]map[string]any, len(subTree))
 	for i, o := range subTree {

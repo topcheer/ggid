@@ -78,18 +78,27 @@ func (s *OTPService) SendOTP(ctx context.Context, tenantID uuid.UUID, identifier
 	// Send via channel
 	switch channel {
 	case OTPSMS:
-		if s.smsSender != nil {
-			if err := s.smsSender.SendSMS(identifier, fmt.Sprintf("Your verification code: %s", code)); err != nil {
-				slog.Error("OTP SMS send failed", "error", err)
-				return fmt.Errorf("failed to send SMS")
-			}
+		// (#801 R38) a nil sender previously skipped delivery SILENTLY - the
+		// request still returned success and logged "OTP sent": a user-side
+		// black hole (code never arrives, no failure trace anywhere). Honest
+		// failure now; the operator fixes the wiring.
+		if s.smsSender == nil {
+			slog.Error("OTP SMS sender not configured - cannot deliver", "identifier_len", len(identifier))
+			return fmt.Errorf("SMS delivery not configured")
+		}
+		if err := s.smsSender.SendSMS(identifier, fmt.Sprintf("Your verification code: %s", code)); err != nil {
+			slog.Error("OTP SMS send failed", "error", err)
+			return fmt.Errorf("failed to send SMS")
 		}
 	case OTPEmail:
-		if s.emailSender != nil {
-			if err := s.emailSender.Send([]string{identifier}, "Verification Code", []byte(fmt.Sprintf("Your verification code: %s\n\nThis code expires in 5 minutes.", code))); err != nil {
-				slog.Error("OTP email send failed", "error", err)
-				return fmt.Errorf("failed to send email")
-			}
+		// (#801 R38) same honest-failure treatment for the email channel.
+		if s.emailSender == nil {
+			slog.Error("OTP email sender not configured - cannot deliver", "identifier_len", len(identifier))
+			return fmt.Errorf("email delivery not configured")
+		}
+		if err := s.emailSender.Send([]string{identifier}, "Verification Code", []byte(fmt.Sprintf("Your verification code: %s\n\nThis code expires in 5 minutes.", code))); err != nil {
+			slog.Error("OTP email send failed", "error", err)
+			return fmt.Errorf("failed to send email")
 		}
 	default:
 		return fmt.Errorf("unsupported channel: %s", channel)
