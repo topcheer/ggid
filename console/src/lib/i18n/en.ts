@@ -592,6 +592,7 @@ export const en: Record<string, string> = {
   "ccm.actions.runNow": "Run All Checks",
   "ccm.actions.runSingle": "Run Single Control",
   "ccm.actions.runSuccess": "Compliance checks completed",
+  "ccm.actions.runFailed": "Compliance checks failed to run",
   "ccm.actions.running": "Running checks...",
   "ccm.actions.schedule": "Schedule: every",
   "ccm.actions.title": "Manual Actions",
