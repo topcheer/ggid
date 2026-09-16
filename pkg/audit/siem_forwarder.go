@@ -56,11 +56,15 @@ type SIEMForwarder struct {
 	client *http.Client
 	logger *slog.Logger
 
-	mu       sync.Mutex
-	buffer   []Event
-	stopCh   chan struct{}
+	mu     sync.Mutex
+	buffer []Event
+	stopCh chan struct{}
+	// (#779 R503) stopOnce exhausted permanently after the first Stop, so
+	// a later Start selected an already-closed stopCh and its flush loop
+	// exited immediately - periodic forwarding silently died. A plain
+	// stopped flag resets with the channel under mu.
+	stopped  bool
 	doneCh   chan struct{}
-	stopOnce sync.Once
 	flushSem chan struct{} // limits concurrent flush goroutines
 }
 
@@ -148,6 +152,12 @@ func (f *SIEMForwarder) Start(ctx context.Context) {
 	var closeOnce sync.Once
 	closeDone := func() { closeOnce.Do(func() { close(done) }) }
 	f.mu.Lock()
+	// (#779 R503) reset the stop signal for a fresh cycle: the previous
+	// Stop closed stopCh and no loop is running on it anymore.
+	if f.stopped {
+		f.stopCh = make(chan struct{})
+		f.stopped = false
+	}
 	f.doneCh = done
 	f.mu.Unlock()
 	go func() {
@@ -193,9 +203,14 @@ func (f *SIEMForwarder) runFlushLoop(ctx context.Context) {
 // Stop gracefully shuts down the forwarder, flushing remaining events.
 // Safe to call multiple times.
 func (f *SIEMForwarder) Stop() {
-	f.stopOnce.Do(func() {
+	// (#779 R503) the channel pair (stopCh, stopped) is owned by mu: double
+	// Stop is a no-op, and a Start after Stop swaps in a fresh channel.
+	f.mu.Lock()
+	if !f.stopped {
 		close(f.stopCh)
-	})
+		f.stopped = true
+	}
+	f.mu.Unlock()
 	// (#529 C2 R309) read the current cycle's channel under the mutex;
 	// nil-guard covers a Stop before any Start.
 	f.mu.Lock()

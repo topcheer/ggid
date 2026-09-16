@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"github.com/google/uuid"
+
 	"context"
 	"encoding/json"
 	"io"
@@ -315,4 +317,42 @@ func TestSIEMForwarder_StartStopStartNoPanic_R309(t *testing.T) {
 	f.doneCh = nil
 	f.mu.Unlock()
 	f.Stop()
+}
+
+// (#779 R503) the R309 fix made Start->Stop->Start panic-free but the flush
+// loop still died instantly: stopOnce was exhausted forever, so the second
+// Start selected an already-closed stopCh and returned after one final
+// flush. The second cycle must actually forward events.
+func TestSIEMForwarder_RestartFlushLoopAlive_R503(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		io.Copy(io.Discard, r.Body)
+	}))
+	defer srv.Close()
+
+	f := NewSIEMForwarder(SIEMConfig{
+		Endpoint: srv.URL, Timeout: 2 * time.Second,
+		FlushInterval: 30 * time.Millisecond, BatchSize: 8,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	f.Start(ctx)
+	f.Stop()
+	// Seed the buffer AFTER the restart so only a live second flush loop
+	// can deliver these events.
+	f.Start(ctx)
+	f.mu.Lock()
+	f.buffer = append(f.buffer, Event{TenantID: uuid.New(), Action: "a", Result: "success", Metadata: map[string]any{"k": "v"}})
+	f.mu.Unlock()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for atomic.LoadInt32(&hits) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	f.Stop()
+	if atomic.LoadInt32(&hits) == 0 {
+		t.Fatalf("restart flush loop is dead: second cycle forwarded nothing (stopCh latched closed)")
+	}
 }
