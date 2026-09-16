@@ -60,6 +60,7 @@ function SuccessTab() {
   const [data, setData] = useState<{ hour: string; success: number; failed: number }[]>([]);
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<"24h" | "7d">("24h");
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,16 +70,9 @@ function SuccessTab() {
         const d = await res.json();
         if (d.timeline) { setData(d.timeline); return; }
       }
-    } catch { /* mock */ }
-    const points = range === "24h" ? 24 : 7;
-    const labels = range === "24h"
-      ? Array.from({ length: 24 }, (_, i) => `${i}:00`)
-      : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    setData(labels.map((label: any, i: any) => ({
-      hour: label,
-      success: 50 + Math.floor(Math.random() * 80),
-      failed: Math.floor(Math.random() * 20),
-    })));
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setData([]);
+    setLoadError("Failed to load login trend. Showing no data.");
   }, [range]);
 
   useEffect(() => { load(); }, [load]);
@@ -97,6 +91,11 @@ function SuccessTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="flex gap-2">
         {(["24h", "7d"] as const).map((r: any) => (
           <button key={r} onClick={() => setRange(r)}
@@ -145,6 +144,7 @@ function FailureTab() {
   const t = useTranslations();
   const [reasons, setReasons] = useState<{ reason: string; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -154,15 +154,9 @@ function FailureTab() {
         const d = await res.json();
         if (d.reasons) { setReasons(d.reasons); return; }
       }
-    } catch { /* mock */ }
-    setReasons([
-      { reason: "wrong_password", count: 145 },
-      { reason: "mfa_failed", count: 62 },
-      { reason: "locked", count: 28 },
-      { reason: "risk_blocked", count: 18 },
-      { reason: "expired", count: 12 },
-      { reason: "disabled", count: 5 },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setReasons([]);
+    setLoadError("Failed to load failure reasons. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -177,6 +171,11 @@ function FailureTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="grid grid-cols-2 gap-4">
         <StatCard icon={AlertCircle} label={t("loginSecurity.failures.totalFailures")} value={total} color="red" />
         <StatCard icon={AlertCircle} label={t("loginSecurity.failures.topReason")} value={t(`loginSecurity.failures.${topReason?.reason || "wrongPassword"}`)} color="orange" />
@@ -232,6 +231,7 @@ function GeoTab() {
   const t = useTranslations();
   const [locations, setLocations] = useState<GeoLocation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   interface GeoLocation {
     country: string; city: string; attempts: number; success_rate: number; unique_ips: number; flagged: boolean;
@@ -245,15 +245,9 @@ function GeoTab() {
         const d = await res.json();
         if (d.locations) { setLocations(d.locations); return; }
       }
-    } catch { /* mock */ }
-    setLocations([
-      { country: "CN", city: "Shanghai", attempts: 320, success_rate: 94, unique_ips: 85, flagged: false },
-      { country: "US", city: "San Francisco", attempts: 180, success_rate: 91, unique_ips: 62, flagged: false },
-      { country: "JP", city: "Tokyo", attempts: 95, success_rate: 88, unique_ips: 28, flagged: false },
-      { country: "RU", city: "Moscow", attempts: 42, success_rate: 45, unique_ips: 15, flagged: true },
-      { country: "NG", city: "Lagos", attempts: 28, success_rate: 32, unique_ips: 12, flagged: true },
-      { country: "BR", city: "São Paulo", attempts: 55, success_rate: 82, unique_ips: 20, flagged: false },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setLocations([]);
+    setLoadError("Failed to load geo stats. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -265,6 +259,11 @@ function GeoTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="grid grid-cols-2 gap-4">
         <StatCard icon={Globe} label={t("loginSecurity.geo.totalCountries")} value={totalCountries} color="blue" />
         <StatCard icon={AlertCircle} label={t("loginSecurity.geo.suspiciousIPs")} value={suspiciousIPs} color="red" />

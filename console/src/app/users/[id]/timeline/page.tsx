@@ -44,25 +44,17 @@ export default function UserTimelinePage({ params }: { params: { id: string } })
   const [showRiskOnly, setShowRiskOnly] = useState(false);
   const [showRiskOverlay, setShowRiskOverlay] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // (#750 R493) honest failure: never render fabricated data
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/users/${userId}/timeline`, { headers: { ...authHeader() } });
       if (res.ok) { const d = await res.json(); setEvents(d.events || d || []); return; }
-    } catch { /* mock */ }
-    setEvents([
-      { id: "1", timestamp: "2025-07-18T09:35:00Z", type: "login", severity: "info", description: "Login via passkey from 192.168.1.100", is_risk: false },
-      { id: "2", timestamp: "2025-07-18T09:32:00Z", type: "cae", severity: "warning", description: "CAE: Device posture dropped to 65", risk_level: 65, is_risk: true, details: { prev_score: 85, new_score: 65, action: "step_up_required" } },
-      { id: "3", timestamp: "2025-07-18T09:28:00Z", type: "itdr", severity: "critical", description: "ITDR: Impossible travel detected (CN→US in 2min)", risk_level: 92, is_risk: true, details: { detection: "impossible_travel", prev_location: "Shanghai, CN", new_location: "San Francisco, US", time_delta_min: 2 } },
-      { id: "4", timestamp: "2025-07-18T09:25:00Z", type: "token_refresh", severity: "info", description: "Access token refreshed", is_risk: false },
-      { id: "5", timestamp: "2025-07-18T09:20:00Z", type: "policy_deny", severity: "error", description: "Conditional access policy denied: risk_score > 80", risk_level: 85, is_risk: true, details: { policy: "High Risk MFA Required", condition: "risk_score > 60", action: "require_mfa" } },
-      { id: "6", timestamp: "2025-07-18T09:15:00Z", type: "mfa_verify", severity: "info", description: "TOTP verification successful", is_risk: false },
-      { id: "7", timestamp: "2025-07-18T09:10:00Z", type: "login", severity: "warning", description: "Failed login attempt (wrong password)", is_risk: false },
-      { id: "8", timestamp: "2025-07-17T18:00:00Z", type: "role_assign", severity: "info", description: "Role 'engineer' assigned by admin@company.com", is_risk: false },
-      { id: "9", timestamp: "2025-07-17T14:30:00Z", type: "password_change", severity: "info", description: "Password changed successfully", is_risk: false },
-      { id: "10", timestamp: "2025-07-17T09:00:00Z", type: "cae", severity: "info", description: "CAE: Session evaluated — continue", risk_level: 20, is_risk: true, details: { action: "continue", risk_score: 20 } },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setEvents([]);
+    setLoadError("Failed to load user timeline. Showing no data.");
   }, [userId]);
 
   useEffect(() => { load(); }, [load]);
@@ -85,6 +77,11 @@ export default function UserTimelinePage({ params }: { params: { id: string } })
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 p-4 md:p-8">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="max-w-4xl mx-auto">
         {/* Header */}
         <div className="mb-6">

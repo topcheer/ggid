@@ -69,21 +69,17 @@ function EndpointsTab() {
   const t = useTranslations();
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [loading, setLoading] = useState(true);
+  // (#750 R493) honest failure: never render fabricated data
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/gateway/stats`, { headers: { ...authHeader() } });
       if (res.ok) { const d = await res.json(); if (d.endpoints) { setEndpoints(d.endpoints); return; } }
-    } catch { /* mock */ }
-    setEndpoints([
-      { path: "/api/v1/auth/login", method: "POST", p95_latency_ms: 145, error_rate: 1.2, calls: 8520, last_called: "2025-07-18T09:30:00Z", status: "healthy" },
-      { path: "/api/v1/users", method: "GET", p95_latency_ms: 89, error_rate: 0.3, calls: 12400, last_called: "2025-07-18T09:35:00Z", status: "healthy" },
-      { path: "/api/v1/auth/token", method: "POST", p95_latency_ms: 620, error_rate: 3.5, calls: 5230, last_called: "2025-07-18T09:32:00Z", status: "degraded" },
-      { path: "/api/v1/audit/events", method: "GET", p95_latency_ms: 320, error_rate: 0.8, calls: 3100, last_called: "2025-07-18T09:34:00Z", status: "healthy" },
-      { path: "/api/v1/scim/v2/Users", method: "POST", p95_latency_ms: 1200, error_rate: 8.2, calls: 450, last_called: "2025-07-18T08:15:00Z", status: "degraded" },
-      { path: "/api/v1/oauth/authorize", method: "GET", p95_latency_ms: 210, error_rate: 0.5, calls: 8900, last_called: "2025-07-18T09:36:00Z", status: "healthy" },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setEndpoints([]);
+    setLoadError("Failed to load API health data. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -101,6 +97,11 @@ function EndpointsTab() {
 
   return (
     <div className="space-y-3">
+      {loadError && (
+        <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+          {loadError}
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t("apiHealth.endpoints.title")}</h3>
         <button aria-label="Refresh API health" onClick={load} className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500">

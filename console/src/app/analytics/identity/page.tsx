@@ -60,6 +60,7 @@ function GrowthTab() {
   const [data, setData] = useState<{ day: string; registered: number; active: number; dormant: number }[]>([]);
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<"7d" | "30d">("30d");
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,19 +70,9 @@ function GrowthTab() {
         const d = await res.json();
         if (d.growth) { setData(d.growth); return; }
       }
-    } catch { /* mock */ }
-    // Generate mock trend
-    const days = range === "7d" ? 7 : 30;
-    setData(Array.from({ length: days }, (_, i) => {
-      const date = new Date(); date.setDate(date.getDate() - (days - 1 - i));
-      const base = 800 + i * 5;
-      return {
-        day: date.toISOString().split("T")[0],
-        registered: base + Math.floor(Math.random() * 20),
-        active: Math.floor(base * 0.65) + Math.floor(Math.random() * 30),
-        dormant: Math.floor(base * 0.15) + Math.floor(Math.random() * 10),
-      };
-    }));
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setData([]);
+    setLoadError("Failed to load identity growth data. Showing no data.");
   }, [range]);
 
   useEffect(() => { load(); }, [load]);
@@ -102,6 +93,11 @@ function GrowthTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       {/* Range selector */}
       <div className="flex gap-2">
         {(["7d", "30d"] as const).map((r: any) => (
@@ -150,6 +146,7 @@ function MethodsTab() {
   const t = useTranslations();
   const [methods, setMethods] = useState<{ method: string; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -159,15 +156,9 @@ function MethodsTab() {
         const d = await res.json();
         if (d.methods) { setMethods(d.methods); return; }
       }
-    } catch { /* mock */ }
-    setMethods([
-      { method: "password", count: 850 },
-      { method: "passkey", count: 320 },
-      { method: "webauthn", count: 180 },
-      { method: "social", count: 145 },
-      { method: "totp", count: 210 },
-      { method: "saml", count: 65 },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setMethods([]);
+    setLoadError("Failed to load auth method stats. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -190,6 +181,11 @@ function MethodsTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="grid grid-cols-2 gap-4">
         <StatCard icon={KeyRound} label={t("identityAnalytics.methods.totalAuths")} value={total} color="blue" />
         <StatCard icon={Fingerprint} label={t("identityAnalytics.methods.passwordlessRate")} value={`${passwordlessRate}%`} color="green" />
@@ -254,6 +250,7 @@ function RiskTab() {
   const t = useTranslations();
   const [users, setUsers] = useState<RiskUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null); // (#750 R493)
 
   interface RiskUser {
     user_id: string; email: string; display_name: string;
@@ -268,13 +265,9 @@ function RiskTab() {
         const d = await res.json();
         if (d.users) { setUsers(d.users); return; }
       }
-    } catch { /* mock */ }
-    setUsers([
-      { user_id: "1", email: "suspicious@unknown.com", display_name: "Unknown Actor", risk_score: 92, risk_level: "critical", last_activity: "2025-07-18T03:00:00Z", factors: ["impossible_travel", "new_device", "multiple_failed_logins"] },
-      { user_id: "2", email: "temp@tempmail.com", display_name: "Temp User", risk_score: 85, risk_level: "high", last_activity: "2025-07-17T22:30:00Z", factors: ["disposable_email", "tor_exit_node"] },
-      { user_id: "3", email: "admin@company.com", display_name: "Admin User", risk_score: 67, risk_level: "high", last_activity: "2025-07-18T08:00:00Z", factors: ["privileged_account", "off_hours_access"] },
-      { user_id: "4", email: "user@company.com", display_name: "Regular User", risk_score: 45, risk_level: "medium", last_activity: "2025-07-16T14:00:00Z", factors: ["new_location"] },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setUsers([]);
+    setLoadError("Failed to load risk users. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -291,6 +284,11 @@ function RiskTab() {
 
   return (
     <div className="space-y-4">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="grid grid-cols-2 gap-4">
         <StatCard icon={AlertTriangle} label={t("identityAnalytics.risk.totalHighRisk")} value={users.filter((u: any) => u.risk_level === "high" || u.risk_level === "critical").length} color="red" />
         <StatCard icon={Shield} label={t("identityAnalytics.risk.avgRiskScore")} value={avgScore} color="orange" />

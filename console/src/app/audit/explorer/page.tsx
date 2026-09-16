@@ -39,6 +39,9 @@ export default function AuditExplorerPage() {
   const [filterRange, setFilterRange] = useState("24h");
   const [selectedEvent, setSelectedEvent] = useState<AuditEvent | null>(null);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  // (#750 R493) honest failure: backend errors render an explicit error
+  // banner, never fabricated forensic records.
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,15 +52,13 @@ export default function AuditExplorerPage() {
       params.set("range", filterRange);
       if (search) params.set("q", search);
       const res = await fetch(`${API_BASE}/api/v1/audit/events?${params}`, { headers: { ...authHeader() } });
-      if (res.ok) { const d = await res.json(); setEvents(d.events || d || []); return; }
-    } catch { /* mock */ }
-    setEvents([
-      { id: "e1", timestamp: "2025-07-18T09:35:00Z", type: "auth.login", severity: "info", user: "alice@company.com", action: "login", resource: "/api/v1/auth/login", status: "success", ip_address: "192.168.1.100", user_agent: "Chrome/125", payload: { method: "passkey", mfa_used: true }, metadata: { session_id: "s123" }, correlation_id: "c-001" },
-      { id: "e2", timestamp: "2025-07-18T09:32:00Z", type: "auth.mfa.verify", severity: "warning", user: "bob@company.com", action: "mfa_verify", resource: "/api/v1/auth/mfa/verify", status: "failed", ip_address: "10.0.1.5", user_agent: "Firefox/120", payload: { method: "totp", attempts: 2 }, metadata: {}, correlation_id: "c-002" },
-      { id: "e3", timestamp: "2025-07-18T09:28:00Z", type: "user.create", severity: "info", user: "admin@company.com", action: "create", resource: "user:carol@company.com", status: "success", ip_address: "192.168.1.50", user_agent: "Chrome/125", payload: { email: "carol@company.com", role: "engineer" }, metadata: { source: "bulk_import" }, correlation_id: "c-003" },
-      { id: "e4", timestamp: "2025-07-18T09:20:00Z", type: "role.assign", severity: "critical", user: "admin@company.com", action: "assign", resource: "role:superadmin → user:dave", status: "success", ip_address: "192.168.1.50", user_agent: "Chrome/125", payload: { role: "superadmin", target_user: "dave@company.com" }, metadata: { approved_by: "cto@company.com" }, correlation_id: "c-004" },
-      { id: "e5", timestamp: "2025-07-18T09:15:00Z", type: "policy.change", severity: "error", user: "system", action: "update", resource: "policy:password-strength", status: "failed", ip_address: "127.0.0.1", user_agent: "ggid-cli/1.0", payload: { old_min: 8, new_min: 12 }, metadata: { error: "validation_failed" }, correlation_id: "c-005" },
-    ]);
+      if (res.ok) { const d = await res.json(); setEvents(d.events || d || []); setLoadError(null); return; }
+    } catch { /* request failed - fall through to honest error below */ }
+    // (#750 R493) previously rendered 5 fabricated audit events (including
+    // a fake critical superadmin grant) whenever the backend was down or
+    // returned 401 - forensics-grade pages must fail honestly.
+    setEvents([]);
+    setLoadError("Failed to load audit events. Please retry later.");
   }, [filterType, filterSeverity, filterRange, search]);
 
   useEffect(() => { load(); }, [load]);
@@ -77,6 +78,11 @@ export default function AuditExplorerPage() {
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 p-4 md:p-8">
       <div className="max-w-5xl mx-auto">
+        {loadError && (
+          <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+            {loadError}
+          </div>
+        )}
         <div className="mb-6">
           <div className="flex items-center gap-3 mb-1">
             <Activity className="w-7 h-7 text-blue-600" />

@@ -31,30 +31,17 @@ export default function CCMPage() {
   const [controls, setControls] = useState<Control[]>([]);
   const [loading, setLoading] = useState(true);
   const [frameworkFilter, setFrameworkFilter] = useState("all");
+  // (#750 R493) honest failure: never render fabricated data
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/audit/ccm/results`, { headers: { ...authHeader() } });
       if (res.ok) { const d = await res.json(); setControls(d.controls || d || []); return; }
-    } catch { /* mock */ }
-    setControls([
-      { id: "c1", framework: "DORA", control_id: "DORA-ICT-3.1", name: "Multi-factor authentication coverage", status: "pass", metric: 88, threshold: 80, metric_label: "% users with MFA", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c2", framework: "DORA", control_id: "DORA-ICT-4.2", name: "Privileged access reviews", status: "warn", metric: 67, threshold: 90, metric_label: "% reviews completed", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c3", framework: "HIPAA", control_id: "HIPAA-164.312(a)(1)", name: "Access control mechanism", status: "pass", metric: 100, threshold: 100, metric_label: "% resources with ACL", last_checked: "2025-07-18T08:30:00Z" },
-      { id: "c4", framework: "HIPAA", control_id: "HIPAA-164.312(b)", name: "Audit controls", status: "pass", metric: 95, threshold: 90, metric_label: "% actions audited", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c5", framework: "SOX", control_id: "SOX-404", name: "Segregation of duties enforcement", status: "fail", metric: 72, threshold: 95, metric_label: "% SoD rules enforced", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c6", framework: "SOX", control_id: "SOX-302", name: "Periodic access recertification", status: "warn", metric: 60, threshold: 85, metric_label: "% certifications current", last_checked: "2025-07-18T08:45:00Z" },
-      { id: "c7", framework: "ISO 27001", control_id: "A.9.2.1", name: "User registration and de-registration", status: "pass", metric: 92, threshold: 90, metric_label: "% accounts with owner", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c8", framework: "ISO 27001", control_id: "A.9.2.6", name: "Removal of access rights", status: "pass", metric: 98, threshold: 95, metric_label: "% access removed within SLA", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c9", framework: "ISO 27001", control_id: "A.12.4.1", name: "Event logging", status: "pass", metric: 100, threshold: 100, metric_label: "% critical events logged", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c10", framework: "NIST CSF", control_id: "PR.AC-1", name: "Identity verification", status: "pass", metric: 95, threshold: 90, metric_label: "% users identity-verified", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c11", framework: "NIST CSF", control_id: "PR.AC-4", name: "Access permission management", status: "warn", metric: 78, threshold: 90, metric_label: "% least-privilege compliant", last_checked: "2025-07-18T08:30:00Z" },
-      { id: "c12", framework: "NIST CSF", control_id: "DE.CM-1", name: "Network monitored", status: "pass", metric: 100, threshold: 100, metric_label: "% networks monitored", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c13", framework: "DORA", control_id: "DORA-ICT-5.1", name: "Encryption at rest", status: "pass", metric: 100, threshold: 100, metric_label: "% data encrypted", last_checked: "2025-07-18T09:00:00Z" },
-      { id: "c14", framework: "HIPAA", control_id: "HIPAA-164.308(a)(3)", name: "Workforce security training", status: "fail", metric: 65, threshold: 90, metric_label: "% workforce trained", last_checked: "2025-07-18T08:00:00Z" },
-      { id: "c15", framework: "ISO 27001", control_id: "A.6.1.2", name: "Segregation of duties", status: "warn", metric: 80, threshold: 95, metric_label: "% critical functions SoD-compliant", last_checked: "2025-07-18T09:00:00Z" },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setControls([]);
+    setLoadError("Failed to load compliance controls. Showing no data.");
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -72,6 +59,11 @@ export default function CCMPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 p-4 md:p-8">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="max-w-5xl mx-auto">
         <div className="mb-6">
           <div className="flex items-center gap-3 mb-1">

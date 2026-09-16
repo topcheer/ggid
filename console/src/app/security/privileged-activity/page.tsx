@@ -54,6 +54,8 @@ export default function PrivilegedActivityPage() {
   const [search, setSearch] = useState("");
   const [filterAction, setFilterAction] = useState("all");
   const [filterRange, setFilterRange] = useState("24h");
+  // (#750 R493) honest failure: never render fabricated data
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -64,17 +66,9 @@ export default function PrivilegedActivityPage() {
       if (search) params.set("q", search);
       const res = await fetch(`${API_BASE}/api/v1/identity/privileged-operations?${params}`, { headers: { ...authHeader() } });
       if (res.ok) { const d = await res.json(); setOps(d.operations || d || []); return; }
-    } catch { /* mock */ }
-    setOps([
-      { id: "1", operator: "admin@company.com", action: "break_glass", target: "production-db", elevated_role: "superadmin", duration_ms: 15000, scopes_delta: ["+all"], timestamp: "2025-07-18T09:35:00Z", source: "break_glass", session_id: "s-abc123", result: "success" },
-      { id: "2", operator: "devops@company.com", action: "jit_elevate", target: "k8s-prod-cluster", elevated_role: "cluster-admin", duration_ms: 3600000, scopes_delta: ["+k8s:exec", "+k8s:logs"], timestamp: "2025-07-18T09:28:00Z", source: "jit", session_id: "s-def456", result: "success" },
-      { id: "3", operator: "admin@company.com", action: "role_assign", target: "user:eve@company.com", elevated_role: "auditor", duration_ms: 0, scopes_delta: ["+audit:read"], timestamp: "2025-07-18T09:20:00Z", source: "ui", session_id: "s-abc123", result: "success" },
-      { id: "4", operator: "sec-team@company.com", action: "policy_change", target: "policy:conditional-access-1", elevated_role: "policy-admin", duration_ms: 0, scopes_delta: ["+policy:write"], timestamp: "2025-07-18T09:10:00Z", source: "api", session_id: "s-ghi789", result: "success" },
-      { id: "5", operator: "admin@company.com", action: "config_change", target: "config:auth-password-policy", elevated_role: "admin", duration_ms: 0, scopes_delta: [], timestamp: "2025-07-18T08:45:00Z", source: "ui", session_id: "s-abc123", result: "success" },
-      { id: "6", operator: "devops@company.com", action: "key_access", target: "vault:prod-secrets", elevated_role: "vault-reader", duration_ms: 5000, scopes_delta: ["+vault:read"], timestamp: "2025-07-18T08:30:00Z", source: "cli", session_id: "s-def456", result: "failed" },
-      { id: "7", operator: "admin@company.com", action: "user_modify", target: "user:dave@company.com", elevated_role: "admin", duration_ms: 0, scopes_delta: [], timestamp: "2025-07-18T08:15:00Z", source: "ui", session_id: "s-abc123", result: "success" },
-      { id: "8", operator: "sec-team@company.com", action: "jit_elevate", target: "siem-platform", elevated_role: "siem-admin", duration_ms: 1800000, scopes_delta: ["+siem:read", "+siem:export"], timestamp: "2025-07-17T22:00:00Z", source: "jit", session_id: "s-jkl012", result: "success" },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setOps([]);
+    setLoadError("Failed to load privileged activity. Showing no data.");
   }, [filterAction, filterRange, search]);
 
   useEffect(() => { load(); }, [load]);
@@ -87,6 +81,11 @@ export default function PrivilegedActivityPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 p-4 md:p-8">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="max-w-5xl mx-auto">
         <div className="mb-6">
           <div className="flex items-center gap-3 mb-1">

@@ -34,6 +34,8 @@ export default function SessionDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // (#750 R493) honest failure: never render fabricated data
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const search = useCallback(async () => {
     if (!query.trim()) return;
@@ -46,21 +48,10 @@ export default function SessionDetailPage() {
         setCaeHistory(d.cae_history || []);
         return;
       }
-    } catch { /* mock */ }
-    // Mock data
-    setSession({
-      session_id: query.trim(), user: "alice@company.com", email: "alice@company.com",
-      device: "MacBook Pro 16\" (macOS 14.5)", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/125.0",
-      ip_address: "192.168.1.100", geo_location: "Shanghai, CN", risk_score: 32,
-      token_family_id: "tf-abc123-def456", created_at: "2025-07-18T08:00:00Z", last_active: "2025-07-18T09:35:00Z",
-      expires_at: "2025-07-18T20:00:00Z", status: "active", auth_method: "passkey", mfa_verified: true,
-    });
-    setCaeHistory([
-      { id: "1", timestamp: "2025-07-18T09:35:00Z", event: "risk_spike", result: "step_up", risk_delta: 15 },
-      { id: "2", timestamp: "2025-07-18T09:15:00Z", event: "token_refresh", result: "continue", risk_delta: -5 },
-      { id: "3", timestamp: "2025-07-18T08:30:00Z", event: "ip_change", result: "challenge", risk_delta: 20 },
-      { id: "4", timestamp: "2025-07-18T08:00:00Z", event: "session_start", result: "continue", risk_delta: 32 },
-    ]);
+    } catch { /* request failed - fall through to honest error below (#750) */ }
+    setSession(null);
+    setCaeHistory([]);
+    setLoadError("Failed to load session detail. Showing no data.");
     setLoading(false);
   }, [query]);
 
@@ -103,6 +94,11 @@ export default function SessionDetailPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 p-4 md:p-8">
+    {loadError && (
+      <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+        {loadError}
+      </div>
+    )}
       <div className="max-w-4xl mx-auto">
         {/* Header */}
         <div className="mb-6">
