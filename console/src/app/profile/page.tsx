@@ -24,6 +24,8 @@ export default function EnhancedProfilePage() {
   const [phone, setPhone] = useState("");
   const [phoneVerified, setPhoneVerified] = useState(false);
   const [phoneVerifying, setPhoneVerifying] = useState(false);
+  // (#795 R35) OTP send/verify failures were fully silent.
+  const [phoneOtpError, setPhoneOtpError] = useState("");
   const [phoneOtp, setPhoneOtp] = useState("");
   const [phoneOtpSent, setPhoneOtpSent] = useState(false);
   const [profileLoaded, setProfileLoaded] = useState(false);
@@ -280,14 +282,24 @@ export default function EnhancedProfilePage() {
 
   const removePasskey = async (id: string) => {
     if (!confirm("Remove this passkey?")) return;
+    setPasskeySuccess("");
     try {
-      await fetch(`${API_BASE}/api/v1/auth/webauthn/credentials/${id}`, { method: "DELETE", headers: authHeader() });
+      // (#795 R35) fetch does not throw on 4xx/5xx - without the res.ok
+      // check a failed DELETE still showed the "Passkey removed." success
+      // toast while the credential stayed alive.
+      const res = await fetch(`${API_BASE}/api/v1/auth/webauthn/credentials/${id}`, { method: "DELETE", headers: authHeader() });
+      if (!res.ok) {
+        setPasskeyError(res.status === 404 ? "Passkey not found." : `Failed to remove passkey (HTTP ${res.status}).`);
+        return;
+      }
+      setPasskeyError("");
       setPasskeySuccess("Passkey removed."); loadPasskeys();
     } catch { setPasskeyError("Failed to remove passkey."); }
   };
 
   const saveProfile = async () => {
     setSaving(true);
+    setPwError("");
     try {
       const res = await fetch(`${API_BASE}/api/v1/users/me`, {
         method: "PATCH",
@@ -297,8 +309,14 @@ export default function EnhancedProfilePage() {
       if (res.ok) {
         setProfileSaved(true);
         setTimeout(() => setProfileSaved(false), 3000);
+      } else {
+        // (#795 R35) silent failure: spinner stopped with no feedback and
+        // the user believed the profile was saved.
+        setPwError(`Failed to save profile (HTTP ${res.status}).`);
       }
-    } catch {}
+    } catch {
+      setPwError("Failed to save profile - network error.");
+    }
     setSaving(false);
   };
 
@@ -311,8 +329,15 @@ export default function EnhancedProfilePage() {
         headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify({ phone }),
       });
-      if (res.ok) setPhoneOtpSent(true);
-    } catch {}
+      if (res.ok) {
+        setPhoneOtpSent(true);
+        setPhoneOtpError("");
+      } else {
+        setPhoneOtpError(`Failed to send verification code (HTTP ${res.status}).`);
+      }
+    } catch {
+      setPhoneOtpError("Failed to send verification code - network error.");
+    }
     setPhoneVerifying(false);
   };
 
@@ -329,8 +354,15 @@ export default function EnhancedProfilePage() {
         setPhoneVerified(true);
         setPhoneOtpSent(false);
         setPhoneOtp("");
+        setPhoneOtpError("");
+      } else {
+        // (#795 R35) wrong OTP used to fail with zero feedback - the user
+        // resubmitted blind.
+        setPhoneOtpError(res.status === 400 ? "Incorrect code - check and retry." : `Verification failed (HTTP ${res.status}).`);
       }
-    } catch {}
+    } catch {
+      setPhoneOtpError("Verification failed - network error.");
+    }
     setPhoneVerifying(false);
   };
 
@@ -402,7 +434,7 @@ export default function EnhancedProfilePage() {
             <div className="space-y-3">
               <div><label className="text-sm font-medium">{t("profile.fullName")}</label><input type="text" aria-label="Full name" value={name} onChange={e => setName(e.target.value)} placeholder={!profileLoaded ? "Loading..." : "Enter your name"} className="mt-1 w-full rounded-lg border dark:border-gray-700 dark:bg-gray-900 px-3 py-2 text-sm disabled:opacity-50" disabled={!profileLoaded} /></div>
               <div><label className="text-sm font-medium">{t("profile.email")}</label><div className="mt-1 flex gap-2"><div className="relative flex-1"><Mail className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" /><input type="email" aria-label="Email address" value={email} onChange={e => setEmail(e.target.value)} placeholder={!profileLoaded ? "Loading..." : "you@example.com"} className="w-full rounded-lg border dark:border-gray-700 dark:bg-gray-900 pl-9 pr-3 py-2 text-sm disabled:opacity-50" disabled={!profileLoaded} /></div>{email && <span className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-green-100 dark:bg-green-900/30 text-green-600"><CheckCircle2 className="h-3 w-3" /> {t("profile.verified")}</span>}</div></div>
-              <div><label className="text-sm font-medium">{t("profile.phone")}</label><div className="mt-1 flex gap-2"><div className="relative flex-1"><Phone className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" /><input type="tel" aria-label="Phone number" value={phone} onChange={e => setPhone(e.target.value)} className="w-full rounded-lg border dark:border-gray-700 dark:bg-gray-900 pl-9 pr-3 py-2 text-sm" /></div>{phoneVerified ? <span className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-green-100 dark:bg-green-900/30 text-green-600"><CheckCircle2 className="h-3 w-3" /> {t("profile.verified")}</span> : phoneOtpSent ? <div className="flex gap-1"><input type="text" maxLength={6} value={phoneOtp} onChange={e => setPhoneOtp(e.target.value)} placeholder="6-digit code" className="w-24 rounded border dark:border-gray-700 dark:bg-gray-900 px-2 py-1 text-xs" /><button onClick={verifyPhoneOtp} disabled={phoneVerifying || phoneOtp.length !== 6} className="px-2 py-1 rounded text-xs bg-green-600 text-white disabled:opacity-50">{phoneVerifying ? "..." : "Verify"}</button></div> : <button onClick={sendPhoneOtp} disabled={phoneVerifying || !phone} className="px-2 py-1 rounded text-xs bg-blue-600 text-white disabled:opacity-50">{phoneVerifying ? "..." : t("profile.verify")}</button>}</div></div>
+              <div><label className="text-sm font-medium">{t("profile.phone")}</label><div className="mt-1 flex gap-2"><div className="relative flex-1"><Phone className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" /><input type="tel" aria-label="Phone number" value={phone} onChange={e => setPhone(e.target.value)} className="w-full rounded-lg border dark:border-gray-700 dark:bg-gray-900 pl-9 pr-3 py-2 text-sm" /></div>{phoneVerified ? <span className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-green-100 dark:bg-green-900/30 text-green-600"><CheckCircle2 className="h-3 w-3" /> {t("profile.verified")}</span> : phoneOtpSent ? <div className="flex gap-1"><input type="text" maxLength={6} value={phoneOtp} onChange={e => setPhoneOtp(e.target.value)} placeholder="6-digit code" className="w-24 rounded border dark:border-gray-700 dark:bg-gray-900 px-2 py-1 text-xs" /><button onClick={verifyPhoneOtp} disabled={phoneVerifying || phoneOtp.length !== 6} className="px-2 py-1 rounded text-xs bg-green-600 text-white disabled:opacity-50">{phoneVerifying ? "..." : "Verify"}</button></div> : <button onClick={sendPhoneOtp} disabled={phoneVerifying || !phone} className="px-2 py-1 rounded text-xs bg-blue-600 text-white disabled:opacity-50">{phoneVerifying ? "..." : t("profile.verify")}</button>}</div>{phoneOtpError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{phoneOtpError}</p>}</div>
               {profileSaved && <span className="flex items-center gap-1 text-xs text-green-600"><Check className="h-3 w-3" /> Saved</span>}
               <button onClick={saveProfile} disabled={saving || !profileLoaded} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} {t("profile.save")}</button>
             </div>
