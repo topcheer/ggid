@@ -893,3 +893,33 @@ func TestExtractIDFromPath_GroupsPath(t *testing.T) {
 		t.Errorf("got %s", id)
 	}
 }
+
+// (#797 R37) end-to-end: a bulk PATCH carrying a STALE op.Version must fail
+// per-op 412 (optimistic concurrency), absent Version keeps working.
+func TestHandleBulk_PatchUser_StaleVersion412_R797(t *testing.T) {
+	h := newBulkTestHandler()
+	createBody := `{"Operations": [{"method": "POST", "path": "/Users", "bulkId": "c",
+		"data": {"userName": "sv", "emails": [{"value": "sv@test.com"}]}}]}`
+	reqC := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(createBody))
+	reqC.Header.Set("X-Tenant-ID", testTenantID)
+	wC := httptest.NewRecorder()
+	h.handleBulk(wC, reqC)
+	body := wC.Body.String()
+	idBegin := strings.Index(body, "/scim/v2/Users/")
+	if idBegin < 0 {
+		t.Fatal("create failed: " + body)
+	}
+	rest := body[idBegin+len("/scim/v2/Users/"):]
+	userID := rest[:strings.IndexAny(rest, "\"")]
+
+	// stale version -> per-op 412
+	patchBody := `{"Operations": [{"method": "PATCH", "path": "/Users/` + userID + `", "bulkId": "p", "version": "W/\"1\"",
+		"data": {"Operations": [{"op": "replace", "path": "displayName", "value": "New"}]}}]}`
+	reqP := httptest.NewRequest("POST", "/scim/v2/Bulk", strings.NewReader(patchBody))
+	reqP.Header.Set("X-Tenant-ID", testTenantID)
+	wP := httptest.NewRecorder()
+	h.handleBulk(wP, reqP)
+	if !strings.Contains(wP.Body.String(), `"412"`) {
+		t.Fatalf("stale version: got %s, want per-op 412", wP.Body.String())
+	}
+}

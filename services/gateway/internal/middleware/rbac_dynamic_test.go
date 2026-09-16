@@ -9,6 +9,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"time"
 )
 
 // seedSnapshot populates Redis with a canned route-permission snapshot.
@@ -502,4 +503,32 @@ func b64url(b []byte) string {
 		}
 	}
 	return string(out)
+}
+
+// (R37 race regression) load() must not read r.loadedAt outside the mutex:
+// the stale-memory fallback used to read it unlocked while Invalidate()/
+// storeSnapshot write under mu. time.Time is multi-word - a torn read is a
+// data race. Run with -race; the goroutine interleaving below hits the
+// fallback path (no redis, no db -> loadFromDB fails) concurrent with
+// invalidation.
+func TestRBACResolver_LoadVsInvalidate_Race_R37(t *testing.T) {
+	r := NewRBACResolver(nil, "") // no redis, no db -> load() reaches stale fallback
+	// seed a snapshot so the fallback has something to consider
+	r.mu.Lock()
+	r.snapshot = []routePermRow{{RoleName: "viewer", Prefix: "/x"}}
+	r.everLoaded = true
+	r.loadedAt = time.Now().Add(-30 * time.Second) // inside 60s staleness window
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			_, _ = r.load(context.Background(), false)
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		r.Invalidate()
+	}
+	<-done
 }
