@@ -3,12 +3,14 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"time"
 
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -19,6 +21,24 @@ type MembershipRepository struct {
 
 func NewMembershipRepository(db *pgxpool.Pool) *MembershipRepository {
 	return &MembershipRepository{db: db}
+}
+
+// UserExistsForTenant (#790 R34) target-user validation: a membership
+// writes (tenant_id, user_id) verbatim from the caller's org context - the
+// user UUID is client-supplied on all four invite paths (single add, bulk,
+// CSV, gRPC) and memberships.user_id has NO FK (001_all_up.sql:77), so an
+// org-admin could bind ANOTHER tenant's user as a ghost member.
+func (r *MembershipRepository) UserExistsForTenant(ctx context.Context, userID, tenantID uuid.UUID) (bool, error) {
+	var one int
+	err := r.db.QueryRow(ctx,
+		`SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2`, userID, tenantID).Scan(&one)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Create inserts a new membership (invitation).

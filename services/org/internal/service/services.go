@@ -67,6 +67,8 @@ type MemberRepo interface {
 	List(ctx context.Context, filter repository.ListMembersFilter, limit, offset int) ([]*domain.Membership, error)
 	// ExistsForScope (#64 R31) invite dedup check.
 	ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error)
+	// UserExistsForTenant (#790 R34) blocks cross-tenant ghost members.
+	UserExistsForTenant(ctx context.Context, userID, tenantID uuid.UUID) (bool, error)
 }
 
 // --- TenantService ---
@@ -308,6 +310,17 @@ func NewMembershipService(repo MemberRepo) *MembershipService {
 func (s *MembershipService) Invite(ctx context.Context, m *domain.Membership) (*domain.Membership, error) {
 	if m.Status == "" {
 		m.Status = domain.MembershipInvited
+	}
+	// (#790 R34) target-user validation: all four invite paths (single add,
+	// bulk, CSV, gRPC) hand us a client-supplied user UUID, and
+	// memberships.user_id has no FK - without this check an org-admin could
+	// bind another tenant's user as a permanent ghost member (list echo,
+	// license counts). Single gateway for all paths; bulk/CSV map the
+	// rejection to a per-row error item.
+	if ok, err := s.repo.UserExistsForTenant(ctx, m.UserID, m.TenantID); err != nil {
+		return nil, errors.Wrap(errors.ErrInternal, "invite member: user lookup", err)
+	} else if !ok {
+		return nil, errors.NotFound("user in tenant", m.UserID.String())
 	}
 	// (#64 R31) Duplicate invites created parallel membership rows that
 	// could both activate (no unique constraint on the table yet).

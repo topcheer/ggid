@@ -65,6 +65,11 @@ func (m *inviteMockRepo) ExistsForScope(_ context.Context, _ *domain.Membership)
 	return false, nil
 }
 
+// (#790 R34) target-user validation gate (user assumed present in mocks).
+func (m *inviteMockRepo) UserExistsForTenant(_ context.Context, _ uuid.UUID, _ uuid.UUID) (bool, error) {
+	return true, nil
+}
+
 type inviteFixture struct {
 	h        *MembershipHandler
 	repo     *inviteMockRepo

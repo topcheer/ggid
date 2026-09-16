@@ -279,6 +279,7 @@ func (m *mockTeamRepo) Update(_ context.Context, team *domain.Team, _ uuid.UUID)
 }
 
 type mockMemberRepo struct {
+	userMissing bool // (#790 R34) inverted: default false = user exists
 	members     map[uuid.UUID]*domain.Membership
 	createErr   error
 	activateErr error
@@ -355,6 +356,11 @@ func (m *mockMemberRepo) List(_ context.Context, _ repository.ListMembersFilter,
 		result = append(result, mem)
 	}
 	return result, nil
+}
+
+// (#790 R34) target-user validation gate on the invite path.
+func (m *mockMemberRepo) UserExistsForTenant(_ context.Context, _ uuid.UUID, _ uuid.UUID) (bool, error) {
+	return !m.userMissing, nil
 }
 
 // ===== TenantService tests =====
@@ -1190,5 +1196,41 @@ func TestTeamService_List_ZeroPageSize(t *testing.T) {
 	_, _, err := svc.List(context.Background(), uuid.New(), 1, 0, nil)
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+// (#790 R34) cross-tenant ghost member: the invite paths hand us a
+// client-supplied user UUID and memberships.user_id has no FK - Invite must
+// reject a user that does not exist in the membership's tenant.
+func TestInvite_UserNotInTenantRejected_R34(t *testing.T) {
+	repo := &mockMemberRepo{members: map[uuid.UUID]*domain.Membership{}, userMissing: true}
+	svc := NewMembershipService(repo)
+	m := &domain.Membership{
+		UserID:   uuid.New(), // exists in SOME OTHER tenant only
+		TenantID: uuid.New(),
+		OrgID:    uuid.New(),
+		Status:   domain.MembershipInvited,
+	}
+	got, err := svc.Invite(context.Background(), m)
+	if err == nil {
+		t.Fatalf("cross-tenant user invite must be rejected, got membership %+v", got)
+	}
+	if repo.members != nil && len(repo.members) > 0 {
+		t.Fatal("no membership row may be created for a foreign-tenant user")
+	}
+}
+
+// (#790 R34) same-tenant user passes the gate and is invited.
+func TestInvite_UserInTenantPasses_R34(t *testing.T) {
+	repo := &mockMemberRepo{members: map[uuid.UUID]*domain.Membership{}}
+	svc := NewMembershipService(repo)
+	m := &domain.Membership{
+		UserID:   uuid.New(),
+		TenantID: uuid.New(),
+		OrgID:    uuid.New(),
+		Status:   domain.MembershipInvited,
+	}
+	if _, err := svc.Invite(context.Background(), m); err != nil {
+		t.Fatalf("in-tenant invite must pass the user gate, got %v", err)
 	}
 }

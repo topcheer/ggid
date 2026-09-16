@@ -380,3 +380,8 @@ func TestOrgServer_TreeMissingTenant(t *testing.T) {
 		t.Errorf("expected 403 for missing tenant, got %d", rr.Code)
 	}
 }
+
+// (#790 R34) target-user validation gate (user assumed present in mocks).
+func (m *mockMemberRepo) UserExistsForTenant(_ context.Context, _ uuid.UUID, _ uuid.UUID) (bool, error) {
+	return true, nil
+}
