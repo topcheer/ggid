@@ -88,6 +88,9 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/hr/",                              // (#295 R120) HR connectors CRUD + sync/reconcile: global credential store
 	"/api/v1/identity/review-schedules",        // (#295 R120) access-review schedule CRUD: compliance control surface
 	"/api/v1/identity/journeys",                // (#295 R120) journey definition CRUD: onboarding shape
+	"/api/v1/flows",                            // (#796 R36) joiner-flow bare alias: same family as journeys, escaped the admin set (3rd bare-alias escape after #181/#761)
+	"/api/v1/identity/flows",                   // (#796 R36) direct identity port form of the same handler
+	"/api/v1/identity/joiner-flow",             // (#796 R36) primary route of the same handler
 	"/api/v1/ztna/",                            // (#300 R123) ZTNA protected-app CRUD: access-control surface + latent inject_headers primitive
 	"/api/v1/auth/password-pepper/",            // (#308 R126) pepper swap breaks all password/API-key verification - platform-critical
 	"/api/v1/auth/conditional-access/policies", // (#309 R126) CAP CRUD feeds the CAE session-revoking scanner (evaluate stays any-auth)

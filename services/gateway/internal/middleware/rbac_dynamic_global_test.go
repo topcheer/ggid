@@ -64,3 +64,29 @@ func TestRBACResolver_SystemRoleRowsAreGlobal(t *testing.T) {
 		t.Errorf("no-role caller must stay denied: allow=%v handled=%v", allow, handled)
 	}
 }
+
+// (#796 R36) the joiner-flow family (bare /api/v1/flows alias + the two
+// identity-port routes) must sit in the admin set - third bare-alias escape
+// after SoD (#181) and SOAR (#761); journeys sibling (#295) was already in.
+func TestIsAdminEndpoint_JoinerFlowAliases_R36(t *testing.T) {
+	for _, p := range []string{
+		"/api/v1/flows",
+		"/api/v1/flows/flow-123",
+		"/api/v1/identity/flows",
+		"/api/v1/identity/flows/abc",
+		"/api/v1/identity/joiner-flow",
+		"/api/v1/identity/joiner-flow/x",
+	} {
+		if !IsAdminEndpoint(p) {
+			t.Errorf("IsAdminEndpoint(%q) = false, want true (#796 R36 joiner-flow alias escape)", p)
+		}
+	}
+	// Anchor check: unrelated flows-suffixed paths must NOT be swept in.
+	for _, p := range []string{
+		"/api/v1/flowsX", "/api/v1/workflows", "/api/v1/identity/flowsheet",
+	} {
+		if IsAdminEndpoint(p) {
+			t.Errorf("IsAdminEndpoint(%q) = true, want false (anchored match regression)", p)
+		}
+	}
+}

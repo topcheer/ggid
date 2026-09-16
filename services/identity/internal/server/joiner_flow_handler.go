@@ -65,6 +65,18 @@ func init() {
 }
 
 func (h *HTTPHandler) handleJoinerFlow(w http.ResponseWriter, r *http.Request) {
+	// (#796 R36) admin gate: the joiner-flow write surface (role_templates,
+	// auto-provision shape) escaped both the gateway admin prefix set and
+	// every in-service check - a plain user JWT could POST flows and the GET
+	// Range listed the GLOBAL store with no tenant filter. Mirror the
+	// journeys sibling (#295 R120): admin scope required for BOTH methods
+	// (GET leaks other tenants' flow definitions).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "admin scope required"})
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		var flows []JoinerFlow
