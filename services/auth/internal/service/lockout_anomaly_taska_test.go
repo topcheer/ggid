@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/ggid/ggid/pkg/geo"
 	"testing"
 	"time"
 )
@@ -299,12 +300,12 @@ func TestAssessLoginAnomaly(t *testing.T) {
 
 func TestHaversineDistance(t *testing.T) {
 	// Shanghai → New York ≈ 11800 km.
-	d := haversineDistance(31.2, 121.5, 40.7, -74.0)
+	d := geo.HaversineKm(31.2, 121.5, 40.7, -74.0)
 	if d < 11000 || d > 12500 {
 		t.Errorf("distance = %.0f km, out of expected range", d)
 	}
 	// Same point → 0.
-	if d := haversineDistance(1, 1, 1, 1); d != 0 {
+	if d := geo.HaversineKm(1, 1, 1, 1); d != 0 {
 		t.Errorf("same point distance = %v, want 0", d)
 	}
 }

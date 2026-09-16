@@ -3,6 +3,7 @@ package detection
 import (
 	"context"
 	"fmt"
+	"github.com/ggid/ggid/pkg/geo"
 	"log/slog"
 	"math"
 	"time"
@@ -64,7 +65,7 @@ func (r *ImpossibleTravelRule) Evaluate(ctx context.Context, evt *domain.AuditEv
 		}
 
 		// Compute speed.
-		dist := haversine(prevLat, prevLon, lat, lon)                       // km
+		dist := geo.HaversineKm(prevLat, prevLon, lat, lon)                 // km (#533 B5) shared exact impl
 		timeDiff := math.Abs(float64(evt.CreatedAt.Unix()-prevTs)) / 3600.0 // hours
 		if timeDiff < 0.01 {
 			continue
@@ -97,18 +98,4 @@ func getGeo(evt *domain.AuditEvent) (float64, float64) {
 	lat, _ := evt.Metadata["latitude"].(float64)
 	lon, _ := evt.Metadata["longitude"].(float64)
 	return lat, lon
-}
-
-func haversine(lat1, lon1, lat2, lon2 float64) float64 {
-	const r = 6371.0 // Earth radius in km
-	dLat := toRad(lat2 - lat1)
-	dLon := toRad(lon2 - lon1)
-	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Cos(toRad(lat1))*math.Cos(toRad(lat2))*math.Sin(dLon/2)*math.Sin(dLon/2)
-	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
-	return r * c
-}
-
-func toRad(deg float64) float64 {
-	return deg * math.Pi / 180
 }

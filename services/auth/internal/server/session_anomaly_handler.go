@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/ggid/ggid/pkg/geo"
 	"net/http"
 	"sync"
 	"time"
@@ -128,7 +129,7 @@ func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Reque
 				ts2 := req.GeoPoints[i]["timestamp_epoch"]
 
 				if ts2 > ts1 {
-					dist := haversineDistance(lat1, lon1, lat2, lon2)
+					dist := geo.HaversineKm(lat1, lon1, lat2, lon2) // (#533 B5) shared exact impl
 					timeHours := (ts2 - ts1) / 3600.0
 					if timeHours > 0 {
 						velocity := dist / timeHours
@@ -225,40 +226,4 @@ func (h *Handler) handleSessionAnomalyScore(w http.ResponseWriter, r *http.Reque
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
-}
-
-// haversineDistance computes the great-circle distance between two points in km.
-func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {
-	const earthRadiusKm = 6371.0
-	lat1Rad := lat1 * 3.141592653589793 / 180
-	lat2Rad := lat2 * 3.141592653589793 / 180
-	dLat := (lat2 - lat1) * 3.141592653589793 / 180
-	dLon := (lon2 - lon1) * 3.141592653589793 / 180
-
-	a := sin2(dLat/2) + cosf(lat1Rad)*cosf(lat2Rad)*sin2(dLon/2)
-	c := 2 * earthRadiusKm * asinSqrt(a)
-	return c
-}
-
-func sin2(x float64) float64 {
-	s := x * x // simplified sin approximation for small angles
-	_ = s
-	// Use proper math
-	return (1 - cosf(2*x)) / 2
-}
-
-func cosf(x float64) float64 {
-	// Taylor series approximation
-	return 1 - x*x/2 + x*x*x*x/24 - x*x*x*x*x*x/720
-}
-
-func asinSqrt(x float64) float64 {
-	if x < 0 {
-		return 0
-	}
-	if x > 1 {
-		x = 1
-	}
-	// Approximation for asin(sqrt(x))
-	return x + x*x*x*0.16667 + x*x*x*x*x*0.075
 }

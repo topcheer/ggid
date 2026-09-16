@@ -9,6 +9,7 @@ import (
 	stderrors "errors"
 
 	"github.com/ggid/ggid/pkg/audit"
+	"github.com/ggid/ggid/pkg/delegation"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -131,7 +132,9 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 	// expires_at=9999-12-31 yielded a de-facto permanent scoped delegation
 	// that survives the grantor losing the scopes. Sibling impersonation
 	// consent got a 24h cap in #87 R39 for exactly this class.
-	const maxDelegationLifetime = 7 * 24 * time.Hour
+	// (#533 A2 R31) hoisted to pkg/delegation: identity had drifted its own
+	// copy to 30d (#262 R106) while this one picked 7d (#177 R70).
+	const maxDelegationLifetime = delegation.MaxLifetime
 	if d := time.Until(expiresAt); d > maxDelegationLifetime {
 		writeError(w, http.StatusBadRequest, "expires_at exceeds the maximum delegation lifetime (7 days)")
 		return

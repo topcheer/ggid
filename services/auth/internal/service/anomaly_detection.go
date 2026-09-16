@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"github.com/ggid/ggid/pkg/geo"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -19,13 +19,13 @@ const (
 
 // AnomalyResult holds the outcome of anomaly detection checks.
 type AnomalyResult struct {
-	Locked       bool   `json:"locked"`
-	LockReason   string `json:"lock_reason,omitempty"`
-	GeoAnomaly   bool   `json:"geo_anomaly"`
-	NewDevice    bool   `json:"new_device"`
-	RequireNotify bool  `json:"require_notify"`
-	NotifyReason string `json:"notify_reason,omitempty"`
-	Remaining    int    `json:"remaining_attempts"`
+	Locked        bool   `json:"locked"`
+	LockReason    string `json:"lock_reason,omitempty"`
+	GeoAnomaly    bool   `json:"geo_anomaly"`
+	NewDevice     bool   `json:"new_device"`
+	RequireNotify bool   `json:"require_notify"`
+	NotifyReason  string `json:"notify_reason,omitempty"`
+	Remaining     int    `json:"remaining_attempts"`
 }
 
 // RecordFailedLoginAnomaly increments the failed-login counter for a user using a
@@ -99,7 +99,7 @@ func CheckGeoAnomaly(lat, lon float64, knownIPs map[string]string) bool {
 			continue
 		}
 		validCount++
-		dist := haversineDistance(lat, lon, knownLat, knownLon)
+		dist := geo.HaversineKm(lat, lon, knownLat, knownLon) // (#533 B5) shared exact impl
 		if dist <= anomalyKnownIPThreshold {
 			return false // within known range
 		}
@@ -174,21 +174,4 @@ func (s *AuthService) AssessLoginAnomaly(ctx context.Context, username, userID, 
 	}
 
 	return result, nil
-}
-
-// haversineDistance computes the great-circle distance between two points (in km).
-func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {
-	const earthRadiusKm = 6371.0
-
-	dLat := (lat2 - lat1) * math.Pi / 180
-	dLon := (lon2 - lon1) * math.Pi / 180
-
-	lat1Rad := lat1 * math.Pi / 180
-	lat2Rad := lat2 * math.Pi / 180
-
-	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Sin(dLon/2)*math.Sin(dLon/2)*math.Cos(lat1Rad)*math.Cos(lat2Rad)
-	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
-
-	return earthRadiusKm * c
 }

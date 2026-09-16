@@ -76,16 +76,16 @@ func TestTenantRLS_TenantIDPropagatedThroughContext(t *testing.T) {
 	}
 }
 
-// TestTenantRLS_MustFromContextPanicsOnMissing verifies that MustFromContext
+// TestTenantRLS_MustFromContextPanicsOnMissing verifies that mustFromContext
 // panics when no tenant context exists (fail-fast for programming errors).
 func TestTenantRLS_MustFromContextPanicsOnMissing(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {
-			t.Fatal("MustFromContext should panic when no tenant context")
+			t.Fatal("mustFromContext should panic when no tenant context")
 		}
 	}()
 
-	MustFromContext(context.Background())
+	mustFromContext(context.Background())
 }
 
 // TestTenantRLS_DifferentIsolationLevels verifies that different isolation

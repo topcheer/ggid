@@ -56,14 +56,14 @@ func TestMustFromContext_Panics(t *testing.T) {
 			t.Fatal("should panic when no tenant context")
 		}
 	}()
-	MustFromContext(context.Background())
+	mustFromContext(context.Background())
 }
 
 func TestMustFromContext_Success(t *testing.T) {
 	tc := &Context{TenantID: uuid.New(), IsolationLevel: IsolationShared}
 	ctx := WithContext(context.Background(), tc)
 
-	result := MustFromContext(ctx)
+	result := mustFromContext(ctx)
 	if result.TenantID != tc.TenantID {
 		t.Fatal("should extract tenant context without panic")
 	}

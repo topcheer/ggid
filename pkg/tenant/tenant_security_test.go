@@ -84,17 +84,17 @@ func TestWithContext_ProperlyPropagated(t *testing.T) {
 	}
 }
 
-// TestMustFromContext_PanicsWithoutTenant tests that MustFromContext
+// TestMustFromContext_unexported_PanicsWithoutTenant tests that MustFromContext
 // panics when no tenant context is present.
-func TestMustFromContext_PanicsWithoutTenant(t *testing.T) {
+func TestMustFromContext_unexported_PanicsWithoutTenant(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {
-			t.Error("BUG: MustFromContext should panic when no tenant context")
+			t.Error("BUG: mustFromContext should panic when no tenant context")
 		}
 	}()
 
 	ctx := context.Background()
-	_ = MustFromContext(ctx)
+	_ = mustFromContext(ctx)
 }
 
 // TestWithNilContext tests what happens with a nil parent context.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ggid/ggid/pkg/delegation"
 	"github.com/google/uuid"
 )
 
@@ -71,7 +72,10 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 		// 9999 end dates made delegations permanent (the exact hole #87 R39
 		// fixed for impersonation consent). EndDate is now REQUIRED, must be
 		// in the future, bounded by maxDelegationLifetime, and after start.
-		const maxDelegationLifetime = 30 * 24 * time.Hour
+		// (#533 A2 R31) hoisted to pkg/delegation: this local copy had drifted
+		// to 30d while auth's (#177 R70) picked 7d for the same hole - the
+		// shared truth is the stricter 7d, which only tightens.
+		const maxDelegationLifetime = delegation.MaxLifetime
 		now := time.Now().UTC()
 		if req.EndDate == "" {
 			writeJSONError(w, http.StatusBadRequest, "end_date required (RFC3339)")
@@ -87,7 +91,7 @@ func (h *HTTPHandler) handleDelegations(ctx context.Context, userID uuid.UUID, w
 			return
 		}
 		if end.After(now.Add(maxDelegationLifetime)) {
-			writeJSONError(w, http.StatusBadRequest, "end_date exceeds the maximum delegation lifetime (30d)")
+			writeJSONError(w, http.StatusBadRequest, "end_date exceeds the maximum delegation lifetime (7 days)")
 			return
 		}
 		start := now

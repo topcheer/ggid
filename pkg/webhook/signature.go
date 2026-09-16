@@ -7,8 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 )
+
+// SignatureHeaderPrefix is the prefix the notification dispatcher puts in
+// front of the hex digest in X-GGID-Signature ("sha256="+hex, the GitHub
+// convention). (#533 A3 R31) VerifySignature accepts both the prefixed and
+// the bare-hex formats, so SDK consumers verify real dispatcher payloads.
+const SignatureHeaderPrefix = "sha256="
 
 // VerifySignature verifies the HMAC-SHA256 signature of a webhook payload.
 //
@@ -42,6 +50,9 @@ func VerifySignature(payload []byte, signature string, secret string) bool {
 	if signature == "" || secret == "" {
 		return false
 	}
+	// (#533 A3 R31) The dispatcher sends "sha256="+hex; bare hex (the
+	// format this package used to document) stays accepted.
+	signature = strings.TrimPrefix(signature, SignatureHeaderPrefix)
 
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(payload)
@@ -62,14 +73,13 @@ func VerifyRequest(r *http.Request, secret string) error {
 		return fmt.Errorf("missing X-GGID-Signature header")
 	}
 
-	// Read body (caller must handle body reading if already consumed)
-	body := make([]byte, r.ContentLength)
-	if r.Body != nil {
-		n, err := r.Body.Read(body)
-		if err != nil && n == 0 {
-			return fmt.Errorf("failed to read body: %w", err)
-		}
-		body = body[:n]
+	// Read the full body. (#533 A3 R31) The old code allocated
+	// r.ContentLength bytes and did a single Read: bodies larger than the
+	// buffer were silently truncated and chunked bodies (ContentLength -1)
+	// panicked on make([]byte, -1).
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read body: %w", err)
 	}
 
 	if !VerifySignature(body, sig, secret) {

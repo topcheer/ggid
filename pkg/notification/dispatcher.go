@@ -5,9 +5,6 @@ package notification
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -19,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/email"
+	"github.com/ggid/ggid/pkg/webhook"
 )
 
 // Dispatcher routes notifications to one or more channels.
@@ -186,11 +184,13 @@ func (d *Dispatcher) sendWebhook(ctx context.Context, n *Notification) error {
 	req.Header.Set("Content-Type", "application/json")
 
 	// HMAC-SHA256 signature for payload authenticity verification.
+	// (#533 A3 R31) Consumes pkg/webhook instead of an inline HMAC twin:
+	// pkg/webhook.SignPayload's doc claimed to be the dispatcher's signer
+	// while this copy reimplemented it - and the two formats had drifted
+	// ("sha256="+hex here vs raw hex in VerifySignature, so the "official"
+	// verifier rejected every legitimate payload).
 	if d.webhook.Secret != "" {
-		mac := hmac.New(sha256.New, []byte(d.webhook.Secret))
-		mac.Write(payload)
-		sig := hex.EncodeToString(mac.Sum(nil))
-		req.Header.Set("X-GGID-Signature", "sha256="+sig)
+		req.Header.Set("X-GGID-Signature", webhook.SignatureHeaderPrefix+webhook.SignPayload(payload, d.webhook.Secret))
 	}
 
 	for k, v := range d.webhook.Headers {

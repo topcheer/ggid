@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/ggid/ggid/pkg/geo"
 	"net/http"
 	"sync"
 	"time"
@@ -110,7 +111,7 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 			continue
 		}
 
-		distKm := haversine(prev.Latitude, prev.Longitude, curr.Latitude, curr.Longitude)
+		distKm := geo.HaversineKm(prev.Latitude, prev.Longitude, curr.Latitude, curr.Longitude) // (#533 B5) shared exact impl
 		speedKmh := distKm / timeDiff
 
 		if speedKmh > maxSpeedKmh {
@@ -160,26 +161,4 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 			return "allow"
 		}(),
 	})
-}
-
-// haversine computes great-circle distance in km.
-func haversine(lat1, lon1, lat2, lon2 float64) float64 {
-	const r = 6371.0
-	dLat := (lat2 - lat1) * 3.141592653589793 / 180
-	dLon := (lon2 - lon1) * 3.141592653589793 / 180
-	lat1Rad := lat1 * 3.141592653589793 / 180
-	lat2Rad := lat2 * 3.141592653589793 / 180
-
-	a := sin(dLat/2)*sin(dLat/2) + cos(lat1Rad)*cos(lat2Rad)*sin(dLon/2)*sin(dLon/2)
-	c := 2 * r * atan2Sqrt(a)
-	return c
-}
-
-func sin(x float64) float64 { return x - x*x*x/6 + x*x*x*x*x/120 }
-func cos(x float64) float64 { return 1 - x*x/2 + x*x*x*x/24 }
-func atan2Sqrt(a float64) float64 {
-	if a > 1 {
-		a = 1
-	}
-	return a + a*a*a*0.16667 + a*a*a*a*a*0.075
 }

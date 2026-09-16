@@ -47,8 +47,9 @@ func WithContext(ctx context.Context, tc *Context) context.Context {
 	return context.WithValue(ctx, contextKey{}, tc)
 }
 
-// MustFromContext panics if no tenant context is found. Use only in tests.
-func MustFromContext(ctx context.Context) *Context {
+// mustFromContext panics if no tenant context is found. Test-only helper,
+// unexported per #533 R31 (exported form had zero non-test callers).
+func mustFromContext(ctx context.Context) *Context {
 	tc, err := FromContext(ctx)
 	if err != nil {
 		panic(err)
