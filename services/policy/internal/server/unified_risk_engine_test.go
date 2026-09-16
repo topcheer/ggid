@@ -2,6 +2,9 @@ package httpserver
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -84,5 +87,48 @@ func TestDefaultPolicy(t *testing.T) {
 	p := defaultPolicy(uuid.New())
 	if p.AllowThreshold != 30 || p.StepUpThreshold != 60 || p.StrongThreshold != 85 {
 		t.Error("default thresholds mismatch")
+	}
+}
+
+// (#760/#762 R497) risk-policy mutation and per-user score reads must be
+// admin-gated: the /api/v1/risk prefix was wired in #757 without the
+// admin classification its sibling mounts (/api/v1/policy/risk-score/*)
+// get from the gateway prefix table.
+func TestRiskHandlers_AdminGate(t *testing.T) {
+	s := &HTTPServer{}
+	policyBody := `{"allow_threshold":1000,"step_up_threshold":1000,"strong_threshold":1000}`
+
+	// PUT/POST risk-policy without admin scope -> 403
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/risk/policies", strings.NewReader(policyBody))
+	req.Header.Set("X-Tenant-ID", "tenant-a")
+	w := httptest.NewRecorder()
+	s.handleRiskPolicy(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("PUT policy without scope: want 403, got %d", w.Code)
+	}
+	// with admin scope -> passes the gate (decoding proceeds)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/risk/policies", strings.NewReader(policyBody))
+	req.Header.Set("X-Tenant-ID", "tenant-a")
+	req.Header.Set("X-Scopes", "platform:admin")
+	w = httptest.NewRecorder()
+	s.handleRiskPolicy(w, req)
+	if w.Code == http.StatusForbidden {
+		t.Error("PUT policy with admin scope must not be 403")
+	}
+	// GET risk scores without admin scope -> 403
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/risk/scores/user-b", nil)
+	req.Header.Set("X-Tenant-ID", "tenant-a")
+	w = httptest.NewRecorder()
+	s.handleRiskScores(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("GET scores without scope: want 403, got %d", w.Code)
+	}
+	// GET risk-policy (read) without scope must NOT be blocked
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/risk/policies", nil)
+	req.Header.Set("X-Tenant-ID", "tenant-a")
+	w = httptest.NewRecorder()
+	s.handleRiskPolicy(w, req)
+	if w.Code == http.StatusForbidden {
+		t.Error("GET policy without scope must not be 403")
 	}
 }

@@ -297,6 +297,14 @@ func (s *HTTPServer) handleRiskEvaluate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *HTTPServer) handleRiskScores(w http.ResponseWriter, r *http.Request) {
+	// (#762 R497) per-user risk scores are admin-tenant visibility: the
+	// sibling mount /api/v1/policy/risk-score/users sits behind the gateway
+	// admin gate, but this /api/v1/risk prefix was wired (#757) without that
+	// classification - any tenant member could read any other member's score.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -322,6 +330,15 @@ func (s *HTTPServer) handleRiskScores(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleRiskPolicy(w http.ResponseWriter, r *http.Request) {
 	// SECURITY: Always use tenant_id from caller context, never from path/body.
 	callerTenantID := tenantIDFromHeader(r)
+	// (#760 R497) mutating risk-policy thresholds is tenant-wide privileged
+	// (a raised AllowThreshold silently disables step-up MFA for the whole
+	// tenant). The same engine's /api/v1/policy/risk-score/* mount sits behind
+	// the gateway admin gate; this /api/v1/risk prefix was wired (#757)
+	// without that classification. Mirror http.go:249.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPut, http.MethodPost:
 		var p RiskPolicy

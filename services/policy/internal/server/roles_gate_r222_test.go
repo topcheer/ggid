@@ -53,6 +53,9 @@ func TestRiskScores_MultiSegment404(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("X-Tenant-ID", uuid.New().String())
+		// (#762 R497) scores are admin-gated now; 404-vs-parse must be
+		// observed past the gate, so supply an admin scope.
+		req.Header.Set("X-Scopes", "platform:admin")
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		if rr.Code != http.StatusNotFound {
