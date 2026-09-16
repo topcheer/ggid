@@ -109,7 +109,11 @@ export function Sidebar() {
       ],
     },
     {
-      label: "Administration", icon: ShieldCheck, requiredScope: "manager", items: [
+      // (#792 R34) these five backends are platform-only (rbac.go
+      // platformOnlyPaths: /api/v1/admin/, credentials/rotation,
+      // impersonate, /api/v1/system/) - the group was mislabeled "manager",
+      // rendering dead 403 pages for tenant admins.
+      label: "Administration", icon: ShieldCheck, requiredScope: "platform", items: [
         { href: "/admin/impersonate", label: "Impersonation", icon: Shield },
         { href: "/admin/secrets", label: "Secrets", icon: KeyRound },
         { href: "/admin/key-rotation", label: "Key Rotation", icon: KeyRound },
