@@ -5,7 +5,7 @@ import { useTranslations } from "@/lib/i18n";
 import { authHeader } from "@/lib/auth-helpers";
 import {
   Activity, ScrollText, Zap, Loader2, Plus, Trash2,
-  Check, AlertCircle, Radio, Shield, TrendingDown,
+  Check, AlertCircle, Radio, Shield, TrendingDown, X,
 } from "lucide-react";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -63,12 +63,27 @@ export default function CAEMonitorPage() {
   );
 }
 
+// (#773/#774 R501) dismissible error banner, same shape as the
+// security/overview family (role=alert, lucide icons).
+function ApiErrorBanner({ msg, onDismiss }: { msg: string | null; onDismiss: () => void }) {
+  if (!msg) return null;
+  return (
+    <div role="alert" className="mb-4 flex items-center gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
+      <AlertCircle className="h-4 w-4 shrink-0" />{msg}
+      <button onClick={onDismiss} aria-label="Dismiss" className="ml-auto"><X className="h-4 w-4" /></button>
+    </div>
+  );
+}
+
 // ============ Status Tab ============
 
 function StatusTab() {
   const t = useTranslations();
   const [stats, setStats] = useState<{ active: number; evaluated: number; revoked: number; avgMs: number; running: boolean; lastEval: string; streamActive: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
+  // (#774 R501) a silent catch rendered all-zero stats while the API was
+  // down - operators read "CAE inactive" instead of "monitoring broken".
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -77,14 +92,22 @@ function StatusTab() {
         if (res.ok) {
           const data = await res.json();
           setStats({ active: data.active ?? 0, evaluated: data.evaluated ?? 0, revoked: data.revoked ?? 0, avgMs: data.avg_ms ?? 0, running: data.running ?? false, lastEval: data.last_eval ?? "", streamActive: data.stream_active ?? false });
+          setErr(null);
+        } else {
+          setErr(t("caeMonitor.loadError"));
         }
-      } catch {}
+      } catch {
+        setErr(t("caeMonitor.loadError"));
+      }
       setLoading(false);
     };
     load();
   }, []);
 
   if (loading || !stats) return <Spinner />;
+
+  // (#774 R501) show the outage instead of an all-zero dashboard.
+  if (err) return <ApiErrorBanner msg={err} onDismiss={() => setErr(null)} />;
 
   return (
     <div className="space-y-4">
@@ -129,6 +152,8 @@ function LogsTab() {
   const t = useTranslations();
   const [logs, setLogs] = useState<CAEEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  // (#774 R501) same silent-degradation fix as StatusTab.
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -137,8 +162,13 @@ function LogsTab() {
         if (res.ok) {
           const data = await res.json();
           setLogs(data.events || data.items || []);
+          setErr(null);
+        } else {
+          setErr(t("caeMonitor.loadError"));
         }
-      } catch {}
+      } catch {
+        setErr(t("caeMonitor.loadError"));
+      }
       setLoading(false);
     };
     load();
@@ -155,6 +185,7 @@ function LogsTab() {
 
   return (
     <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6">
+      <ApiErrorBanner msg={err} onDismiss={() => setErr(null)} />
       <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-1">{t("caeMonitor.logs.title")}</h3>
       <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">{t("caeMonitor.logs.description")}</p>
       <div className="overflow-x-auto">
@@ -198,6 +229,9 @@ function TriggersTab() {
   const [triggers, setTriggers] = useState<Trigger[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
+  // (#774 R501) silent degraded list; (#773 R501) honest create failure.
+  const [err, setErr] = useState<string | null>(null);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
 
   const loadTriggers = useCallback(async () => {
     try {
@@ -206,8 +240,9 @@ function TriggersTab() {
         const data = await res.json();
         const raw = data?.triggers ?? data ?? [];
         setTriggers(Array.isArray(raw) ? raw : []);
-      } else { setTriggers([]); }
-    } catch { setTriggers([]); }
+        setErr(null);
+      } else { setTriggers([]); setErr(t("caeMonitor.loadError")); }
+    } catch { setTriggers([]); setErr(t("caeMonitor.loadError")); }
     setLoading(false);
   }, []);
 
@@ -248,10 +283,15 @@ function TriggersTab() {
       });
       if (res.ok) {
         await loadTriggers();
+        setSaveErr(null);
         return;
       }
-    } catch {}
-    setTriggers([...triggers, tr]);
+      // (#773 R501) the server rejected the create: appending the trigger
+      // locally showed a phantom row that vanished on the next reload.
+      setSaveErr(t("caeMonitor.saveError"));
+    } catch {
+      setSaveErr(t("caeMonitor.saveError"));
+    }
   };
 
   const resultColors: Record<string, string> = {
@@ -265,6 +305,8 @@ function TriggersTab() {
 
   return (
     <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6">
+      <ApiErrorBanner msg={err} onDismiss={() => setErr(null)} />
+      <ApiErrorBanner msg={saveErr} onDismiss={() => setSaveErr(null)} />
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{t("caeMonitor.triggers.title")}</h3>

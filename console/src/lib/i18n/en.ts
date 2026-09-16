@@ -942,6 +942,8 @@ export const en: Record<string, string> = {
   "attributeMapping.title": "Attribute Mapping Editor",
   "caeMonitor.description": "Continuous Access Evaluation \u2014 real-time session risk monitoring",
   "caeMonitor.logs.description": "Real-time continuous access evaluation events",
+  "caeMonitor.loadError": "Failed to load CAE data",
+  "caeMonitor.saveError": "Failed to save trigger",
   "caeMonitor.logs.event": "Event",
   "caeMonitor.logs.eventDeviceChange": "Device Changed",
   "caeMonitor.logs.eventIpChange": "IP Changed",

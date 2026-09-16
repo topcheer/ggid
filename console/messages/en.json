@@ -1634,7 +1634,9 @@
       "addTrigger": "Add Trigger",
       "noTriggers": "No triggers configured",
       "confirmDelete": "Delete this trigger?"
-    }
+    },
+    "loadError": "Failed to load CAE data",
+    "saveError": "Failed to save trigger"
   },
   "attributeMapping": {
     "title": "Attribute Mapping Editor",
