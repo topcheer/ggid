@@ -321,7 +321,7 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/tap/policy"] = OpenAPIPath{Get: op([]string{"TAP"}, "Get TAP policy"), Put: op([]string{"TAP"}, "Update TAP policy")}
 	m["/api/v1/auth/threat-intel/feed"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Threat Intel Feed")}
 	m["/api/v1/auth/throttle-status"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Throttle Status")}
-	m["/api/v1/auth/token-reuse-check"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Token Reuse Check")}
+	m["/api/v1/auth/token-reuse-check"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Token Reuse Check"), Post: op([]string{"Auth"}, "V1 Auth Token Reuse Check")}
 	m["/api/v1/auth/tokens"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Tokens")}
 	m["/api/v1/auth/tor-vpn/detect"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Tor Vpn Detect")}
 	m["/api/v1/auth/trust-store/cas"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Trust Store Cas")}

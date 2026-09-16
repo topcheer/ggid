@@ -2484,6 +2484,15 @@ paths:
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        # (#755 R495) hours validation: garbage/non-positive/over-cap -> 400
+        '400': { description: Invalid hours parameter }
+    post:
+      tags: [Auth]
+      summary: Record token reuse event (testing)
+      security: [{BearerAuth: []}]
+      responses:
+        '200': { description: OK }
+        '400': { description: Invalid request body }
   /api/v1/auth/tokens:
     get:
       tags: [Auth]
@@ -5227,12 +5236,14 @@ paths:
       responses:
         '200': { description: OK }
   /api/v1/risk/evaluate:
-    get:
+    post:
       tags: [Other]
       summary: Evaluate
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '400': { description: Bad Request }
+        '405': { description: Method Not Allowed }
   /api/v1/risk/policies:
     get:
       tags: [Other]

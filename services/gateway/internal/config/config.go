@@ -108,20 +108,28 @@ func Default() *Config {
 			// routed to auth, whose mux only registers the exact
 			// /api/v1/auth/notifications path - /log and /rules 404'd and
 			// the #275 fix never executed on the gateway path.
-			"/api/v1/notifications":    envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/scim":             envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/scim/v2":                 envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/system":           envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/provisioning":     envOrDefault("PROVISIONING_SERVICE_URL", "http://localhost:9090"),
-			"/api/v1/idp":              envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"), // (#697 R68) flip: implementation lives ONLY in AUTH (idpConfig http.go:342); oauth has zero /api/v1/idp faces
-			"/api/v1/webhooks":         envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
-			"/api/v1/org":              envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
-			"/api/v1/zt":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/ztna":             envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
-			"/api/v1/policy":           envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/webauthn":         envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
-			"/api/v1/rate-limits":      envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
-			"/api/v1/sod":              envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/notifications": envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/scim":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/scim/v2":              envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/system":        envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/provisioning":  envOrDefault("PROVISIONING_SERVICE_URL", "http://localhost:9090"),
+			"/api/v1/idp":           envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"), // (#697 R68) flip: implementation lives ONLY in AUTH (idpConfig http.go:342); oauth has zero /api/v1/idp faces
+			"/api/v1/webhooks":      envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
+			"/api/v1/org":           envOrDefault("ORG_SERVICE_URL", "http://localhost:8071"),
+			"/api/v1/zt":            envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/ztna":          envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
+			"/api/v1/policy":        envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/webauthn":      envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
+			"/api/v1/rate-limits":   envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/sod":           envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			// (#757 R496) risk/* is implemented in the policy service
+			// (http.go:225-229, unified_risk_engine) and advertised in both
+			// spec surfaces (deploy/openapi.yaml:5229+ and this gateway's
+			// own openapi_spec.go) but was never mapped here - every call
+			// through the public entrypoint 404'd while the specs promised
+			// it. Same for soar/* below (audit http.go:358-360).
+			"/api/v1/risk":             envOrDefault("POLICY_SERVICE_URL", "http://localhost:8070"),
+			"/api/v1/soar":             envOrDefault("AUDIT_SERVICE_URL", "http://localhost:8072"),
 			"/api/v1/me":               envOrDefault("USERS_SERVICE_URL", "http://localhost:8081"),
 			"/api/v1/consent":          envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/mfa":              envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
