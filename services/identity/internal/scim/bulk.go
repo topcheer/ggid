@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ggid/ggid/services/identity/internal/domain"
@@ -189,6 +190,33 @@ func (h *Handler) bulkCreateUser(ctx context.Context, op BulkOperationRequest) (
 	}, nil
 }
 
+// checkBulkVersion (#797 R37) enforces the optimistic-concurrency
+// precondition bulk operations carry as op.Version (RFC 7644): when the
+// client supplies one it must match the CURRENT resource ETag, else the op
+// fails 412 exactly like the single-op If-Match path (etag.go CheckIfMatch,
+// handler.go SCIM-15). Previously Version was parsed and never checked, so
+// a bulk PATCH/PUT raced a concurrent write with no guard: last writer
+// silently clobbered the first (lost update; a deprovision active:false
+// could be overwritten back by a concurrent profile write).
+// Returns (ok, response): !ok response is the 412 to emit.
+func checkBulkVersion(existing *domain.User, op BulkOperationRequest) (bool, BulkOperationResponse) {
+	if op.Version == "" {
+		return true, BulkOperationResponse{} // no precondition -> allowed
+	}
+	want := strings.TrimSpace(op.Version)
+	current := ComputeETag(existing)
+	if want == "*" || want == current {
+		return true, BulkOperationResponse{}
+	}
+	// also accept a bare (non W/) form: W/"n" vs "n"
+	if want == fmt.Sprintf("\"%d\"", existing.UpdatedAt.UnixNano()) {
+		return true, BulkOperationResponse{}
+	}
+	return false, BulkOperationResponse{
+		Method: op.Method, BulkID: op.BulkID, Status: "412",
+	}
+}
+
 func (h *Handler) bulkReplaceUser(ctx context.Context, op BulkOperationRequest) (BulkOperationResponse, error) {
 	userID, err := extractIDFromPath(op.Path)
 	if err != nil {
@@ -202,6 +230,11 @@ func (h *Handler) bulkReplaceUser(ctx context.Context, op BulkOperationRequest) 
 	}
 	if !userBelongsToCallerTenant(ctx, existing) {
 		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "404"}, fmt.Errorf("user not found")
+	}
+
+	// (#797 R37) optimistic concurrency for the bulk channel.
+	if ok, resp := checkBulkVersion(existing, op); !ok {
+		return resp, fmt.Errorf("version precondition failed")
 	}
 
 	var scimUser SCIMUser
@@ -272,10 +305,16 @@ func (h *Handler) bulkPatchUser(ctx context.Context, op BulkOperationRequest) (B
 			fmt.Errorf("invalid patch data: %w", err)
 	}
 
-	user, err := h.svc.GetUser(ctx, userID)
-	if err != nil {
-		return BulkOperationResponse{Method: op.Method, BulkID: op.BulkID, Status: "404"}, err
+	// (#797 R37) optimistic concurrency for the bulk channel (the second
+	// GetUser this block used to issue carried no guard either).
+	if ok, resp := checkBulkVersion(existing, op); !ok {
+		return resp, fmt.Errorf("version precondition failed")
 	}
+
+	// (#797 R37) reuse the tenant-checked read above: the previous second
+	// GetUser re-fetched the same row (redundant round trip AND a wider
+	// read-modify-write window between it and the UpdateUser calls).
+	user := existing
 
 	// Apply patch operations to user attributes
 	attrs := scimUserToAttrs(toSCIMUser(user))
