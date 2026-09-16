@@ -65,10 +65,11 @@ export default function PrivilegedActivityPage() {
       params.set("range", filterRange);
       if (search) params.set("q", search);
       const res = await fetch(`${API_BASE}/api/v1/identity/privileged-operations?${params}`, { headers: { ...authHeader() } });
-      if (res.ok) { const d = await res.json(); setOps(d.operations || d || []); return; }
+      if (res.ok) { const d = await res.json(); setOps(d.operations || d || []); setLoadError(null); setLoading(false); return; }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setOps([]);
     setLoadError("Failed to load privileged activity. Showing no data.");
+    setLoading(false);
   }, [filterAction, filterRange, search]);
 
   useEffect(() => { load(); }, [load]);

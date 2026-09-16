@@ -51,10 +51,11 @@ export default function UserTimelinePage({ params }: { params: { id: string } })
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/users/${userId}/timeline`, { headers: { ...authHeader() } });
-      if (res.ok) { const d = await res.json(); setEvents(d.events || d || []); return; }
+      if (res.ok) { const d = await res.json(); setEvents(d.events || d || []); setLoadError(null); setLoading(false); return; }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setEvents([]);
     setLoadError("Failed to load user timeline. Showing no data.");
+    setLoading(false);
   }, [userId]);
 
   useEffect(() => { load(); }, [load]);

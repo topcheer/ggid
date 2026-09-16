@@ -137,6 +137,3 @@ func ClaimsFromContext(ctx context.Context) JWTCClaims {
 func WithVerifiedClaims(ctx context.Context, claims JWTCClaims) context.Context {
 	return context.WithValue(ctx, claimsKey, claims)
 }
-
-// JWTClaimExtraction middleware extracts JWT claims and sets downstream headers
-// (X-User-ID, X-Tenant-ID, X-Scopes) for backend services.

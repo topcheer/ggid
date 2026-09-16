@@ -38,10 +38,11 @@ export default function CCMPage() {
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/audit/ccm/results`, { headers: { ...authHeader() } });
-      if (res.ok) { const d = await res.json(); setControls(d.controls || d || []); return; }
+      if (res.ok) { const d = await res.json(); setControls(d.controls || d || []); setLoadError(null); setLoading(false); return; }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setControls([]);
     setLoadError("Failed to load compliance controls. Showing no data.");
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);

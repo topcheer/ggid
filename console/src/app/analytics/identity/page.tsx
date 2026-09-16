@@ -68,11 +68,12 @@ function GrowthTab() {
       const res = await fetch(`${API_BASE}/api/v1/identity/dashboard/stats?range=${range}`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.growth) { setData(d.growth); return; }
+        if (d.growth) { setData(d.growth); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setData([]);
     setLoadError("Failed to load identity growth data. Showing no data.");
+    setLoading(false);
   }, [range]);
 
   useEffect(() => { load(); }, [load]);
@@ -154,11 +155,12 @@ function MethodsTab() {
       const res = await fetch(`${API_BASE}/api/v1/auth/passwordless/stats`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.methods) { setMethods(d.methods); return; }
+        if (d.methods) { setMethods(d.methods); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setMethods([]);
     setLoadError("Failed to load auth method stats. Showing no data.");
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -263,11 +265,12 @@ function RiskTab() {
       const res = await fetch(`${API_BASE}/api/v1/audit/stats?type=risk_users`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.users) { setUsers(d.users); return; }
+        if (d.users) { setUsers(d.users); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setUsers([]);
     setLoadError("Failed to load risk users. Showing no data.");
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);

@@ -68,11 +68,12 @@ function SuccessTab() {
       const res = await fetch(`${API_BASE}/api/v1/auth/login-analytics?range=${range}`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.timeline) { setData(d.timeline); return; }
+        if (d.timeline) { setData(d.timeline); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setData([]);
     setLoadError("Failed to load login trend. Showing no data.");
+    setLoading(false);
   }, [range]);
 
   useEffect(() => { load(); }, [load]);
@@ -152,11 +153,12 @@ function FailureTab() {
       const res = await fetch(`${API_BASE}/api/v1/auth/login-analytics?type=failures`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.reasons) { setReasons(d.reasons); return; }
+        if (d.reasons) { setReasons(d.reasons); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setReasons([]);
     setLoadError("Failed to load failure reasons. Showing no data.");
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -243,11 +245,12 @@ function GeoTab() {
       const res = await fetch(`${API_BASE}/api/v1/audit/stats?type=geo_logins`, { headers: { ...authHeader() } });
       if (res.ok) {
         const d = await res.json();
-        if (d.locations) { setLocations(d.locations); return; }
+        if (d.locations) { setLocations(d.locations); setLoadError(null); setLoading(false); return; }
       }
     } catch { /* request failed - fall through to honest error below (#750) */ }
     setLocations([]);
     setLoadError("Failed to load geo stats. Showing no data.");
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
