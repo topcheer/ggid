@@ -8,7 +8,6 @@ import (
 
 	stderrors "errors"
 
-	"github.com/ggid/ggid/pkg/audit"
 	"github.com/ggid/ggid/pkg/delegation"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
@@ -276,6 +275,3 @@ func (h *Handler) delegationCheck(w http.ResponseWriter, r *http.Request) {
 		"valid": valid,
 	})
 }
-
-// Ensure audit import is used.
-var _ = audit.NewEvent

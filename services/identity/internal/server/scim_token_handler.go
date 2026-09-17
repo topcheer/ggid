@@ -86,6 +86,8 @@ func (h *HTTPHandler) handleSCIMTokens(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "failed to revoke token")
 			return
 		}
+		// (#839 R53) revoke publishes too - who revoked which token when.
+		h.publishAuditEvent("scim.token", "revoked", "scim_token", tokenID, tc.TenantID, uuid.Nil)
 		// (#534 B1 R309) DELETE canon is 204 (secret_broker.go:469,
 		// p0_handlers.go:458, crypto_fields_handler.go:61) - was 200+body.
 		w.WriteHeader(http.StatusNoContent)
@@ -121,8 +123,12 @@ func (h *HTTPHandler) createSCIMToken(w http.ResponseWriter, r *http.Request, te
 		return
 	}
 
-	// Audit: SCIM token created.
-	_ = h.auditPublisher // audit publisher may be nil in dev
+	// (#839 R53) the comment claimed "SCIM token created" but the line was
+	// a bare discard - the tenant-level provisioning credential was minted
+	// with zero audit trail (leak response could not answer "which tokens
+	// ever existed"). Wire the ready-made helper: created AND revoked both
+	// publish; failures too (result field).
+	h.publishAuditEvent("scim.token", "created", "scim_token", token.ID, tenantID, createdBy)
 
 	slog.Info("SCIM token created", "tenant", tenantID, "name", req.Name, "id", token.ID)
 
