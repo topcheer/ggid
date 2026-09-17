@@ -95,14 +95,14 @@ func (h *HTTPHandler) handleTenantSuspendActivate(w http.ResponseWriter, r *http
 	// Prevent suspending the default (bootstrap) tenant
 	if tenantID == "default" || tenantID == defaultTenantID().String() {
 		if action == "suspend" {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cannot suspend default tenant"})
+			writeJSONError(w, http.StatusForbidden, "cannot suspend default tenant")
 			return
 		}
 	}
 
 	pool := h.svc.Pool()
 	if pool == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
+		writeJSONError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
 
@@ -110,11 +110,11 @@ func (h *HTTPHandler) handleTenantSuspendActivate(w http.ResponseWriter, r *http
 		UPDATE tenants SET status = $1, updated_at = NOW()
 		WHERE id::text = $2 OR slug = $2`, newStatus, tenantID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update tenant status"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to update tenant status")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "tenant not found"})
+		writeJSONError(w, http.StatusNotFound, "tenant not found")
 		return
 	}
 
@@ -152,7 +152,7 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 
 	pool := h.svc.Pool()
 	if pool == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
+		writeJSONError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
 
@@ -166,7 +166,7 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 	// Delete credentials, sessions, passkeys, then anonymize user record
 	tx, err := pool.Begin(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to start transaction"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -184,7 +184,7 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 		if _, err := tx.Exec(r.Context(), "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", userID, tenantID); err != nil {
 			slog.Error("GDPR delete: failed to clean up table", "table", name, "error", err)
 			tx.Rollback(r.Context())
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete user data from " + name})
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete user data from "+name)
 			return
 		}
 	}
@@ -202,12 +202,12 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 			deleted_at = NOW()
 		WHERE id = $1 AND tenant_id = $2`, userID, tenantID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete account"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to delete account")
 		return
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit deletion"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to commit deletion")
 		return
 	}
 

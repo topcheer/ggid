@@ -22,7 +22,7 @@ import (
 func (h *HTTPHandler) handleConsentCRUD(w http.ResponseWriter, r *http.Request) {
 	pool := h.svc.Pool()
 	if pool == nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "database not available"})
+		writeJSONError(w, http.StatusInternalServerError, "database not available")
 		return
 	}
 
@@ -32,7 +32,7 @@ func (h *HTTPHandler) handleConsentCRUD(w http.ResponseWriter, r *http.Request) 
 	// parts: [api v1 tenants {id} access ...]
 
 	if len(parts) < 5 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		writeJSONError(w, http.StatusBadRequest, "invalid path")
 		return
 	}
 
@@ -40,7 +40,7 @@ func (h *HTTPHandler) handleConsentCRUD(w http.ResponseWriter, r *http.Request) 
 	action := parts[4] // "access"
 
 	if action != "access" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected /access path"})
+		writeJSONError(w, http.StatusBadRequest, "expected /access path")
 		return
 	}
 
@@ -58,7 +58,7 @@ func (h *HTTPHandler) handleConsentCRUD(w http.ResponseWriter, r *http.Request) 
 	case r.Method == http.MethodGet:
 		h.consentList(w, r, tenantID)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -67,7 +67,7 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB limit
 	tid, err := uuid.Parse(tenantID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant_id"})
+		writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
 		return
 	}
 
@@ -85,7 +85,7 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	// Now the caller must be a tenant admin (matching tenant) or platform admin.
 	if !isPlatformAdmin {
 		if callerTenant != tenantID || !isTenantAdmin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to grant consent"})
+			writeJSONError(w, http.StatusForbidden, "tenant admin scope required to grant consent")
 			return
 		}
 	}
@@ -97,7 +97,7 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 		Reason    string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		writeJSONError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 
@@ -109,20 +109,20 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	// spoofable consent principals.
 	if req.GrantedTo != "platform_admin" {
 		if _, err := uuid.Parse(req.GrantedTo); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "granted_to must be a valid user UUID or platform_admin"})
+			writeJSONError(w, http.StatusBadRequest, "granted_to must be a valid user UUID or platform_admin")
 			return
 		}
 	}
 	// (#87 R39) Reason is persisted and shown in consent audits - cap it.
 	if len(req.Reason) > 512 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reason too long (max 512 chars)"})
+		writeJSONError(w, http.StatusBadRequest, "reason too long (max 512 chars)")
 		return
 	}
 	if req.Scope == "" {
 		req.Scope = "support"
 	}
 	if req.Scope != "support" && req.Scope != "audit" && req.Scope != "full" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "scope must be support, audit, or full"})
+		writeJSONError(w, http.StatusBadRequest, "scope must be support, audit, or full")
 		return
 	}
 
@@ -132,23 +132,23 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	// Consents are high-risk: cap the lifetime at 24h and require one.
 	const maxConsentLifetime = 24 * time.Hour
 	if req.ExpiresAt == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at is required (max lifetime 24h)"})
+		writeJSONError(w, http.StatusBadRequest, "expires_at is required (max lifetime 24h)")
 		return
 	}
 	var expiresAt *time.Time
 	{
 		t, err := time.Parse(time.RFC3339, req.ExpiresAt)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid expires_at format"})
+			writeJSONError(w, http.StatusBadRequest, "invalid expires_at format")
 			return
 		}
 		now := time.Now().UTC()
 		if !t.After(now) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at must be in the future"})
+			writeJSONError(w, http.StatusBadRequest, "expires_at must be in the future")
 			return
 		}
 		if t.After(now.Add(maxConsentLifetime)) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expires_at exceeds maximum consent lifetime of 24h"})
+			writeJSONError(w, http.StatusBadRequest, "expires_at exceeds maximum consent lifetime of 24h")
 			return
 		}
 		expiresAt = &t
@@ -158,7 +158,7 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 	grantedByStr := r.Header.Get("X-User-ID")
 	grantedBy, err := uuid.Parse(grantedByStr)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -169,7 +169,7 @@ func (h *HTTPHandler) consentGrant(w http.ResponseWriter, r *http.Request, tenan
 		RETURNING id::text`, tid, req.GrantedTo, grantedBy, req.Scope, *expiresAt, req.Reason).Scan(&consentID)
 	if err != nil {
 		slog.Error("consent grant: DB error", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create consent"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to create consent")
 		return
 	}
 
@@ -194,7 +194,7 @@ func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tena
 	isPlatformAdmin := sbHasPlatformAdminScope(scopes)
 	isTenantAdmin := sbScopeListed(scopes, "tenant:admin")
 	if !isPlatformAdmin && (callerTenant != tenantID || !isTenantAdmin) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant admin scope required to revoke consent"})
+		writeJSONError(w, http.StatusForbidden, "tenant admin scope required to revoke consent")
 		return
 	}
 	// (#215 R84) native UUID bindings - column-side ::text casts defeated
@@ -202,7 +202,7 @@ func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tena
 	consentUUID, cerr := uuid.Parse(consentID)
 	tenantUUID, terr := uuid.Parse(tenantID)
 	if cerr != nil || terr != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "consent not found or already revoked"})
+		writeJSONError(w, http.StatusNotFound, "consent not found or already revoked")
 		return
 	}
 	tag, err := h.svc.Pool().Exec(r.Context(), `
@@ -210,11 +210,11 @@ func (h *HTTPHandler) consentRevoke(w http.ResponseWriter, r *http.Request, tena
 		WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL`,
 		consentUUID, tenantUUID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to revoke"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to revoke")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "consent not found or already revoked"})
+		writeJSONError(w, http.StatusNotFound, "consent not found or already revoked")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "consent_id": consentID})
@@ -230,7 +230,7 @@ func (h *HTTPHandler) consentList(w http.ResponseWriter, r *http.Request, tenant
 		ORDER BY created_at DESC
 		LIMIT 500`, tenantID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to query consents"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to query consents")
 		return
 	}
 	defer rows.Close()
@@ -300,7 +300,7 @@ func (h *HTTPHandler) handleImpersonation(w http.ResponseWriter, r *http.Request
 	case path == "/api/v1/impersonate/active" && r.Method == http.MethodGet:
 		h.impersonateActive(w, r)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -312,19 +312,19 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 		Reason       string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		writeJSONError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 
 	if req.TenantID == "" || req.Reason == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tenant_id and reason are required"})
+		writeJSONError(w, http.StatusBadRequest, "tenant_id and reason are required")
 		return
 	}
 
 	impersonatorStr := r.Header.Get("X-User-ID")
 	impersonatorID, err := uuid.Parse(impersonatorStr)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	// (#274 R111) the start arm missed the gate its siblings (end :395 /
@@ -333,13 +333,13 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 	scopes := r.Header.Get("X-Scopes")
 	isPlatformAdmin := sbScopeListed(scopes, "platform:admin")
 	if !isPlatformAdmin && !sbScopeListed(scopes, "tenant:admin") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 
 	tenantUUID, err := uuid.Parse(req.TenantID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant_id"})
+		writeJSONError(w, http.StatusBadRequest, "invalid tenant_id")
 		return
 	}
 	// (#274 R111) the target tenant came from the request body unchecked -
@@ -347,7 +347,7 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 	// platform:admin may target a tenant other than the caller's own.
 	if !isPlatformAdmin {
 		if tc, terr := ggidtenant.FromContext(r.Context()); terr != nil || tc.TenantID != tenantUUID {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-tenant impersonation requires platform:admin"})
+			writeJSONError(w, http.StatusForbidden, "cross-tenant impersonation requires platform:admin")
 			return
 		}
 	}
@@ -404,7 +404,7 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 		r.RemoteAddr, r.UserAgent()).Scan(&sessionID)
 	if err != nil {
 		slog.Error("impersonate start: DB error", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to start impersonation"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to start impersonation")
 		return
 	}
 
@@ -424,7 +424,7 @@ func (h *HTTPHandler) impersonateEnd(w http.ResponseWriter, r *http.Request) {
 		SessionID string `json:"session_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.SessionID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session_id required"})
+		writeJSONError(w, http.StatusBadRequest, "session_id required")
 		return
 	}
 	// SECURITY (#241 R96): ending an impersonation session is a privileged
@@ -432,12 +432,12 @@ func (h *HTTPHandler) impersonateEnd(w http.ResponseWriter, r *http.Request) {
 	// user of any tenant could terminate any in-progress session platform
 	// wide after learning its UUID from the active-list endpoint.
 	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 
@@ -445,11 +445,11 @@ func (h *HTTPHandler) impersonateEnd(w http.ResponseWriter, r *http.Request) {
 		UPDATE impersonation_sessions SET ended_at = NOW()
 		WHERE id::text = $1 AND tenant_id::text = $2 AND ended_at IS NULL`, req.SessionID, callerTenant)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to end session"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to end session")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found or already ended"})
+		writeJSONError(w, http.StatusNotFound, "session not found or already ended")
 		return
 	}
 
@@ -461,12 +461,12 @@ func (h *HTTPHandler) impersonateActive(w http.ResponseWriter, r *http.Request) 
 	// SECURITY (#241 R96): the list exposes live session IDs (the key the
 	// end endpoint acts on) plus impersonator/target/reason/IP - admin only.
 	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin scope required"})
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	callerTenant := r.Header.Get("X-Tenant-ID")
 	if callerTenant == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "tenant context required"})
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
 	rows, err := h.svc.Pool().Query(r.Context(), `
@@ -479,7 +479,7 @@ func (h *HTTPHandler) impersonateActive(w http.ResponseWriter, r *http.Request) 
 		WHERE s.ended_at IS NULL AND s.tenant_id = $1
 		ORDER BY s.started_at DESC`, callerTenant)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to query sessions"})
+		writeJSONError(w, http.StatusInternalServerError, "failed to query sessions")
 		return
 	}
 	defer rows.Close()
