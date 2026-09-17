@@ -128,6 +128,25 @@ func (s *HTTPServer) jitCreateRequest(w http.ResponseWriter, r *http.Request) {
 		Status:      "pending",
 	}
 
+	// (#822 R46) idempotency for the retry window: the platform has no
+	// Idempotency-Key implementation, so a client timeout+retry created a
+	// SECOND pending request for the same user/role - both approvable,
+	// yielding a double-elevation window. Dedup on the existing pending
+	// request: a retry returns the SAME request (200) instead of creating
+	// another (201).
+	if pending, err := s.jitRepo.List(r.Context(), tc.TenantID, "pending", &userID); err == nil {
+		for _, p := range pending {
+			if p.RoleID == roleID {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"request":   p,
+					"duplicate": true,
+					"note":      "an identical pending JIT request already exists; returning it",
+				})
+				return
+			}
+		}
+	}
+
 	if err := s.jitRepo.Create(r.Context(), jitReq); err != nil {
 		log.Printf("JIT create error: %v", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to create JIT request")
