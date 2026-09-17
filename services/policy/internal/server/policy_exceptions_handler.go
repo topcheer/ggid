@@ -105,8 +105,8 @@ func (s *HTTPServer) handlePolicyExceptions(w http.ResponseWriter, r *http.Reque
 		json.NewEncoder(w).Encode(exc)
 	case http.MethodGet:
 		// (#828 R49) nil slice marshals as null - count:0 next to
-	// exceptions:null is self-contradictory and breaks JS .map() clients.
-	items := make([]PolicyException, 0)
+		// exceptions:null is self-contradictory and breaks JS .map() clients.
+		items := make([]PolicyException, 0)
 		exceptionStore.Range(func(_, v any) bool {
 			items = append(items, v.(PolicyException))
 			return true
