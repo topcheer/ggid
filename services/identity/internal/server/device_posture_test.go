@@ -103,3 +103,49 @@ func TestDevicePostureRepo_NilPool(t *testing.T) {
 		t.Error("nil pool should return nil posture")
 	}
 }
+
+// (#840 R55) the CAEP device-compliance-change event must carry the
+// compliance flip (esp. compliant=false for stolen/jailbroken devices) -
+// downstream CAEP consumers key off it.
+func TestCAEPComplianceEvent_R840(t *testing.T) {
+	tenantID, actorID := uuid.New(), uuid.New()
+	owner := uuid.New()
+
+	// Security-relevant direction: non-compliant flip must be visible.
+	dp := &DevicePosture{
+		DeviceID:        "dev-jailbroken",
+		Compliant:       false,
+		ComplianceScore: 40,
+		TrustLevel:      "untrusted",
+		UserID:          &owner,
+	}
+	ev := caepComplianceEvent(dp, "dev-jailbroken", tenantID, actorID)
+	if ev.Action != "device.posture_compliance_change" {
+		t.Errorf("action: got %q", ev.Action)
+	}
+	if ev.TenantID != tenantID || ev.ActorID != actorID {
+		t.Errorf("tenant/actor not bound: %v/%v", ev.TenantID, ev.ActorID)
+	}
+	if ev.ResourceType != "device" || ev.ResourceName != "dev-jailbroken" {
+		t.Errorf("resource: %q/%q", ev.ResourceType, ev.ResourceName)
+	}
+	if ev.Metadata["compliant"] != false {
+		t.Errorf("compliant flip must be false, metadata=%v", ev.Metadata)
+	}
+	if ev.Metadata["trust_level"] != "untrusted" || ev.Metadata["device_id"] != "dev-jailbroken" {
+		t.Errorf("metadata drift: %v", ev.Metadata)
+	}
+	if ev.Metadata["device_user_id"] != owner.String() {
+		t.Errorf("device owner must ride along, metadata=%v", ev.Metadata)
+	}
+
+	// Compliant direction + no owner: no device_user_id key.
+	dpOK := &DevicePosture{DeviceID: "dev-ok", Compliant: true, ComplianceScore: 100, TrustLevel: "trusted"}
+	evOK := caepComplianceEvent(dpOK, "dev-ok", tenantID, actorID)
+	if evOK.Metadata["compliant"] != true {
+		t.Errorf("compliant=true expected, metadata=%v", evOK.Metadata)
+	}
+	if _, present := evOK.Metadata["device_user_id"]; present {
+		t.Errorf("no owner: device_user_id must be absent, metadata=%v", evOK.Metadata)
+	}
+}

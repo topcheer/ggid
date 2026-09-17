@@ -8,10 +8,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ggid/ggid/pkg/audit"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 // DevicePosture represents a device's security posture signals and evaluation.
@@ -311,9 +312,12 @@ func (h *HTTPHandler) handleDevicePosture(w http.ResponseWriter, r *http.Request
 			return
 		}
 
-		// Emit CAEP-style event for compliance change via NATS.
+		// (#840 R55) CAEP device-compliance-change: publish a REAL event on
+		// the audit channel (identity's event bus) instead of the
+		// `_ = h.auditPublisher` placeholder - downstream CAEP consumers
+		// (session renewal / refresh policy) see compliance flips again.
 		if h.auditPublisher != nil {
-			_ = h.auditPublisher // NATS publish would go here in full integration
+			h.auditPublisher.PublishAsync(caepComplianceEvent(dp, deviceID, tc.TenantID, auditActor(r)))
 		}
 		slog.Info("CAEP device-compliance-change",
 			"device", deviceID, "score", dp.ComplianceScore, "compliant", dp.Compliant, "trust", dp.TrustLevel)
@@ -340,4 +344,24 @@ func splitString(s string, sep byte) []string {
 	}
 	result = append(result, s[start:])
 	return result
+}
+
+// caepComplianceEvent (#840 R55) builds the CAEP-style device-compliance-
+// change audit event. Pure builder so the event contract is unit-testable
+// without NATS; PublishAsync is best-effort (audit_helper.go precedent).
+func caepComplianceEvent(dp *DevicePosture, deviceID string, tenantID, actorID uuid.UUID) audit.Event {
+	event := audit.NewEvent("device.posture_compliance_change", "success", tenantID, actorID)
+	event.ResourceType = "device"
+	event.ResourceName = deviceID
+	meta := map[string]any{
+		"device_id":   deviceID,
+		"compliant":   dp.Compliant,
+		"trust_level": dp.TrustLevel,
+		"score":       dp.ComplianceScore,
+	}
+	if dp.UserID != nil {
+		meta["device_user_id"] = dp.UserID.String()
+	}
+	event.Metadata = meta
+	return event
 }

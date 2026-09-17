@@ -1535,6 +1535,12 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusBadRequest, "user_ids is required")
 		return
 	}
+	// (#835 R55) mirror the bulk-add array cap (http.go:1468, #494 R282):
+	// unbounded UUID arrays fed an ANY() round-trip verbatim.
+	if len(req.UserIDs) > 1000 {
+		writeJSONError(w, http.StatusBadRequest, "user_ids limited to 1000 items")
+		return
+	}
 
 	// (#214 R84) bulk membership mutation is an admin operation
 	if !s.requireOrgAdmin(w, r) {
@@ -1546,30 +1552,44 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 	}
 	tenantID := s.getTenantID(r)
 
-	// Get all members for this org
-	members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
-		TenantID: tenantID, OrgID: &orgID,
-	}, 1, 1000)
+	// (#835 R55) per-item contract mirror of bulk-add: invalid UUIDs and
+	// non-members are reported in the errors array instead of being silently
+	// skipped. Membership is verified in ONE tenant+org scoped round-trip
+	// (user_id = ANY($n)) - the old match against a single List page
+	// silently no-opped every member past the service pageSize clamp and
+	// the #835 >1000-member truncation.
+	parsed := make([]uuid.UUID, 0, len(req.UserIDs))
+	errList := []map[string]any{}
+	for _, uidStr := range req.UserIDs {
+		uid, err := uuid.Parse(uidStr)
+		if err != nil {
+			errList = append(errList, map[string]any{"user_id": uidStr, "error": "invalid UUID"})
+			continue
+		}
+		parsed = append(parsed, uid)
+	}
+
+	matchedUserIDs, err := s.memberSvc.MatchMemberUserIDs(r.Context(), tenantID, orgID, parsed)
 	if err != nil {
 		// (#622 R42) error was dropped: bulk-remove matched fabricated empty on store fault.
 		writeJSONError(w, http.StatusInternalServerError, "failed to load members")
 		return
 	}
-
-	userIDSet := map[string]bool{}
-	for _, uid := range req.UserIDs {
-		userIDSet[uid] = true
+	matchedSet := make(map[uuid.UUID]bool, len(matchedUserIDs))
+	for _, uid := range matchedUserIDs {
+		matchedSet[uid] = true
 	}
-
-	// (#482(B) R273) one Remove per matched member = up to ~1000 serial
-	// round-trips; collect the matched ids and batch in one call.
-	matched := make([]uuid.UUID, 0, len(members))
-	for _, m := range members {
-		if userIDSet[m.UserID.String()] {
-			matched = append(matched, m.ID)
+	toRemove := make([]uuid.UUID, 0, len(matchedUserIDs))
+	for _, uid := range parsed {
+		if matchedSet[uid] {
+			toRemove = append(toRemove, uid)
+		} else {
+			errList = append(errList, map[string]any{"user_id": uid.String(), "error": "not a member"})
 		}
 	}
-	removed, err := s.memberSvc.RemoveByIDs(r.Context(), matched, tenantID)
+
+	// (#482(B) R273) single round-trip batch UPDATE for all matched users.
+	removed, err := s.memberSvc.RemoveByOrgUserIDs(r.Context(), tenantID, orgID, toRemove)
 	if err != nil {
 		// (#549 V4 R316) the wholesale repo failure used to be swallowed
 		// (`removed, _ :=`) and still answered 200 "completed".
@@ -1580,6 +1600,8 @@ func (s *HTTPServer) handleBulkRemoveMembers(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "completed",
 		"removed":         removed,
+		"failed":          len(errList),
+		"errors":          errList,
 		"total_requested": len(req.UserIDs),
 	})
 }

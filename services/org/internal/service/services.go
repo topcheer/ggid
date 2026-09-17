@@ -74,6 +74,12 @@ type MemberRepo interface {
 	ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error)
 	// UserExistsForTenant (#790 R34) blocks cross-tenant ghost members.
 	UserExistsForTenant(ctx context.Context, userID, tenantID uuid.UUID) (bool, error)
+	// MatchMemberUserIDs (#835 R55) tenant+org scoped subset match in one
+	// round-trip - replaces the bulk-remove List-page matching.
+	MatchMemberUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error)
+	// RemoveByOrgUserIDs (#835 R55) single-round-trip batch soft-remove by
+	// (tenant, org, user_id).
+	RemoveByOrgUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) (int64, error)
 }
 
 // --- TenantService ---
@@ -371,6 +377,16 @@ func (s *MembershipService) Remove(ctx context.Context, id uuid.UUID, tenantID u
 
 func (s *MembershipService) RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error) {
 	return s.repo.RemoveByIDs(ctx, ids, tenantID)
+}
+
+// MatchMemberUserIDs (#835 R55) passthrough for the bulk-remove contract.
+func (s *MembershipService) MatchMemberUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return s.repo.MatchMemberUserIDs(ctx, tenantID, orgID, userIDs)
+}
+
+// RemoveByOrgUserIDs (#835 R55) passthrough for the bulk-remove contract.
+func (s *MembershipService) RemoveByOrgUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) (int64, error) {
+	return s.repo.RemoveByOrgUserIDs(ctx, tenantID, orgID, userIDs)
 }
 
 // CountByOrg (#816 R44) passthrough for stats.

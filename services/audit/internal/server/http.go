@@ -732,7 +732,11 @@ func writeAuditCSV(w http.ResponseWriter, events []*domain.AuditEvent) {
 		}
 		wr.Write([]string{
 			sanitizeCSVCell(e.ID.String()),
-			sanitizeCSVCell(e.CreatedAt.Format(time.RFC3339)),
+			// (R55 #NEW) RFC3339Nano of the SAME time.Time the JSON arm
+			// (eventToJSON) marshals bare: identical precision AND offset, so
+			// the same event joins on created_at across both export arms.
+			// RFC3339 (seconds) used to mismatch the JSON arm's microseconds.
+			sanitizeCSVCell(e.CreatedAt.Format(time.RFC3339Nano)),
 			sanitizeCSVCell(string(e.ActorType)),
 			sanitizeCSVCell(actorID),
 			sanitizeCSVCell(e.ActorName),

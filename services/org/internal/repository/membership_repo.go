@@ -139,6 +139,48 @@ func (r *MembershipRepository) RemoveByIDs(ctx context.Context, ids []uuid.UUID,
 	return cmd.RowsAffected(), nil
 }
 
+// MatchMemberUserIDs (#835 R55) returns the subset of userIDs holding a
+// membership row in the org (tenant+org scoped) in ONE round-trip. Replaces
+// the bulk-remove handler's List-page matching, which silently no-opped
+// every member past the service pageSize clamp and the #835 >1000 truncation.
+func (r *MembershipRepository) MatchMemberUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query(ctx,
+		`SELECT DISTINCT user_id FROM memberships WHERE tenant_id = $1 AND org_id = $2 AND user_id = ANY($3)`,
+		tenantID, orgID, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("match member user ids: %w", err)
+	}
+	defer rows.Close()
+	matched := make([]uuid.UUID, 0, len(userIDs))
+	for rows.Next() {
+		var uid uuid.UUID
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan member user id: %w", err)
+		}
+		matched = append(matched, uid)
+	}
+	return matched, rows.Err()
+}
+
+// RemoveByOrgUserIDs (#835 R55) soft-removes every membership of the given
+// users in one org (tenant scoped), single round-trip. RowsAffected mirrors
+// SQL semantics: already-removed rows still count (values re-written).
+func (r *MembershipRepository) RemoveByOrgUserIDs(ctx context.Context, tenantID, orgID uuid.UUID, userIDs []uuid.UUID) (int64, error) {
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+	cmd, err := r.db.Exec(ctx,
+		`UPDATE memberships SET status = 'removed' WHERE tenant_id = $1 AND org_id = $2 AND user_id = ANY($3)`,
+		tenantID, orgID, userIDs)
+	if err != nil {
+		return 0, fmt.Errorf("remove memberships by org user ids: %w", err)
+	}
+	return cmd.RowsAffected(), nil
+}
+
 // GetByID retrieves a membership by ID.
 // NOTE (#56 R28): the self-referencing tenant_id subquery below is a tautology (it compares the row's own tenant_id to itself) and provides NO tenant isolation by itself. Cross-tenant protection is enforced at the handler layer via validateObjectTenant; SQL-level hardening (caller tenant as bind param) is tracked in #56.
 // (#573 E1 R328 batch-2) tautology -> bound parameter. Non-nil caller

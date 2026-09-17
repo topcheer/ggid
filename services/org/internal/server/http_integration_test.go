@@ -206,6 +206,42 @@ func (m *mockMemberRepo) List(_ context.Context, _ repository.ListMembersFilter,
 	return result, nil
 }
 
+// (#835 R55) in-memory mirror of the tenant+org scoped ANY() subset match.
+func (m *mockMemberRepo) MatchMemberUserIDs(_ context.Context, _, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	inOrg := map[uuid.UUID]bool{}
+	for _, mem := range m.members {
+		if mem.OrgID == orgID {
+			inOrg[mem.UserID] = true
+		}
+	}
+	matched := make([]uuid.UUID, 0, len(userIDs))
+	seen := map[uuid.UUID]bool{}
+	for _, uid := range userIDs {
+		if inOrg[uid] && !seen[uid] {
+			matched = append(matched, uid)
+			seen[uid] = true
+		}
+	}
+	return matched, nil
+}
+
+// (#835 R55) in-memory mirror of the single-round-trip org+user batch
+// soft-remove (SQL counts already-removed rows too - values re-written).
+func (m *mockMemberRepo) RemoveByOrgUserIDs(_ context.Context, _, orgID uuid.UUID, userIDs []uuid.UUID) (int64, error) {
+	want := map[uuid.UUID]bool{}
+	for _, uid := range userIDs {
+		want[uid] = true
+	}
+	var n int64
+	for _, mem := range m.members {
+		if mem.OrgID == orgID && want[mem.UserID] {
+			mem.Status = domain.MembershipRemoved
+			n++
+		}
+	}
+	return n, nil
+}
+
 type mockTenantRepo struct {
 	tenants map[uuid.UUID]*domain.Tenant
 }
