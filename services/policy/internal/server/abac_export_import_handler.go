@@ -60,6 +60,18 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 		})
 
 	case http.MethodPost:
+		// (#838 R52 F2) import neither read the tenant header nor bound
+		// the set to it - a tenant-A user could POST a TenantID=tenant-B
+		// set that tenant B's export then served back (cross-tenant
+		// injection). Same admin gate as the #837/#815 family.
+		tenantID, tok := requireTenantHeader(w, r)
+		if !tok {
+			return
+		}
+		if !hasAdminScopeAny(r) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var ps ABACPolicySet
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&ps); err != nil {
@@ -79,6 +91,7 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		ps.ID = uuid.New().String()
+		ps.TenantID = tenantID // (#838) bound to the CALLER's tenant, never the body
 		if ps.Version == "" {
 			ps.Version = "1.0"
 		}

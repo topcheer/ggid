@@ -17,23 +17,23 @@ import (
 func r32Server() *HTTPServer { return NewHTTPServer(nil, service.NewPolicyService(nil), nil) }
 
 func TestQuarantine_DurationBounds(t *testing.T) {
+	// (#838 R53) the endpoint is now an honest 501: it previously
+	// fabricated a "quarantined" response with an invented rollback plan
+	// while writing a zero-reader in-process store - the R32 bounds work
+	// below stays as history but is unreachable. Every POST shape pins
+	// the 501.
 	for _, body := range []string{
-		`{"duration_hours":-1}`, // negative -> already-past re-enable
+		`{"duration_hours":-1}`, // R32 negative case
 		`{"duration_hours":9999e3}`,
+		`{}`,          // previously "succeeded" with fabricated defaults
+		`{"duration_hours":24, "reason":"hold"}`,
 	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/policy/abc/quarantine", strings.NewReader(body))
 		r32Server().handlePolicyQuarantine(w, req)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("duration %s must 400, got %d", body, w.Code)
+		if w.Code != http.StatusNotImplemented {
+			t.Fatalf("quarantine must be honest 501 (body %s), got %d", body, w.Code)
 		}
-	}
-	// malformed body: honest 400, not silent default substitution
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/policy/abc/quarantine", strings.NewReader("{bad"))
-	r32Server().handlePolicyQuarantine(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("malformed body must 400, got %d", w.Code)
 	}
 }
 
