@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -823,9 +825,20 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 		// (ON CONFLICT DO UPDATE), so re-assigning an existing grant is an
 		// idempotent refresh, counted as assigned.
 		if err := s.roleSvc.AssignRole(r.Context(), uid, roleID, "tenant", tenantID, grantedBy, nil); err != nil {
+			// (#823 R47) raw err.Error() leaked the pgx internals to the
+			// client inside the 200 envelope (table/constraint names,
+			// SQLSTATE, connection details on DB faults). Typed errors keep
+			// their message; anything else collapses to a generic string
+			// with the detail logged server-side.
+			msg := "assignment failed"
+			if gerr, ok := ggiderrors.AsGGIDError(err); ok {
+				msg = gerr.Message
+			}
+			slog.Warn("bulk assign: role assignment failed",
+				"user_id", uidStr, "error", err.Error())
 			errs = append(errs, map[string]any{
 				"user_id": uidStr,
-				"error":   err.Error(),
+				"error":   msg,
 			})
 			continue
 		}
