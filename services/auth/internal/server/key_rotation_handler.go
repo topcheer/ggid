@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -59,7 +60,31 @@ func (r *keyRotationRepo) EnsureSchema(ctx context.Context) error {
 			grace_expires_at TIMESTAMPTZ
 		);
 		CREATE INDEX IF NOT EXISTS idx_key_rotation_type ON key_rotation_log(key_type, status);
+		-- (#856 R60) single-active invariant: the UPDATE-then-INSERT race in
+		-- Rotate() lets a concurrent rotation slip a second active row past
+		-- the row-lock recheck; the partial unique index is the storage-level
+		-- backstop (migration 074 carries the same DDL for drifted schemas).
+		UPDATE key_rotation_log k SET status='grace'
+		WHERE k.status='active'
+			AND k.id NOT IN (SELECT id FROM key_rotation_log WHERE status='active' AND key_type=k.key_type ORDER BY rotated_at DESC LIMIT 1);
+		CREATE UNIQUE INDEX IF NOT EXISTS uq_key_rotation_active ON key_rotation_log(key_type) WHERE status='active';
 	`)
+	return err
+}
+
+// errKeyRotationConflict (#856 R60): a concurrent rotation of the same
+// key type committed first; the partial unique index turned our INSERT
+// into a 23505 so the tx rolled back - the caller surfaces 409, not 500.
+var errKeyRotationConflict = errors.New("concurrent key rotation in flight")
+
+// classifyRotateInsertErr maps the INSERT failure from Rotate() to its
+// caller-facing error: unique-violation (uq_key_rotation_active) becomes
+// the conflict sentinel; everything else passes through untouched.
+func classifyRotateInsertErr(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return errKeyRotationConflict
+	}
 	return err
 }
 
@@ -100,7 +125,9 @@ func (r *keyRotationRepo) Rotate(ctx context.Context, keyType string, graceDays 
 		if _, iErr := tx.Exec(ctx,
 			`INSERT INTO key_rotation_log (id,key_type,old_key_id,new_key_id,status,grace_expires_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 			entry.ID, entry.KeyType, entry.OldKeyID, entry.NewKeyID, entry.Status, entry.GraceExpiresAt); iErr != nil {
-			return nil, iErr
+			// (#856 R60) 23505 from uq_key_rotation_active = a concurrent
+			// rotation won the race; report it as conflict, not infra noise.
+			return nil, classifyRotateInsertErr(iErr)
 		}
 		if cErr := tx.Commit(ctx); cErr != nil {
 			return nil, cErr
@@ -257,6 +284,12 @@ func (h *Handler) handleKeyRotate(w http.ResponseWriter, r *http.Request) {
 	// no row in key_rotation_log.
 	entry, err := h.keyRotationRepo.Rotate(r.Context(), keyType, 7)
 	if err != nil {
+		// (#856 R60) a lost race against a concurrent rotation is a 409,
+		// not a 500 - the winner's rotation is already in effect.
+		if errors.Is(err, errKeyRotationConflict) {
+			writeError(w, http.StatusConflict, "concurrent rotation in flight - retry")
+			return
+		}
 		// (#54 R29) Surface the cause server-side - previously a silent 500.
 		writeInternalError(w, "rotate "+keyType, err)
 		return
