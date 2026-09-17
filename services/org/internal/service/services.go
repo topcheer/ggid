@@ -26,6 +26,9 @@ type OrgRepo interface {
 	Create(ctx context.Context, org *domain.Organization) error
 	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Organization, error)
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*domain.Organization, error)
+	// CountChildren (#816 R44): stats used to page the WHOLE tenant org
+	// table into memory and count children in Go - one COUNT instead.
+	CountChildren(ctx context.Context, tenantID, parentID uuid.UUID) (int, error)
 	GetSubTree(ctx context.Context, tenantID, rootID uuid.UUID) ([]*domain.Organization, error)
 	Update(ctx context.Context, org *domain.Organization) error
 	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
@@ -65,6 +68,8 @@ type MemberRepo interface {
 	RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error)
 	GetByID(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Membership, error)
 	List(ctx context.Context, filter repository.ListMembersFilter, limit, offset int) ([]*domain.Membership, error)
+	// CountByOrg (#816 R44): same page-loop-to-COUNT conversion for stats.
+	CountByOrg(ctx context.Context, tenantID, orgID uuid.UUID) (int, error)
 	// ExistsForScope (#64 R31) invite dedup check.
 	ExistsForScope(ctx context.Context, m *domain.Membership) (bool, error)
 	// UserExistsForTenant (#790 R34) blocks cross-tenant ghost members.
@@ -167,6 +172,11 @@ func (s *OrgService) Create(ctx context.Context, org *domain.Organization) (*dom
 
 func (s *OrgService) Get(ctx context.Context, id uuid.UUID, tenantID *uuid.UUID) (*domain.Organization, error) {
 	return s.repo.GetByID(ctx, id, tenantID)
+}
+
+// CountChildren (#816 R44) passthrough for stats.
+func (s *OrgService) CountChildren(ctx context.Context, tenantID, parentID uuid.UUID) (int, error) {
+	return s.repo.CountChildren(ctx, tenantID, parentID)
 }
 
 func (s *OrgService) List(ctx context.Context, tenantID uuid.UUID, page, pageSize int) ([]*domain.Organization, error) {
@@ -361,6 +371,11 @@ func (s *MembershipService) Remove(ctx context.Context, id uuid.UUID, tenantID u
 
 func (s *MembershipService) RemoveByIDs(ctx context.Context, ids []uuid.UUID, tenantID uuid.UUID) (int64, error) {
 	return s.repo.RemoveByIDs(ctx, ids, tenantID)
+}
+
+// CountByOrg (#816 R44) passthrough for stats.
+func (s *MembershipService) CountByOrg(ctx context.Context, tenantID, orgID uuid.UUID) (int, error) {
+	return s.repo.CountByOrg(ctx, tenantID, orgID)
 }
 
 func (s *MembershipService) List(ctx context.Context, filter repository.ListMembersFilter, page, pageSize int) ([]*domain.Membership, error) {

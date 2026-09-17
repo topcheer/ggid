@@ -22,6 +22,10 @@ type inviteMockRepo struct {
 	activate int
 }
 
+func (m *inviteMockRepo) CountByOrg(_ context.Context, _, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 func (m *inviteMockRepo) Create(_ context.Context, mem *domain.Membership) error {
 	m.members[mem.ID] = mem
 	return nil

@@ -28,6 +28,16 @@ func NewMembershipRepository(db *pgxpool.Pool) *MembershipRepository {
 // user UUID is client-supplied on all four invite paths (single add, bulk,
 // CSV, gRPC) and memberships.user_id has NO FK (001_all_up.sql:77), so an
 // org-admin could bind ANOTHER tenant's user as a ghost member.
+// CountByOrg (#816 R44): stats paged the full membership list to count in
+// Go; one indexed COUNT replaces the page loop.
+func (r *MembershipRepository) CountByOrg(ctx context.Context, tenantID, orgID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM memberships WHERE tenant_id = $1 AND org_id = $2`,
+		tenantID, orgID).Scan(&n)
+	return n, err
+}
+
 func (r *MembershipRepository) UserExistsForTenant(ctx context.Context, userID, tenantID uuid.UUID) (bool, error) {
 	var one int
 	err := r.db.QueryRow(ctx,

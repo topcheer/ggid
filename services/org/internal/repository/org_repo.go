@@ -27,6 +27,17 @@ func ltreeLabel(id uuid.UUID) string {
 }
 
 // Create inserts a new organization and computes its LTREE path.
+// CountChildren (#816 R44): stats paged the ENTIRE tenant org table into
+// memory to count one org's children in Go (10k orgs = 50 round trips per
+// request); one COUNT with the parent predicate replaces it.
+func (r *OrgRepository) CountChildren(ctx context.Context, tenantID, parentID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM organizations WHERE tenant_id = $1 AND parent_id = $2`,
+		tenantID, parentID).Scan(&n)
+	return n, err
+}
+
 func (r *OrgRepository) Create(ctx context.Context, org *domain.Organization) error {
 	metaJSON, _ := json.Marshal(org.Metadata)
 

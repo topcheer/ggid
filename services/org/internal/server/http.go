@@ -1399,41 +1399,22 @@ func (s *HTTPServer) handleOrgStats(w http.ResponseWriter, r *http.Request, orgI
 		return
 	}
 
-	// Count members - (#694 R67) memberSvc.List clamps >200 to 50, so the
-	// old List(1,1000) undercounted at 50+; page+count, bounded at 10000.
-	memberCount := 0
-	for page := 1; memberCount < 10000; page++ {
-		pageMembers, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
-			TenantID: tenantID, OrgID: &orgID,
-		}, page, 200)
-		if err != nil {
-			// (#622 R42) error was dropped: member count fabricated as 0 on store fault.
-			writeJSONError(w, http.StatusInternalServerError, "failed to load members")
-			return
-		}
-		memberCount += len(pageMembers)
-		if len(pageMembers) < 200 {
-			break
-		}
+	// Count members - (#816 R44) one COUNT replaces the #694 R67 page loop
+	// (which paged the full membership list just to len() it).
+	memberCount, err := s.memberSvc.CountByOrg(r.Context(), tenantID, orgID)
+	if err != nil {
+		// (#622 R42) error must not fabricate a count.
+		writeJSONError(w, http.StatusInternalServerError, "failed to count members")
+		return
 	}
 
-	// Count child orgs - (#694 R67) same clamp mismatch: page+count only.
-	childCount := 0
-	for page := 1; childCount < 10000; page++ {
-		pageOrgs, err := s.orgSvc.List(r.Context(), tenantID, page, 200)
-		if err != nil {
-			// (#622 R42) error was dropped: child-org count fabricated as 0 on store fault.
-			writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
-			return
-		}
-		for _, o := range pageOrgs {
-			if o.ParentID != nil && *o.ParentID == orgID {
-				childCount++
-			}
-		}
-		if len(pageOrgs) < 200 {
-			break
-		}
+	// Count child orgs - (#816 R44) the page loop pulled the ENTIRE tenant
+	// org table (all columns) and filtered by ParentID in Go: 10k orgs meant
+	// 50 serial round trips per stats request. One COUNT with the predicate.
+	childCount, err := s.orgSvc.CountChildren(r.Context(), tenantID, orgID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to count child organizations")
+		return
 	}
 
 	// Get role count from in-memory store

@@ -38,6 +38,10 @@ func (m *mockOrgRepo) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (*d
 	}
 	return nil, errTestNotFound
 }
+func (m *mockOrgRepo) CountChildren(_ context.Context, _, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 func (m *mockOrgRepo) ListByTenant(_ context.Context, tenantID uuid.UUID, _, _ int) ([]*domain.Organization, error) {
 	var result []*domain.Organization
 	for _, o := range m.orgs {
@@ -190,6 +194,10 @@ func (m *mockMemberRepo) ExistsForScope(_ context.Context, want *domain.Membersh
 	}
 	return false, nil
 }
+func (m *mockMemberRepo) CountByOrg(_ context.Context, _, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 func (m *mockMemberRepo) List(_ context.Context, _ repository.ListMembersFilter, _, _ int) ([]*domain.Membership, error) {
 	var result []*domain.Membership
 	for _, m := range m.members {

@@ -60,6 +60,10 @@ func (f *fakeOrgRepo83) GetByID(_ context.Context, id uuid.UUID, _ *uuid.UUID) (
 	}
 	return nil, errNotFound83()
 }
+func (f *fakeOrgRepo83) CountChildren(_ context.Context, _, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+
 func (f *fakeOrgRepo83) ListByTenant(_ context.Context, _ uuid.UUID, _, _ int) ([]*domain.Organization, error) {
 	return nil, nil
 }
