@@ -19,6 +19,14 @@ type autoAssignment struct {
 
 // POST /api/v1/policies/access-reviews/auto-assign
 func (s *HTTPServer) handleAutoAssign(w http.ResponseWriter, r *http.Request) {
+	// (#815 R44) zero gates: POST wrote cross-tenant campaign rows (no admin
+	// scope, no tenant binding) and the campaigns list reads them all back -
+	// tenant A could enumerate tenant B/C reviewer assignments. Same
+	// double-gate canon as sibling handlers.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

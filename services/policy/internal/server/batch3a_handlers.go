@@ -142,6 +142,13 @@ func (s *HTTPServer) handleAutoAssignmentCampaigns(w http.ResponseWriter, r *htt
 		return
 	}
 	var assignments []map[string]any
+	// (#815 R44) full cross-tenant dump with zero gates: rows are written by
+	// the un-tenanted auto-assign store, so any caller could enumerate other
+	// tenants' campaign reviewer assignments. Same admin gate as the writer.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if s.policyMap != nil {
 		rows, err := s.policyMap.List(r.Context(), "auto_assignments_store")
 		if err != nil {

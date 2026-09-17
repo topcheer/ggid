@@ -29,6 +29,14 @@ var (
 // POST /api/v1/policies/dynamic-roles — create dynamic role assignment rule
 // GET /api/v1/policies/dynamic-roles/list — list rules
 func (s *HTTPServer) handleDynamicRoles(w http.ResponseWriter, r *http.Request) {
+	// (#815 R44) zero gates on the bare mux: POST writes a global
+	// condition->assign_role rule and GET dumps the global store with no
+	// admin scope and no tenant filter. Siblings (role_template, delegated_admin,
+	// role_request #630) are all double-gated; same canon here.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
