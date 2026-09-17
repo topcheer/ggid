@@ -3690,8 +3690,16 @@ func loadSAMLSigningKey(cfg *conf.Config, pool *pgxpool.Pool) (*rsa.PrivateKey, 
 		// On conflict we re-read the winner's row and return THAT key.
 		samlKeyMu.Lock()
 		defer samlKeyMu.Unlock()
+		// (#817 R45) the 5s ctx was created BEFORE Lock(): contenders queued
+		// on the mutex burned their budget, then found the ctx expired inside
+		// the critical section - the re-read failed, a fresh local key was
+		// generated, the INSERT failed too, and the UNPERSISTED key was
+		// returned (the exact #501 R288 key-divergence the lock exists to
+		// prevent). Fresh budget per lock acquisition.
+		lctx, lcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer lcancel()
 		var existing string
-		if err := pool.QueryRow(ctx,
+		if err := pool.QueryRow(lctx,
 			`SELECT value::text FROM sys_config WHERE key = 'saml_idp_signing'`).Scan(&existing); err == nil {
 			var stored struct {
 				PrivateKeyPEM string `json:"private_key_pem"`
@@ -3714,14 +3722,18 @@ func loadSAMLSigningKey(cfg *conf.Config, pool *pgxpool.Pool) (*rsa.PrivateKey, 
 				"private_key_pem": string(keyPEM),
 				"cert_pem":        string(certPEM),
 			})
-			if _, err := pool.Exec(ctx, `
+			if _, err := pool.Exec(lctx, `
 				INSERT INTO sys_config (key, value) VALUES ('saml_idp_signing', $1)
 				ON CONFLICT (key) DO NOTHING`, string(payload)); err != nil {
-				slog.Error("failed to persist SAML IdP signing key", "error", err)
+				// (#817 R45) persist failure must fall through to the shared
+				// re-read below, NEVER return this local key: another process
+				// may own the row and assertions signed with an orphan key
+				// fail SP validation after restart (#501 class).
+				slog.Error("failed to persist SAML IdP signing key; re-reading winner", "error", err)
 			} else {
 				slog.Info("SAML IdP signing key generated and persisted to sys_config")
+				return key, certDER
 			}
-			return key, certDER
 		}
 	}
 
