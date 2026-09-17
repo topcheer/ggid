@@ -1806,6 +1806,10 @@ func (h *HTTPHandler) handleMePermissions(ctx context.Context, w http.ResponseWr
 			ORDER BY rrp.route_prefix
 		`, userIDStr, tenantID)
 		if err2 != nil {
+			// (#853 R58, #852 twin) both the primary and the fallback query
+			// failed - an empty 200 here silently erases the caller's
+			// permission view. Keep the degrade, log it (#307 pattern).
+			slog.Error("me permissions PG read failed (primary + fallback) - degrading to empty permissions", "error", err, "fallback_error", err2, "user_id", userIDStr, "source", "pg-degraded")
 			writeJSON(w, http.StatusOK, map[string]any{"permissions": []any{}})
 			return
 		}
@@ -1819,6 +1823,8 @@ func (h *HTTPHandler) handleMePermissions(ctx context.Context, w http.ResponseWr
 		for rows2.Next() {
 			var p routePerm
 			if err := rows2.Scan(&p.Route, &p.Level); err != nil {
+				// (#853 R58) dropped rows silently narrow the permission view.
+				slog.Error("me permissions fallback row scan failed - permission omitted", "error", err, "user_id", userIDStr)
 				continue
 			}
 			perms = append(perms, p)
@@ -1838,6 +1844,8 @@ func (h *HTTPHandler) handleMePermissions(ctx context.Context, w http.ResponseWr
 	for rows.Next() {
 		var p apiPerm
 		if err := rows.Scan(&p.Key, &p.ResourceType, &p.Action, &p.Description); err != nil {
+			// (#853 R58) dropped rows silently narrow the permission view.
+			slog.Error("me permissions row scan failed - permission omitted", "error", err, "user_id", userIDStr)
 			continue
 		}
 		perms = append(perms, p)
