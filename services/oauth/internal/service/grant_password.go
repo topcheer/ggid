@@ -316,7 +316,9 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 		var id uuid.UUID
 		var hash string
 		if err := rows.Scan(&id, &hash); err != nil {
-			continue
+			// (#863 R64) silent skip made a valid backup code permanently
+			// unusable with no signal (#854 family, read side).
+			return uuid.Nil, fmt.Errorf("scan backup code row: %w", err)
 		}
 		// (#720 R76) deterministic hmac1 rows match with one constant-time
 		// compare (kills the serial-argon2 amplification: a wrong code used

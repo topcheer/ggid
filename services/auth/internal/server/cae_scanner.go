@@ -77,7 +77,12 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 			riskScore int
 		)
 		if err := rows.Scan(&sessionID, &tenantID, &userID, &ipAddress, &riskScore); err != nil {
-			continue
+			// (#863 R64) silent skip was a fail-open hole: a session that
+			// should be denied/revoked escaped continuous evaluation forever.
+			// Abort this sweep loudly - the operator sees the schema drift
+			// instead of trusting an incomplete evaluation pass.
+			slog.Error("CAE: session scan error - aborting sweep (sessions NOT fully evaluated)", "error", err)
+			return
 		}
 
 		action := h.EvaluateSessionForCAE(ctx, tenantID, sessionID.String(), userID, ipAddress, riskScore)

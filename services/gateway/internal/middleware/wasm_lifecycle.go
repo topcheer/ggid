@@ -95,7 +95,8 @@ func (s *PluginStore) ListPlugins(ctx context.Context) ([]WasmPluginRecord, erro
 	for rows.Next() {
 		var p WasmPluginRecord
 		if err := rows.Scan(&p.Name, &p.Version, &p.Hooks, &p.Enabled, &p.WasmSize); err != nil {
-			continue
+			// (#863 R64) silent row-skip truncated the plugin list.
+			return nil, fmt.Errorf("scan wasm plugin row: %w", err)
 		}
 		result = append(result, p)
 	}

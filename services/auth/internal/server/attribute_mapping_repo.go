@@ -74,8 +74,10 @@ func (r *attributeMappingRepo) List(ctx context.Context, tenantID uuid.UUID) ([]
 		var m AttributeMapping
 		if err := rows.Scan(&m.ID, &m.TenantID, &m.SourceType, &m.SourceAttribute,
 			&m.SourceValue, &m.GGIDRole, &m.GGIDAttribute, &m.Priority, &m.Enabled); err != nil {
+			// (#863 R64) warn-only partial list left role mapping silently
+			// incomplete; surface like any other read failure.
 			slog.Warn("attribute mapping scan error", "error", err)
-			continue
+			return nil, fmt.Errorf("scan attribute mapping row: %w", err)
 		}
 		result = append(result, m)
 	}

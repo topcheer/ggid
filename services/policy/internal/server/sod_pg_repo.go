@@ -129,7 +129,10 @@ func (r *sodPGRepo) ListRules(ctx context.Context, tenantID uuid.UUID) ([]*SoDRu
 		rule := &SoDRulePG{}
 		if err := rows.Scan(&rule.ID, &rule.TenantID, &rule.RoleA, &rule.RoleB,
 			&rule.Description, &rule.Enabled, &rule.CreatedAt); err != nil {
-			continue
+			// (#863 R64) a swallowed rule row is a missing SoD control:
+			// CheckSoD would silently allow a toxic combination (fail-open
+			// of an anti-fraud control).
+			return nil, fmt.Errorf("scan sod rule row: %w", err)
 		}
 		result = append(result, rule)
 	}
@@ -173,7 +176,9 @@ func (r *sodPGRepo) ListViolations(ctx context.Context, tenantID uuid.UUID) ([]*
 		v := &SoDViolationPG{}
 		if err := rows.Scan(&v.ID, &v.TenantID, &v.UserID, &v.RoleA, &v.RoleB,
 			&v.RuleID, &v.Reason, &v.DetectedAt, &v.Status); err != nil {
-			continue
+			// (#863 R64) silent row-skip showed admin an incomplete open-
+			// violation list (violations "disappear").
+			return nil, fmt.Errorf("scan sod violation row: %w", err)
 		}
 		result = append(result, v)
 	}

@@ -74,7 +74,10 @@ func (h *HTTPHandler) systemConfigGet(w http.ResponseWriter, r *http.Request) {
 		var key, valueStr, updatedBy string
 		var updatedAt time.Time
 		if err := rows.Scan(&key, &valueStr, &updatedAt, &updatedBy); err != nil {
-			continue
+			// (#863 R64) silent skip dropped config keys from a 200 response.
+			slog.Error("system config: scan error", "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "failed to load system config")
+			return
 		}
 		var value any
 		_ = json.Unmarshal([]byte(valueStr), &value)

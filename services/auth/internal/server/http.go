@@ -1297,8 +1297,12 @@ func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		sessions, err := h.authSvc.ListSessions(r.Context(), tenantID, userID)
 		if err != nil {
+			// (#863 R64) a DB failure answered 200 + empty list - an admin
+			// would trust "no active sessions" exactly when the store is
+			// broken (#852 drop=success shape; the slog below never reached
+			// the operator reading the response).
 			slog.Error("handleSessions: ListSessions error", "user_id", userID, "error", err)
-			writeJSON(w, http.StatusOK, map[string]any{"sessions": []interface{}{}, "total": 0})
+			writeError(w, http.StatusInternalServerError, "failed to list sessions")
 			return
 		}
 		// Resolve username from identity service

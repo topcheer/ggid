@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -338,7 +339,10 @@ func (r *RBACResolver) loadFromDB(ctx context.Context) ([]routePermRow, error) {
 	for rows.Next() {
 		var row routePermRow
 		if err := rows.Scan(&row.RoleName, &row.RoleKey, &row.Prefix, &row.Level, &row.TenantID); err != nil {
-			continue
+			// (#863 R64) a swallowed row is a missing permission rule: the
+			// longest-prefix match below falls back to static logic and can
+			// wrongly allow or 403. Surface it like any other load failure.
+			return nil, fmt.Errorf("rbac: scan route permission row: %w", err)
 		}
 		if row.Prefix == "" || !strings.HasPrefix(row.Prefix, "/api/") {
 			skipped++

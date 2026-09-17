@@ -124,7 +124,8 @@ func (r *federationRepo) ListEntities(ctx context.Context, tenantID uuid.UUID) (
 		var e FederationEntity
 		var certsJSON []byte
 		if err := rows.Scan(&e.ID, &e.EntityID, &e.EntityName, &e.EntityType, &e.Protocol, &e.MetadataURL, &e.Issuer, &e.TrustLevel, &e.TrustDirection, &certsJSON, &e.JWKSURL, &e.ExpiresAt, &e.LastChecked, &e.Enabled, &e.CreatedAt, &e.UpdatedAt); err != nil {
-			continue
+			// (#863 R64) silent row-skip returned a partial federation list.
+			return nil, fmt.Errorf("scan federation entity row: %w", err)
 		}
 		if len(certsJSON) > 0 {
 			json.Unmarshal(certsJSON, &e.Certificates)
@@ -170,7 +171,8 @@ func (r *federationRepo) ListTransformRules(ctx context.Context, tenantID uuid.U
 		var t TransformRule
 		var mappingsJSON, filtersJSON []byte
 		if err := rows.Scan(&t.ID, &t.Name, &t.SourceProtocol, &t.TargetProtocol, &t.TransformType, &mappingsJSON, &filtersJSON, &t.Enabled, &t.CreatedAt); err != nil {
-			continue
+			// (#863 R64) silent row-skip returned a partial transform-rule list.
+			return nil, fmt.Errorf("scan federation transform rule row: %w", err)
 		}
 		json.Unmarshal(mappingsJSON, &t.ClaimMappings)
 		json.Unmarshal(filtersJSON, &t.ClaimFilters)
