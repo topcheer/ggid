@@ -1659,25 +1659,14 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 	// (#184 R72) the single 10000-page request was clamped by pg_repo's
 	// >100 guard to the DEFAULT 20 - silently exporting only the 20 newest
 	// users. Page through at the repo cap until NextOffset is empty.
-	users := make([]*domain.User, 0, 128)
+	// (#827 R48) the export previously buffered EVERY page into one slice
+	// (100k users = 30-60MB, doubled transiently for the json map build)
+	// before writing anything. Stream per page instead: constant memory,
+	// partial results still hit the client early. The OFFSET pagination
+	// itself remains (keyset needs a repo cursor - tracked leg).
 	const exportPageSize = 100  // pg_repo's hard cap per call
-	const exportHardLimit = 1e5 // bound memory/time for very large tenants
-	for offset := 0; ; offset += exportPageSize {
-		result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
-			PageSize: exportPageSize, Offset: offset,
-		})
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		if result == nil {
-			break
-		}
-		users = append(users, result.Users...)
-		if result.NextOffset == 0 || len(users) >= exportHardLimit {
-			break
-		}
-	}
+	const exportHardLimit = 1e5 // bound time for very large tenants
+	total := 0
 
 	switch format {
 	case "csv":
@@ -1692,37 +1681,78 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 			}
 			return s
 		}
-		for _, u := range users {
-			wr.Write([]string{
-				u.ID.String(),
-				sanitize(u.Username),
-				sanitize(u.Email),
-				sanitize(u.Phone),
-				string(u.Status),
-				sanitize(u.DisplayName),
-				u.CreatedAt.Format(time.RFC3339),
+		for offset := 0; ; offset += exportPageSize {
+			result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
+				PageSize: exportPageSize, Offset: offset,
 			})
+			if err != nil {
+				writeServiceError(w, err)
+				return
+			}
+			if result == nil {
+				break
+			}
+			for _, u := range result.Users {
+				wr.Write([]string{
+					u.ID.String(),
+					sanitize(u.Username),
+					sanitize(u.Email),
+					sanitize(u.Phone),
+					string(u.Status),
+					sanitize(u.DisplayName),
+					u.CreatedAt.Format(time.RFC3339),
+				})
+			}
+			wr.Flush()
+			total += len(result.Users)
+			if result.NextOffset == 0 || total >= exportHardLimit {
+				break
+			}
 		}
-		wr.Flush()
 	case "json":
 		// SECURITY: Map to safe fields only — never serialize raw User struct
 		// (would leak PasswordHash, LastLoginIP, DeletedAt, ExternalID).
-		safeUsers := make([]map[string]any, 0, len(users))
-		for _, u := range users {
-			safeUsers = append(safeUsers, map[string]any{
-				"id":           u.ID.String(),
-				"tenant_id":    u.TenantID.String(),
-				"username":     u.Username,
-				"email":        u.Email,
-				"display_name": u.DisplayName,
-				"status":       string(u.Status),
-				"created_at":   u.CreatedAt.Format(time.RFC3339),
-				"updated_at":   u.UpdatedAt.Format(time.RFC3339),
-			})
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Disposition", `attachment; filename="users_export.json"`)
-		json.NewEncoder(w).Encode(map[string]any{"users": safeUsers})
+		io.WriteString(w, `{"users":[`)
+		first := true
+		for offset := 0; ; offset += exportPageSize {
+			result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
+				PageSize: exportPageSize, Offset: offset,
+			})
+			if err != nil {
+				writeServiceError(w, err)
+				return
+			}
+			if result == nil {
+				break
+			}
+			for _, u := range result.Users {
+				safe := map[string]any{
+					"id":           u.ID.String(),
+					"tenant_id":    u.TenantID.String(),
+					"username":     u.Username,
+					"email":        u.Email,
+					"display_name": u.DisplayName,
+					"status":       string(u.Status),
+					"created_at":   u.CreatedAt.Format(time.RFC3339),
+					"updated_at":   u.UpdatedAt.Format(time.RFC3339),
+				}
+				b, _ := json.Marshal(safe)
+				if !first {
+					io.WriteString(w, ",")
+				}
+				first = false
+				w.Write(b)
+			}
+			total += len(result.Users)
+			if result.NextOffset == 0 || total >= exportHardLimit {
+				break
+			}
+		}
+		io.WriteString(w, `]}`)
+	default:
+		writeJSONError(w, http.StatusBadRequest, "unsupported format")
 	}
 }
 
