@@ -233,13 +233,21 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	for _, table := range []string{"user_roles", "group_members", "delegations"} {
 		if e.pool != nil {
 			_, err := e.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE user_id = $1 AND tenant_id = $2`, table), userID, tenantID)
+			// (#833 R50) a failed DELETE said "skipped" while Detail still
+			// claimed "removed from X" - the compliance report lied about
+			// orphaned grants with zero server-side trace. Honest status +
+			// error-carrying detail + slog.
 			status := "ok"
+			detail := fmt.Sprintf("removed from %s", table)
 			if err != nil {
-				status = "skipped"
+				status = "failed"
+				detail = fmt.Sprintf("delete from %s failed: %v", table, err)
+				slog.Error("gdpr cascade: table delete failed",
+					"table", table, "user_id", userID, "error", err)
 			}
 			result.Actions = append(result.Actions, CascadeAction{
 				Type: "remove_role", Target: table, Status: status,
-				Detail: fmt.Sprintf("removed from %s", table),
+				Detail: detail,
 			})
 		}
 	}

@@ -184,11 +184,18 @@ func runBackup(args []string) {
 		fmt.Fprintf(os.Stderr, "Create file failed: %v\n", err)
 		os.Exit(1)
 	}
-	defer f.Close()
+	defer f.Close() // error-path cleanup only
 
 	ctx := context.Background()
 	if err := db.ExportDatabase(ctx, p, db.FormatJSON, f); err != nil {
 		fmt.Fprintf(os.Stderr, "Export failed: %v\n", err)
+		os.Exit(1)
+	}
+	// (#833 R50) the final flush lands in Close - an ENOSPC there left a
+	// TRUNCATED backup that still reported success (discovered only at the
+	// next disaster restore). Close explicitly on the success path.
+	if err := f.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "Backup finalize failed (file may be truncated): %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("Database backed up to %s\n", outputFile)
@@ -251,7 +258,15 @@ func runExport(args []string) {
 
 	encoder := json.NewEncoder(f)
 	encoder.SetIndent("", "  ")
-	encoder.Encode(td)
+	if err := encoder.Encode(td); err != nil {
+		fmt.Fprintf(os.Stderr, "Encode failed: %v\n", err)
+		os.Exit(1)
+	}
+	// (#833 R50) same ENOSPC-on-Close truncation window as runBackup.
+	if err := f.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "Export finalize failed (file may be truncated): %v\n", err)
+		os.Exit(1)
+	}
 	fmt.Printf("Table '%s' exported to %s (%d rows)\n", tableName, outputFile, td.Count)
 }
 
