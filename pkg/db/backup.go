@@ -114,12 +114,81 @@ func RestoreTable(ctx context.Context, p Pool, tableName string, data *TableData
 
 // ImportDatabase restores a full database from a JSON export.
 func ImportDatabase(ctx context.Context, p Pool, data *DatabaseExport) error {
+	// (#832 R50) the table-by-table DELETE+INSERT ran with NO transaction:
+	// an FK failure mid-restore (alphabetical order puts api_keys before
+	// tenants) left a chimera database - earlier tables replaced, the
+	// failing one truncated-and-half-inserted, the rest stale - discovered
+	// at the worst possible moment (disaster recovery). MigrateUp got the
+	// same treatment in #794 R35/R36; restore now follows. Pools without
+	// the Beginner capability (test fakes) keep the legacy path.
+	b, ok := p.(Beginner)
+	if !ok {
+		for _, td := range data.Tables {
+			if err := RestoreTable(ctx, p, td.Name, &td); err != nil {
+				return fmt.Errorf("restore table %s: %w", td.Name, err)
+			}
+		}
+		return nil
+	}
+	tx, err := b.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("restore: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) // no-op after Commit
 	for _, td := range data.Tables {
-		if err := RestoreTable(ctx, p, td.Name, &td); err != nil {
+		if err := restoreTableTx(ctx, tx, td.Name, &td); err != nil {
 			return fmt.Errorf("restore table %s: %w", td.Name, err)
 		}
 	}
+	return tx.Commit(ctx)
+}
+
+// restoreTableTx is RestoreTable on a Tx handle - identical semantics
+// (DELETE then row INSERTs) but inside the caller's transaction.
+func restoreTableTx(ctx context.Context, tx Tx, tableName string, data *TableData) error {
+	if data == nil || len(data.Rows) == 0 {
+		return nil
+	}
+	if !isValidIdentifier(tableName) {
+		return fmt.Errorf("invalid table name: %q", tableName)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s", tableName)); err != nil {
+		return fmt.Errorf("truncate %s: %w", tableName, err)
+	}
+	for _, row := range data.Rows {
+		cols := make([]string, 0, len(row))
+		vals := make([]any, 0, len(row))
+		for col, val := range row {
+			if !isValidIdentifier(col) {
+				return fmt.Errorf("invalid column name: %q", col)
+			}
+			cols = append(cols, col)
+			vals = append(vals, val)
+		}
+		placeholders := makePlaceholders(len(cols), txDriver(tx))
+		query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)",
+			tableName,
+			strings.Join(cols, ", "),
+			placeholders,
+		)
+		if _, err := tx.Exec(ctx, query, vals...); err != nil {
+			return fmt.Errorf("insert into %s: %w", tableName, err)
+		}
+	}
 	return nil
+}
+
+// txDriver reports the placeholder dialect for a Tx handle. Both pool
+// implementations pair Begin() with the pool's driver, and the pgx Tx
+// wrapper carries no independent driver - reuse the $N (postgres) dialect
+// unless the handle exposes Driver().
+type driverAware interface{ Driver() DBDriver }
+
+func txDriver(tx Tx) DBDriver {
+	if d, ok := tx.(driverAware); ok {
+		return d.Driver()
+	}
+	return DriverPostgres
 }
 
 // listTables returns all user table names in the database.
