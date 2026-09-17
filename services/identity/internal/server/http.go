@@ -639,7 +639,12 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
-	if (action == "avatar" || action == "timeline") && !isAdmin && !isOwner {
+	if (action == "avatar" || action == "timeline" || action == "data-export") && !isAdmin && !isOwner {
+		// (#814 R44) data-export joined avatar/timeline in the owner-or-admin
+		// predicate: the GDPR Art.15 export dumps the target user's full PII
+		// (email/phone/display_name/...) and previously had ZERO identity
+		// checks - any tenant member hitting the bare mux could enumerate
+		// UUIDs and pull everyone's export.
 		writeJSONError(w, http.StatusForbidden, "owner or admin scope required")
 		return
 	}

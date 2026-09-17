@@ -148,3 +148,38 @@ func TestHandleGDPRExport(t *testing.T) {
 		}
 	})
 }
+
+// (#814 R44) data-export must sit behind the owner-or-admin predicate like
+// avatar/timeline: the GDPR Art.15 dump returns the target user's full PII
+// and previously had zero identity checks on the bare mux.
+func TestUserDataExport_OwnerGate_R814(t *testing.T) {
+	h := NewHTTPHandler(nil)
+	uid := uuid.MustParse("00000000-0000-0000-0000-000000000123")
+
+	get := func(userHeader, scopes string) int {
+		// The gate runs in the /users/{id} dispatcher before dataExport; a
+		// plain GetByID request through ServeHTTP reaches the same predicate
+		// block, so we exercise the dispatcher with the export action.
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/users/"+uid.String()+"/data-export", nil)
+		req.Header.Set("X-Tenant-ID", "00000000-0000-0000-0000-000000000001")
+		if userHeader != "" {
+			req.Header.Set("X-User-ID", userHeader)
+		}
+		if scopes != "" {
+			req.Header.Set("X-Scopes", scopes)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if c := get("00000000-0000-0000-0000-000000000999", ""); c != http.StatusForbidden {
+		t.Errorf("non-owner non-admin: expected 403, got %d", c)
+	}
+	if c := get(uid.String(), ""); c == http.StatusForbidden {
+		t.Errorf("owner must not be 403 (got %d)", c)
+	}
+	if c := get("00000000-0000-0000-0000-000000000999", "tenant:admin"); c == http.StatusForbidden {
+		t.Errorf("admin must not be 403 (got %d)", c)
+	}
+}
