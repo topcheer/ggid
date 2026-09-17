@@ -245,8 +245,12 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 	if s.pool != nil {
 		// (#502 R289) error was discarded - a failed count reported ZERO
 		// open incidents on the global dashboard.
+		// (#854 R59) audit_incidents has NO status column (shape =
+		// id/data JSONB/created_at, memory_map_repo2.go:62-64 via
+		// EnsureSchema) - the bare-column predicate 42703'd every request
+		// (dashboard hard-down).
 		if aerr := s.pool.QueryRow(r.Context(),
-			`SELECT COUNT(*) FROM audit_incidents WHERE status IN ('open', 'investigating')`).Scan(&activeIncidents); aerr != nil {
+			`SELECT COUNT(*) FROM audit_incidents WHERE data->>'status' IN ('open', 'investigating')`).Scan(&activeIncidents); aerr != nil {
 			slog.Warn("global dashboard: active-incident count failed", "error", aerr)
 			writeJSONError(w, http.StatusInternalServerError, "failed to count active incidents")
 			return

@@ -1758,6 +1758,13 @@ func (s *HTTPServer) handleFromTemplate(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#855 R59) instantiating a compliance template writes real policies
+	// into the tenant - mirror the admin gate (#436 R226 semantics; template
+	// content is fixed but the write path is not caller-vetted).
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin privileges required to instantiate policy templates")
+		return
+	}
 
 	templateID := strings.TrimPrefix(r.URL.Path, "/api/v1/policies/from-template/")
 	if templateID == "" {
@@ -2099,6 +2106,15 @@ func (s *HTTPServer) handlePolicyExport(w http.ResponseWriter, r *http.Request) 
 func (s *HTTPServer) handlePolicyImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// (#855 R59) import is createPolicy at batch scale: imported policies
+	// become tenant-global and can bypass all RBAC checks - the same
+	// isAdminRequest gate createPolicy (:1286) and handlePolicyVersions
+	// (#181 R72) already carry. Gateway RequireAdminScope is a mitigation,
+	// not the service's own defense (direct-connect surface).
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin privileges required to import policies")
 		return
 	}
 	// SECURITY: Use gateway-verified X-Tenant-ID header, not query param.

@@ -294,6 +294,14 @@ func (s *HTTPServer) savePostureHistory(tenantID uuid.UUID, overall int, d postu
 		// logged loudly instead of vanishing.
 		log.Printf("[WARN] posture history insert failed (tenant %s): %v", tenantID, err)
 	}
+	// (#854 R59) retention: zt_posture_history had no prune anywhere - with
+	// the 1h throttle it grows ~24 rows/tenant/day forever. Cap each tenant
+	// at the most recent 500 entries (the trend endpoint reads LIMIT 30).
+	if _, derr := s.pool.Exec(ctx3,
+		`DELETE FROM zt_posture_history WHERE tenant_id = $1 AND id NOT IN (SELECT id FROM zt_posture_history WHERE tenant_id = $1 ORDER BY evaluated_at DESC LIMIT 500)`,
+		tenantID); derr != nil {
+		log.Printf("[WARN] posture history prune failed (tenant %s): %v", tenantID, derr)
+	}
 }
 
 func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {

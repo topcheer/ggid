@@ -18,6 +18,9 @@ type YAMLPolicy struct {
 	Rules       []YAMLRule    `yaml:"rules" json:"rules"`
 	Roles       []string      `yaml:"roles" json:"roles"`
 	Bindings    []YAMLBinding `yaml:"bindings" json:"bindings"`
+	// (#855 R59) tenant isolation: the store used to be a single global map
+	// with no tenant on the record, so the GET dumped every tenant's YAML.
+	TenantID string `yaml:"-" json:"-"`
 }
 
 type YAMLRule struct {
@@ -40,6 +43,15 @@ var (
 // POST /api/v1/policies/import-yaml — import declarative policy from YAML.
 // GET /api/v1/policies/export-yaml — export all policies as YAML.
 func (s *HTTPServer) handleYAMLPolicy(w http.ResponseWriter, r *http.Request) {
+	// (#855 R59) both directions carry policy definitions - gate them like
+	// every sibling mutation/read of policy content. This is a shadow store
+	// (no PDP consumer), but the YAML bodies can hold sensitive role/binding
+	// config, so cross-tenant writes and dumps are real leaks.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin privileges required")
+		return
+	}
+	tenantID := r.Header.Get("X-Tenant-ID")
 	switch r.Method {
 	case http.MethodPost:
 		// (#656 R52) the 1MB canon every sibling mutation carries.
@@ -58,6 +70,7 @@ func (s *HTTPServer) handleYAMLPolicy(w http.ResponseWriter, r *http.Request) {
 			p.Name = "policy-" + uuid.New().String()[:8]
 		}
 		id := uuid.New().String()
+		p.TenantID = tenantID
 		yamlPolicyMu.Lock()
 		yamlPolicies[id] = &p
 		yamlPolicyMu.Unlock()
@@ -70,7 +83,11 @@ func (s *HTTPServer) handleYAMLPolicy(w http.ResponseWriter, r *http.Request) {
 		yamlPolicyMu.RLock()
 		all := make([]*YAMLPolicy, 0, len(yamlPolicies))
 		for _, p := range yamlPolicies {
-			all = append(all, p)
+			// (#855 R59) tenant-scoped export: the old loop had no predicate
+			// and dumped every tenant's policies.
+			if p.TenantID == tenantID {
+				all = append(all, p)
+			}
 		}
 		yamlPolicyMu.RUnlock()
 		yamlData, _ := yaml.Marshal(map[string]any{"policies": all})
