@@ -160,24 +160,30 @@ func (bs *BrandingStore) UpdateBranding(ctx context.Context, tenantID string, re
 	return req, nil
 }
 
+// brandingTableDDL (#858 R60) extracted to a named const so tests can pin
+// the column set: ciam (custom_domain) and audit (custom_domain+css)
+// INSERT into this table, and a missing column 42703s every write on
+// migration-first databases (the exact drift this DDL realigned with 075).
+const brandingTableDDL = `
+	CREATE TABLE IF NOT EXISTS tenant_branding (
+		id           UUID NOT NULL DEFAULT gen_random_uuid(),
+		tenant_id    UUID,
+		logo_url     TEXT,
+		primary_color TEXT,
+		custom_domain TEXT,
+		css          TEXT,
+		config       JSONB NOT NULL DEFAULT '{}'::jsonb,
+		updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (id)
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS tenant_branding_tenant_id_key ON tenant_branding(tenant_id);
+`
+
 // EnsureBrandingTable creates the tenant_branding table if it doesn't exist.
 func (bs *BrandingStore) EnsureBrandingTable(ctx context.Context) error {
 	if bs.db == nil {
 		return nil
 	}
-	_, err := bs.db.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS tenant_branding (
-			id           UUID NOT NULL DEFAULT gen_random_uuid(),
-			tenant_id    UUID,
-			logo_url     TEXT,
-			primary_color TEXT,
-			custom_domain TEXT,
-			css          TEXT,
-			config       JSONB NOT NULL DEFAULT '{}'::jsonb,
-			updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			PRIMARY KEY (id)
-		);
-		CREATE UNIQUE INDEX IF NOT EXISTS tenant_branding_tenant_id_key ON tenant_branding(tenant_id);
-	`)
+	_, err := bs.db.Exec(ctx, brandingTableDDL)
 	return err
 }
