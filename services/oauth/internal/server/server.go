@@ -3725,11 +3725,11 @@ func loadSAMLSigningKey(cfg *conf.Config, pool *pgxpool.Pool) (*rsa.PrivateKey, 
 			if _, err := pool.Exec(lctx, `
 				INSERT INTO sys_config (key, value) VALUES ('saml_idp_signing', $1)
 				ON CONFLICT (key) DO NOTHING`, string(payload)); err != nil {
-				// (#817 R45) persist failure must fall through to the shared
-				// re-read below, NEVER return this local key: another process
-				// may own the row and assertions signed with an orphan key
-				// fail SP validation after restart (#501 class).
-				slog.Error("failed to persist SAML IdP signing key; re-reading winner", "error", err)
+				// (#817 R45) persist failure must fall through to the loud
+				// ephemeral fallback, NEVER return this local key: another
+				// process may own the row and assertions signed with an orphan
+				// key fail SP validation after restart (#501 class).
+				slog.Error("failed to persist SAML IdP signing key; falling back to ephemeral key", "error", err)
 			} else {
 				slog.Info("SAML IdP signing key generated and persisted to sys_config")
 				return key, certDER
