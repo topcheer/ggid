@@ -14,6 +14,21 @@ import (
 	"github.com/google/uuid"
 )
 
+// jitRequestStore is the persistence seam for JIT requests (#847 R56): the
+// concrete *repository.JITRequestRepository satisfies it; tests inject
+// fakes to drive the approve/revert path without a pool.
+type jitRequestStore interface {
+	Create(ctx context.Context, req *repository.JITRequest) error
+	List(ctx context.Context, tenantID uuid.UUID, status string, userID *uuid.UUID) ([]*repository.JITRequest, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*repository.JITRequest, error)
+	Approve(ctx context.Context, id, approverID uuid.UUID, expiresAt time.Time) error
+	Reject(ctx context.Context, id, approverID uuid.UUID) error
+	Revoke(ctx context.Context, id uuid.UUID, reason string) error
+	ListExpired(ctx context.Context) ([]*repository.JITRequest, error)
+	MarkExpired(ctx context.Context, id, tenantID uuid.UUID) error
+	RevertToPending(ctx context.Context, id uuid.UUID) error
+}
+
 // SetJITRepo injects the JIT request repository.
 func (s *HTTPServer) SetJITRepo(repo *repository.JITRequestRepository) {
 	s.jitRepo = repo
@@ -297,7 +312,17 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 	// SAME expiresAt the response reports (#836 R51).
 	if s.roleSvc != nil {
 		if err := s.roleSvc.AssignRole(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID, approverID, &expiresAt); err != nil {
-			log.Printf("JIT approve: AssignRole failed: %v", err)
+			// (#847 R56) approve-side mirror of #179: the DB already says
+			// active, so a swallowed error would leave the user with ZERO
+			// bindings while the audit trail records success. Revert to
+			// pending, audit failure, and 500 instead of faking active.
+			log.Printf("JIT approve: AssignRole failed (%v); reverting request to pending", err)
+			if rerr := s.jitRepo.RevertToPending(r.Context(), reqID); rerr != nil {
+				log.Printf("JIT approve: revert to pending also failed: %v (request %s left active WITHOUT role binding - manual reconciliation needed)", rerr, reqID)
+			}
+			s.publishAuditEvent("jit.approve", "failure", "jit_request", reqID, tc.TenantID)
+			writeJSONError(w, http.StatusInternalServerError, "failed to bind role; approval reverted to pending")
+			return
 		}
 	}
 

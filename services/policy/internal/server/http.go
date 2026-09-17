@@ -23,7 +23,6 @@ import (
 	"github.com/ggid/ggid/pkg/httputil"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/policy/internal/domain"
-	"github.com/ggid/ggid/services/policy/internal/repository"
 	"github.com/ggid/ggid/services/policy/internal/service"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,7 +46,7 @@ type HTTPServer struct {
 	evaluator      *service.Evaluator
 	auditPublisher *audit.Publisher
 	campaignRepo   *CampaignRepo
-	jitRepo        *repository.JITRequestRepository
+	jitRepo        jitRequestStore // (#847 R56) interface seam; prod injects repository.JITRequestRepository via SetJITRepo (jit_handler.go)
 	policyMap      *policyMapRepo
 	pdpRepo        *pdpRepo
 	riskRepo       *riskRepo
@@ -984,7 +983,7 @@ func (s *HTTPServer) listRoles(w http.ResponseWriter, r *http.Request) {
 		result[i] = roleToJSON(role)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"roles":       result,
+		"roles": result,
 		// (#821 R46) total was len(result) - the CURRENT PAGE count, while
 		// the platform canon (#362) makes total the corpus total, so clients
 		// computing pages = total/page_size always got 1 here. Renamed to the
@@ -996,7 +995,7 @@ func (s *HTTPServer) listRoles(w http.ResponseWriter, r *http.Request) {
 		"next_offset": page * pageSize,
 		// (#821 R46) len==pageSize && len>=pageSize is a constant-true
 		// rewording of len==pageSize.
-		"has_more":    len(result) == pageSize,
+		"has_more": len(result) == pageSize,
 	})
 }
 

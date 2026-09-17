@@ -83,11 +83,12 @@ SELECT * FROM schema_migrations ORDER BY version;
 ### Running Migrations
 
 ```bash
-# Check current migration version
-bash deploy/migrate.sh status
+# (#845 R56) migrate.sh replays deploy/migrations with schema_migrations
+# bookkeeping - there are no status/up subcommands. Check applied versions:
+psql "$GGID_DATABASE_URL" -c "SELECT * FROM schema_migrations ORDER BY version"
 
-# Apply pending migrations (forward-only)
-bash deploy/migrate.sh up
+# Apply pending migrations (forward-only, idempotent - skips applied versions)
+bash deploy/migrate.sh
 
 # In Docker Compose, migrations run automatically via init container
 docker compose up -d
@@ -273,7 +274,7 @@ breaking changes. Use this checklist to prepare.
 - [ ] Stop all GGID services (`docker compose down` or `kubectl scale --replicas=0`)
 - [ ] Backup database (point-in-time snapshot)
 - [ ] Pull v1.0 images (`docker pull ghcr.io/ggid/gateway:v1.0.0`)
-- [ ] Run migrations (`bash deploy/migrate.sh up`)
+- [ ] Run migrations (`bash deploy/migrate.sh` - idempotent, replays deploy/migrations in numeric order)
 - [ ] Verify migrations applied (`SELECT * FROM schema_migrations ORDER BY version`)
 - [ ] Start services (`docker compose up -d`)
 - [ ] Run health checks (`curl localhost:8080/healthz`)

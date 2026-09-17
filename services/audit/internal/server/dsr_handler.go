@@ -27,14 +27,16 @@ var (
 //
 // (#149 R60) GDPR data-subject requests were kept ONLY in the in-memory
 // map: restart wiped every Art.15-20 request and 3 helm replicas held
-// disjoint sets, while migration 024 had already shipped the
-// dsr_requests table and the repo layer (StoreDSR/ListDSRs) was never
-// called (and routed through the generic JSONB path whose `data`
-// column the typed table does not even have). The pool-backed paths
-// below use the TYPED columns; the map remains only as the pool==nil
-// dev fallback. Migration 024 stays the source of truth (the
-// EnsureSchema duplicate in memory_map_repo2 is aligned but
-// non-authoritative).
+// disjoint sets. The pool-backed paths below use the TYPED columns; the
+// map remains only as the pool==nil dev fallback.
+//
+// (#846 R56) converged on the 018_data_governance shape (id UUID PK,
+// user_id UUID): migration 024's id-TEXT block is IF NOT EXISTS and lands
+// after 018 in the numeric order, so on the main deployment track the
+// table has ALWAYS been 018-shaped - the old "dsr-" prefixed TEXT ids
+// 22P02'd on every INSERT (GDPR create path dead). 018 is the single
+// schema truth; the EnsureSchema mirrors (memory_map_repo2 here, identity
+// data_gov_repo) are aligned but non-authoritative.
 func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
@@ -62,15 +64,23 @@ func (s *HTTPServer) handleDSR(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "user_id required")
 			return
 		}
+		// (#846 R56) dsr_requests.user_id is a UUID column in the 018 shape;
+		// free text would 22P02 at INSERT. Validate the contract up front.
+		if _, err := uuid.Parse(req.UserID); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "user_id must be a UUID")
+			return
+		}
 		now := time.Now().UTC()
-		dsr := &DSRRequest{ID: "dsr-" + uuid.New().String()[:8], Type: req.Type, UserID: req.UserID, Status: "pending", DueDate: now.Add(30 * 24 * time.Hour), CreatedAt: now}
+		// (#846 R56) id column is UUID PK (018 shape) - "dsr-"-prefixed TEXT
+		// ids can never persist on the main deployment track.
+		dsr := &DSRRequest{ID: uuid.New().String(), Type: req.Type, UserID: req.UserID, Status: "pending", DueDate: now.Add(30 * 24 * time.Hour), CreatedAt: now}
 		if s.pool != nil {
 			tenantID, ok := resolveValidatedTenant(w, r)
 			if !ok {
 				return
 			}
-			// DueDate has no dedicated column (migration 024); the GDPR
-			// 30-day SLA rides in the details JSONB.
+			// DueDate has no dedicated column (018 shape); the GDPR 30-day SLA
+			// rides in the details JSONB.
 			details, _ := json.Marshal(map[string]any{"due_date": dsr.DueDate})
 			if err := s.pool.QueryRow(r.Context(),
 				`INSERT INTO dsr_requests (id, tenant_id, user_id, request_type, status, details)

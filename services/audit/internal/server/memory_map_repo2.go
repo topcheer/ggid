@@ -37,11 +37,19 @@ func (r *auditMemoryMapRepo2) EnsureSchema(ctx context.Context) error {
 			response_code INT, attempts INT DEFAULT 0, error TEXT,
 			created_at TIMESTAMPTZ DEFAULT now()
 		);
+		-- (#846 R56) converged on the 018_data_governance shape: migration
+		-- 024's id-TEXT block is IF NOT EXISTS and lands after 018 in the
+		-- numeric order, so the main deployment track table is UUID-shaped.
 		CREATE TABLE IF NOT EXISTS dsr_requests (
-			id TEXT PRIMARY KEY, tenant_id UUID, user_id TEXT,
-			request_type TEXT DEFAULT 'access', status TEXT DEFAULT 'pending',
-			details JSONB DEFAULT '{}', completed_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT now()
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			tenant_id UUID NOT NULL, user_id UUID NOT NULL,
+			request_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+			details JSONB DEFAULT '{}',
+			handled_by UUID, handled_at TIMESTAMPTZ, result_data JSONB,
+			completed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
+		CREATE INDEX IF NOT EXISTS idx_dsr_tenant ON dsr_requests(tenant_id, status, created_at DESC);
 		CREATE TABLE IF NOT EXISTS collect_schedules (
 			id TEXT PRIMARY KEY, tenant_id UUID, name TEXT, source TEXT,
 			interval_minutes INT DEFAULT 60, enabled BOOLEAN DEFAULT TRUE,

@@ -160,6 +160,19 @@ func (r *JITRequestRepository) Reject(ctx context.Context, id, approverID uuid.U
 	return err
 }
 
+// RevertToPending undoes an Approve whose role binding failed (#847 R56):
+// back to pending so the request can be re-approved after the transient
+// failure instead of drifting as active-without-binding.
+func (r *JITRequestRepository) RevertToPending(ctx context.Context, id uuid.UUID) error {
+	if r.pool == nil {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE jit_requests SET status = 'pending', approver_id = NULL, approved_at = NULL, activated_at = NULL, expires_at = NULL, updated_at = now()
+		WHERE id = $1 AND status = 'active'`, id)
+	return err
+}
+
 func (r *JITRequestRepository) Revoke(ctx context.Context, id uuid.UUID, reason string) error {
 	if r.pool == nil {
 		return nil
