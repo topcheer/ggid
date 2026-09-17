@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -497,7 +498,12 @@ func main() {
 	if grpcAddr == "" {
 		grpcAddr = ":50052"
 	}
-	var grpcServerRef *grpc.Server
+	// (#830 R49) ref written in this goroutine (:509/:531) and read by main
+	// at shutdown (:559+) with no synchronization - data race per the Go
+	// memory model; a stale nil skipped gRPC shutdown entirely. atomic for
+	// the happens-before edge; the value is a *grpc.Server (never nil when
+	// stored).
+	var grpcServerRef atomic.Pointer[grpc.Server]
 	go func() {
 		lis, err := net.Listen("tcp", grpcAddr)
 		if err != nil {
@@ -506,7 +512,7 @@ func main() {
 		}
 
 		grpcServer := grpc.NewServer(middleware.SecureGRPCOpts(mwSecret)...)
-		grpcServerRef = grpcServer
+		grpcServerRef.Store(grpcServer)
 
 		// TLS support: when GRPC_TLS_ENABLED=true, attempt TLS credentials.
 		if os.Getenv("GRPC_TLS_ENABLED") == "true" {
@@ -528,7 +534,7 @@ func main() {
 						return
 					}
 					grpcServer = grpc.NewServer(append(middleware.SecureGRPCOpts(mwSecret), grpc.Creds(creds))...)
-					grpcServerRef = grpcServer // sync ref so GracefulStop targets the right server
+					grpcServerRef.Store(grpcServer) // sync ref so GracefulStop targets the right server
 					log.Printf("Auth gRPC: TLS enabled (cert=%s)", certFile)
 				}
 			}
@@ -556,15 +562,15 @@ func main() {
 	})
 
 	// Graceful stop gRPC server first (allows in-flight requests to complete).
-	if grpcServerRef != nil {
+	if gs := grpcServerRef.Load(); gs != nil {
 		// (#464 R259) bounded GracefulStop (oauth pattern; see audit cmd)
 		// - a hung long-lived RPC would block shutdownMgr.Execute() forever.
 		done := make(chan struct{})
-		go func() { grpcServerRef.GracefulStop(); close(done) }()
+		go func() { gs.GracefulStop(); close(done) }()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			grpcServerRef.Stop()
+			gs.Stop()
 		}
 		log.Println("Auth gRPC server stopped")
 	}
