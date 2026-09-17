@@ -151,9 +151,13 @@ func (s *HTTPServer) calculatePostureDimensions(tenantID uuid.UUID) (postureDime
 			(SELECT count(*) FROM sessions WHERE tenant_id = $1 AND revoked_at IS NOT NULL AND revoked_at > now() - interval '24 hours'),
 			(SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action = 'user.login' AND result = 'failure' AND created_at > now() - interval '24 hours'),
 			(SELECT count(DISTINCT ip_address) FROM audit_events WHERE tenant_id = $1 AND created_at > now() - interval '24 hours' AND ip_address IS NOT NULL),
-			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'type' = 'tamper_detected' AND data->>'status' = 'open'),
-			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'status' IN ('open','investigating')),
-			(SELECT count(*) FROM audit_incidents WHERE tenant_id = $1 AND data->>'severity' = 'critical' AND data->>'status' = 'open')`,
+			-- (#854 R59) audit_incidents has NO tenant_id column (shape =
+			-- id/data JSONB/created_at via EnsureSchema) - the bare-column
+			-- predicate 42703'd every request. JSONB predicate + ::text cast
+			-- (uuid param) rides the (data->>'tenant_id') expression index.
+			(SELECT count(*) FROM audit_incidents WHERE data->>'tenant_id' = $1::text AND data->>'type' = 'tamper_detected' AND data->>'status' = 'open'),
+			(SELECT count(*) FROM audit_incidents WHERE data->>'tenant_id' = $1::text AND data->>'status' IN ('open','investigating')),
+			(SELECT count(*) FROM audit_incidents WHERE data->>'tenant_id' = $1::text AND data->>'severity' = 'critical' AND data->>'status' = 'open')`,
 		tenantID).Scan(&totalUsers, &mfaUsers, &inactiveUsers, &activeSessions,
 		&revokedToday, &failedLogins, &uniqueIPs, &tamperIssues,
 		&openIncidents, &highSeverityThreats)
