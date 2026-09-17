@@ -213,10 +213,13 @@ func main() {
 		// (#507 R295) inline recover removed - the pkg/middleware version
 		// carries the headersSent guard (panic-after-flush: log only,
 		// never append the 500 envelope into a partial body).
-		Handler: middleware.PanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#825 R47) RequestID joins PanicRecovery (auth/identity/oauth
+		// canon): direct-connect (#410-family) requests previously had no
+		// request_id, so error envelopes and logs had no correlation key.
+		Handler: middleware.PanicRecovery(middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			relayMux.ServeHTTP(w, r)
-		})),
+		}))),
 	}
 
 	go func() {
