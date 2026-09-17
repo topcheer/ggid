@@ -68,6 +68,15 @@ func handleJWKSRotateWithKP(w http.ResponseWriter, r *http.Request, kp *service.
 
 // handleJWKSRotationStatusWithKP handles GET /api/v1/oauth/jwks/rotation-status.
 func handleJWKSRotationStatusWithKP(w http.ResponseWriter, r *http.Request, kp *service.RotatingKeyProvider) {
+	// (#864 R65) rotation telemetry (active/previous kid + grace window)
+	// follows the same key-rotation-is-platform-level policy as the rotate
+	// sibling: requireVerifiedAdmin + the gateway platformOnlyPaths entry.
+	// The grace window is a replay-reconnaissance signal for stale-key
+	// tokens, so it is not for any authenticated caller.
+	if !requireVerifiedAdmin(r) {
+		writeJSONError(w, r, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return

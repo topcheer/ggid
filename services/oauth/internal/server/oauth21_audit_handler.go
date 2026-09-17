@@ -36,6 +36,14 @@ type OAuth21AuditResult struct {
 
 func handleOAuth21Audit(oauthSvc *service.OAuthService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// (#864 R65) the audit enumerates every client in the tenant with
+		// its security posture (grant-type risks, redirect URI defects,
+		// risk levels) - the #862 gate family member that was still bare.
+		// Mirror the token-events/revocation-stats/families precedent.
+		if !hasAdminScopeHeader(r) {
+			writeJSONError(w, r, http.StatusForbidden, "admin scope required")
+			return
+		}
 		if r.Method != http.MethodGet {
 			writeJSONError(w, r, http.StatusMethodNotAllowed, "method not allowed")
 			return

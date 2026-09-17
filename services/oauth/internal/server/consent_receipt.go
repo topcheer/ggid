@@ -86,6 +86,19 @@ func handleConsentReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#865 R65) SECURITY: verify ownership BEFORE serving - the sibling
+	// revoke leg got this in the R-cron P1-3 BOLA fix (server.go:4082) but
+	// this read leg stayed open: knowing a consent ID returned someone
+	// else's GDPR receipt (user_id/client_id/data_categories/third_parties).
+	// The receipt store has no tenant column, so user-level ownership via
+	// the gateway-injected X-User-ID is the enforceable check. A mismatch
+	// answers 404 (no existence oracle).
+	userID := r.Header.Get("X-User-ID")
+	if userID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "authentication required"}})
+		return
+	}
+
 	// Extract consent ID from path: /api/v1/oauth/consent/{id}/receipt
 	pathParts := splitPath(r.URL.Path)
 	if len(pathParts) < 6 {
@@ -97,13 +110,19 @@ func handleConsentReceipt(w http.ResponseWriter, r *http.Request) {
 	if mapRepoVar != nil {
 		data, err := mapRepoVar.Get(r.Context(), "oauth_consent_receipts", consentID)
 		if err == nil {
+			if owner, _ := data["user_id"].(string); owner != userID {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "consent receipt not found"})
+				return
+			}
 			writeJSON(w, http.StatusOK, data)
 			return
 		}
 	}
 	if v, ok := receiptCache.Load(consentID); ok {
-		writeJSON(w, http.StatusOK, v)
-		return
+		if rr, ok2 := v.(*ConsentReceipt); ok2 && rr.UserID == userID {
+			writeJSON(w, http.StatusOK, rr)
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusNotFound, map[string]any{"error": "consent receipt not found"})

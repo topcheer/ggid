@@ -110,6 +110,9 @@ func newTestOAuthService(clients []*domain.OAuthClient) *service.OAuthService {
 
 func newTestRequest(method, path string, body []byte) *http.Request {
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	// (#864 R65) the audit handler is admin-gated now; these tests exercise
+	// the audit logic, not the gate, so inject the gateway-verified scope.
+	req.Header.Set("X-Scopes", "tenant:admin")
 	tc := &tenant.Context{TenantID: uuid.MustParse("00000000-0000-0000-0000-000000000001")}
 	req = req.Clone(tenant.WithContext(req.Context(), tc))
 	return req
