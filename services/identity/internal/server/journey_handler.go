@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
 )
@@ -97,15 +99,25 @@ func (r *journeyRepo) Create(ctx context.Context, j *JourneyDefinition) error {
 	return err
 }
 
+// errJourneyNotFound (#851 R58): the ONLY not-found signal - Get used to
+// fold every Scan failure (conn drop, ctx timeout, type mismatch) into
+// "not found", so infra faults surfaced as 404s with zero 5xx signal.
+var errJourneyNotFound = stderrors.New("journey not found")
+
 func (r *journeyRepo) Get(ctx context.Context, id, tenantID string) (*JourneyDefinition, error) {
 	if r.pool == nil {
-		return nil, fmt.Errorf("not found")
+		return nil, errJourneyNotFound
 	}
 	row := r.pool.QueryRow(ctx,
 		`SELECT id, tenant_id::text, name, description, definition, status, created_at, updated_at FROM journeys WHERE id = $1 AND tenant_id = $2`, id, tenantID)
 	var j JourneyDefinition
 	if err := row.Scan(&j.ID, &j.TenantID, &j.Name, &j.Description, &j.Definition, &j.Status, &j.CreatedAt, &j.UpdatedAt); err != nil {
-		return nil, fmt.Errorf("not found")
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			return nil, errJourneyNotFound
+		}
+		// (#851 R58) real read failures must stay 5xx-visible, not folded
+		// into a phantom 404.
+		return nil, fmt.Errorf("journey get: %w", err)
 	}
 	return &j, nil
 }
@@ -130,7 +142,10 @@ func (r *journeyRepo) List(ctx context.Context, tenantID, status string) ([]*Jou
 	for rows.Next() {
 		var j JourneyDefinition
 		if err := rows.Scan(&j.ID, &j.TenantID, &j.Name, &j.Description, &j.Definition, &j.Status, &j.CreatedAt, &j.UpdatedAt); err != nil {
-			continue
+			// (#851 R58) a dropped row silently under-reports journeys;
+			// fail the list instead of hiding the corruption (#587
+			// precedent - the consumer already maps this to a logged 500).
+			return nil, fmt.Errorf("journey list scan: %w", err)
 		}
 		result = append(result, &j)
 	}
@@ -297,7 +312,11 @@ func (h *HTTPHandler) journeyGet(w http.ResponseWriter, r *http.Request, id stri
 		var err error
 		j, err = h.journeyRepo.Get(r.Context(), id, tenantID)
 		if err != nil {
-			writeJSONError(w, http.StatusNotFound, "journey not found")
+			if stderrors.Is(err, errJourneyNotFound) {
+				writeJSONError(w, http.StatusNotFound, "journey not found")
+			} else {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load journey")
+			}
 			return
 		}
 	}
@@ -379,7 +398,15 @@ func (h *HTTPHandler) journeyDryRun(w http.ResponseWriter, r *http.Request, id s
 	if h.journeyRepo != nil {
 		var err error
 		j, err = h.journeyRepo.Get(r.Context(), id, h.callerTenantID(r))
-		if err != nil || j == nil {
+		if err != nil {
+			if stderrors.Is(err, errJourneyNotFound) {
+				writeJSONError(w, http.StatusNotFound, "journey not found")
+			} else {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load journey")
+			}
+			return
+		}
+		if j == nil {
 			writeJSONError(w, http.StatusNotFound, "journey not found")
 			return
 		}

@@ -1938,6 +1938,11 @@ func (h *HTTPHandler) handleUserPermissions(ctx context.Context, userID uuid.UUI
 		ORDER BY p.resource_type, p.action
 	`, userID, tenantID)
 	if err != nil {
+		// (#852 R58) this endpoint feeds the auth service's JWT scope
+		// population - an empty 200 here silently shrinks issued tokens.
+		// Keep the degrade (fail-closed would break the login chain) but it
+		// must leave an Error record behind (#307 pattern).
+		slog.Error("user permissions PG read failed - degrading to empty permissions (JWT scopes will shrink)", "error", err, "user_id", userID, "source", "pg-degraded")
 		writeJSON(w, http.StatusOK, map[string]any{"permissions": []any{}})
 		return
 	}
@@ -1953,6 +1958,9 @@ func (h *HTTPHandler) handleUserPermissions(ctx context.Context, userID uuid.UUI
 	for rows.Next() {
 		var p apiPerm
 		if err := rows.Scan(&p.Key, &p.ResourceType, &p.Action, &p.Description); err != nil {
+			// (#852 R58) a dropped permission row silently narrows the JWT
+			// scopes derived from this response - log it loudly.
+			slog.Error("user permissions row scan failed - permission omitted from response", "error", err, "user_id", userID)
 			continue
 		}
 		perms = append(perms, p)

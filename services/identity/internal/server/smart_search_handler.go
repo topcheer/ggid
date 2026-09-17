@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -97,6 +98,10 @@ func (h *HTTPHandler) handleSmartSearch(w http.ResponseWriter, r *http.Request) 
 		PageSize: 100, Offset: 0, Search: query,
 	})
 	if err != nil || result == nil {
+		// (#852 R58, #307 pattern) DB fault must not be indistinguishable
+		// from a genuinely empty result set - degrading to an empty 200 is
+		// fine, but only with a log record.
+		slog.Warn("smart search PG read failed - degrading to empty results", "error", err, "source", "pg-degraded")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"query":   query,
 			"results": []searchResult{},
