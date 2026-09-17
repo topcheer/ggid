@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/ggid/ggid/services/org/internal/repository"
 	"github.com/google/uuid"
@@ -1294,5 +1295,42 @@ func TestCountPassthroughs_R816(t *testing.T) {
 	}
 	if n, err := os.CountChildren(context.Background(), uuid.Nil, uuid.Nil); err != nil || n != 0 {
 		t.Errorf("CountChildren passthrough: got (%d,%v)", n, err)
+	}
+}
+
+// (#849 R57) the race loser: repo.Create maps the unique-index conflict to
+// AlreadyExists - Invite used to Wrap it into ErrInternal (500). It must
+// pass through so the concurrent duplicate invite surfaces as 409.
+func TestMembershipService_Invite_AlreadyExistsPassthrough_R849(t *testing.T) {
+	uid := uuid.New()
+	repo := &mockMemberRepo{createErr: ggiderrors.AlreadyExists("membership", uid.String())}
+	svc := NewMembershipService(repo)
+
+	_, err := svc.Invite(context.Background(), &domain.Membership{
+		UserID: uid, TenantID: uuid.New(), OrgID: uuid.New(),
+	})
+	if err == nil {
+		t.Fatal("expected AlreadyExists from race-loser path")
+	}
+	ge, ok := err.(*ggiderrors.GGIDError)
+	if !ok {
+		t.Fatalf("error must stay a *GGIDError (409 semantics), got %T: %v", err, err)
+	}
+	if ge.Code != ggiderrors.ErrAlreadyExists {
+		t.Fatalf("code must be ErrAlreadyExists, got %v", ge.Code)
+	}
+}
+
+// (#849 R57) non-conflict repo errors must still wrap into ErrInternal.
+func TestMembershipService_Invite_GenericRepoErrorStillWrapped_R849(t *testing.T) {
+	repo := &mockMemberRepo{createErr: errors.New("connection refused")}
+	svc := NewMembershipService(repo)
+
+	_, err := svc.Invite(context.Background(), &domain.Membership{
+		UserID: uuid.New(), TenantID: uuid.New(), OrgID: uuid.New(),
+	})
+	ge, ok := err.(*ggiderrors.GGIDError)
+	if !ok || ge.Code != ggiderrors.ErrInternal {
+		t.Fatalf("generic failure must wrap into ErrInternal, got %T %v", err, err)
 	}
 }
