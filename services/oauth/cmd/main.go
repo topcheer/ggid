@@ -99,7 +99,11 @@ func main() {
 	defer cancel()
 
 	// Start cleanup goroutine for expired tokens, auth codes, and id-token records.
-	go startTokenCleanup(ctx, os.Getenv("DATABASE_URL"))
+	// (#829 R49) cleanup previously read DATABASE_URL env directly while the
+	// server pool reads the -db-url flag (cfg.Database.URL) - env unset
+	// silently disabled cleanup, env+flag divergence cleaned the WRONG
+	// database. Same source as the server pool now.
+	go startTokenCleanup(ctx, cfg.Database.URL)
 
 	if err := srv.Run(ctx); err != nil {
 		log.Fatalf("oauth server error: %v", err)
