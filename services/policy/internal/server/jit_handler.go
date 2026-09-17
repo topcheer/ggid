@@ -241,7 +241,11 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 		return
 	}
 
-	expiresAt := time.Now().Add(time.Duration(jitReq.DurationMin) * time.Minute)
+	// (#836 R51) single UTC computation, reused verbatim for BOTH the
+	// AssignRole expiry and the response - the old code took time.Now()
+	// twice (response vs grant drifted by processing latency) in local
+	// time, serialized as RFC3339Nano with a local offset.
+	expiresAt := time.Now().UTC().Add(time.Duration(jitReq.DurationMin) * time.Minute)
 
 	// SECURITY: Prevent granting instance-level system roles via JIT.
 	// Check BEFORE committing DB approval to avoid irreconcilable state.
@@ -289,16 +293,16 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 		return
 	}
 
-	// Bind the role temporarily (expires_at set via UserRole).
+	// Bind the role temporarily (expires_at set via UserRole) - reuses the
+	// SAME expiresAt the response reports (#836 R51).
 	if s.roleSvc != nil {
-		expiresAt := time.Now().Add(time.Duration(jitReq.DurationMin) * time.Minute)
 		if err := s.roleSvc.AssignRole(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID, approverID, &expiresAt); err != nil {
 			log.Printf("JIT approve: AssignRole failed: %v", err)
 		}
 	}
 
 	s.publishAuditEvent("jit.approve", "success", "jit_request", reqID, tc.TenantID)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "active", "expires_at": expiresAt})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "active", "expires_at": expiresAt.Format(time.RFC3339)}) // (#836 R51) second-precision canon, matches elevate
 }
 
 func (s *HTTPServer) jitReject(w http.ResponseWriter, r *http.Request, reqID uuid.UUID) {
