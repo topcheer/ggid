@@ -267,9 +267,19 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		tenantID, _ := TenantIDFromRequest(r)
-		if tenantID == "" {
-			tenantID = "anonymous"
+		// (#831 R50) the raw tenant hint is spoofable (any authenticated-less
+		// request can mint a fresh random X-Tenant-ID uuid) - keying the
+		// bucket on it let each brute-force login attempt land in a BRAND
+		// NEW bucket, defeating pre-auth rate limiting entirely. Only a
+		// VERIFIED tenant (set after JWT validation) narrows the key;
+		// everything else shares one anonymous bucket per IP. Third
+		// minting-family fix after #123 R51 (X-Real-IP) and #789 R33
+		// (sysconfig borrow).
+		tenantID := "anonymous"
+		if TenantVerifiedFromRequest(r) {
+			if tid, _ := TenantIDFromRequest(r); tid != "" {
+				tenantID = tid
+			}
 		}
 
 		ip := ClientIP(r)

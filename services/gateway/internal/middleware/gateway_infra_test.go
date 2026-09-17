@@ -491,6 +491,7 @@ func TestTenantBucketLimiter_PerTenantIsolation(t *testing.T) {
 	// Tenant 1 uses the only token
 	req1 := httptest.NewRequest("GET", "/api/v1/test", nil)
 	ctx1 := context.WithValue(req1.Context(), TenantIDKey, "t1")
+	ctx1 = context.WithValue(ctx1, TenantVerifiedKey, true) // (#831 R50) only verified tenants get per-tenant buckets
 	req1 = req1.WithContext(ctx1)
 	rr1 := httptest.NewRecorder()
 	handler.ServeHTTP(rr1, req1)
@@ -498,6 +499,7 @@ func TestTenantBucketLimiter_PerTenantIsolation(t *testing.T) {
 	// Tenant 2 should still have their own bucket
 	req2 := httptest.NewRequest("GET", "/api/v1/test", nil)
 	ctx2 := context.WithValue(req2.Context(), TenantIDKey, "t2")
+	ctx2 = context.WithValue(ctx2, TenantVerifiedKey, true) // (#831 R50)
 	req2 = req2.WithContext(ctx2)
 	rr2 := httptest.NewRecorder()
 	handler.ServeHTTP(rr2, req2)
