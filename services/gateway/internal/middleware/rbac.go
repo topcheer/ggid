@@ -30,21 +30,22 @@ func AdminOnly(next http.Handler) http.Handler {
 // defaultAdminPrefixes is the hardcoded admin-endpoint list, kept as a
 // fallback when the dynamic RBAC resolver has no data (ADR-dynamic-rbac).
 var defaultAdminPrefixes = []string{
-	"/api/v1/users",            // User CRUD (except /me which is public-ish)
-	"/api/v1/audit/",           // Audit events
-	"/api/v1/policies",         // Policy management
-	"/api/v1/policy/",          // Policy service mounts singular paths (P1 gap)
-	"/api/v1/sod",              // (#181 R72) SoD bare alias - authoritative gate (AdminOnlyPaths copy landed in 5c5267678; this edit was lost to an atomic multi-edit rollback then)
-	"/api/v1/soar/",            // (#761 R497) SOAR bare alias (playbook CRUD delegating to ITDR handlers) - the original mount /api/v1/audit/itdr/playbooks is gated via "/api/v1/audit/", but the alias wired in #757 escaped; whole family is admin CRUD with no any-auth exception, mirror the SoD precedent above
-	"/api/v1/webhooks",         // Webhook CRUD
-	"/api/v1/oauth/clients",    // OAuth client management
-	"/api/v1/roles",            // Role management (listing is OK for all, but POST/DELETE need admin)
-	"/api/v1/admin/",           // Admin dashboard
-	"/api/v1/settings/",        // System settings
-	"/api/v1/system/",          // System management
-	"/api/v1/tenants",          // Tenant management (except resolve which is public)
-	"/api/v1/impersonate",      // Impersonation (platform admin only)
-	"/api/v1/auth/impersonate", // Auth service impersonation endpoint
+	"/api/v1/users",                 // User CRUD (except /me which is public-ish)
+	"/api/v1/audit/",                // Audit events
+	"/api/v1/policies",              // Policy management
+	"/api/v1/policy/",               // Policy service mounts singular paths (P1 gap)
+	"/api/v1/sod",                   // (#181 R72) SoD bare alias - authoritative gate (AdminOnlyPaths copy landed in 5c5267678; this edit was lost to an atomic multi-edit rollback then)
+	"/api/v1/soar/",                 // (#761 R497) SOAR bare alias (playbook CRUD delegating to ITDR handlers) - the original mount /api/v1/audit/itdr/playbooks is gated via "/api/v1/audit/", but the alias wired in #757 escaped; whole family is admin CRUD with no any-auth exception, mirror the SoD precedent above
+	"/api/v1/webhooks",              // Webhook CRUD
+	"/api/v1/oauth/clients",         // OAuth client management
+	"/api/v1/oauth/token-families/", // (#862 R62) rotation-chain telemetry (token_id/rotated_to/theft_detected per refresh family, no tenant filter in store) - same data class as token-events (#190 R75), was the only ungated member of the oauth telemetry family
+	"/api/v1/roles",                 // Role management (listing is OK for all, but POST/DELETE need admin)
+	"/api/v1/admin/",                // Admin dashboard
+	"/api/v1/settings/",             // System settings
+	"/api/v1/system/",               // System management
+	"/api/v1/tenants",               // Tenant management (except resolve which is public)
+	"/api/v1/impersonate",           // Impersonation (platform admin only)
+	"/api/v1/auth/impersonate",      // Auth service impersonation endpoint
 	// Admin-level management endpoints (self-service variants are in publicPaths)
 	"/api/v1/auth/enrollment/campaigns", // (#397 R205) campaign CRUD is admin config
 	"/api/v1/auth/mfa/factors",          // MFA factor configuration
