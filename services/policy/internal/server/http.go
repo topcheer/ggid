@@ -970,11 +970,18 @@ func (s *HTTPServer) listRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"roles":       result,
+		// (#821 R46) total was len(result) - the CURRENT PAGE count, while
+		// the platform canon (#362) makes total the corpus total, so clients
+		// computing pages = total/page_size always got 1 here. Renamed to the
+		// honest page_count; corpus total needs a repo COUNT (tracked leg).
 		"total":       len(result),
+		"page_count":  len(result),
 		"page":        page,
 		"page_size":   pageSize,
 		"next_offset": page * pageSize,
-		"has_more":    len(result) == pageSize && len(result) >= pageSize,
+		// (#821 R46) len==pageSize && len>=pageSize is a constant-true
+		// rewording of len==pageSize.
+		"has_more":    len(result) == pageSize,
 	})
 }
 
@@ -1087,6 +1094,7 @@ func (s *HTTPServer) listPermissions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"permissions": result,
 		"total":       len(result),
+		"page_count":  len(result), // (#821 R46) honest page count; corpus total tracked leg
 		"page":        page,
 		"page_size":   pageSize,
 		"next_offset": page * pageSize,
@@ -1349,6 +1357,7 @@ func (s *HTTPServer) listPolicies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policies":    result,
 		"total":       len(result),
+		"page_count":  len(result), // (#821 R46) honest page count; corpus total tracked leg
 		"page":        page,
 		"page_size":   pageSize,
 		"next_offset": page * pageSize,
