@@ -54,17 +54,27 @@ func (r *MembershipRepository) UserExistsForTenant(ctx context.Context, userID, 
 // Create inserts a new membership (invitation).
 func (r *MembershipRepository) Create(ctx context.Context, m *domain.Membership) error {
 	metaJSON, _ := json.Marshal(m.Metadata)
+	// (#849 R57) ON CONFLICT DO NOTHING against uq_memberships_live_scope
+	// (deploy 073 / org 000003): the pre-check in the service is advisory;
+	// the DB is the final arbiter so concurrent invites cannot both land.
 	query := `
 		INSERT INTO memberships (user_id, tenant_id, org_id, dept_id, team_id, title, status, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT DO NOTHING
 		RETURNING id, created_at`
 	status := m.Status
 	if status == "" {
 		status = domain.MembershipInvited
 	}
-	return r.db.QueryRow(ctx, query,
+	err := r.db.QueryRow(ctx, query,
 		m.UserID, m.TenantID, m.OrgID, m.DeptID, m.TeamID, m.Title, status, metaJSON,
 	).Scan(&m.ID, &m.JoinedAt)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		// Conflict target hit (bare DO NOTHING returns no row): the scope
+		// already holds an invited/active membership.
+		return errors.AlreadyExists("membership", m.UserID.String())
+	}
+	return err
 }
 
 // ExistsForScope reports whether the user already holds an invited or

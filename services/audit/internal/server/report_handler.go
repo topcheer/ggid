@@ -83,6 +83,22 @@ func (s *HTTPServer) handleReportGenerate(w http.ResponseWriter, r *http.Request
 	if req.Format == "" {
 		req.Format = "json"
 	}
+	// (#848 R57, extends #506 F5) framework/format had no validation:
+	// framework is echoed verbatim into the report JSON ("{"framework":""
+	// + framework + ""...") so quotes/backslashes injected arbitrary keys
+	// into an exported compliance artifact. Constrain to a conservative
+	// charset, and pin format to the enum the download/content switches
+	// actually implement.
+	if len(req.Framework) > 32 || !validReportFramework(req.Framework) {
+		writeJSONError(w, http.StatusBadRequest, "framework must be alphanumeric/dash/underscore, max 32 chars")
+		return
+	}
+	switch req.Format {
+	case "json", "csv", "pdf":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "format must be one of json, csv, pdf")
+		return
+	}
 	// (#506 R293) from_date/to_date were raw strings persisted verbatim:
 	// no parse, no order check, no length cap. Validate RFC3339 shape,
 	// from<=to, and a small length bound before persisting.
@@ -139,7 +155,14 @@ func (s *HTTPServer) handleReportDownload(w http.ResponseWriter, r *http.Request
 	}
 
 	var report *GeneratedReport
-	tenantUUID, _ := resolveValidatedTenant(w, r)
+	// (#848 R57) resolveValidatedTenant writes the error response on every
+	// false path - dropping ok let this handler continue with the nil UUID,
+	// query the store anyway and append a 404 envelope after the already-
+	// committed 400/403 (double write). Guard like the 27 other callers.
+	tenantUUID, ok := resolveValidatedTenant(w, r)
+	if !ok {
+		return
+	}
 	tenantIDStr := tenantUUID.String()
 	if s.memMapRepo2 != nil {
 		rows, err := s.memMapRepo2.ListJSONTenant(r.Context(), "audit_reports", tenantIDStr, 1000)
@@ -180,6 +203,21 @@ func (s *HTTPServer) handleReportDownload(w http.ResponseWriter, r *http.Request
 		w.Header().Set("Content-Disposition", "attachment; filename=\"report_"+report.ID+".json\"")
 		w.Write([]byte(report.Content))
 	}
+}
+
+// validReportFramework (#848 R57): conservative charset for the framework
+// name echoed into report JSON - alphanumeric, dash, underscore. Anything
+// else (quotes, backslashes, braces) could inject keys into the exported
+// compliance artifact.
+func validReportFramework(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func generateReportContent(framework, format string) string {

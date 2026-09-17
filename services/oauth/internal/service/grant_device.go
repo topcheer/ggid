@@ -16,23 +16,6 @@ import (
 )
 
 func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest) (*DeviceAuthorizationResponse, error) {
-	// SECURITY: Rate limit device code creation per client to prevent memory exhaustion DoS.
-	// Use a simple in-memory counter with cleanup via the device code expiry.
-	deviceCodeMu.Lock()
-	now := time.Now()
-	cutoff := now.Add(-time.Hour)
-	active := 0
-	for _, info := range deviceCodeStore {
-		if info.CreatedAt.After(cutoff) && info.ClientID == req.ClientID {
-			active++
-		}
-	}
-	if active >= 10 {
-		deviceCodeMu.Unlock()
-		return nil, fmt.Errorf("too many pending device authorization requests, please try again later")
-	}
-	deviceCodeMu.Unlock()
-
 	// SECURITY (R24 P1): Validate client_id exists and tenant is valid.
 	if req.ClientID == "" {
 		return nil, fmt.Errorf("client_id is required")
@@ -41,8 +24,8 @@ func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest
 		return nil, fmt.Errorf("tenant_id is required")
 	}
 
-	// (#413 R214) the comment above claimed client validation but the code
-	// only checked for a non-empty string: an attacker could initiate a
+	// (#413 R214) the comment below used to claim client validation but the
+	// code only checked for a non-empty string: an attacker could initiate a
 	// device flow with any registered PUBLIC client's client_id, get the
 	// victim to blindly approve (the console has no client identity to
 	// display), then poll with the same self-chosen client_id. Load the
@@ -74,7 +57,24 @@ func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest
 		ExpiresAt:  time.Now().Add(15 * time.Minute),
 	}
 
+	// SECURITY: Rate limit device code creation per client to prevent memory
+	// exhaustion DoS. (#850 R57) the count check and the store write are now
+	// ONE critical section: they used to bracket the GetClientByID DB
+	// round-trip, so N concurrent CreateDeviceAuthorization calls all saw
+	// active<10 and all wrote, blowing the per-client cap.
 	deviceCodeMu.Lock()
+	now := time.Now()
+	cutoff := now.Add(-time.Hour)
+	active := 0
+	for _, stored := range deviceCodeStore {
+		if stored.CreatedAt.After(cutoff) && stored.ClientID == req.ClientID {
+			active++
+		}
+	}
+	if active >= 10 {
+		deviceCodeMu.Unlock()
+		return nil, fmt.Errorf("too many pending device authorization requests, please try again later")
+	}
 	deviceCodeStore[deviceCode] = info
 	userCodeIndex[userCode] = deviceCode
 	deviceCodeMu.Unlock()
