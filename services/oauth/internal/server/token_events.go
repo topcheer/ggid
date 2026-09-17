@@ -120,10 +120,18 @@ func handleTokenEventStream(w http.ResponseWriter, r *http.Request) {
 				"scope":     evt.Scope,
 				"timestamp": evt.Timestamp.Format(time.RFC3339),
 			})
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			// (#810 R42) ignored write errors kept the handler spinning on a
+			// dead connection (holding the tokenSubs slot) until the client
+			// reconnected - with WriteTimeout no longer firing at 30s this
+			// window had no bound at all. Exit on the first failed write.
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return
+			}
 			flusher.Flush()
 		case <-heartbeat.C:
-			fmt.Fprintf(w, ": heartbeat\n\n")
+			if _, err := fmt.Fprintf(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

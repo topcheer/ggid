@@ -320,8 +320,16 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 			protectedHandler.ServeHTTP(w, r)
 		})))),
+		// (#810 R42) OAuth has a REAL long-lived SSE stream
+		// (/api/v1/oauth/token-events/stream, token_events.go). A 30s
+		// WriteTimeout killed every stream 30s in, and worse: the deadline
+		// expiring does NOT cancel the request context, so the handler kept
+		// spinning with every write silently failing while holding a tokenSubs
+		// slot. audit solved the same problem with a 10-minute bound (#507
+		// R294: "a short WriteTimeout would kill live streams; EventSource
+		// clients auto-reconnect when this fires"). Same treatment here.
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		WriteTimeout: 10 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
 
@@ -3951,8 +3959,6 @@ var oauthRelayWhitelist = []string{
 	"/healthz", "/health", "/metrics", "/readyz",
 	"/oauth/", "/.well-known/", "/saml/",
 }
-
-
 
 // Dynamic Client Registration (RFC 7591)
 
