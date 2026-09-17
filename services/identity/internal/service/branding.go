@@ -171,6 +171,8 @@ func (bs *BrandingStore) EnsureBrandingTable(ctx context.Context) error {
 			tenant_id    UUID,
 			logo_url     TEXT,
 			primary_color TEXT,
+			custom_domain TEXT,
+			css          TEXT,
 			config       JSONB NOT NULL DEFAULT '{}'::jsonb,
 			updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			PRIMARY KEY (id)
