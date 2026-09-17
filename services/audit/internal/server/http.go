@@ -2083,7 +2083,9 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 				if whSecret != "" {
 					mac := hmac.New(sha256.New, []byte(whSecret))
 					mac.Write(payload)
-					req.Header.Set("X-GGID-Signature", hex.EncodeToString(mac.Sum(nil)))
+					// (#811 R43) bare hex here too - platform wire format is
+					// "sha256="+hex (pkg/webhook signature.go, #533 R31).
+					req.Header.Set("X-GGID-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 				}
 				resp, err := noRedirectClient.Do(req)
 				if err != nil {

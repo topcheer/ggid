@@ -422,7 +422,11 @@ func (e *Engine) sendHTTP(ctx context.Context, ep *Endpoint, eventType string, p
 	}
 	mac := hmac.New(sha256.New, []byte(ep.Secret))
 	mac.Write(body)
-	sig := hex.EncodeToString(mac.Sum(nil))
+	// (#811 R43) platform wire format is "sha256="+hex (pkg/webhook
+	// signature.go, #533 R31) - the dispatcher and two other senders use the
+	// prefix; this engine sent bare hex, which a strict GitHub-style
+	// verifier rejects. Align to the documented format.
+	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	req.Header.Set("X-GGID-Signature", sig)
 
 	resp, err := e.client.Do(req)
