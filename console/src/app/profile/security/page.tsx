@@ -3,7 +3,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { Fingerprint, Plus, Trash2, CheckCircle2, AlertCircle, Loader2, KeyRound } from "lucide-react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
+// (#813 R43) was NEXT_PUBLIC_API_BASE - a phantom variable no deployment
+// channel defines; the platform env (and every other page) is
+// NEXT_PUBLIC_API_URL (see lib/api-config.ts).
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;

@@ -47,8 +47,6 @@ spec:
               value: "https://ggid.iot2.win"
             - name: GGID_TENANT_ID
               value: "fb44ca98-2a8a-498b-a9b2-00fc014524ce"
-            - name: DEFAULT_SCOPES
-              value: "users:read,roles:read,audit:read"
           livenessProbe:
             httpGet:
               path: /healthz
