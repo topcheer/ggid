@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -141,13 +142,26 @@ func (r *secretRepo) List(ctx context.Context) ([]*SecretReference, error) {
 	return result, nil
 }
 
+// errSecretNotFound marks a zero-row rotation UPDATE (#866 R66): the
+// handler maps it to an honest 404 instead of a fabricated rotated_at.
+var errSecretNotFound = errors.New("secret not found")
+
 func (r *secretRepo) Rotate(ctx context.Context, name string) error {
 	if r.pool == nil {
 		return nil
 	}
 	now := time.Now().UTC()
-	_, err := r.pool.Exec(ctx, `UPDATE secret_references SET last_rotated=$2 WHERE name=$1`, name, now)
-	return err
+	ct, err := r.pool.Exec(ctx, `UPDATE secret_references SET last_rotated=$2 WHERE name=$1`, name, now)
+	if err != nil {
+		return err
+	}
+	// (#866 R66) a zero-row UPDATE must not read as rotation: an unknown
+	// secret name used to answer the same fresh rotated_at as a real one -
+	// a fabricated compliance signal (#433 family, no-op UPDATE branch).
+	if ct.RowsAffected() == 0 {
+		return errSecretNotFound
+	}
+	return nil
 }
 
 func (r *secretRepo) CheckHealth(ctx context.Context) map[string]any {
@@ -192,6 +206,12 @@ func (h *HTTPHandler) handleSecretsRotate(w http.ResponseWriter, r *http.Request
 	}
 	if h.secretRepo != nil {
 		if err := h.secretRepo.Rotate(r.Context(), name); err != nil {
+			if errors.Is(err, errSecretNotFound) {
+				// (#866 R66) unknown name answers an honest 404, not a fresh
+				// rotated_at over zero updated rows.
+				writeJSONError(w, http.StatusNotFound, "secret not found")
+				return
+			}
 			// (#433 R224) the fabricated rotated_at timestamp was a false
 			// compliance signal - rotation is a security-relevant success.
 			slog.Error("secret rotation failed", "error", err, "name", name)
