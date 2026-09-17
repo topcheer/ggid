@@ -120,6 +120,14 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 		w.Header().Set("X-Got-AuthReq-User", r.Header.Get("X-Auth-Request-User"))
 		w.Header().Set("X-Got-Roles", r.Header.Get("X-GGID-Roles"))
 		w.Header().Set("X-Got-Tenant", r.Header.Get("X-GGID-Tenant"))
+		// (#861 R61) echo the six identity headers the ZTNA leg used to
+		// forward verbatim to third-party upstreams.
+		w.Header().Set("X-Got-Impersonated", r.Header.Get("X-Impersonated"))
+		w.Header().Set("X-Got-Tenant-Verified", r.Header.Get("X-Tenant-Verified"))
+		w.Header().Set("X-Got-User-Scopes", r.Header.Get("X-User-Scopes"))
+		w.Header().Set("X-Got-User-Name", r.Header.Get("X-User-Name"))
+		w.Header().Set("X-Got-Tier", r.Header.Get("X-Tier"))
+		w.Header().Set("X-Got-API-Key", r.Header.Get("X-API-Key"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
@@ -151,6 +159,13 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 	req.Header.Set("Remote-Groups", "forged-admins")
 	req.Header.Set("X-Forwarded-Email", "forged@evil.example")
 	req.Header.Set("X-Auth-Request-User", "forged-authreq")
+	// (#861 R61) GGID identity vocabulary the ZTNA leg used to miss.
+	req.Header.Set("X-Impersonated", "admin")
+	req.Header.Set("X-Tenant-Verified", "true")
+	req.Header.Set("X-User-Scopes", "platform:admin")
+	req.Header.Set("X-User-Name", "forged-name")
+	req.Header.Set("X-Tier", "enterprise")
+	req.Header.Set("X-API-Key", "forged-key")
 	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{
 		Subject:  "user-123",
 		TenantID: "tenant-456",
@@ -184,6 +199,20 @@ func TestProtectedAppRouter_HeaderInjection(t *testing.T) {
 	}
 	if got := w.Header().Get("X-Got-AuthReq-User"); got != "" {
 		t.Errorf("X-Auth-Request-User must be stripped, got %q", got)
+	}
+	// (#861 R61) the six headers the shared spoofable list added to this
+	// leg must not reach the third-party upstream.
+	for name, got := range map[string]string{
+		"X-Impersonated":    w.Header().Get("X-Got-Impersonated"),
+		"X-Tenant-Verified": w.Header().Get("X-Got-Tenant-Verified"),
+		"X-User-Scopes":     w.Header().Get("X-Got-User-Scopes"),
+		"X-User-Name":       w.Header().Get("X-Got-User-Name"),
+		"X-Tier":            w.Header().Get("X-Got-Tier"),
+		"X-API-Key":         w.Header().Get("X-Got-API-Key"),
+	} {
+		if got != "" {
+			t.Errorf("%s must be stripped at the ZTNA leg, upstream saw %q", name, got)
+		}
 	}
 }
 
@@ -224,7 +253,7 @@ func TestProtectedApp_TenantlessTokenRejected(t *testing.T) {
 	req := httptest.NewRequest("GET", "/app/internal-echo/", nil)
 	req = req.WithContext(middleware.WithVerifiedClaims(req.Context(), middleware.JWTCClaims{
 		Subject: "user-123", Email: "a@example.com", // no TenantID
-		Roles:   []string{"admin"}, Scopes: []string{"openid"},
+		Roles: []string{"admin"}, Scopes: []string{"openid"},
 	}))
 	w := httptest.NewRecorder()
 	router.HandleRequest(w, req)
