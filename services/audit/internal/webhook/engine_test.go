@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -90,6 +91,13 @@ func TestSend_DeliverySuccess(t *testing.T) {
 	}
 	if receivedSig == "" {
 		t.Fatal("expected X-GGID-Signature header")
+	}
+	// (#811 R43) the engine used to send bare hex while the platform wire
+	// format is "sha256="+hex (pkg/webhook signature.go, #533 R31) - a strict
+	// GitHub-style verifier rejects bare hex. Pin the prefix so the fix
+	// cannot silently regress.
+	if !strings.HasPrefix(receivedSig, "sha256=") {
+		t.Fatalf("X-GGID-Signature must carry the sha256= prefix (platform format), got %q", receivedSig)
 	}
 }
 
