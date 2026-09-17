@@ -97,7 +97,11 @@ func (r *Registry) Find(name string) (*Tool, bool) {
 
 func hasAllScopes(have map[string]bool, need []string) bool {
 	// SECURITY: If RequiredScopes is nil, treat it as empty (no access allowed)
-	if need == nil {
+	// (#838 R52) an empty NON-nil slice ([]string{}) also means no scopes
+	// were declared - previously it fail-opened and any authenticated user
+	// could invoke the tool. A tool available to everyone must declare its
+	// scopes explicitly.
+	if len(need) == 0 {
 		return false
 	}
 	for _, s := range need {

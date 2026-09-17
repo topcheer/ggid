@@ -150,6 +150,16 @@ func (s *HTTPServer) handlePolicyAsCodeImport(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#837 R52) fourth batch of the #815-family escape: these three
+	// mutation endpoints persisted attacker-controlled policy data with NO
+	// admin-scope gate (any authenticated tenant member could write). The
+	// stores currently have zero readers, so this is latent - the gate
+	// lands BEFORE any consumer goes live.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	var req struct {
 		YAML string `json:"yaml"`
 		Name string `json:"name"`
@@ -409,6 +419,16 @@ func (s *HTTPServer) handleRoleMiningApply(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#837 R52) fourth batch of the #815-family escape: these three
+	// mutation endpoints persisted attacker-controlled policy data with NO
+	// admin-scope gate (any authenticated tenant member could write). The
+	// stores currently have zero readers, so this is latent - the gate
+	// lands BEFORE any consumer goes live.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	var req struct {
 		AnalysisID string `json:"analysis_id"`
 		RoleName   string `json:"role_name"`
@@ -507,6 +527,16 @@ func (s *HTTPServer) handleSoDMatrixToggle(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#837 R52) fourth batch of the #815-family escape: these three
+	// mutation endpoints persisted attacker-controlled policy data with NO
+	// admin-scope gate (any authenticated tenant member could write). The
+	// stores currently have zero readers, so this is latent - the gate
+	// lands BEFORE any consumer goes live.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	var req struct {
 		RuleID  string `json:"rule_id"`
 		Enabled *bool  `json:"enabled"`
