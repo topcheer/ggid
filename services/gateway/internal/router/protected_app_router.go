@@ -238,8 +238,14 @@ func (r *ProtectedAppRouter) HandleRequest(w http.ResponseWriter, req *http.Requ
 	// X-Device-ID / X-Device-JWT-ID were NOT in the strip list, and apps
 	// without an access_policy skipped evaluatePolicy's clear entirely -
 	// client-supplied values reached the third-party upstream verbatim.
+	// (#861 R61) the identity vocabulary now comes from the shared list in
+	// spoofable_headers.go (same source as the main director) - this ZTNA
+	// leg previously missed 6 of them (X-Impersonated, X-Tenant-Verified,
+	// X-User-Scopes, X-User-Name, X-Tier, X-API-Key) and forwarded client
+	// forgeries to third-party upstreams that trust GGID headers.
+	stripSpoofableIdentityHeaders(req.Header)
 	for _, h := range []string{
-		"X-Is-Admin", "X-User-Role", "X-Device-Trusted", "X-Device-ID", "X-Device-JWT-ID",
+		"X-Device-Trusted", "X-Device-ID", "X-Device-JWT-ID",
 	} {
 		req.Header.Del(h)
 	}

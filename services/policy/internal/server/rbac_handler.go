@@ -80,7 +80,9 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 	switch r.Method {
 	case http.MethodGet:
 		if s.pool == nil {
-			writeJSON(w, http.StatusOK, []RoleRoutePermission{})
+			// (#859 R61) shape parity with the success leg (map, not bare
+			// array) so clients parse one response shape for this endpoint.
+			writeJSON(w, http.StatusOK, map[string]any{"permissions": []RoleRoutePermission{}, "total": 0})
 			return
 		}
 		rows, err := s.pool.Query(r.Context(), `
@@ -90,7 +92,11 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 			ORDER BY route_prefix
 		`, roleID)
 		if err != nil {
-			writeJSON(w, http.StatusOK, []RoleRoutePermission{})
+			// (#859 R61) a failed first query answered 200 [] - a DB outage
+			// (e.g. 42501 on REVOKE SELECT) was indistinguishable from "role has
+			// no permissions". #172 R69 fixed only the rows.Err() leg below;
+			// this is the Query leg of the same drop=success family.
+			writeJSONError(w, http.StatusInternalServerError, "failed to load role route permissions")
 			return
 		}
 		defer rows.Close()
@@ -99,7 +105,10 @@ func (s *HTTPServer) handleRoleRoutePermissions(w http.ResponseWriter, r *http.R
 		for rows.Next() {
 			var p RoleRoutePermission
 			if err := rows.Scan(&p.RoleID, &p.RoutePrefix, &p.PermissionLevel); err != nil {
-				continue
+				// (#859 R61) per-row scan failures were silently skipped - a
+				// schema drift truncated the list while still reporting 200.
+				writeJSONError(w, http.StatusInternalServerError, "failed to scan role route permissions")
+				return
 			}
 			perms = append(perms, p)
 		}
@@ -154,7 +163,9 @@ func (s *HTTPServer) handleUserMePermissions(w http.ResponseWriter, r *http.Requ
 	}
 
 	if s.pool == nil {
-		// Fallback: admin sees everything, others see profile only
+		// (#859 R61) the old comment claimed "admin sees everything" but
+		// the code returns the same two profile permissions to everyone.
+		// Honest description; behavior unchanged (nil-pool degraded mode).
 		writeJSON(w, http.StatusOK, map[string]any{
 			"permissions": []RoleRoutePermission{
 				{RoutePrefix: "/dashboard", PermissionLevel: "read"},
@@ -180,7 +191,10 @@ func (s *HTTPServer) handleUserMePermissions(w http.ResponseWriter, r *http.Requ
 		ORDER BY rrp.route_prefix
 	`, userIDStr)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"permissions": []RoleRoutePermission{}})
+		// (#859 R61) dead-code leg (handler currently unregistered - the
+		// gateway routes /api/v1/users to identity) but fixed anyway: the
+		// same drop=success shape as the roles leg above.
+		writeJSONError(w, http.StatusInternalServerError, "failed to load user permissions")
 		return
 	}
 	defer rows.Close()
@@ -190,7 +204,9 @@ func (s *HTTPServer) handleUserMePermissions(w http.ResponseWriter, r *http.Requ
 		var p RoleRoutePermission
 		p.RoleID = userIDStr
 		if err := rows.Scan(&p.RoutePrefix, &p.PermissionLevel); err != nil {
-			continue
+			// (#859 R61) silent row-skip, same read-side truncation shape.
+			writeJSONError(w, http.StatusInternalServerError, "failed to scan user permissions")
+			return
 		}
 		perms = append(perms, p)
 	}

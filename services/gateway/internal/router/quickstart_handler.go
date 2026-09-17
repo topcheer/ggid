@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -117,6 +118,10 @@ type SystemStatus struct {
 	Database         string `json:"database"`
 	Redis            string `json:"redis"`
 	NATS             string `json:"nats"`
+	// (#860 R61) the health checker probes route backends' /readyz - it has
+	// no database/redis/nats probes. Backends carries the honest aggregate
+	// instead of misattributing backend failures to Database.
+	Backends string `json:"backends"`
 }
 
 var systemStartTime = time.Now()
@@ -155,22 +160,31 @@ func (gw *Gateway) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 		status.TenantCount = 1
 	}
 
-	// Check infrastructure health.
 	if gw.healthChecker != nil {
 		checkResult := gw.healthChecker.CheckAll(r.Context())
-		status.Database = "connected"
-		status.Redis = "connected"
-		status.NATS = "connected"
+		// (#860 R61) the old code fabricated "connected" for database/redis/
+		// nats (none of which the checker probes) and then misattributed ANY
+		// unhealthy backend to Database ("auth down" read as "db degraded").
+		// Honest shape: infra unprobed = unknown, backend aggregate separate.
+		status.Database = "unknown"
+		status.Redis = "unknown"
+		status.NATS = "unknown"
+		unhealthy := 0
 		for _, svc := range checkResult.Services {
 			if svc.Status != "healthy" {
-				// Mark infra as degraded if any service is unhealthy.
-				status.Database = "degraded"
+				unhealthy++
 			}
+		}
+		if unhealthy == 0 {
+			status.Backends = "healthy"
+		} else {
+			status.Backends = fmt.Sprintf("degraded (%d backend(s) unhealthy - see /api/v1/system/health)", unhealthy)
 		}
 	} else {
 		status.Database = "unknown"
 		status.Redis = "unknown"
 		status.NATS = "unknown"
+		status.Backends = "unknown"
 	}
 
 	writeGatewayJSON(w, http.StatusOK, status)

@@ -342,18 +342,14 @@ func (gw *Gateway) buildProxies() {
 			// claims. Previously only X-User-ID was cleared — a client
 			// could spoof X-Scopes/X-User-Role/X-Is-Admin straight through
 			// to backend authorization checks.
-			req.Header.Del("X-User-Name")
-			req.Header.Del("X-Scopes")
-			req.Header.Del("X-User-Role")
-			req.Header.Del("X-User-Roles")
-			req.Header.Del("X-User-Scopes")
-			req.Header.Del("X-Is-Admin")
-			req.Header.Del("X-Step-Up-Token")
-			req.Header.Del("X-Impersonated")
+			// (#861 R61) the list now lives in spoofable_headers.go, shared
+			// with the ZTNA protected-app proxy so the two legs cannot drift
+			// again (the ZTNA leg was missing 6 of these headers).
+			stripSpoofableIdentityHeaders(req.Header)
 			// (#599 R34) provenance header: a client-forged X-Tenant-Verified
 			// must never survive to upstreams - the verdict below is set only
 			// from the cryptographically-verified context flag.
-			req.Header.Del("X-Tenant-Verified")
+			// (stripped by the shared list above)
 			// Forward JWT scopes so backend services can check admin authorization.
 			jwtClaims := middleware.ExtractJWTClaims(req)
 			if len(jwtClaims.Scopes) > 0 {
@@ -368,16 +364,14 @@ func (gw *Gateway) buildProxies() {
 					}
 				}
 			}
-			// SECURITY (P1): strip client-supplied X-Tenant-ID too — only the
-			// JWT-derived value may reach backends (same spoofing class as the
-			// X-Scopes fix).
-			req.Header.Del("X-Tenant-ID")
+			// SECURITY (P1): X-Tenant-ID too — only the JWT-derived value may
+			// reach backends (same spoofing class as the X-Scopes fix).
+			// (#861 R61) now stripped by the shared list above.
 			// (#394 R202) capture the gateway-vouched client IP BEFORE the
 			// strip block deletes the headers it may legitimately come from.
 			clientIP := rederiveClientIP(req, gw.loadTrustedProxies())
-			// SECURITY: strip rate-limiting dimension headers to prevent spoofing.
-			req.Header.Del("X-Tier")
-			req.Header.Del("X-API-Key")
+			// SECURITY: rate-limiting dimension headers - spoofing prevention
+			// (#861 R61) X-Tier/X-API-Key now stripped by the shared list above.
 			req.Header.Del("X-Real-IP")
 			// SECURITY (R25 P1): strip X-Forwarded-For to prevent IP spoofing.
 			req.Header.Del("X-Forwarded-For")

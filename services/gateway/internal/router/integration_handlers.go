@@ -906,25 +906,43 @@ func (gw *Gateway) handleSystemHealth(w http.ResponseWriter, r *http.Request) {
 		{"name": "gateway", "status": "healthy", "url": "self"},
 	}
 
+	allHealthy := true
 	if gw.healthChecker != nil {
 		status := gw.healthChecker.CheckAll(r.Context())
 		for _, svc := range status.Services {
-			services = append(services, map[string]any{
+			if svc.Status != "healthy" {
+				allHealthy = false
+			}
+			// (#860 R61) include the checker's Error field so the failure
+			// cause reaches the operator, not just the name/status pair.
+			entry := map[string]any{
 				"name":   svc.Name,
 				"status": svc.Status,
-			})
+			}
+			if svc.Error != "" {
+				entry["error"] = svc.Error
+			}
+			services = append(services, entry)
 		}
 	}
 
-	// Infrastructure status (in production: check actual connections).
+	// (#860 R61) infrastructure (database/redis/nats) is NOT probed by the
+	// health checker (it covers route backends' /readyz only) - the old
+	// hardcoded "connected" kept the dashboard green during real outages.
+	// Honest report: unknown, and the top-level status reflects the
+	// backends that ARE probed.
 	infra := map[string]any{
-		"database": map[string]any{"status": "connected", "type": "postgresql"},
-		"redis":    map[string]any{"status": "connected"},
-		"nats":     map[string]any{"status": "connected"},
+		"database": map[string]any{"status": "unknown", "type": "postgresql", "note": "not probed by gateway health checker"},
+		"redis":    map[string]any{"status": "unknown", "note": "not probed by gateway health checker"},
+		"nats":     map[string]any{"status": "unknown", "note": "not probed by gateway health checker"},
 	}
 
+	overall := "healthy"
+	if !allHealthy {
+		overall = "degraded"
+	}
 	writeGatewayJSON(w, http.StatusOK, map[string]any{
-		"status":         "healthy",
+		"status":         overall,
 		"version":        "v1.0-beta",
 		"timestamp":      time.Now().UTC().Format(time.RFC3339),
 		"services":       services,
