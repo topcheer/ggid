@@ -1627,19 +1627,32 @@ func TestHandleRoleByID_UpdateValidation(t *testing.T) {
 		t.Fatalf("fixture create failed: err=%v role=%v", err, role)
 	}
 
-	// PUT with ONLY a description must keep the existing name (the old
-	// new(string) fallback wrote '' over roles.name and returned 200).
+	// (#822 R49) PUT is replace semantics now: no name = 400 (the #185 R73
+	// wipe protection intent is preserved - a missing name can never reach
+	// the column). PATCH stays merge-patch and updates just the description.
 	w := doReq("PUT", "/api/v1/roles/"+role.ID.String(), `{"description":"new desc"}`)
+	assertStatus(t, w, http.StatusBadRequest)
+	w = doReq("PATCH", "/api/v1/roles/"+role.ID.String(), `{"description":"new desc"}`)
 	assertStatus(t, w, http.StatusOK)
 	updated, err := h.roleSvc.GetRole(context.Background(), role.ID)
 	if err != nil {
-		t.Fatalf("get after PUT: %v", err)
+		t.Fatalf("get after PATCH: %v", err)
 	}
 	if updated.Name == "" {
-		t.Fatal("PUT without name wiped roles.name to empty")
+		t.Fatal("PATCH without name wiped roles.name to empty")
 	}
 	if updated.Description != "new desc" {
 		t.Errorf("description not updated: %q", updated.Description)
+	}
+	// PUT with name + explicit description clears the field (replace).
+	w = doReq("PUT", "/api/v1/roles/"+role.ID.String(), `{"name":"keepname"}`)
+	assertStatus(t, w, http.StatusOK)
+	updated, err = h.roleSvc.GetRole(context.Background(), role.ID)
+	if err != nil {
+		t.Fatalf("get after PUT: %v", err)
+	}
+	if updated.Description != "" {
+		t.Errorf("PUT without description must clear it (replace semantics), got %q", updated.Description)
 	}
 
 	// 101-char name must 400 here, not reach PG as a late 22001 500.

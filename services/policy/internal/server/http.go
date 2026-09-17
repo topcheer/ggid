@@ -334,24 +334,26 @@ func (s *HTTPServer) handleRoleByID(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		// For PUT: nil fields keep their current value; for PATCH: nil = don't update
+		// (#822 R49) PUT/PATCH had split personalities documented but
+		// identical code (both branches assigned the same pointers) - PUT
+		// silently behaved as merge-patch, so replace-semantics clients
+		// sending {"name":"x"} expecting description to clear kept the old
+		// value. Now: PUT is replace (name REQUIRED - 400 without it,
+		// which also preserves the #185 R73 no-wipe protection - and a nil
+		// description clears the field); PATCH stays merge-patch (nil =
+		// don't update).
 		var namePtr, descPtr *string
 		if r.Method == http.MethodPut {
-			namePtr = req.Name
-			descPtr = req.Description
-			if namePtr == nil {
-				// (#185 R73) PUT without a name used to write '' over
-				// roles.name (new(string) fallback) - silent wipe on a
-				// NOT NULL column that happily accepts empty. Keep the
-				// existing name instead.
-				existing, err := s.roleSvc.GetRole(r.Context(), id)
-				if err != nil {
-					writeServiceError(w, err)
-					return
-				}
-				cur := existing.Name
-				namePtr = &cur
+			if req.Name == nil || *req.Name == "" {
+				writeJSONError(w, http.StatusBadRequest, "PUT requires a non-empty name (replace semantics)")
+				return
 			}
+			namePtr = req.Name
+			desc := ""
+			if req.Description != nil {
+				desc = *req.Description
+			}
+			descPtr = &desc
 		} else {
 			namePtr = req.Name
 			descPtr = req.Description
