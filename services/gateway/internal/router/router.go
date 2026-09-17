@@ -1672,19 +1672,11 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 		// SECURITY (P0): same identity-header hygiene as the primary
 		// Director — this reload-built proxy must also strip
 		// client-supplied X-Scopes/X-User-Role/X-Is-Admin.
-		req.Header.Del("X-User-Name")
-		req.Header.Del("X-Scopes")
-		req.Header.Del("X-User-Role")
-		req.Header.Del("X-User-Roles")
-		req.Header.Del("X-User-Scopes")
-		req.Header.Del("X-Is-Admin")
-		req.Header.Del("X-Step-Up-Token")
-		req.Header.Del("X-Impersonated")
-		// (#772 R500) sa-106: the reload/toggle Director copy drifted from
-		// the primary (#599 R34 added X-Tenant-Verified hygiene only there)
-		// - a client-forged X-Tenant-Verified: true survived to upstreams
-		// after any admin reload/toggle switched routes to this proxy.
-		req.Header.Del("X-Tenant-Verified")
+		// (#861 R61 + sa-239 followup) the third inline copy of the strip
+		// list now delegates to the shared helper in spoofable_headers.go,
+		// same as the primary Director and the ZTNA leg - the #772 R500
+		// drift happened precisely because this leg kept its own copy.
+		stripSpoofableIdentityHeaders(req.Header)
 		jwtClaims := middleware.ExtractJWTClaims(req)
 		if len(jwtClaims.Scopes) > 0 {
 			req.Header.Set("X-Scopes", strings.Join(jwtClaims.Scopes, ","))
@@ -1698,10 +1690,8 @@ func (gw *Gateway) newGuardedProxy(parsed *url.URL, prefix string) *httputil.Rev
 				}
 			}
 		}
-		req.Header.Del("X-Tenant-ID")
-		// SECURITY: strip rate-limiting dimension headers (same as primary Director).
-		req.Header.Del("X-Tier")
-		req.Header.Del("X-API-Key")
+		// (#861 R61) X-Tenant-ID/X-Tier/X-API-Key stripped by the shared
+		// list above (was a second inline copy here).
 		// (#394 R202) capture BEFORE stripping (see primary Director).
 		clientIP := rederiveClientIP(req, gw.loadTrustedProxies())
 		req.Header.Del("X-Real-IP")
