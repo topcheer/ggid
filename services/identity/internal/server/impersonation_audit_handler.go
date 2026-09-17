@@ -109,6 +109,21 @@ func (h *HTTPHandler) handleImpersonationAudit(w http.ResponseWriter, r *http.Re
 		toTime = &t
 	}
 
+	// (#841 R54) span discipline mirroring the audit service canon
+	// (validateTimeSpan, #163 R66): reversed ranges 400, spans wider than
+	// 366 days 400 - previously ?from=0001-01-01 accepted a 10000-year
+	// window that O(n)-scanned and fully serialized the whole ledger.
+	if fromTime != nil && toTime != nil {
+		if !fromTime.Before(*toTime) {
+			writeJSONError(w, http.StatusBadRequest, "'from' must be before 'to'")
+			return
+		}
+		if toTime.Sub(*fromTime) > 366*24*time.Hour {
+			writeJSONError(w, http.StatusBadRequest, "time range too wide (max 366 days)")
+			return
+		}
+	}
+
 	// (#693 R67) snapshot under RLock, serialize+write OUTSIDE the lock:
 	// writeJSON marshals the whole (unbounded) ledger and writes to the
 	// socket while start/stop writers block on Lock for that entire window

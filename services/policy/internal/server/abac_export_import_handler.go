@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -90,6 +91,28 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 			writeJSONError(w, http.StatusBadRequest, "name is required")
 			return
 		}
+		// (#841 R54) content validation - the 1MB/500-item caps are shell
+		// limits only; each item previously persisted unvalidated (any
+		// Effect string, unbounded Conditions nesting, unbounded field
+		// lengths). Mirrors the batch3a sibling pattern (:116-127 family).
+		if len(ps.Name) > 256 {
+			writeJSONError(w, http.StatusBadRequest, "name limited to 256 chars")
+			return
+		}
+		for i, pol := range ps.Policies {
+			if len(pol.Name) > 256 || len(pol.Resource) > 256 || len(pol.Action) > 256 {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("policy[%d]: name/resource/action limited to 256 chars", i))
+				return
+			}
+			if pol.Effect != "allow" && pol.Effect != "deny" {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("policy[%d]: effect must be allow or deny", i))
+				return
+			}
+			if depth(pol.Conditions) > 8 {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("policy[%d]: conditions nesting limited to 8 levels", i))
+				return
+			}
+		}
 		ps.ID = uuid.New().String()
 		ps.TenantID = tenantID // (#838) bound to the CALLER's tenant, never the body
 		if ps.Version == "" {
@@ -107,5 +130,31 @@ func (s *HTTPServer) handleABACExportImport(w http.ResponseWriter, r *http.Reque
 
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// depth returns the maximum nesting depth of a decoded-JSON value
+// (maps/slices recurse, scalars are depth 0). Guards Conditions against
+// pathological nesting (#841 R54).
+func depth(v any) int {
+	switch t := v.(type) {
+	case map[string]any:
+		d := 0
+		for _, c := range t {
+			if cd := depth(c); cd > d {
+				d = cd
+			}
+		}
+		return d + 1
+	case []any:
+		d := 0
+		for _, c := range t {
+			if cd := depth(c); cd > d {
+				d = cd
+			}
+		}
+		return d + 1
+	default:
+		return 0
 	}
 }
