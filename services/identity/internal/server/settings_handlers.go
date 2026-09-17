@@ -338,7 +338,11 @@ func (h *HTTPHandler) handleSettingsWebhookDeliveryLog(w http.ResponseWriter, r 
 
 // POST /api/v1/settings/webhooks/deliveries/retry-all
 func (h *HTTPHandler) handleSettingsWebhookRetryAll(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "retrying", "count": 0})
+	// (#840 R53) hardcoded 200 + count:0 - NO retry was ever executed, but
+	// the admin UI read it as "deliveries queued". A control surface that
+	// lies about having acted is the worst stub class (#838 precedent);
+	// honest 501 until a real retry path exists.
+	writeJSONError(w, http.StatusNotImplemented, "webhook retry-all is not implemented: no retry path exists; this endpoint previously reported fabricated success")
 }
 
 // registerSettingsRoutes registers all /api/v1/settings/* routes.

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 )
 
@@ -35,30 +34,9 @@ type SCIMErrorRecoveryResult struct {
 }
 
 func (h *HTTPHandler) handleSCIMErrorRecovery(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	result := SCIMErrorRecoveryResult{
-		ErrorQueue: []SCIMErrorEntry{
-			{Timestamp: "2025-01-15T09:00:00Z", Operation: "user.create", TargetApp: "slack", ErrorType: "rate_limit_exceeded", RetryCount: 2, Status: "pending_retry"},
-			{Timestamp: "2025-01-15T08:30:00Z", Operation: "group.update", TargetApp: "google_workspace", ErrorType: "connection_timeout", RetryCount: 3, Status: "failed"},
-			{Timestamp: "2025-01-15T07:00:00Z", Operation: "user.deprovision", TargetApp: "zoom", ErrorType: "invalid_attribute", RetryCount: 0, Status: "manual_review"},
-			{Timestamp: "2025-01-14T22:00:00Z", Operation: "user.create", TargetApp: "slack", ErrorType: "rate_limit_exceeded", RetryCount: 3, Status: "failed"},
-		},
-		ErrorPatterns: []ErrorPattern{
-			{Pattern: "rate_limit_exceeded", Count: 12, Trend: "increasing", AutoResolve: true},
-			{Pattern: "connection_timeout", Count: 4, Trend: "stable", AutoResolve: true},
-			{Pattern: "invalid_attribute", Count: 2, Trend: "decreasing", AutoResolve: false},
-		},
-	}
-	result.AutoRetryConfig.MaxRetries = 3
-	result.AutoRetryConfig.BackoffStrategy = "exponential"
-	result.AutoRetryConfig.Enabled = true
-	result.TotalErrors = 18
-	result.PendingRetry = 5
-	result.FailedCount = 4
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	// (#840 R53) the body previously fabricated a full error-recovery
+	// report (hardcoded 2025-01-15 entries, invented counts and trends)
+	// with no backing store. Operators read fiction as operational state.
+	// Honest 501 until a real SCIM error-recovery surface exists.
+	writeJSONError(w, http.StatusNotImplemented, "SCIM error recovery dashboard is not implemented: this endpoint previously returned fabricated data")
 }
