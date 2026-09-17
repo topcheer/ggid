@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"log"
 	"math/big"
 	"net/http"
@@ -634,11 +635,29 @@ func writeJSONRPCError(w http.ResponseWriter, id any, code int, msg string) {
 var _ time.Duration
 
 // jwksCache caches JWKS keys with a 5-minute TTL.
+//
+// (#834 R51) three defects fixed in one pass, mirroring the gateway
+// JWKSClient (R152) and auth geofencing (#683 R64) canons:
+//   - kid miss after issuer rotation retried the HTTP fetch on EVERY
+//     request (now rate-limited to one attempt per 30s);
+//   - fetch failure had no negative-cache effect while the cache was
+//     cold/expired - an oauth outage meant every request hung on a 10s
+//     timeout GET (the 30s miss throttle bounds that too);
+//   - concurrent misses each fetched independently (singleflight now
+//     collapses them; fetchedAt only advances on SUCCESS, so a failing
+//     upstream keeps the old keys serving).
 var jwksCache struct {
 	sync.RWMutex
-	keys      map[string]*rsa.PublicKey
-	fetchedAt time.Time
+	keys          map[string]*rsa.PublicKey
+	fetchedAt     time.Time
+	lastMissFetch time.Time // last kid-miss-triggered fetch attempt
 }
+
+var jwksFetchGroup singleflight.Group
+
+// jwksHTTPClient is package-level (#603 R35 canon): no per-call Transport
+// churn, connection reuse across requests.
+var jwksHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // fetchJWKSKey fetches the RSA public key from the JWKS endpoint for RS256 verification.
 // Caches keys for 5 minutes to avoid repeated HTTP calls.
@@ -659,56 +678,71 @@ func (s *Server) fetchJWKSKey(t *jwt.Token) (any, error) {
 	}
 	jwksCache.RUnlock()
 
-	// Fetch JWKS from endpoint
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(s.jwksURL)
-	if err != nil {
-		return nil, fmt.Errorf("JWKS fetch failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var jwks struct {
-		Keys []struct {
-			KTY string `json:"kty"`
-			KID string `json:"kid"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return nil, fmt.Errorf("JWKS decode failed: %w", err)
-	}
-
-	// Parse and cache all keys
+	// (#834 R51) rate-limit miss-triggered fetches to one per 30s: a
+	// rotation window (or a failing upstream) no longer turns every
+	// request into a synchronous fetch.
 	jwksCache.Lock()
-	defer jwksCache.Unlock()
-	jwksCache.keys = make(map[string]*rsa.PublicKey)
-	for _, k := range jwks.Keys {
-		if k.KTY != "RSA" {
-			continue
+	if time.Since(jwksCache.lastMissFetch) < 30*time.Second {
+		stale := jwksCache.keys[kid] // best-effort: serve stale key if present
+		jwksCache.Unlock()
+		if stale != nil {
+			return stale, nil
 		}
-		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			continue
-		}
-		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			continue
-		}
-		n := new(big.Int).SetBytes(nBytes)
-		e := 0
-		for _, b := range eBytes {
-			e = e<<8 + int(b)
-		}
-		jwksCache.keys[k.KID] = &rsa.PublicKey{N: n, E: e}
+		return nil, fmt.Errorf("key not found for kid %s (fetch throttled, retry after 30s)", kid)
 	}
-	jwksCache.fetchedAt = time.Now()
+	jwksCache.lastMissFetch = time.Now()
+	jwksCache.Unlock()
 
-	// Return requested key
-	if key, ok := jwksCache.keys[kid]; ok {
+	// singleflight: concurrent misses share one fetch.
+	v, err, _ := jwksFetchGroup.Do("jwks", func() (any, error) {
+		resp, err := jwksHTTPClient.Get(s.jwksURL)
+		if err != nil {
+			return nil, fmt.Errorf("JWKS fetch failed: %w", err)
+		}
+		defer resp.Body.Close()
+
+		var jwks struct {
+			Keys []struct {
+				KTY string `json:"kty"`
+				KID string `json:"kid"`
+				N   string `json:"n"`
+				E   string `json:"e"`
+			} `json:"keys"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+			return nil, fmt.Errorf("JWKS decode failed: %w", err)
+		}
+		keys := make(map[string]*rsa.PublicKey)
+		for _, k := range jwks.Keys {
+			if k.KTY != "RSA" {
+				continue
+			}
+			nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
+			if err != nil {
+				continue
+			}
+			eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
+			if err != nil {
+				continue
+			}
+			pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: int(new(big.Int).SetBytes(eBytes).Int64())}
+			keys[k.KID] = pub
+		}
+		// fetchedAt only advances on success (#834): a failing upstream
+		// keeps stale keys answering instead of hard-failing every check.
+		jwksCache.Lock()
+		jwksCache.keys = keys
+		jwksCache.fetchedAt = time.Now()
+		jwksCache.Unlock()
+		return keys[kid], nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if key, ok := v.(*rsa.PublicKey); ok && key != nil {
 		return key, nil
 	}
-	return nil, fmt.Errorf("JWKS key not found for kid: %s", kid)
+	return nil, fmt.Errorf("key not found for kid: %s", kid)
 }
 
 // resolveBaseURL returns the external base URL for this deployment.
