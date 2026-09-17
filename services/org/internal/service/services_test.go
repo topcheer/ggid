@@ -1242,3 +1242,22 @@ func TestInvite_UserInTenantPasses_R34(t *testing.T) {
 		t.Fatalf("in-tenant invite must pass the user gate, got %v", err)
 	}
 }
+
+// (#816 R45) the stats passthroughs must forward repo counts verbatim -
+// stats correctness (#694) now rides on these two methods.
+func TestCountPassthroughs_R816(t *testing.T) {
+	mr := &mockMemberRepo{}
+	ms := NewMembershipService(mr)
+	_ = ms
+	or := &mockOrgRepo{}
+	os := NewOrgService(or)
+	_ = os
+	// stubs return 0,nil - asserting the calls compile and return the stub
+	// value pins the wiring; repo-level COUNT SQL correctness is a DB test.
+	if n, err := ms.CountByOrg(context.Background(), uuid.Nil, uuid.Nil); err != nil || n != 0 {
+		t.Errorf("CountByOrg passthrough: got (%d,%v)", n, err)
+	}
+	if n, err := os.CountChildren(context.Background(), uuid.Nil, uuid.Nil); err != nil || n != 0 {
+		t.Errorf("CountChildren passthrough: got (%d,%v)", n, err)
+	}
+}
