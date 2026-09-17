@@ -12,6 +12,14 @@ import (
 // GET/POST /api/v1/policy/access-certification/campaigns
 // Uses policyMap for DB-backed campaign persistence.
 func (s *HTTPServer) handleAccessCertificationCampaigns(w http.ResponseWriter, r *http.Request) {
+	// (#818 R45) #815 gated the sibling auto-assign/campaigns trio but
+	// missed this handler: POST persisted an arbitrary schemaless
+	// map[string]any with zero gates. Same admin gate, and the write is now
+	// a whitelisted struct instead of raw passthrough.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method == http.MethodGet {
 		var campaigns []map[string]any
 		if s.policyMap != nil {
@@ -30,18 +38,38 @@ func (s *HTTPServer) handleAccessCertificationCampaigns(w http.ResponseWriter, r
 		return
 	}
 	if r.Method == http.MethodPost {
-		var req map[string]any
+		// (#818 R45) raw map[string]any passthrough (any field, any depth,
+		// any length) replaced with a whitelisted typed payload; only these
+		// fields reach the store.
+		var req struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Reviewer    string `json:"reviewer"`
+			Scope       string `json:"scope"`
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
+		if req.Name == "" {
+			writeJSONError(w, http.StatusBadRequest, "name required")
+			return
+		}
+		for _, s := range []string{req.Name, req.Description, req.Reviewer, req.Scope} {
+			if len(s) > 256 {
+				writeJSONError(w, http.StatusBadRequest, "field exceeds 256 characters")
+				return
+			}
+		}
 		id := uuid.New().String()
-		req["id"] = id
-		req["status"] = "created"
-		req["created_at"] = time.Now().UTC()
+		data := map[string]any{
+			"id": id, "name": req.Name, "description": req.Description,
+			"reviewer": req.Reviewer, "scope": req.Scope,
+			"status": "created", "created_at": time.Now().UTC(),
+		}
 		if s.policyMap != nil {
-			storeErr := s.policyMap.Store(r.Context(), "access_cert_campaigns", id, req)
+			storeErr := s.policyMap.Store(r.Context(), "access_cert_campaigns", id, data)
 			if storeErr != nil {
 				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
 				return
@@ -85,6 +113,18 @@ func (s *HTTPServer) handleAccessRequestCRUD(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := uuid.New().String()
+		// (#818 R45) duration_days was unvalidated straight into the store
+		// (negative/zero/MaxInt all persisted); sibling canon: consentGrant
+		// expires_at got a 24h bound (#87 R39). Clamp 1-365 and cap the three
+		// free-text fields at 256.
+		if req.DurationDays < 1 || req.DurationDays > 365 {
+			writeJSONError(w, http.StatusBadRequest, "duration_days must be 1-365")
+			return
+		}
+		if len(req.TargetRole) > 256 || len(req.Justification) > 256 || len(req.Approver) > 256 {
+			writeJSONError(w, http.StatusBadRequest, "field exceeds 256 characters")
+			return
+		}
 		data := map[string]any{
 			"id": id, "target_role": req.TargetRole, "justification": req.Justification,
 			"duration_days": req.DurationDays, "approver": req.Approver,

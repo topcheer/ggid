@@ -315,6 +315,14 @@ func (h *HTTPHandler) impersonateStart(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	// (#819 R45) the sibling consentGrant caps its reason at 512 (#87 R39:
+	// "persisted and shown in consent audits") - this reason is persisted to
+	// impersonation_sessions and shown in the same audit surfaces, so the
+	// 1MB body budget must not be storable verbatim.
+	if len(req.Reason) > 512 {
+		writeJSONError(w, http.StatusBadRequest, "reason too long (max 512 chars)")
+		return
+	}
 
 	if req.TenantID == "" || req.Reason == "" {
 		writeJSONError(w, http.StatusBadRequest, "tenant_id and reason are required")
