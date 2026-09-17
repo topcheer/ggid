@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -94,6 +95,8 @@ func (r *BreakGlassRepository) ListByTenant(ctx context.Context, tenantID uuid.U
 	for rows.Next() {
 		rec, err := scanBreakGlassRow(rows)
 		if err != nil {
+			// (#824 R47) silent row drop - log so truncation is observable.
+			slog.Warn("scan: row dropped", "error", err)
 			continue
 		}
 		records = append(records, rec)

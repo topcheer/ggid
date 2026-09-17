@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,6 +129,8 @@ func (r *ConditionalAccessRepository) ListByTenant(ctx context.Context, tenantID
 	for rows.Next() {
 		p, err := scanCAPRow(rows)
 		if err != nil {
+			// (#824 R47) silent row drop - log so truncation is observable.
+			slog.Warn("scan: row dropped", "error", err)
 			continue
 		}
 		policies = append(policies, p)

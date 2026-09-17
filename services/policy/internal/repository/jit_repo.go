@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,6 +118,8 @@ func (r *JITRequestRepository) List(ctx context.Context, tenantID uuid.UUID, sta
 	for rows.Next() {
 		req, err := scanJITRequest(rows)
 		if err != nil {
+			// (#824 R47) silent row drop - log so truncation is observable.
+			slog.Warn("jit list: row dropped", "error", err)
 			continue
 		}
 		result = append(result, req)

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	stderrors "errors"
+	"log/slog"
 	"time"
 
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
@@ -100,6 +101,8 @@ func (r *AuthMethodPolicyRepository) ListByTenant(ctx context.Context, tenantID 
 	for rows.Next() {
 		p, err := scanAuthMethodPolicyRow(rows)
 		if err != nil {
+			// (#824 R47) silent row drop - log so truncation is observable.
+			slog.Warn("scan: row dropped", "error", err)
 			continue
 		}
 		policies = append(policies, p)

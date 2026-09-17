@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,9 +103,16 @@ func scanCampaigns(rows pgx.Rows) ([]*ReviewCampaign, error) {
 	for rows.Next() {
 		c, err := scanCampaignRow(rows)
 		if err != nil {
+			// (#824 R47) silent row drop truncated the campaign list with a
+			// 200 - log the loss so truncation is observable.
+			slog.Warn("scanCampaigns: row dropped", "error", err)
 			continue
 		}
 		result = append(result, c)
+	}
+	// (#824 R47) mid-iteration failures must not masquerade as a complete list.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
