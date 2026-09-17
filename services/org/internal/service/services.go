@@ -347,14 +347,23 @@ func (s *MembershipService) Invite(ctx context.Context, m *domain.Membership) (*
 	} else if !ok {
 		return nil, errors.NotFound("user in tenant", m.UserID.String())
 	}
-	// (#64 R31) Duplicate invites created parallel membership rows that
-	// could both activate (no unique constraint on the table yet).
+	// (#64 R31) duplicate invites created parallel membership rows that
+	// could both activate. (#849 R57) the advisory pre-check below is now
+	// backed by uq_memberships_live_scope (deploy 073 / org 000003) with
+	// ON CONFLICT DO NOTHING in the repo, so concurrent invites cannot both
+	// land regardless of this check.
 	if exists, err := s.repo.ExistsForScope(ctx, m); err != nil {
 		return nil, errors.Wrap(errors.ErrInternal, "invite member", err)
 	} else if exists {
 		return nil, errors.AlreadyExists("membership", m.UserID.String())
 	}
 	if err := s.repo.Create(ctx, m); err != nil {
+		// (#849 R57) the repo maps the unique-index conflict to
+		// AlreadyExists - preserve the 409 semantics instead of wrapping
+		// the race loser into a 500.
+		if ae, ok := err.(*errors.GGIDError); ok && ae.Code == errors.ErrAlreadyExists {
+			return nil, ae
+		}
 		return nil, errors.Wrap(errors.ErrInternal, "invite member", err)
 	}
 	return m, nil
