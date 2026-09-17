@@ -45,6 +45,14 @@ func (s *HTTPServer) handleCorrelationRules(w http.ResponseWriter, r *http.Reque
 	}
 	switch r.Method {
 	case http.MethodPost:
+		// (#826 R48) tenant context alone authorized mutations - any
+		// authenticated member could blind the detector / delete alert
+		// rules / inject block_ip enforcement. Admin scope now required
+		// (#815/#818 canon; the audit package never received it).
+		if !isPlatform && !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			Name         string `json:"name"`
 			EventPattern string `json:"event_pattern"`

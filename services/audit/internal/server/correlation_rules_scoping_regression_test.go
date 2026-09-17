@@ -28,6 +28,7 @@ func TestCorrelationRules_TenantScoping(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/correlation/rules",
 		strings.NewReader(`{"event_pattern":"failed_login","threshold":5}`))
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) mutations require admin scope
 	rr = httptest.NewRecorder()
 	s.handleCorrelationRules(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -38,6 +39,7 @@ func TestCorrelationRules_TenantScoping(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/correlation/rules",
 		strings.NewReader(`{"event_pattern":"x","threshold":-3}`))
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) mutations require admin scope
 	rr = httptest.NewRecorder()
 	s.handleCorrelationRules(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -48,6 +50,7 @@ func TestCorrelationRules_TenantScoping(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/correlation/rules",
 		strings.NewReader(`{"event_pattern":"x","threshold":5,"time_window":"whenever"}`))
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) mutations require admin scope
 	rr = httptest.NewRecorder()
 	s.handleCorrelationRules(rr, req)
 	if rr.Code != http.StatusBadRequest {

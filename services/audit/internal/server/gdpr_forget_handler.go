@@ -20,6 +20,20 @@ func platformAdminScope(scopes string) bool {
 	}
 	return false
 }
+// tenantAdminScopeAny (#826 R48): the audit package only had platformAdminScope
+// - every mutation gate degraded to "X-Tenant-ID non-empty", so ANY
+// authenticated tenant member could blind the anomaly detector, delete alert
+// rules, or inject block_ip enforcement rules. Mirrors the policy-side
+// hasAdminScopeAny canon from #815/#818.
+func tenantAdminScopeAny(scopes string) bool {
+	for _, sc := range strings.Split(scopes, ",") {
+		switch strings.TrimSpace(sc) {
+		case "platform:admin", "tenant:admin", "security:admin", "org:admin":
+			return true
+		}
+	}
+	return false
+}
 
 // POST /api/v1/audit/gdpr/forget?user_id=X
 // Anonymizes PII in audit_events for the given user while preserving the

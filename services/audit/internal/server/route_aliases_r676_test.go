@@ -82,7 +82,7 @@ func TestCorrelationRuleDelete_R676(t *testing.T) {
 	corrRuleMu.Unlock()
 	rr = httptest.NewRecorder()
 	req := r676Req(http.MethodDelete, "/api/v1/audit/correlation/rules/cr-x2", "t1", "")
-	req.Header.Del("X-Scopes")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) admin scope; cross-tenant 404 still enforced past the gate
 	s.handleAuditRouteTree(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("cross-tenant DELETE: want 404, got %d", rr.Code)

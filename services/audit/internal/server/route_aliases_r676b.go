@@ -17,6 +17,14 @@ func (s *HTTPServer) patchAnomalyRule(w http.ResponseWriter, r *http.Request, id
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
 		return
 	}
+	// (#826 R48) tenant context alone authorized mutations - any
+	// authenticated member could blind the detector / delete alert
+	// rules / inject block_ip enforcement. Admin scope now required
+	// (#815/#818 canon; the audit package never received it).
+	if !isPlatform && !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -73,6 +81,14 @@ func (s *HTTPServer) handleCorrelationRuleByID(w http.ResponseWriter, r *http.Re
 	isPlatform := platformAdminScope(r.Header.Get("X-Scopes"))
 	if callerTenant == "" && !isPlatform {
 		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	// (#826 R48) tenant context alone authorized mutations - any
+	// authenticated member could blind the detector / delete alert
+	// rules / inject block_ip enforcement. Admin scope now required
+	// (#815/#818 canon; the audit package never received it).
+	if !isPlatform && !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	corrRuleMu.Lock()

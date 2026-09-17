@@ -1621,6 +1621,14 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"rules": filtered})
 
 	case http.MethodPost:
+		// (#826 R48) tenant context alone authorized mutations - any
+		// authenticated member could blind the detector / delete alert
+		// rules / inject block_ip enforcement. Admin scope now required
+		// (#815/#818 canon; the audit package never received it).
+		if !isPlatform && !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+			writeJSONErrorR(w, r, http.StatusForbidden, "admin scope required")
+			return
+		}
 		var req struct {
 			Name       string `json:"name"`
 			Action     string `json:"action"`
@@ -1693,6 +1701,14 @@ func (s *HTTPServer) handleAnomalyRules(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusCreated, rule)
 
 	case http.MethodDelete:
+		// (#826 R48) tenant context alone authorized mutations - any
+		// authenticated member could blind the detector / delete alert
+		// rules / inject block_ip enforcement. Admin scope now required
+		// (#815/#818 canon; the audit package never received it).
+		if !isPlatform && !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+			writeJSONErrorR(w, r, http.StatusForbidden, "admin scope required")
+			return
+		}
 		idStr := r.URL.Query().Get("id")
 		if idStr == "" {
 			writeJSONErrorR(w, r, http.StatusBadRequest, "id is required")

@@ -61,6 +61,7 @@ func TestAnomalyRules_TenantScoping(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/rules",
 		strings.NewReader(`{"name":"r","action":"user.login"}`))
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) mutations require admin scope
 	rr = httptest.NewRecorder()
 	s.handleAnomalyRules(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -79,6 +80,7 @@ func TestAnomalyRules_TenantScoping(t *testing.T) {
 	// DELETE without ownership: 404.
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/audit/rules?id=not-a-real-id", nil)
 	req.Header.Set("X-Tenant-ID", "22222222-2222-2222-2222-222222222222")
+	req.Header.Set("X-Scopes", "tenant:admin") // (#826 R48) admin gate first; ownership 404 enforced past it
 	rr = httptest.NewRecorder()
 	s.handleAnomalyRules(rr, req)
 	if rr.Code != http.StatusNotFound {
