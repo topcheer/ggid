@@ -74,14 +74,18 @@ func TestCAP_IterationFailureFailsClosed_R867(t *testing.T) {
 	}
 
 	// Leg 2: rows.Err() after exhaustion must block, not "no policies matched".
-	svc.SetPool(&capErrPool{r: &capErrRows{rows: [][]byte{policy}, iterErr: stderrors.New("stream broke")}})
+	// A disabled policy skips every row so the loop runs to completion and
+	// reaches the post-loop Err() check.
+	svc.SetPool(&capErrPool{r: &capErrRows{rows: [][]byte{[]byte(`{"name":"p1","enabled":false,"actions":{"action":"deny"}}`)}, iterErr: stderrors.New("stream broke")}})
 	act, pol = svc.evaluateConditionalAccess(context.Background(), uuid.New(), uuid.New(), "alice")
 	if act != "block" || pol != "cap-db-error" {
 		t.Fatalf("iteration error must fail closed, got (%q,%q)", act, pol)
 	}
 
 	// Control: healthy rows still evaluate normally (this policy allows).
-	svc.SetPool(&capErrPool{r: &capErrRows{rows: [][]byte{policy}}})
+	// Reuse the disabled-row shape with no injected error: loop completes
+	// cleanly and falls through to "no policies matched" = allow.
+	svc.SetPool(&capErrPool{r: &capErrRows{rows: [][]byte{[]byte(`{"name":"p1","enabled":false,"actions":{"action":"deny"}}`)}}})
 	act, _ = svc.evaluateConditionalAccess(context.Background(), uuid.New(), uuid.New(), "alice")
 	if act != "allow" {
 		t.Fatalf("healthy iteration must still allow, got %q", act)
