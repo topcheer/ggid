@@ -132,6 +132,10 @@ func (r *federationRepo) ListEntities(ctx context.Context, tenantID uuid.UUID) (
 		}
 		result = append(result, &e)
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) truncated entity list posed as complete (R64 Err sibling).
+		return nil, fmt.Errorf("iterate federation entities: %w", err)
+	}
 	return result, nil
 }
 

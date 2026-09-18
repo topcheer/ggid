@@ -6,6 +6,7 @@ package service
 // Date: 2026-07-25
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestIntrospection_ActiveToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	userID := uuid.New()
-	token, _, err := svc.issueAccessToken(userID, testTenantID, "intro-active-client", "openid profile")
+	token, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "intro-active-client", "openid profile")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -58,7 +59,7 @@ func TestIntrospection_ActiveToken(t *testing.T) {
 func TestIntrospection_RevokedToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
-	token, _, err := svc.issueAccessToken(uuid.New(), testTenantID, "intro-revoked-client", "openid")
+	token, _, err := svc.issueAccessToken(context.Background(), uuid.New(), testTenantID, "intro-revoked-client", "openid")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -131,7 +132,7 @@ func TestIntrospection_EmptyToken(t *testing.T) {
 func TestIntrospection_ScopeField(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
-	token, _, err := svc.issueAccessToken(uuid.New(), testTenantID, "intro-scope-client", "openid profile email")
+	token, _, err := svc.issueAccessToken(context.Background(), uuid.New(), testTenantID, "intro-scope-client", "openid profile email")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}

@@ -662,8 +662,8 @@ func resolveAudience(requested, fallback string) string {
 	return fallback
 }
 
-func (s *OAuthService) issueAccessToken(userID, tenantID uuid.UUID, audience, scope string) (string, int, error) {
-	return s.issueAccessTokenWithAMR(userID, tenantID, audience, scope, nil, "", time.Time{}, nil)
+func (s *OAuthService) issueAccessToken(ctx context.Context, userID, tenantID uuid.UUID, audience, scope string) (string, int, error) {
+	return s.issueAccessTokenWithAMR(ctx, userID, tenantID, audience, scope, nil, "", time.Time{}, nil)
 }
 
 // fetchUserClaims retrieves user profile attributes (email, name) from the database
@@ -765,10 +765,16 @@ func (s *OAuthService) fetchUserRolesAndKeys(ctx context.Context, tenantID, user
 	for rows.Next() {
 		var name, key string
 		if err := rows.Scan(&name, &key); err != nil {
-			continue
+			// (#867 R67) a swallowed row is a missing role in the JWT roles
+			// claim (privilege truncation, R64-family miss).
+			return nil, nil, fmt.Errorf("scan user role row: %w", err)
 		}
 		names = append(names, name)
 		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) truncated reads posed as complete claim input.
+		return nil, nil, fmt.Errorf("iterate user roles: %w", err)
 	}
 	return names, keys, nil
 }
@@ -814,7 +820,10 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 	for rows.Next() {
 		var data []byte
 		if err := rows.Scan(&data); err != nil {
-			continue
+			// (#867 R67) a swallowed policy row is a fail-open hole: the
+			// unseen policy might have been the blocking one.
+			slog.Error("CAP: policy row scan error - failing closed", "error", err)
+			return "block", "cap-db-error"
 		}
 		var p struct {
 			Name       string         `json:"name"`
@@ -891,6 +900,12 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 			return "block", p.Name
 		}
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) an interrupted iteration used to fall through to
+		// "no policies matched" = fail-open. Fail closed instead.
+		slog.Error("CAP: policy iteration error - failing closed", "error", err)
+		return "block", "cap-db-error"
+	}
 	slog.Info("CAP: no policies matched", "user", maskUser(username), "tenant", tenantID.String())
 	return "allow", ""
 }
@@ -901,16 +916,22 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 // Role names are in the `roles` claim (string array).
 // This separation follows OAuth 2.1 / OIDC spec: scope = client-requested
 // authorization scopes; permissions/roles are application-level attributes.
-func (s *OAuthService) issueAccessTokenWithAMR(userID, tenantID uuid.UUID, audience, scope string, amr []string, acr string, authTime time.Time, userAttrs map[string]string) (string, int, error) {
+func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, tenantID uuid.UUID, audience, scope string, amr []string, acr string, authTime time.Time, userAttrs map[string]string) (string, int, error) {
 	now := time.Now()
 	expiresAt := now.Add(s.accessTokenLifetime())
 
+	// (#867 R67) the claim lookups ran on context.Background(): a client
+	// cancel never stopped them. Bound the work and inherit cancellation
+	// when the caller has one.
+	ctx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
+	defer cancel()
+
 	// Fetch fine-grained permissions and roles from DB for separate claims.
-	permissions, permErr := s.fetchUserPermissions(context.Background(), tenantID, userID)
+	permissions, permErr := s.fetchUserPermissions(ctx, tenantID, userID)
 	if permErr != nil {
 		return "", 0, fmt.Errorf("fetch user permissions: %w", permErr)
 	}
-	roles, _, rolesErr := s.fetchUserRolesAndKeys(context.Background(), tenantID, userID)
+	roles, _, rolesErr := s.fetchUserRolesAndKeys(ctx, tenantID, userID)
 	if rolesErr != nil {
 		return "", 0, fmt.Errorf("fetch user roles: %w", rolesErr)
 	}
@@ -1357,7 +1378,10 @@ type UserInfoResponse struct {
 func (s *OAuthService) IssueSAMLToken(tenantID uuid.UUID, nameID, email, displayName string) (string, int, error) {
 	// Use nameID as a synthetic user ID hash for the JWT subject.
 	userID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("saml:"+nameID))
-	return s.issueAccessToken(userID, tenantID, "saml", "openid")
+	// (#867 R67) exported seam without ctx: the WithTimeout bound inside
+	// issueAccessTokenWithAMR still caps the runaway; threading ctx through
+	// the public SAML API is a separate API change.
+	return s.issueAccessToken(context.Background(), userID, tenantID, "saml", "openid")
 }
 
 // --- Token Revocation (RFC 7009) ---
@@ -1503,7 +1527,8 @@ var backchannelLogoutList sync.Map
 // revoking a token must be the one that owns it.
 // DownscopeToken issues a new JWT with reduced scope (RFC 8693 token exchange).
 func (s *OAuthService) DownscopeToken(userID uuid.UUID, tenantID uuid.UUID, audience, scope string) (string, int, error) {
-	return s.issueAccessToken(userID, tenantID, audience, scope)
+	// (#867 R67) same exported-seam note as IssueSAMLToken above.
+	return s.issueAccessToken(context.Background(), userID, tenantID, audience, scope)
 }
 
 func (s *OAuthService) ValidateTokenOwnership(tokenStr, clientID string) bool {

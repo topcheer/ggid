@@ -102,9 +102,22 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		for rows.Next() {
 			var id uuid.UUID
-			if rows.Scan(&id) == nil {
+			if err := rows.Scan(&id); err == nil {
 				tenantIDs = append(tenantIDs, id)
+			} else {
+				// (#867 R67) a swallowed tenant row = a tenant silently skipped
+				// by the tamper check (false "verified").
+				rows.Close()
+				writeJSONError(w, http.StatusInternalServerError, "failed to scan tenant list")
+				return
 			}
+		}
+		if err := rows.Err(); err != nil {
+			// (#867 R67) a truncated tenant list checked fewer tenants than
+			// exist and still answered "pass".
+			rows.Close()
+			writeJSONError(w, http.StatusInternalServerError, "failed to iterate tenant list")
+			return
 		}
 		rows.Close()
 	}

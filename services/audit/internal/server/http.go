@@ -1848,6 +1848,12 @@ func (s *HTTPServer) detectAnomalies(r *http.Request) []map[string]any {
 							}
 						}
 					}
+					if err := rows.Err(); err != nil {
+						// (#867 R67) truncated counts under-reported failures - the
+						// alert threshold would miss. Log loudly; the remaining rules
+						// still evaluate on whatever data survived.
+						slog.Error("failure-count iteration error (counts truncated - alerts may under-report)", "error", err, "tenant_id", tenantID)
+					}
 					rows.Close()
 				}
 			}

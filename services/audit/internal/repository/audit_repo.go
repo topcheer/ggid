@@ -280,6 +280,10 @@ func (r *AuditRepository) List(ctx context.Context, filter domain.ListFilter, li
 		e.RequestID = ptrStr(requestID)
 		events = append(events, e)
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) a truncated read posed as the complete audit page.
+		return nil, 0, fmt.Errorf("iterate audit events: %w", err)
+	}
 	return events, total, nil
 }
 
@@ -316,6 +320,10 @@ func (r *AuditRepository) GetStats(ctx context.Context, tenantID uuid.UUID, sinc
 		}
 		stats.EventsByAction[action] = count
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) truncated stats posed as complete.
+		return nil, fmt.Errorf("iterate events by action: %w", err)
+	}
 
 	// 3. Hourly distribution (24 buckets)
 	hourlyRows, err := r.db.Query(ctx,
@@ -335,6 +343,10 @@ func (r *AuditRepository) GetStats(ctx context.Context, tenantID uuid.UUID, sinc
 			return nil, err
 		}
 		stats.HourlyDistribution = append(stats.HourlyDistribution, hc)
+	}
+	if err := hourlyRows.Err(); err != nil {
+		// (#867 R67) truncated distribution posed as complete.
+		return nil, fmt.Errorf("iterate hourly distribution: %w", err)
 	}
 
 	// 4. Top 10 active actors — use actor_name from audit_events directly
@@ -368,6 +380,10 @@ func (r *AuditRepository) GetStats(ctx context.Context, tenantID uuid.UUID, sinc
 			aa.ActorID = parsed
 		}
 		stats.TopActors = append(stats.TopActors, aa)
+	}
+	if err := actorRows.Err(); err != nil {
+		// (#867 R67) truncated top-actor list posed as complete.
+		return nil, fmt.Errorf("iterate top actors: %w", err)
 	}
 
 	// 5. Failed logins in 24h

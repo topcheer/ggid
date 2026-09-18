@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	"time"
@@ -196,6 +197,10 @@ func (r *ThreatIntelRepository) ListIndicators(ctx context.Context, tenantID uui
 		}
 		indicators = append(indicators, ind)
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) truncated indicator page posed as complete.
+		return nil, 0, fmt.Errorf("iterate threat indicators: %w", err)
+	}
 
 	// Count total
 	countQ := `SELECT count(*) FROM threat_indicators WHERE tenant_id = $1`
@@ -205,7 +210,11 @@ func (r *ThreatIntelRepository) ListIndicators(ctx context.Context, tenantID uui
 		countArgs = append(countArgs, indType)
 	}
 	var total int
-	r.pool.QueryRow(ctx, countQ, countArgs...).Scan(&total)
+	if err := r.pool.QueryRow(ctx, countQ, countArgs...).Scan(&total); err != nil {
+		// (#867 R67) the ignored count Scan left total=0 - an empty-looking
+		// first page on DB degradation.
+		return nil, 0, fmt.Errorf("count threat indicators: %w", err)
+	}
 	return indicators, total, nil
 }
 

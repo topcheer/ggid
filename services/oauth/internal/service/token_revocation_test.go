@@ -79,7 +79,7 @@ func TestSec_RevokeToken_DurableTierAllFailed_Errors(t *testing.T) {
 	svc.SetRedisClient(&failSetRdb{})
 
 	userID := uuid.New()
-	token, _, err := svc.issueAccessToken(userID, testTenantID, "test-client", "openid profile")
+	token, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "test-client", "openid profile")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}

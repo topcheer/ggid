@@ -206,7 +206,10 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 			var transportsStr string
 			var backupEligible bool
 			if err := rows.Scan(&id, &credID, &deviceName, &platform, &createdAt, &lastUsed, &transportsStr, &backupEligible); err != nil {
-				continue
+				// (#867 R67) swallowed rows made credentials silently vanish from
+				// the list (R64-family miss in this handler).
+				writeInternalError(w, "passkey list", err)
+				return
 			}
 			var transports []string
 			_ = json.Unmarshal([]byte(transportsStr), &transports)
@@ -221,6 +224,11 @@ func (h *Handler) handlePasskeyStatus(w http.ResponseWriter, r *http.Request) {
 				"backup_eligible": backupEligible,
 				"sync_status":     "synced",
 			})
+		}
+		if err := rows.Err(); err != nil {
+			// (#867 R67) truncated list posed as the complete credential set.
+			writeInternalError(w, "passkey list", err)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"passkeys": passkeys, "total": len(passkeys)})

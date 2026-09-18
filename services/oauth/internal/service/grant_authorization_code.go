@@ -226,7 +226,7 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, req *Token
 	// OAuth scopes only (openid, profile, email). Permissions/roles are separate claims.
 	oauthScopes := s.mergeOAuthScopes(ctx, code.TenantID, code.UserID, joinScopes(code.Scope))
 	audience := resolveAudience(req.Audience, client.ClientID)
-	accessToken, expiresIn, err := s.issueAccessTokenWithAMR(code.UserID, code.TenantID, audience, oauthScopes, code.AMR, code.ACR, code.AuthTime, userAttrs)
+	accessToken, expiresIn, err := s.issueAccessTokenWithAMR(ctx, code.UserID, code.TenantID, audience, oauthScopes, code.AMR, code.ACR, code.AuthTime, userAttrs)
 	if err != nil {
 		return nil, err
 	}

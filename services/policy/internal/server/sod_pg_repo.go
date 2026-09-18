@@ -136,6 +136,12 @@ func (r *sodPGRepo) ListRules(ctx context.Context, tenantID uuid.UUID) ([]*SoDRu
 		}
 		result = append(result, rule)
 	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) an interrupted iteration returned a truncated rule set:
+		// CheckSoD would miss toxic combinations (fail-open of the R64 fix's
+		// sibling leg).
+		return nil, fmt.Errorf("iterate sod rules: %w", err)
+	}
 	return result, nil
 }
 

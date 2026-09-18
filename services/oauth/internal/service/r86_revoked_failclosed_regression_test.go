@@ -35,7 +35,7 @@ func TestIsTokenRevoked_DBErrorFailsClosed(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	// Valid signed token so ParseAccessToken succeeds and the DB tier runs.
-	token, _, err := svc.issueAccessToken(uuid.New(), testTenantID, "test-client", "openid")
+	token, _, err := svc.issueAccessToken(context.Background(), uuid.New(), testTenantID, "test-client", "openid")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"testing"
@@ -33,7 +34,7 @@ func TestTokenExchange_FullFlow(t *testing.T) {
 	userUUID := uuid.New()
 
 	// Issue a valid access token to use as subject_token.
-	subjectToken, _, err := svc.issueAccessToken(userUUID, testTenantID, "ggid", "openid profile email")
+	subjectToken, _, err := svc.issueAccessToken(context.Background(), userUUID, testTenantID, "ggid", "openid profile email")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}

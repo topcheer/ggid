@@ -683,7 +683,7 @@ func TestRevokeAndIsTokenRevoked_ValidToken(t *testing.T) {
 
 	// Create a valid token via issueAccessToken.
 	userID := uuid.New()
-	token, _, err := svc.issueAccessToken(userID, testTenantID, "test-client", "openid profile")
+	token, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "test-client", "openid profile")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -746,7 +746,7 @@ func TestIntrospectToken_ValidToken(t *testing.T) {
 	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
-	token, _, err := svc.issueAccessToken(userID, testTenantID, "introspect-client", "openid")
+	token, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "introspect-client", "openid")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -768,7 +768,7 @@ func TestIntrospectToken_RevokedToken(t *testing.T) {
 	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
-	token, _, err := svc.issueAccessToken(userID, testTenantID, "revoked-client", "openid")
+	token, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "revoked-client", "openid")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -860,7 +860,7 @@ func TestExchangeToken_Success(t *testing.T) {
 	_ = clientRepo // ensure client is in repo
 
 	userID := uuid.New()
-	subjectToken, _, err := svc.issueAccessToken(userID, testTenantID, "target-service", "openid read")
+	subjectToken, _, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "target-service", "openid read")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}
@@ -1509,7 +1509,7 @@ func TestIssueAccessToken_Success(t *testing.T) {
 	seedJWTBearerClient(t, clientRepo)
 
 	userID := uuid.New()
-	token, expiresIn, err := svc.issueAccessToken(userID, testTenantID, "direct-test-client", "openid")
+	token, expiresIn, err := svc.issueAccessToken(context.Background(), userID, testTenantID, "direct-test-client", "openid")
 	if err != nil {
 		t.Fatalf("issueAccessToken: %v", err)
 	}

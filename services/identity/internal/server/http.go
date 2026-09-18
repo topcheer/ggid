@@ -1884,6 +1884,9 @@ func (h *HTTPHandler) queryUserPermissions(ctx context.Context, userID uuid.UUID
 		ORDER BY p.resource_type, p.action
 	`, userID, tenantID)
 	if err != nil {
+		// (#867 R67) silent empty permissions fed the JWT permissions claim
+		// with zero trace. Fail closed (empty) but LOUD.
+		slog.Error("queryUserPermissions: query failed - returning empty permissions (fail-closed)", "error", err, "user_id", userID)
 		return []userPermRow{}
 	}
 	defer rows.Close()
@@ -1891,9 +1894,15 @@ func (h *HTTPHandler) queryUserPermissions(ctx context.Context, userID uuid.UUID
 	for rows.Next() {
 		var p userPermRow
 		if err := rows.Scan(&p.Key, &p.ResourceType, &p.Action, &p.Description); err != nil {
-			continue
+			slog.Error("queryUserPermissions: scan failed - returning empty permissions (fail-closed)", "error", err, "user_id", userID)
+			return []userPermRow{}
 		}
 		perms = append(perms, p)
+	}
+	if err := rows.Err(); err != nil {
+		// (#867 R67) truncated reads used to pose as the full permission set.
+		slog.Error("queryUserPermissions: iteration failed - returning empty permissions (fail-closed)", "error", err, "user_id", userID)
+		return []userPermRow{}
 	}
 	return perms
 }

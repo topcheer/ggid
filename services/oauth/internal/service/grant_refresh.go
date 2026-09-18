@@ -210,7 +210,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, errors.Internal("fetch user role keys", rkErr)
 	}
 	accessTokenScope := strings.TrimSpace(joinScopes(safeScopes) + " " + strings.Join(roleKeys, " "))
-	accessToken, expiresIn, err := s.issueAccessToken(record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope)
+	accessToken, expiresIn, err := s.issueAccessToken(ctx, record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope)
 	if err != nil {
 		return nil, err
 	}
