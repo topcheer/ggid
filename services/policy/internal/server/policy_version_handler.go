@@ -60,8 +60,14 @@ func (s *HTTPServer) handlePolicyVersionList(w http.ResponseWriter, r *http.Requ
 	}
 	policyID := extractPolicyID(r.URL.Path, "versions")
 	versions := pvSvc.ListVersions(policyID)
+	// (#878 R72) policy-domain list canon: wrap like
+	// policy_exceptions_handler ({"exceptions":[],"count":n}) - a bare
+	// array cannot gain pagination metadata later without breaking shape.
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(versions)
+	json.NewEncoder(w).Encode(map[string]any{
+		"versions": versions,
+		"count":    len(versions),
+	})
 }
 
 func (s *HTTPServer) handlePolicyVersionGet(w http.ResponseWriter, r *http.Request) {

@@ -8,8 +8,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,5 +97,48 @@ func TestJWTAuth_AgentTokenWithoutMCPServersClaim_R875(t *testing.T) {
 	s.jwtAuth(s.handleMCP)(w2, req2)
 	if w2.Code == http.StatusUnauthorized {
 		t.Fatalf("agent token with valid mcp_servers claim must pass the claim leg, got 401 body=%s", w2.Body.String())
+	}
+}
+
+func TestToolCall_InsufficientScopes_Code_R877(t *testing.T) {
+	s := New(nil)
+	s.jwtSecret = []byte("test-secret-r877")
+
+	claims := jwt.MapClaims{
+		"exp":       time.Now().Add(time.Hour).Unix(),
+		"tenant_id": "t-1",
+		"scope":     "users:read", // no tool scopes
+	}
+	tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.jwtSecret)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_audit_events","arguments":{}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.jwtAuth(s.handleMCP)(w, req)
+
+	// (#877 R72) a scope denial must use the authz-family -3200N code,
+	// not the JSON-RPC -32603 internal-error code.
+	var resp struct {
+		Error *struct {
+			Code int    `json:"code"`
+			Msg  string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, w.Body.String())
+	}
+	if resp.Error == nil {
+		t.Fatalf("expected JSON-RPC error, got %s", w.Body.String())
+	}
+	if resp.Error.Code != -32003 {
+		t.Fatalf("scope denial must be -32003, got %d", resp.Error.Code)
+	}
+	if resp.Error.Code == -32603 {
+		t.Fatal("scope denial must NOT be -32603 internal error")
 	}
 }

@@ -109,6 +109,19 @@ spec:
               value: /configs/rsa_public.pem
             - name: IDENTITY_SERVICE_URL
               value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
+            {{- /* (#876 R72) gateway routes these families via env keys the
+               helm chart never set, so multi-pod deploys fell back to
+               localhost defaults and connection-refused: USERS (users/
+               identity/tenants/scim/access-requests/impersonate/
+               notifications family), MCP (mcp service, k8s face listens
+               :9060), PROVISIONING (provisioning-webhooks lives on the
+               identity HTTP mux). */}}
+            - name: USERS_SERVICE_URL
+              value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
+            - name: MCP_SERVICE_URL
+              value: {{ printf "http://%s-mcp:9060" (include "ggid.fullname" $) | quote }}
+            - name: PROVISIONING_SERVICE_URL
+              value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
             - name: AUTH_SERVICE_URL
               value: {{ printf "http://%s-auth:%v" (include "ggid.fullname" $) (index $.Values.auth.service "httpPort") | quote }}
             - name: OAUTH_SERVICE_URL

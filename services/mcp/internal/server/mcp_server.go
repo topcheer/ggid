@@ -536,7 +536,11 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, req *jso
 		}
 	}
 	if !found {
-		writeJSONRPCError(w, req.ID, -32603, "insufficient scopes for tool: "+params.Name)
+		// (#877 R72) authz-family code, not -32603 (JSON-RPC internal error):
+		// a scope denial is a client-permission outcome, letting callers
+		// branch retry-vs-request-permission. -3200N sequence: 01 auth,
+		// 02 server allowlist, 03 tool scopes.
+		writeJSONRPCError(w, req.ID, -32003, "insufficient scopes for tool: "+params.Name)
 		return
 	}
 
