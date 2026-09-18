@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -266,6 +268,8 @@ func (r *NHIPGRepo) EnsureSchema(ctx context.Context) error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_nhi_tenant ON nhi_identities(tenant_id);
 		CREATE INDEX IF NOT EXISTS idx_nhi_status ON nhi_identities(status);
+		-- (#890 R30) composite backing the inventory list ORDER BY created_at DESC
+		CREATE INDEX IF NOT EXISTS idx_nhi_tenant_created ON nhi_identities(tenant_id, created_at DESC);
 	`)
 	return err
 }
@@ -284,14 +288,68 @@ func (r *NHIPGRepo) RegisterNHI(ctx context.Context, id, tenantID, nhiType, name
 	return err
 }
 
-// ListNHI returns all NHI identities for a tenant.
-func (r *NHIPGRepo) ListNHI(ctx context.Context, tenantID uuid.UUID) ([]map[string]any, error) {
+// NHIListFilter (#890 R30) carries the inventory list pushdown params.
+// Type/Status become SQL WHERE predicates; Limit/Offset are clamped in
+// buildNHIListQuery so callers cannot inject unbounded scans.
+type NHIListFilter struct {
+	Type   string
+	Status string
+	Limit  int
+	Offset int
+}
+
+const nhiListDefaultLimit = 200 // consents-history LIMIT 200 canon
+const nhiListMaxLimit = 1000    // applyUsersListPaging cap canon
+const nhiListMaxOffset = 100000 // deep-page cap canon
+
+// buildNHIListQuery returns the tenant-scoped list SQL with type/status
+// pushdown and a clamped LIMIT/OFFSET. Pure function so the SQL shape is
+// directly pinnable in tests (repo holds a concrete *pgxpool.Pool).
+// $1 is always tenantID.
+func buildNHIListQuery(tenantID uuid.UUID, f NHIListFilter) (string, []any) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = nhiListDefaultLimit
+	}
+	if limit > nhiListMaxLimit {
+		limit = nhiListMaxLimit
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > nhiListMaxOffset {
+		offset = nhiListMaxOffset
+	}
+	var sb strings.Builder
+	sb.WriteString(`SELECT id, type, name, status, owner, metadata, created_at, updated_at, last_used
+		  FROM nhi_identities WHERE tenant_id = $1`)
+	args := []any{tenantID}
+	next := 2
+	if f.Type != "" {
+		sb.WriteString(fmt.Sprintf(" AND type = $%d", next))
+		args = append(args, f.Type)
+		next++
+	}
+	if f.Status != "" {
+		sb.WriteString(fmt.Sprintf(" AND status = $%d", next))
+		args = append(args, f.Status)
+		next++
+	}
+	sb.WriteString(fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", next, next+1))
+	args = append(args, limit, offset)
+	return sb.String(), args
+}
+
+// ListNHI returns NHI identities for a tenant with type/status pushdown and
+// a clamped LIMIT/OFFSET (#890 R30: previously full-table per-tenant scan,
+// in-memory filtering, and unbounded response size).
+func (r *NHIPGRepo) ListNHI(ctx context.Context, tenantID uuid.UUID, f NHIListFilter) ([]map[string]any, error) {
 	if r.pool == nil {
 		return nil, nil
 	}
-	rows, err := r.pool.Query(ctx,
-		`SELECT id, type, name, status, owner, metadata, created_at, updated_at, last_used
-		 FROM nhi_identities WHERE tenant_id = $1 ORDER BY created_at DESC`, tenantID)
+	q, args := buildNHIListQuery(tenantID, f)
+	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

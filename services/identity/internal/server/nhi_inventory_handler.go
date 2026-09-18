@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -33,30 +34,32 @@ func (h *HTTPHandler) handleNHIInventory(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	nhiType := r.URL.Query().Get("type")
-	status := r.URL.Query().Get("status")
-
-	all, err := h.nhiPGRepo.ListNHI(r.Context(), tenantID)
+	// (#890 R30) type/status/limit/offset are pushed down to SQL instead of
+	// materializing the full tenant inventory per request. limit mirrors the
+	// applyUsersListPaging canon (default 200, cap 1000; offset cap 100000).
+	f := NHIListFilter{Type: r.URL.Query().Get("type"), Status: r.URL.Query().Get("status")}
+	if v := r.URL.Query().Get("limit"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			f.Limit = n
+		}
+	}
+	if v := r.URL.Query().Get("offset"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 {
+			f.Offset = n
+		}
+	}
+	list, err := h.nhiPGRepo.ListNHI(r.Context(), tenantID, f)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "nhi inventory query failed")
 		return
 	}
-	filtered := []map[string]any{}
-	for _, n := range all {
-		if nhiType != "" {
-			if t, _ := n["type"].(string); t != nhiType {
-				continue
-			}
-		}
-		if status != "" {
-			if s, _ := n["status"].(string); s != status {
-				continue
-			}
-		}
-		filtered = append(filtered, n)
+	if list == nil {
+		list = []map[string]any{}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(filtered)
+	json.NewEncoder(w).Encode(list)
 }
 
 func (h *HTTPHandler) handleNHIOrphans(w http.ResponseWriter, r *http.Request) {
