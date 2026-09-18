@@ -70,3 +70,24 @@ func TestZTNALogs_BadAppIDIs400_R871(t *testing.T) {
 		t.Fatalf("bad app_id must 400 (was silent full-tenant degrade), got %d", w.Code)
 	}
 }
+
+func TestZTNAPut_UpstreamAndBlobChecks_R871(t *testing.T) {
+	h := &HTTPHandler{}
+	// (sa-267) the PUT arm initially bypassed the POST checks.
+	body := `{"name":"n","upstream_url":"ftp://example.com/x"}`
+	req := ztnaReqCtx(httptest.NewRequest(http.MethodPut, "/api/v1/ztna/apps/"+uuid.New().String(), strings.NewReader(body)))
+	w := httptest.NewRecorder()
+	h.ztnaAppByID(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with bad scheme must 400, got %d", w.Code)
+	}
+
+	huge := strings.Repeat("a", 70_000)
+	body = `{"name":"n","upstream_url":"http://e.com/a","inject_headers":{"k":"` + huge + `"}}`
+	req = ztnaReqCtx(httptest.NewRequest(http.MethodPut, "/api/v1/ztna/apps/"+uuid.New().String(), strings.NewReader(body)))
+	w = httptest.NewRecorder()
+	h.ztnaAppByID(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with oversized inject_headers must 400, got %d", w.Code)
+	}
+}

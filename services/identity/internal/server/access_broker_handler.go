@@ -51,6 +51,28 @@ func (h *HTTPHandler) handleZTNA(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func validateProtectedAppIngress(app *ProtectedApp) *string {
+	// (#871 R69) the gateway consumer (protected_app_router.go RegisterApp)
+	// url.Parse-fails an invalid upstream and SILENTLY drops the route - the
+	// app would be created/updated yet unreachable. Reject at ingress.
+	// Shared by the POST and PUT arms (sa-267: PUT initially bypassed).
+	if u, err := url.Parse(app.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		msg := "upstream_url must be a valid http(s) URL"
+		return &msg
+	}
+	// The JSONB blobs are stored as-is; cap their marshaled size so a 1MB
+	// body cannot park an unbounded object in every read path.
+	if b, err := json.Marshal(app.AccessPolicy); err != nil || len(b) > 64<<10 {
+		msg := "access_policy too large or invalid"
+		return &msg
+	}
+	if b, err := json.Marshal(app.InjectHeaders); err != nil || len(b) > 64<<10 {
+		msg := "inject_headers too large or invalid"
+		return &msg
+	}
+	return nil
+}
+
 func (h *HTTPHandler) ztnaCreateApp(w http.ResponseWriter, r *http.Request) {
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
@@ -68,21 +90,8 @@ func (h *HTTPHandler) ztnaCreateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "name, slug, upstream_url required")
 		return
 	}
-	// (#871 R69) the gateway consumer (protected_app_router.go RegisterApp)
-	// url.Parse-fails an invalid upstream and SILENTLY drops the route - the
-	// app would be created yet unreachable. Reject at ingress instead.
-	if u, err := url.Parse(app.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		writeJSONError(w, http.StatusBadRequest, "upstream_url must be a valid http(s) URL")
-		return
-	}
-	// (#871 R69) the JSONB blobs are stored as-is; cap their marshaled size
-	// so a 1MB body cannot park an unbounded object in every read path.
-	if b, err := json.Marshal(app.AccessPolicy); err != nil || len(b) > 64<<10 {
-		writeJSONError(w, http.StatusBadRequest, "access_policy too large or invalid")
-		return
-	}
-	if b, err := json.Marshal(app.InjectHeaders); err != nil || len(b) > 64<<10 {
-		writeJSONError(w, http.StatusBadRequest, "inject_headers too large or invalid")
+	if msg := validateProtectedAppIngress(&app); msg != nil {
+		writeJSONError(w, http.StatusBadRequest, *msg)
 		return
 	}
 	if err := validateProtectedAppCaps(&app); err != nil {
@@ -158,6 +167,11 @@ func (h *HTTPHandler) ztnaAppByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := validateProtectedAppCaps(&app); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if msg := validateProtectedAppIngress(&app); msg != nil {
+			// (#871 R69, sa-267) PUT arm initially bypassed the POST checks.
+			writeJSONError(w, http.StatusBadRequest, *msg)
 			return
 		}
 		if app.AuthMode == "" {
