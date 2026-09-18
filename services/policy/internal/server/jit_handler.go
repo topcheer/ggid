@@ -181,11 +181,26 @@ func (s *HTTPServer) jitListRequests(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := r.URL.Query().Get("status")
+	if status != "" {
+		// (#871 R69) whitelist the lifecycle vocabulary instead of accepting
+		// any free string into the WHERE (dirty-data face; parameterized SQL
+		// so no injection, but unknown values returned empty lists silently).
+		switch status {
+		case "pending", "active", "revoked", "expired":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "invalid status filter")
+			return
+		}
+	}
 	var userID *uuid.UUID
 	if uidStr := r.URL.Query().Get("user_id"); uidStr != "" {
-		if uid, err := uuid.Parse(uidStr); err == nil {
-			userID = &uid
+		uid, err := uuid.Parse(uidStr)
+		if err != nil {
+			// (#871 R69) silently dropping the filter returned the whole tenant.
+			writeJSONError(w, http.StatusBadRequest, "invalid user_id")
+			return
 		}
+		userID = &uid
 	}
 
 	requests, err := s.jitRepo.List(r.Context(), tc.TenantID, status, userID)

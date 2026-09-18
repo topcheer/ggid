@@ -7,6 +7,7 @@ import (
 	"fmt"
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
@@ -65,6 +66,23 @@ func (h *HTTPHandler) ztnaCreateApp(w http.ResponseWriter, r *http.Request) {
 	app.TenantID = tc.TenantID
 	if app.Name == "" || app.Slug == "" || app.UpstreamURL == "" {
 		writeJSONError(w, http.StatusBadRequest, "name, slug, upstream_url required")
+		return
+	}
+	// (#871 R69) the gateway consumer (protected_app_router.go RegisterApp)
+	// url.Parse-fails an invalid upstream and SILENTLY drops the route - the
+	// app would be created yet unreachable. Reject at ingress instead.
+	if u, err := url.Parse(app.UpstreamURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		writeJSONError(w, http.StatusBadRequest, "upstream_url must be a valid http(s) URL")
+		return
+	}
+	// (#871 R69) the JSONB blobs are stored as-is; cap their marshaled size
+	// so a 1MB body cannot park an unbounded object in every read path.
+	if b, err := json.Marshal(app.AccessPolicy); err != nil || len(b) > 64<<10 {
+		writeJSONError(w, http.StatusBadRequest, "access_policy too large or invalid")
+		return
+	}
+	if b, err := json.Marshal(app.InjectHeaders); err != nil || len(b) > 64<<10 {
+		writeJSONError(w, http.StatusBadRequest, "inject_headers too large or invalid")
 		return
 	}
 	if err := validateProtectedAppCaps(&app); err != nil {
@@ -183,9 +201,14 @@ func (h *HTTPHandler) ztnaListLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	var appID *uuid.UUID
 	if aid := r.URL.Query().Get("app_id"); aid != "" {
-		if id, err := uuid.Parse(aid); err == nil {
-			appID = &id
+		id, err := uuid.Parse(aid)
+		if err != nil {
+			// (#871 R69) a silently ignored bad filter degrades to full-tenant
+			// logs - the caller asked for one app and got everything.
+			writeJSONError(w, http.StatusBadRequest, "invalid app_id")
+			return
 		}
+		appID = &id
 	}
 	logs, err := h.abRepo.ListAccessLogs(r.Context(), tc.TenantID, appID, 50)
 	if err != nil {
