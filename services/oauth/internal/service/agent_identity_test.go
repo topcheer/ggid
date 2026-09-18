@@ -622,6 +622,31 @@ func TestExchangeAgentToken_MCPServerValidation(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for unauthorized MCP server")
 	}
+
+	// (#875 R71) agent WITHOUT a configured whitelist: the allow-all DEFAULT
+	// still grants requested servers (now with a slog.Warn) - must not error.
+	noListAgent, err := svc.RegisterAgent(context.Background(), &AgentRegistration{
+		TenantID:      testTenantID,
+		Name:          "MCPBot-NoWhitelist",
+		OwnerUserID:   uuid.New(),
+		AllowedScopes: []string{"mcp:call"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterAgent failed: %v", err)
+	}
+	resp2, err := svc.ExchangeAgentToken(context.Background(), &AgentTokenExchangeRequest{
+		TenantID:     testTenantID,
+		SubjectToken: subjectToken,
+		AgentID:      noListAgent.ID,
+		MCPServers:   []string{"https://any.example.com"},
+	})
+	if err != nil {
+		t.Fatalf("allow-all default must still grant, got %v", err)
+	}
+	claims2, _ := svc.VerifyAgentToken(context.Background(), resp2.AccessToken)
+	if len(claims2.MCPServers) != 1 || claims2.MCPServers[0] != "https://any.example.com" {
+		t.Errorf("expected requested MCP server in claims, got %v", claims2.MCPServers)
+	}
 }
 
 // --- Integration test with real RSA key pair ---
