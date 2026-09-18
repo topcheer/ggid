@@ -199,7 +199,9 @@ var adminTools = []Tool{
 				"page":  map[string]any{"type": "integer", "description": "Page number (default 1)"},
 			},
 		},
-		RequiredScopes: []string{"oauth:read"},
+		// (#883 R75) canon oauth_clients family (route_permissions.go:60);
+		// oauth:read does not exist in the permission universe.
+		RequiredScopes: []string{"oauth_clients:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			page := argInt(args, "page", 1)
 			limit := argInt(args, "limit", 50)
@@ -259,7 +261,7 @@ var adminTools = []Tool{
 		Name:        "get_tenant_info",
 		Description: "Get current tenant information (name, slug, status, branding)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},

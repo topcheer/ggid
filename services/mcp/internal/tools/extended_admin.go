@@ -25,7 +25,9 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"name"},
 		},
-		RequiredScopes: []string{"oauth:write"},
+		// (#883 R75) canon oauth_clients family (route_permissions.go:62);
+		// oauth:write does not exist in the permission universe.
+		RequiredScopes: []string{"oauth_clients:create"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			body := map[string]any{
 				"name": argStr(args, "name"),
@@ -59,7 +61,8 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"client_id"},
 		},
-		RequiredScopes: []string{"oauth:write"},
+		// (#883 R75) canon oauth_clients family (route_permissions.go:64).
+		RequiredScopes: []string{"oauth_clients:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			var result any
 			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/oauth/clients/%s", argStr(args, "client_id")), &result); err != nil {
@@ -223,6 +226,9 @@ var extendedAdminTools = []Tool{
 	},
 
 	// === API Key 管理 ===
+	// (#883 R75) the three API-key tools carry the canon api_keys family
+	// (route_permissions.go:93-95); oauth:read/oauth:write are ghost
+	// scopes absent from the permission universe.
 	{
 		Name:        "list_api_keys",
 		Description: "List all API keys for the tenant",
@@ -230,7 +236,7 @@ var extendedAdminTools = []Tool{
 			"type":       "object",
 			"properties": map[string]any{},
 		},
-		RequiredScopes: []string{"oauth:read"},
+		RequiredScopes: []string{"api_keys:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			var result any
 			if err := c.Get(ctx, "/api/v1/api-keys", &result); err != nil {
@@ -251,7 +257,7 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"name"},
 		},
-		RequiredScopes: []string{"oauth:write"},
+		RequiredScopes: []string{"api_keys:create"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			body := map[string]any{
 				"name": argStr(args, "name"),
@@ -279,7 +285,7 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"key_id"},
 		},
-		RequiredScopes: []string{"oauth:write"},
+		RequiredScopes: []string{"api_keys:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			var result any
 			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/api-keys/%s", argStr(args, "key_id")), &result); err != nil {

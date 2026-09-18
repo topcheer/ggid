@@ -72,7 +72,10 @@ func RegisterViaDCR(baseURL, tenantID, clientName string) (*DCRResponse, error) 
 		GrantTypes:              []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
 		ResponseTypes:           []string{},
 		TokenEndpointAuthMethod: "none", // public client — no secret needed
-		Scope:                   "openid profile email users:read users:write roles:read roles:write orgs:read orgs:write audit:read policies:read policies:write oauth:read oauth:write settings:read settings:write tenants:read tenants:write webhooks:read webhooks:write apikeys:read apikeys:write security:read security:write governance:read provisioning:read provisioning:write identity:read identity:write",
+		// (#883 R75) canon-universe scopes only (pkg/rbac/permissions.go);
+		// the DCR allowlist (#72 R34) strips colon scopes today - see the
+		// note in commands/auth.go for the full rationale.
+		Scope: "openid profile email users:read users:create users:update users:delete roles:read roles:create roles:update roles:delete roles:assign orgs:read orgs:create orgs:update orgs:delete audit:read policies:read policies:create policies:update policies:delete oauth_clients:read oauth_clients:create oauth_clients:update oauth_clients:delete oauth_clients:rotate_secret settings:read settings:update settings:feature_flags tenants:read tenants:create tenants:update tenants:delete webhooks:read webhooks:create webhooks:update webhooks:delete api_keys:read api_keys:create api_keys:delete security:read security:update identity:read identity:write",
 	}
 
 	var resp DCRResponse

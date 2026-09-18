@@ -101,7 +101,14 @@ func Login(ctx *Context, args []string) {
 
 	// Step 2: Request device authorization.
 	fmt.Println("\nRequesting device authorization...")
-	scopes := "openid profile email users:read users:write roles:read roles:write orgs:read orgs:write audit:read policies:read policies:write oauth:read oauth:write settings:read settings:write tenants:read tenants:write webhooks:read webhooks:write apikeys:read apikeys:write security:read security:write governance:read provisioning:read provisioning:write identity:read identity:write"
+	// (#883 R75) every token must exist in the permission universe
+	// (pkg/rbac/permissions.go) - the old string carried 15 ghost scopes
+	// (oauth:read/write, users:write, apikeys:*, governance:read,
+	// provisioning:*, ...). NOTE: the DCR allowlist (oauth dcr.go, #72 R34)
+	// currently strips ALL colon scopes from self-registered clients, so the
+	// effective granted scope is "openid profile email"; this string is the
+	// declared intent and stays canon-aligned for when that policy widens.
+	scopes := "openid profile email users:read users:create users:update users:delete roles:read roles:create roles:update roles:delete roles:assign orgs:read orgs:create orgs:update orgs:delete audit:read policies:read policies:create policies:update policies:delete oauth_clients:read oauth_clients:create oauth_clients:update oauth_clients:delete oauth_clients:rotate_secret settings:read settings:update settings:feature_flags tenants:read tenants:create tenants:update tenants:delete webhooks:read webhooks:create webhooks:update webhooks:delete api_keys:read api_keys:create api_keys:delete security:read security:update identity:read identity:write"
 	deviceResp, err := client.RequestDeviceAuthorization(url, *tenantID, clientID, scopes)
 	if err != nil {
 		output.PrintError("Device authorization request failed: %v", err)
