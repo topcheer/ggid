@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/ggid/ggid/pkg/middleware"
@@ -374,10 +373,15 @@ var identityRelayWhitelist = []string{"/healthz", "/health", "/metrics", "/ready
 // :9002, second LB, route drift). No current whitelisted face consumes them
 // (tenants/resolve is GET+slug only), but any future addition must not
 // inherit header-as-identity semantics by default.
+// (#888 R29) matching goes through middleware.WhitelistMatch - the SAME
+// exact/prefix rule the relay gate uses. The old bare strings.HasPrefix
+// over-stripped: whitelist entry "/api/v1/tenants/resolve" would also strip
+// headers on a future relay-gated "/api/v1/tenants/resolve-stats", silently
+// fail-closing that route.
 func identityStripClientHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, p := range identityRelayWhitelist {
-			if strings.HasPrefix(r.URL.Path, p) {
+			if middleware.WhitelistMatch(r.URL.Path, p) {
 				r.Header.Del("X-User-ID")
 				r.Header.Del("X-User-Email")
 				r.Header.Del("X-User-Roles")

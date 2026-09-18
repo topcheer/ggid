@@ -27,8 +27,8 @@ func TestWhitelistMatch_DelimiterBoundaries(t *testing.T) {
 		{"/health", "/health", true, "exact health"},
 	}
 	for _, c := range cases {
-		if got := whitelistMatch(c.path, c.entry); got != c.want {
-			t.Errorf("%s: whitelistMatch(%q, %q) = %v, want %v", c.desc, c.path, c.entry, got, c.want)
+		if got := WhitelistMatch(c.path, c.entry); got != c.want {
+			t.Errorf("%s: WhitelistMatch(%q, %q) = %v, want %v", c.desc, c.path, c.entry, got, c.want)
 		}
 	}
 }
