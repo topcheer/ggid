@@ -114,6 +114,19 @@ func TestInternalAuth_Whitelist(t *testing.T) {
 			t.Errorf("whitelisted %s should be 200, got %d", path, w.Code)
 		}
 	}
+
+	// (#888 R29) E2E negative: entries without trailing slash are EXACT
+	// matches only - prefix siblings must stay HMAC-gated (403 for missing
+	// signature), the same rule identity's header-strip layer now consumes
+	// via WhitelistMatch.
+	for _, path := range []string{"/healthz-status", "/metrics-export", "/health"} {
+		req := httptest.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		InternalAuth(cfg)(testHandler()).ServeHTTP(w, req)
+		if w.Code != 403 {
+			t.Errorf("non-whitelisted prefix sibling %s must be 403, got %d", path, w.Code)
+		}
+	}
 }
 
 func TestInternalAuth_PrevSecret(t *testing.T) {
