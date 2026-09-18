@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
@@ -33,57 +34,76 @@ type PushedAuthorizationRequest struct {
 // PushedAuthorizationResponse is returned from the PAR endpoint.
 type PushedAuthorizationResponse struct {
 	RequestURI string `json:"request_uri"` // urn:ietf:params:oauth:request_uri:<uuid>
-	ExpiresIn  int    `json:"expires_in"`   // seconds until expiration
+	ExpiresIn  int    `json:"expires_in"`  // seconds until expiration
 }
 
 // parEntry stores a pushed authorization request with its expiry.
 type parEntry struct {
-	Request *PushedAuthorizationRequest
+	Request   *PushedAuthorizationRequest
 	ExpiresAt time.Time
 }
 
 const (
-	parTTL          = 60 // seconds (RFC 9126: SHOULD be short-lived)
+	parTTL              = 60 // seconds (RFC 9126: SHOULD be short-lived)
 	parRequestURIPrefix = "urn:ietf:params:oauth:request_uri:"
 )
 
 var (
-	parStore sync.Map // requestURI -> parEntry (in-memory fallback)
+	parStore sync.Map // requestURI -> parEntry (fallback when Redis absent/unwritable)
+	parCount atomic.Int64
 )
 
-// parStoreRedis stores a PAR entry to Redis with TTL, falling back to in-memory.
-func (s *OAuthService) parStoreRedis(ctx context.Context, requestURI string, entry parEntry) {
-	parStore.Store(requestURI, entry)
+// parMaxEntries bounds the in-memory fallback (#884 R75), mirroring the
+// stateCount cap (#529 C1 R307): abandoned pushes accumulate until the
+// reaper sweeps them.
+const parMaxEntries = 100000
+
+// parStoreRedis stores a PAR entry. (#884 R75) mirrors ciba (#201 R79):
+// when Redis is present it is the system of record - no local shadow copy.
+// The previous unconditional local Store meant every replica kept its own
+// entry while parLoadRedis preferred the local map, so a request_uri
+// consumed on replica B stayed replayable on replica A for the whole
+// parTTL window, bypassing the Redis single-use semantics.
+func (s *OAuthService) parStoreRedis(ctx context.Context, requestURI string, entry parEntry) error {
 	if s.rdb != nil {
 		if data, err := json.Marshal(entry); err == nil {
-			s.rdb.Set(ctx, "par:"+requestURI, data, parTTL*time.Second)
-		}
-	}
-}
-
-// parLoadRedis loads a PAR entry from Redis, falling back to in-memory.
-func (s *OAuthService) parLoadRedis(ctx context.Context, requestURI string) (parEntry, bool) {
-	if val, ok := parStore.Load(requestURI); ok {
-		return val.(parEntry), true
-	}
-	if s.rdb != nil {
-		if data, err := s.rdb.Get(ctx, "par:"+requestURI); err == nil && data != "" {
-			var entry parEntry
-			if json.Unmarshal([]byte(data), &entry) == nil {
-				parStore.Store(requestURI, entry)
-				return entry, true
+			if s.rdb.Set(ctx, "par:"+requestURI, data, parTTL*time.Second) == nil {
+				return nil
 			}
 		}
 	}
-	return parEntry{}, false
+	// Fallback: no Redis / Redis write failed. Bound the map so unbounded
+	// pushes cannot exhaust memory (#884 R75).
+	if parCount.Load() >= parMaxEntries {
+		return errors.Internal("par store full, try again", fmt.Errorf("parStore size limit reached"))
+	}
+	parStore.Store(requestURI, entry)
+	parCount.Add(1)
+	return nil
 }
 
-// parDeleteRedis removes a PAR entry from both Redis and in-memory.
-func (s *OAuthService) parDeleteRedis(ctx context.Context, requestURI string) {
-	parStore.Delete(requestURI)
+// parConsumeRedis atomically retrieves and deletes a PAR entry.
+// (#884 R75) RFC 9126 single-use: the previous Load -> check -> Delete was
+// a TOCTOU - two concurrent /authorize replays both loaded before either
+// deleted, each receiving the full PAR parameters. Mirrors the stateStore
+// canon (#175 R70): Redis GetDel first, LoadAndDelete for the fallback.
+func (s *OAuthService) parConsumeRedis(ctx context.Context, requestURI string) (parEntry, bool) {
 	if s.rdb != nil {
-		s.rdb.Del(ctx, "par:"+requestURI)
+		if data, err := s.rdb.GetDel(ctx, "par:"+requestURI); err == nil && data != "" {
+			var entry parEntry
+			if json.Unmarshal([]byte(data), &entry) == nil {
+				return entry, true
+			}
+		}
+		// Redis miss (consumed on another replica, expired, or network
+		// error): the local map only holds entries when Redis was absent
+		// or failing at push time - check it as the fallback.
 	}
+	if val, loaded := parStore.LoadAndDelete(requestURI); loaded {
+		parCount.Add(-1)
+		return val.(parEntry), true
+	}
+	return parEntry{}, false
 }
 
 // PushAuthorizationRequest implements RFC 9126: stores auth params server-side
@@ -123,10 +143,12 @@ func (s *OAuthService) PushAuthorizationRequest(ctx context.Context, req *Pushed
 
 	// 4. Generate request_uri and store.
 	requestURI := parRequestURIPrefix + uuid.New().String()
-	s.parStoreRedis(ctx, requestURI, parEntry{
+	if err := s.parStoreRedis(ctx, requestURI, parEntry{
 		Request:   req,
 		ExpiresAt: time.Now().Add(parTTL * time.Second),
-	})
+	}); err != nil {
+		return nil, err
+	}
 
 	return &PushedAuthorizationResponse{
 		RequestURI: requestURI,
@@ -142,18 +164,15 @@ func (s *OAuthService) GetPushedAuthorizationRequest(requestURI string) (*Pushed
 		return nil, fmt.Errorf("invalid request_uri format")
 	}
 
-	entry, ok := s.parLoadRedis(ctx, requestURI)
+	// (#884 R75) atomic single-use consume (Redis GetDel / local
+	// LoadAndDelete); even expired entries are removed by the consume.
+	entry, ok := s.parConsumeRedis(ctx, requestURI)
 	if !ok {
 		return nil, fmt.Errorf("request_uri not found or expired")
 	}
-
 	if time.Now().After(entry.ExpiresAt) {
-		s.parDeleteRedis(ctx, requestURI)
 		return nil, fmt.Errorf("request_uri expired")
 	}
-
-	// RFC 9126: request_uri is single-use.
-	s.parDeleteRedis(ctx, requestURI)
 	return entry.Request, nil
 }
 

@@ -1453,6 +1453,17 @@ func startExpiredEntryReaper() {
 			}
 			return true
 		})
+
+		// Sweep parStore: PAR entries are TTL-60s but were previously only
+		// deleted on consumption - abandoned pushes accumulated forever
+		// (#884 R75, mirrors the stateStore sweep above).
+		parStore.Range(func(k, v any) bool {
+			if e, ok := v.(parEntry); ok && now.After(e.ExpiresAt) {
+				parStore.Delete(k)
+				parCount.Add(-1)
+			}
+			return true
+		})
 	}
 }
 
