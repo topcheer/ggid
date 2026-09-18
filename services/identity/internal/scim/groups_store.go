@@ -3,6 +3,7 @@ package scim
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -53,17 +54,19 @@ func dbCreateGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, 
 func dbGetGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, id string) (*SCIMGroup, error) {
 	var displayName string
 	var membersJSON []byte
+	var updatedAt time.Time
 	err := pool.QueryRow(ctx, `
-		SELECT display_name, COALESCE(members, '[]'::jsonb) FROM scim_groups WHERE id = $1 AND tenant_id = $2
-	`, id, tenantID).Scan(&displayName, &membersJSON)
+		SELECT display_name, COALESCE(members, '[]'::jsonb), updated_at FROM scim_groups WHERE id = $1 AND tenant_id = $2
+	`, id, tenantID).Scan(&displayName, &membersJSON, &updatedAt)
 	if err != nil {
 		return nil, err
 	}
 	g := &SCIMGroup{
-		Schemas:     []string{"urn:ietf:params:scim:schemas:core:2.0:Group"},
-		ID:          id,
-		DisplayName: displayName,
-		Meta:        SCIMMeta{ResourceType: "Group", Location: "/scim/v2/Groups/" + id},
+		Schemas:      []string{"urn:ietf:params:scim:schemas:core:2.0:Group"},
+		ID:           id,
+		DisplayName:  displayName,
+		Meta:         SCIMMeta{ResourceType: "Group", Location: "/scim/v2/Groups/" + id},
+		rowUpdatedAt: updatedAt,
 	}
 	// (#370 R176) load EXISTING members: dbGetGroup used to select only
 	// display_name, so every PATCH started from Members=nil and the
@@ -107,17 +110,39 @@ func dbListGroups(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (
 	return out, rows.Err()
 }
 
+// errGroupCASConflict signals the optimistic-lock CAS in dbUpdateGroup
+// lost the race (#886 R28): the row changed between the caller's read and
+// write, so the update affected zero rows.
+var errGroupCASConflict = errors.New("scim group concurrent modification")
+
+// IsGroupCASConflict reports whether err is the group optimistic-lock
+// conflict sentinel (#886 R28).
+func IsGroupCASConflict(err error) bool { return errors.Is(err, errGroupCASConflict) }
+
 // dbUpdateGroup persists display name + members for an existing group.
+// (#886 R28) optimistic-lock CAS on updated_at: the PATCH flow is
+// load -> merge members -> wholesale UPDATE, so two concurrent PATCHes
+// (e.g. IdP connector retries) both started from the old row and the
+// second write silently dropped the first one's members - a lost
+// authorization with no error signal. The CAS turns that into an
+// explicit 412 the connector retries; the user-path canon
+// (replaceUser's CheckIfatch -> 412) does the same via If-Match.
 func dbUpdateGroup(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, g *SCIMGroup) error {
 	members, err := json.Marshal(g.Members)
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `
+	cmd, err := pool.Exec(ctx, `
 		UPDATE scim_groups SET display_name = $2, members = $3, updated_at = $4
-		WHERE id = $1 AND tenant_id = $5
-	`, g.ID, g.DisplayName, members, time.Now(), tenantID)
-	return err
+		WHERE id = $1 AND tenant_id = $5 AND updated_at = $6
+	`, g.ID, g.DisplayName, members, time.Now(), tenantID, g.rowUpdatedAt)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return errGroupCASConflict
+	}
+	return nil
 }
 
 // dbDeleteGroup removes a SCIM group by ID.

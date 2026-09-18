@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
@@ -22,6 +23,10 @@ type SCIMGroup struct {
 	DisplayName string            `json:"displayName"`
 	Members     []SCIMGroupMember `json:"members,omitempty"`
 	Meta        SCIMMeta          `json:"meta"`
+
+	// rowUpdatedAt is the DB row version used as an optimistic-lock CAS
+	// token (#886 R28); unexported so it never leaks into the JSON body.
+	rowUpdatedAt time.Time
 }
 
 // SCIMGroupMember represents a member reference in a SCIM group.
@@ -352,6 +357,15 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 			return
 		}
 		if err := dbUpdateGroup(r.Context(), pool, tc.TenantID, group); err != nil {
+			// (#886 R28) concurrent PATCH on the same group: the CAS in
+			// dbUpdateGroup lost the race - surface it as RFC 7644
+			// PreconditionFailed (same contract as the user path's
+			// CheckIfMatch) instead of silently overwriting the other
+			// writer's members.
+			if IsGroupCASConflict(err) {
+				writeSCIMErrorWithType(w, http.StatusPreconditionFailed, "conflict", "group was modified concurrently; retry the PATCH")
+				return
+			}
 			writeSCIMError(w, http.StatusInternalServerError, "failed to update group")
 			return
 		}
