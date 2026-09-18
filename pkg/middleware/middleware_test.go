@@ -104,51 +104,6 @@ func TestRequestLogger(t *testing.T) {
 	}
 }
 
-func TestServiceChain(t *testing.T) {
-	called := false
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		id := FromContext(r.Context())
-		if id == "" {
-			t.Error("expected request ID in context from chain")
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-
-	chain := ServiceChain(handler)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/test", nil)
-	chain.ServeHTTP(rr, req)
-
-	if !called {
-		t.Error("handler was not called")
-	}
-	if rr.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rr.Code)
-	}
-	// Security headers should be set
-	if rr.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Error("expected security headers from chain")
-	}
-}
-
-func TestServiceChain_PanicRecovery(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		panic("chain test")
-	})
-
-	chain := ServiceChain(handler)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/test", nil)
-	chain.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500 from panic recovery in chain, got %d", rr.Code)
-	}
-}
-
 func TestFromContext_Empty(t *testing.T) {
 	id := FromContext(context.Background())
 	if id != "" {

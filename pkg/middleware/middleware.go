@@ -196,16 +196,3 @@ func RequestLogger(next http.Handler) http.Handler {
 		log.Printf("%s %s %d %s", r.Method, r.URL.Path, wrapped.status, time.Since(start))
 	})
 }
-
-// ServiceChain returns the standard middleware chain for non-gateway services.
-// This provides the minimum security baseline: panic recovery, security headers,
-// request ID, and request logging.
-func ServiceChain(handler http.Handler) http.Handler {
-	return PanicRecovery(
-		SecurityHeaders(
-			RequestID(
-				RequestLogger(handler),
-			),
-		),
-	)
-}
