@@ -119,15 +119,19 @@ func (r *identityPolicyMapRepo) ListForTenant(ctx context.Context, table string,
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#880 R73) pool leg: surface, don't truncate.
+			return nil, err
 		}
 		var m map[string]any
 		if err := json.Unmarshal(data, &m); err != nil {
-			continue
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
 		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

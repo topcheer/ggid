@@ -2123,6 +2123,11 @@ func (s *HTTPServer) dispatchAlert(alert map[string]any) {
 					resp.Body.Close()
 				}
 			}
+			if err := rows.Err(); err != nil {
+				// (#879 R73) an iteration break mid-tenant silently thinned
+				// the webhook list; surface it (#491 family).
+				slog.Warn("audit tenant-webhook iteration failed", "error", err)
+			}
 		}()
 	}
 

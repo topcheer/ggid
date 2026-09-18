@@ -320,13 +320,19 @@ func (r *authMemoryMapRepo) ListJSONTenant(ctx context.Context, table, tenantID 
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#880 R73) pool leg: a skipped row silently truncates the list.
+			return nil, err
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
+		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -423,7 +429,8 @@ func (r *authMemoryMapRepo) ListTravelEvents(ctx context.Context, limit int) ([]
 		var lat, lng float64
 		var flagged bool
 		if err := rows.Scan(&id, &uid, &loginTime, &ip, &country, &city, &lat, &lng, &flagged, &created); err != nil {
-			continue
+			// (#880 R73) surface, don't drop travel events.
+			return nil, err
 		}
 		m["id"] = id
 		m["user_id"] = uid
@@ -436,6 +443,9 @@ func (r *authMemoryMapRepo) ListTravelEvents(ctx context.Context, limit int) ([]
 		m["flagged"] = flagged
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -469,13 +479,19 @@ func (r *authMemoryMapRepo) ListLoginFlows(ctx context.Context, limit int) ([]ma
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#880 R73) same as ListJSONTenant: surface, don't truncate.
+			return nil, err
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt auth_login_flows row %s: %w", id, err)
+		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

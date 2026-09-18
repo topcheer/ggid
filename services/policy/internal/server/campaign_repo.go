@@ -186,10 +186,14 @@ func (r *CampaignRepo) ListRevokeItems(ctx context.Context, campaignID string) (
 		var item CampaignItem
 		var decidedAt *time.Time
 		if err := rows.Scan(&item.ID, &item.CampaignID, &item.UserID, &item.RoleID, &item.Decision, &decidedAt, &item.CreatedAt); err != nil {
-			continue
+			// (#879 R73) a skipped row silently drops a revoke decision.
+			return nil, err
 		}
 		item.DecidedAt = decidedAt
 		items = append(items, &item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -226,10 +230,14 @@ func (r *CampaignRepo) ListItems(ctx context.Context, campaignID string, tenantI
 		var item CampaignItem
 		var decidedAt *time.Time
 		if err := rows.Scan(&item.ID, &item.CampaignID, &item.UserID, &item.RoleID, &item.Decision, &decidedAt, &item.CreatedAt); err != nil {
-			continue
+			// (#879 R73) same as ListRevokeItems: surface, don't truncate.
+			return nil, err
 		}
 		item.DecidedAt = decidedAt
 		items = append(items, &item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }

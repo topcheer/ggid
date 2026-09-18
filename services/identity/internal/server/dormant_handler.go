@@ -143,9 +143,13 @@ func (r *dormantRepo) ListGhosts(ctx context.Context) ([]*GhostAccount, error) {
 	for rows.Next() {
 		g := &GhostAccount{}
 		if err := rows.Scan(&g.UserID, &g.Email, &g.Recommendation, &g.Status, &g.DetectedAt); err != nil {
-			continue
+			// (#879 R73) a skipped row silently truncates the cleanup list.
+			return nil, err
 		}
 		result = append(result, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

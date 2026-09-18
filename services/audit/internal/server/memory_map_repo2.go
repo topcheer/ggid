@@ -151,13 +151,19 @@ func (r *auditMemoryMapRepo2) ListJSONTenant(ctx context.Context, table, tenantI
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#880 R73) pool leg: surface, don't truncate.
+			return nil, err
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
+		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -323,7 +329,8 @@ func (r *auditMemoryMapRepo2) ListIntegrityByEvidence(ctx context.Context, evide
 		var verified bool
 		var created time.Time
 		if err := rows.Scan(&id, &evID, &hash, &algo, &verified, &vb, &created); err != nil {
-			continue
+			// (#880 R73) surface, don't drop integrity rows.
+			return nil, err
 		}
 		m["id"] = id
 		m["evidence_id"] = evID
@@ -333,6 +340,9 @@ func (r *auditMemoryMapRepo2) ListIntegrityByEvidence(ctx context.Context, evide
 		m["verified_by"] = vb
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
