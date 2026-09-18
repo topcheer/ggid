@@ -1457,14 +1457,21 @@ func startExpiredEntryReaper() {
 		// Sweep parStore: PAR entries are TTL-60s but were previously only
 		// deleted on consumption - abandoned pushes accumulated forever
 		// (#884 R75, mirrors the stateStore sweep above).
-		parStore.Range(func(k, v any) bool {
-			if e, ok := v.(parEntry); ok && now.After(e.ExpiresAt) {
-				parStore.Delete(k)
-				parCount.Add(-1)
-			}
-			return true
-		})
+		sweepExpiredPAREntries(now)
 	}
+}
+
+// sweepExpiredPAREntries deletes abandoned (expired) PAR entries and
+// returns the counter to parity (#884 R75). Extracted from the reaper loop
+// so the sweep is directly pinnable in tests.
+func sweepExpiredPAREntries(now time.Time) {
+	parStore.Range(func(k, v any) bool {
+		if e, ok := v.(parEntry); ok && now.After(e.ExpiresAt) {
+			parStore.Delete(k)
+			parCount.Add(-1)
+		}
+		return true
+	})
 }
 
 // ValidateState checks whether a state parameter was previously stored during /authorize.

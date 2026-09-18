@@ -167,3 +167,38 @@ func TestPARRedisDown_FallbackLocalStillSingleUse_R884(t *testing.T) {
 		t.Error("replay on the local fallback leg must fail")
 	}
 }
+
+// TestPAREaperSweepAbandoned_R884 pins the reaper leg (#884): abandoned
+// (expired, never consumed) pushes are swept from parStore with the
+// counter returning to parity, while live entries survive.
+func TestPAREaperSweepAbandoned_R884(t *testing.T) {
+	now := time.Now()
+	expiredKey := parRequestURIPrefix + "r884-sweep-expired"
+	liveKey := parRequestURIPrefix + "r884-sweep-live"
+
+	parStore.Store(expiredKey, parEntry{
+		Request:   &PushedAuthorizationRequest{ClientID: "c1"},
+		ExpiresAt: now.Add(-time.Second), // abandoned push
+	})
+	parStore.Store(liveKey, parEntry{
+		Request:   &PushedAuthorizationRequest{ClientID: "c2"},
+		ExpiresAt: now.Add(time.Minute),
+	})
+	before := parCount.Add(2)
+
+	sweepExpiredPAREntries(now)
+
+	if _, ok := parStore.Load(expiredKey); ok {
+		t.Error("expired PAR entry must be swept")
+	}
+	if _, ok := parStore.Load(liveKey); !ok {
+		t.Error("live PAR entry must survive the sweep")
+	}
+	if got := parCount.Load(); got != before-1 {
+		t.Fatalf("parCount must drop by exactly 1 (expired only): before=%d after=%d", before, got)
+	}
+
+	// Cleanup the live entry + counter so the test leaves no residue.
+	parStore.Delete(liveKey)
+	parCount.Add(-1)
+}
