@@ -71,6 +71,11 @@ func (h *PermissionHandler) ListPermissions(ctx context.Context, req *pb.ListPer
 }
 
 func (h *PermissionHandler) GrantPermissions(ctx context.Context, req *pb.GrantPermissionsRequest) (*pb.GrantPermissionsResponse, error) {
+	// (#891 R30) the request proto carries no tenant field - the caller
+	// tenant can only come from trusted gRPC metadata; absence is denied.
+	if err := requireTenantMetadata(ctx); err != nil {
+		return nil, err
+	}
 	roleID, err := uuid.Parse(req.GetRoleId())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid role_id")
@@ -90,6 +95,10 @@ func (h *PermissionHandler) GrantPermissions(ctx context.Context, req *pb.GrantP
 }
 
 func (h *PermissionHandler) RevokePermissions(ctx context.Context, req *pb.RevokePermissionsRequest) (*pb.RevokePermissionsResponse, error) {
+	// (#891 R30) same trusted-tenant gate as GrantPermissions.
+	if err := requireTenantMetadata(ctx); err != nil {
+		return nil, err
+	}
 	roleID, err := uuid.Parse(req.GetRoleId())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid role_id")

@@ -507,26 +507,36 @@ func TestRoleService_ListPermissions(t *testing.T) {
 }
 
 func TestRoleService_GrantPermissions(t *testing.T) {
+	// (#891 R30) the nil-tenant fast path is denied; success requires a
+	// tenant context matching the role's tenant.
+	tenantID := uuid.New()
 	roleID := uuid.New()
 	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{
-		roleID: {ID: roleID, TenantID: uuid.Nil, Key: "test", Name: "Test"},
+		roleID: {ID: roleID, TenantID: tenantID, Key: "test", Name: "Test"},
 	}}
 	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
-	if err := svc.GrantPermissionsToRole(context.Background(), roleID, []uuid.UUID{uuid.New()}); err != nil {
+	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
+	if err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()}); err != nil {
 		t.Fatal(err)
+	}
+	if err := svc.GrantPermissionsToRole(context.Background(), roleID, []uuid.UUID{uuid.New()}); err == nil {
+		t.Fatal("expected permission denied without tenant context")
 	}
 }
 
 func TestRoleService_RevokePermissions(t *testing.T) {
+	// (#891 R30) tenant context required; the propagate-error leg needs it too.
+	tenantID := uuid.New()
 	roleID := uuid.New()
 	repo := &mockRoleRepo{
 		roles: map[uuid.UUID]*domain.Role{
-			roleID: {ID: roleID, TenantID: uuid.Nil, Key: "test", Name: "Test"},
+			roleID: {ID: roleID, TenantID: tenantID, Key: "test", Name: "Test"},
 		},
 		revokeErr: errors.New(errors.ErrInternal, "fail"),
 	}
 	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
-	if err := svc.RevokePermissionsFromRole(context.Background(), roleID, []uuid.UUID{uuid.New()}); err == nil {
+	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
+	if err := svc.RevokePermissionsFromRole(ctx, roleID, []uuid.UUID{uuid.New()}); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -779,24 +789,28 @@ func TestListPermissions_PageSizeNormalization(t *testing.T) {
 }
 
 func TestGrantPermissionsToRole_Success(t *testing.T) {
+	tenantID := uuid.New()
 	roleID := uuid.New()
 	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{
-		roleID: {ID: roleID, TenantID: uuid.Nil, Key: "test", Name: "Test"},
+		roleID: {ID: roleID, TenantID: tenantID, Key: "test", Name: "Test"},
 	}}
 	svc := NewRoleService(repo, &mockPermRepo{}, nil)
-	err := svc.GrantPermissionsToRole(context.Background(), roleID, []uuid.UUID{uuid.New()})
+	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
+	err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 }
 
 func TestRevokePermissionsFromRole_Success(t *testing.T) {
+	tenantID := uuid.New()
 	roleID := uuid.New()
 	repo := &mockRoleRepo{roles: map[uuid.UUID]*domain.Role{
-		roleID: {ID: roleID, TenantID: uuid.Nil, Key: "test", Name: "Test"},
+		roleID: {ID: roleID, TenantID: tenantID, Key: "test", Name: "Test"},
 	}}
 	svc := NewRoleService(repo, &mockPermRepo{}, nil)
-	err := svc.RevokePermissionsFromRole(context.Background(), roleID, []uuid.UUID{uuid.New()})
+	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
+	err := svc.RevokePermissionsFromRole(ctx, roleID, []uuid.UUID{uuid.New()})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}

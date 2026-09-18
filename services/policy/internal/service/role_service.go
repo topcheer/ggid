@@ -507,6 +507,13 @@ func (s *RoleService) ListPermissions(ctx context.Context, tenantID uuid.UUID, p
 func (s *RoleService) GrantPermissionsToRole(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID) error {
 	// SECURITY: Validate the role belongs to the caller's tenant before modifying.
 	tenantID := tenantIDFromHTTPRequest(ctx)
+	// (#891 R30) a missing tenant context must fail closed: it used to
+	// degrade to uuid.Nil, which is exactly the tenant_id of PLATFORM
+	// roles - the fallback uniquely unlocked the most sensitive role set
+	// (LevelInstance permissions via the repo's tenant-derived subquery).
+	if tenantID == uuid.Nil {
+		return errors.New(errors.ErrPermissionDenied, "tenant context required")
+	}
 	_, err := s.roleRepo.GetByID(ctx, roleID, tenantID)
 	if err != nil {
 		return errors.Wrap(errors.ErrNotFound, "role not found", err)
@@ -518,6 +525,10 @@ func (s *RoleService) GrantPermissionsToRole(ctx context.Context, roleID uuid.UU
 func (s *RoleService) RevokePermissionsFromRole(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID) error {
 	// SECURITY: Validate the role belongs to the caller's tenant before modifying.
 	tenantID := tenantIDFromHTTPRequest(ctx)
+	// (#891 R30) same fail-closed gate as GrantPermissionsToRole.
+	if tenantID == uuid.Nil {
+		return errors.New(errors.ErrPermissionDenied, "tenant context required")
+	}
 	_, err := s.roleRepo.GetByID(ctx, roleID, tenantID)
 	if err != nil {
 		return errors.Wrap(errors.ErrNotFound, "role not found", err)

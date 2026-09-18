@@ -97,7 +97,11 @@ func TestGRPCAssignRole_F2_TargetUserNotInTenant(t *testing.T) {
 	role := &domain.Role{ID: roleID, Key: "custom:plain", TenantID: scope}
 	h, ur := new575GRPC(role, false)
 
-	_, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New()))
+	// (#891 R30) gRPC writes now require x-tenant-id metadata (fail-closed);
+	// supply the role's tenant so this test still reaches the user-in-tenant leg.
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs("x-tenant-id", scope.String()))
+	_, err := h.AssignRole(ctx, req575(roleID, userID, scope, uuid.New()))
 	if got := grpcErr(t, err); got != codes.NotFound {
 		t.Fatalf("cross-tenant target user must be NotFound, got %v", got)
 	}
@@ -167,7 +171,9 @@ func TestGRPCAssignRole_SoDUnavailableFailClosed(t *testing.T) {
 		return "", false, errors.New("pool saturated")
 	})
 
-	if _, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New())); err == nil {
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs("x-tenant-id", scope.String())) // (#891 R30) md required
+	if _, err := h.AssignRole(ctx, req575(roleID, userID, scope, uuid.New())); err == nil {
 		t.Fatal("SoD lookup error must fail closed")
 	} else if got := grpcErr(t, err); got != codes.Unavailable {
 		t.Fatalf("lookup error must be Unavailable, got %v", got)
@@ -188,7 +194,9 @@ func TestGRPCAssignRole_SoDCleanAssignsOnce(t *testing.T) {
 		return "", false, nil
 	})
 
-	if _, err := h.AssignRole(context.Background(), req575(roleID, userID, scope, uuid.New())); err != nil {
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs("x-tenant-id", scope.String())) // (#891 R30) md required
+	if _, err := h.AssignRole(ctx, req575(roleID, userID, scope, uuid.New())); err != nil {
 		t.Fatalf("clean SoD must assign, got %v", err)
 	}
 	if called != 1 || ur.assigns != 1 {
