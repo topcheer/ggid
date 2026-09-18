@@ -45,8 +45,6 @@ type CA struct {
 	certDER []byte
 	certPEM string
 	pool    *pgxpool.Pool
-	mu      sync.Mutex
-	serial  int64
 	revoked map[string]bool // serial hex string → revoked
 	crlMu   sync.RWMutex
 }
@@ -179,10 +177,17 @@ func (ca *CA) signCertificate(ctx context.Context, deviceID, userID string, csr 
 
 // signWithPublicKey creates and signs a leaf certificate.
 func (ca *CA) signWithPublicKey(ctx context.Context, deviceID, userID, cn string, pubKey any) (*DeviceCertificate, error) {
-	ca.mu.Lock()
-	ca.serial++
-	serialNum := big.NewInt(ca.serial)
-	ca.mu.Unlock()
+	// (#887 R28) RFC 5280 §4.1.2.2: serial numbers must be unique per CA.
+	// The old process-local counter reset on every restart and collided
+	// across replicas sharing one pool: Revoke's `WHERE serial = $1`
+	// then cascaded to every certificate with that serial (innocent
+	// devices revoked), and Validate read an arbitrary row. Random 62-bit
+	// serials mirror the CA self-cert canon above (rand.Int 1<<62);
+	// collision odds across any realistic fleet are negligible.
+	serialNum, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		return nil, fmt.Errorf("generate certificate serial: %w", err)
+	}
 
 	now := time.Now()
 	ttl := 30 * 24 * time.Hour // 30 days
