@@ -152,6 +152,13 @@ func (h *HTTPHandler) pcTriggerScan(w http.ResponseWriter, r *http.Request) {
 // handlePrivilegeBaseline sets role permission baselines.
 // PUT /api/v1/policy/roles/:id/baseline
 func (h *HTTPHandler) handlePrivilegeBaseline(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68) this route is NOT under the gateway's /api/v1/admin/ gate -
+	// the in-service check is the ONLY gate. X-Tenant-ID is caller-controlled
+	// and was the sole input, so any tenant user could rewrite baselines.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	if r.Method != http.MethodPut {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

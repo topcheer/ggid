@@ -540,8 +540,9 @@ func (s *HTTPServer) handleWebhookTest(w http.ResponseWriter, r *http.Request, w
 	}
 	body, _ := json.Marshal(testPayload)
 
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Post(url, "application/json", strings.NewReader(string(body)))
+	// (#870 R68) reuse the package-shared noRedirectClient (10s timeout, no
+	// redirect follow) instead of building a fresh un-pooled client per call.
+	resp, err := noRedirectClient.Post(url, "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "failed",

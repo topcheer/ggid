@@ -125,6 +125,12 @@ func (r *backupRepo) TriggerBackup(ctx context.Context, tenantID, backupType str
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleBackupList(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68) backup locations/encryption state - under /api/v1/admin/, so
+	// mirror the gateway's platform-only prefix policy in-service.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

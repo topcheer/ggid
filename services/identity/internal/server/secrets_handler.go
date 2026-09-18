@@ -175,6 +175,12 @@ func (r *secretRepo) CheckHealth(ctx context.Context) map[string]any {
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleSecretsList(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68) secrets inventory (provider/vault path) - platform key
+	// management, mirrors gateway platformOnlyPaths /api/v1/admin/secrets.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -195,6 +201,12 @@ func (h *HTTPHandler) handleSecretsList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HTTPHandler) handleSecretsRotate(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68) rotation is security-relevant compliance state - platform
+	// gate, mirrors the gateway /api/v1/admin/ prefix policy.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

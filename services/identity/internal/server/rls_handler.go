@@ -148,6 +148,14 @@ func isValidTableName(name string) bool {
 // --- HTTP Handlers ---
 
 func (h *HTTPHandler) handleRLSEnable(w http.ResponseWriter, r *http.Request) {
+	// (#509 R294 item A / #869 R68) destructive RLS DDL (FORCE RLS, DROP
+	// POLICY) - platform schema policy, mirror of the gateway's
+	// platformOnlyPaths /api/v1/admin/ entry. Identity listens on all
+	// interfaces (:8080), so this in-service gate is the direct-port boundary.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -168,6 +176,12 @@ func (h *HTTPHandler) handleRLSEnable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleRLSStatus(w http.ResponseWriter, r *http.Request) {
+	// (#509/#869) RLS coverage telemetry - platform gate, mirrors the
+	// gateway /api/v1/admin/ prefix policy.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -183,6 +197,11 @@ func (h *HTTPHandler) handleRLSStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleRLSTest(w http.ResponseWriter, r *http.Request) {
+	// (#509/#869) same platform gate as the status/enable siblings.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
