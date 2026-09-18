@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ggid/ggid/pkg/httputil"
 	"github.com/ggid/ggid/pkg/sysconfig"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -259,7 +258,30 @@ func writeSessionError(w http.ResponseWriter, msg string) {
 }
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {
-	httputil.WriteJSONError(w, code, msg)
+	// (#868 R67) flat {"error":"string"} drifted from the canonical nested
+	// envelope (writeSessionError above, #443 R232). The local helper is the
+	// only writer for these 10 call sites - fix the shape here, once.
+	semantic := "internal"
+	switch code {
+	case http.StatusUnauthorized:
+		semantic = "unauthenticated"
+	case http.StatusNotFound:
+		semantic = "not_found"
+	case http.StatusBadRequest:
+		semantic = "invalid_argument"
+	case http.StatusMethodNotAllowed:
+		semantic = "method_not_allowed"
+	case http.StatusServiceUnavailable:
+		semantic = "unavailable"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    semantic,
+			"message": msg,
+		},
+	})
 }
 
 // context keys
