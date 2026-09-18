@@ -3847,13 +3847,19 @@ var dpopUsedJTIs sync.Map // jti string -> expiry time.Time
 
 func consumeDPoPJTI(jti string) bool {
 	now := time.Now()
-	// Occasional lazy sweep of expired entries (bounded work, no goroutine).
-	dpopUsedJTIs.Range(func(k, v any) bool {
-		if exp, ok := v.(time.Time); ok && now.After(exp) {
-			dpopUsedJTIs.Delete(k)
-		}
-		return true
-	})
+	// (#881 R74) sweep only at cap (dpop_token_bind.go canon): counting
+	// stops at cap+1, so steady state is O(1) and an attacker inflating
+	// unique jtis hits one bounded sweep instead of O(n) per request.
+	n := 0
+	dpopUsedJTIs.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
+	if n >= dpopCacheCap {
+		dpopUsedJTIs.Range(func(k, v any) bool {
+			if exp, ok := v.(time.Time); ok && now.After(exp) {
+				dpopUsedJTIs.Delete(k)
+			}
+			return true
+		})
+	}
 	_, loaded := dpopUsedJTIs.LoadOrStore(jti, now.Add(6*time.Minute))
 	return !loaded
 }
@@ -3951,13 +3957,19 @@ func validateConsentToken(token, clientID, userID, scope string) bool {
 		return true
 	}
 	// Fallback: in-process sync.Map (single-instance mode).
+	// (#881 R74) sweep only at cap (same canon as consumeDPoPJTI): the
+	// unconditional per-request sweep was O(n) self-amplification.
 	now := time.Now()
-	usedConsentTokens.Range(func(k, v any) bool {
-		if exp, ok := v.(time.Time); ok && now.After(exp) {
-			usedConsentTokens.Delete(k)
-		}
-		return true
-	})
+	n := 0
+	usedConsentTokens.Range(func(_, _ any) bool { n++; return n < dpopCacheCap+1 })
+	if n >= dpopCacheCap {
+		usedConsentTokens.Range(func(k, v any) bool {
+			if exp, ok := v.(time.Time); ok && now.After(exp) {
+				usedConsentTokens.Delete(k)
+			}
+			return true
+		})
+	}
 	_, loaded := usedConsentTokens.LoadOrStore(token, time.Unix(expiresAt, 0))
 	return !loaded
 }

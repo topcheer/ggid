@@ -17,10 +17,10 @@ var extendedAdminTools = []Tool{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"name":            map[string]any{"type": "string", "description": "Client display name"},
-				"redirect_uris":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"grant_types":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "e.g. [\"authorization_code\",\"refresh_token\"]"},
-				"scopes":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "e.g. [\"openid\",\"profile\",\"email\"]"},
+				"name":                       map[string]any{"type": "string", "description": "Client display name"},
+				"redirect_uris":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"grant_types":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "e.g. [\"authorization_code\",\"refresh_token\"]"},
+				"scopes":                     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "e.g. [\"openid\",\"profile\",\"email\"]"},
 				"token_endpoint_auth_method": map[string]any{"type": "string", "description": "none, client_secret_basic, client_secret_post"},
 			},
 			"required": []string{"name"},
@@ -74,7 +74,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_permissions",
 		Description: "List all available permissions in the system",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"policies:read"},
@@ -160,10 +160,12 @@ var extendedAdminTools = []Tool{
 		Name:        "list_webhooks",
 		Description: "List all webhooks configured for the tenant",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
-		RequiredScopes: []string{"users:read"},
+		// (#882 R74) resource-family canon: webhooks (route_permissions.go:87,
+		// permissions.go:149) - not the users family.
+		RequiredScopes: []string{"webhooks:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			var result any
 			if err := c.Get(ctx, "/api/v1/webhooks", &result); err != nil {
@@ -183,7 +185,8 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"url"},
 		},
-		RequiredScopes: []string{"users:write"},
+		// (#882 R74) webhooks canon: create.
+		RequiredScopes: []string{"webhooks:create"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			body := map[string]any{
 				"url": argStr(args, "url"),
@@ -208,7 +211,8 @@ var extendedAdminTools = []Tool{
 			},
 			"required": []string{"webhook_id"},
 		},
-		RequiredScopes: []string{"users:write"},
+		// (#882 R74) webhooks canon: delete.
+		RequiredScopes: []string{"webhooks:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			var result any
 			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/webhooks/%s", argStr(args, "webhook_id")), &result); err != nil {
@@ -223,7 +227,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_api_keys",
 		Description: "List all API keys for the tenant",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"oauth:read"},
@@ -241,9 +245,9 @@ var extendedAdminTools = []Tool{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"name":        map[string]any{"type": "string", "description": "API key name"},
-				"scopes":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Permission scopes"},
-				"expires_in":  map[string]any{"type": "integer", "description": "Expiry in seconds (0 = no expiry)"},
+				"name":       map[string]any{"type": "string", "description": "API key name"},
+				"scopes":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Permission scopes"},
+				"expires_in": map[string]any{"type": "integer", "description": "Expiry in seconds (0 = no expiry)"},
 			},
 			"required": []string{"name"},
 		},
@@ -286,11 +290,16 @@ var extendedAdminTools = []Tool{
 	},
 
 	// === IdP 配置 ===
+	// (#882 R74) adjudication: these four IdP-config readers keep
+	// tenants:read - the permission universe has NO idp:read scope, and the
+	// real gate on /api/v1/idp/config, /saml/config, /scim/* is the router
+	// admin-auth (router.go:99); same pattern as get_password_policy/
+	// list_mfa_methods below.
 	{
 		Name:        "list_idp_configs",
 		Description: "List all identity provider configurations (SAML, LDAP, social, SCIM)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -306,7 +315,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_social_connectors",
 		Description: "List available social login connectors (Google, GitHub, Microsoft, etc.)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -322,7 +331,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_saml_configs",
 		Description: "List SAML IdP configurations for the tenant",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -338,7 +347,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_scim_configs",
 		Description: "List SCIM provisioning configurations and sync status",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -354,7 +363,7 @@ var extendedAdminTools = []Tool{
 		Name:        "sync_scim",
 		Description: "Trigger a SCIM sync to provision/deprovision users from external IdP",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:write"},
@@ -372,7 +381,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_conditional_access_policies",
 		Description: "List conditional access policies (IP-based, device-based, time-based rules)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"policies:read"},
@@ -420,7 +429,7 @@ var extendedAdminTools = []Tool{
 		Name:        "get_password_policy",
 		Description: "Get current password policy (complexity, expiry, history rules)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -438,11 +447,11 @@ var extendedAdminTools = []Tool{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"min_length":      map[string]any{"type": "integer"},
-				"require_upper":   map[string]any{"type": "boolean"},
-				"require_lower":   map[string]any{"type": "boolean"},
-				"require_digit":   map[string]any{"type": "boolean"},
-				"require_symbol":  map[string]any{"type": "boolean"},
+				"min_length":     map[string]any{"type": "integer"},
+				"require_upper":  map[string]any{"type": "boolean"},
+				"require_lower":  map[string]any{"type": "boolean"},
+				"require_digit":  map[string]any{"type": "boolean"},
+				"require_symbol": map[string]any{"type": "boolean"},
 				"expiry_days":    map[string]any{"type": "integer"},
 				"history_count":  map[string]any{"type": "integer"},
 			},
@@ -466,7 +475,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_mfa_methods",
 		Description: "List available MFA methods (TOTP, SMS, email, WebAuthn/passkey)",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
@@ -557,7 +566,7 @@ var extendedAdminTools = []Tool{
 		Name:        "list_feature_flags",
 		Description: "List all feature flags for the tenant",
 		InputSchema: map[string]any{
-			"type": "object",
+			"type":       "object",
 			"properties": map[string]any{},
 		},
 		RequiredScopes: []string{"tenants:read"},
