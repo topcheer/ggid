@@ -175,6 +175,29 @@ func (e *AlertEngine) AddRule(rule *AlertRule) {
 	e.rules[rule.ID] = rule
 }
 
+// ValidateAlertRule checks an alert rule before it enters the engine.
+// (#885 R75) both load paths (the ALERT_RULES_CONFIG file and the
+// alert_rules table) fed rules into AddRule verbatim: threshold<=0 made
+// every matching event fire (alert storm - len(counts)>=0 is always
+// true), and window<=0 either cleared the window every tick or silenced
+// the rule forever. Mirrors the validateAlertEvalConfig precedent in
+// this package. AddRule itself keeps plain CRUD semantics.
+func ValidateAlertRule(rule *AlertRule) error {
+	if rule == nil {
+		return fmt.Errorf("nil alert rule")
+	}
+	if rule.ID == "" {
+		return fmt.Errorf("alert rule: empty id")
+	}
+	if rule.Threshold < 1 {
+		return fmt.Errorf("alert rule %s: threshold must be >= 1, got %d", rule.ID, rule.Threshold)
+	}
+	if rule.Window <= 0 {
+		return fmt.Errorf("alert rule %s: window must be > 0, got %s", rule.ID, rule.Window)
+	}
+	return nil
+}
+
 // RemoveRule removes a rule by ID.
 func (e *AlertEngine) RemoveRule(ruleID string) {
 	e.mu.Lock()

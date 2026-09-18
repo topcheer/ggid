@@ -345,6 +345,13 @@ func main() {
 				}
 				alertEngine = alerting.NewAlertEngine(notifier)
 				for _, rule := range allRules {
+					// (#885 R75) reject misconfigured rules at the load
+					// boundary: threshold<=0 fired on EVERY matching event
+					// and window<=0 stormed or silenced the rule.
+					if err := alerting.ValidateAlertRule(rule); err != nil {
+						log.Printf("Audit Service: skipping invalid alert rule: %v", err)
+						continue
+					}
 					alertEngine.AddRule(rule)
 				}
 

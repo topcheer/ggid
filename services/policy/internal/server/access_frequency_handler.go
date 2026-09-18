@@ -14,7 +14,9 @@ func (s *HTTPServer) handleAccessFrequency(w http.ResponseWriter, r *http.Reques
 	}
 	resource := r.URL.Query().Get("resource")
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	if days == 0 {
+	// (#885 R75) clamp instead of only catching 0: negative values
+	// passed through verbatim; parse errors already fall back to 30.
+	if days <= 0 || days > 365 {
 		days = 30
 	}
 	// Hourly buckets
