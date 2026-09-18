@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -511,6 +512,12 @@ func (s *OAuthService) ExchangeAgentToken(ctx context.Context, req *AgentTokenEx
 				return nil, fmt.Errorf("MCP server '%s' is not authorized for agent '%s'", requested, agent.Name)
 			}
 		}
+	} else if len(req.MCPServers) > 0 && len(agent.AllowedMCPServers) == 0 {
+		// (#875 R71) allow-all DEFAULT made observable: an agent without a
+		// configured whitelist passes any requested MCP server silently.
+		// Tool-level RequiredScopes still backstop, but the unrestricted
+		// default must not be invisible.
+		slog.Warn("agent identity: MCP server whitelist not configured - granting all requested servers", "agent_id", agent.ID, "agent", agent.Name, "servers", req.MCPServers)
 	}
 
 	// 5. Build delegation chain

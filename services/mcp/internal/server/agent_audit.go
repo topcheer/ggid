@@ -75,6 +75,22 @@ func (s *Server) HandleAuditQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
+	// (#874 R71) the tools-side audit tool requires audit:read
+	// (tools/audit.go RequiredScopes via registry.FilterByScopes) - this
+	// HTTP endpoint used to bypass that gate entirely and handed the
+	// global ring buffer (cross-tenant, may carry PII in Args) to any
+	// valid zero-scope JWT.
+	allowed := false
+	for _, sc := range s.scopesFromContext(r.Context()) {
+		if sc == "audit:read" {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "audit:read scope required"})
+		return
+	}
 	limit := 50
 	recent := s.auditLog.Recent(limit)
 	writeJSON(w, http.StatusOK, map[string]any{

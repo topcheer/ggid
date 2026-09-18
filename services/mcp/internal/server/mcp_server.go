@@ -321,7 +321,20 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 			ctx = context.WithValue(ctx, ctxKeyActorSub{}, actSub)
 
 			// MCP server authorization: if token has mcp_servers claim, verify this server is allowed.
-			if mcpServers, ok := claims["mcp_servers"].([]any); ok && len(mcpServers) > 0 {
+			// (#875 R71) fail-closed floor: an AGENT token must carry an explicit
+			// mcp_servers claim - an agent token without one used to skip this
+			// check entirely. Human/service tokens are unaffected.
+			mcpServers, hasMCPClaim := claims["mcp_servers"].([]any)
+			if agentID != "" && !hasMCPClaim {
+				log.Printf("MCP auth: agent token without mcp_servers claim rejected (agent=%s)", agentID)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"jsonrpc": "2.0", "error": map[string]any{
+						"code": -32001, "message": "agent token missing mcp_servers authorization",
+					},
+				})
+				return
+			}
+			if ok := hasMCPClaim; ok && len(mcpServers) > 0 {
 				allowed := false
 				for _, s := range mcpServers {
 					if fmt.Sprintf("%v", s) == r.Host || fmt.Sprintf("%v", s) == "*" {
