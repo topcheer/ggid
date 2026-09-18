@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"sync"
 
 	"time"
@@ -130,7 +131,14 @@ func IssueImpersonationToken(impersonatorID, targetUserID, tenantID uuid.UUID, r
 		}
 		ttl := time.Until(t.ExpiresAt)
 		if ttl > 0 {
-			redisClient.Set(context.Background(), impersonationKeyPrefix+t.TokenID.String(), data, ttl)
+			// (#873 R70) a silent Set loss means downstream revocation lookups
+			// miss this token - warn so the gap is observable. Bounded ctx so a
+			// hung Redis cannot stall the impersonation grant.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := redisClient.Set(ctx, impersonationKeyPrefix+t.TokenID.String(), data, ttl); err != nil {
+				slog.Warn("impersonation: redis persist failed", "token_id", t.TokenID, "error", err)
+			}
+			cancel()
 		}
 	}
 

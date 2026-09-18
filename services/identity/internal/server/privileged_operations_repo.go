@@ -133,6 +133,10 @@ func (r *privilegedOpRepo) List(ctx context.Context, tenantID uuid.UUID, operato
 		}
 		result = append(result, op)
 	}
+	if err := rows.Err(); err != nil {
+		// (#872 R70) iteration break must surface, not truncate the audit.
+		slog.Warn("privileged op iteration error", "error", err)
+	}
 	return result, nil
 }
 

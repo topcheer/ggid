@@ -122,15 +122,20 @@ func (r *policyMapRepo) List(ctx context.Context, table string) ([]map[string]an
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#872 R70) silently skipping a row truncates policy lists.
+			return nil, err
 		}
 		var m map[string]any
 		if err := json.Unmarshal(data, &m); err != nil {
-			continue
+			// (#872 R70) corrupt payload must surface, not truncate the list.
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
 		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

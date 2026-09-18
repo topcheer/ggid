@@ -773,6 +773,8 @@ func loadTrustStoreCAs(ctx context.Context, pool *pgxpool.Pool) *truststore.Memo
 	for rows.Next() {
 		var name, pemData string
 		if err := rows.Scan(&name, &pemData); err != nil {
+			// (#872 R70) a silently skipped CA thins the mTLS trust chain.
+			log.Printf("Trust store: failed to read CA row: %v", err)
 			continue
 		}
 		if _, err := ts.AddCA(name, pemData, "system"); err != nil {
@@ -780,6 +782,10 @@ func loadTrustStoreCAs(ctx context.Context, pool *pgxpool.Pool) *truststore.Memo
 			continue
 		}
 		count++
+	}
+	if err := rows.Err(); err != nil {
+		// (#872 R70) iteration break must not silently thin the trust chain.
+		log.Printf("Trust store: CA iteration failed: %v", err)
 	}
 	if count == 0 {
 		return nil

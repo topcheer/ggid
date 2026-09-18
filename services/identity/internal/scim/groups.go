@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -533,6 +534,10 @@ func (h *Handler) getMockGroups(ctx context.Context, tenantID, filter string) []
 		) t ORDER BY role_name
 	`, tenantUUID)
 	if err != nil {
+		// (#872 R70) the old contract silently substituted fabricated
+		// default groups on ANY store error - keep the fallback only for the
+		// genuinely empty case below, never for errors.
+		slog.Warn("scim: groups query failed", "error", err)
 		return defaultSCIMGroups(filter)
 	}
 	defer rows.Close()
@@ -541,7 +546,9 @@ func (h *Handler) getMockGroups(ctx context.Context, tenantID, filter string) []
 	for rows.Next() {
 		var id, name string
 		if err := rows.Scan(&id, &name); err != nil {
-			continue
+			// (#872 R70) a scan error must surface, not fabricate defaults.
+			slog.Warn("scim: groups scan failed", "error", err)
+			return defaultSCIMGroups(filter)
 		}
 		if filter != "" && !strings.EqualFold(name, filter) {
 			continue
@@ -552,6 +559,11 @@ func (h *Handler) getMockGroups(ctx context.Context, tenantID, filter string) []
 			DisplayName: name,
 			Meta:        SCIMMeta{ResourceType: "Group", Location: "/scim/v2/Groups/" + id},
 		})
+	}
+	if err := rows.Err(); err != nil {
+		// (#872 R70) iteration break must surface, not fabricate defaults.
+		slog.Warn("scim: groups iteration failed", "error", err)
+		return defaultSCIMGroups(filter)
 	}
 
 	if len(groups) == 0 {

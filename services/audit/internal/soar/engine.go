@@ -128,11 +128,15 @@ func (e *Engine) ListPlaybooks(ctx context.Context) ([]Playbook, error) {
 		var pb Playbook
 		var triggerJSON, actionsJSON []byte
 		if err := rows.Scan(&pb.ID, &pb.Name, &triggerJSON, &actionsJSON, &pb.Enabled, &pb.CreatedAt); err != nil {
-			continue
+			// (#872 R70) a scan error must surface, not truncate the playbook list.
+			return nil, err
 		}
 		json.Unmarshal(triggerJSON, &pb.Trigger)
 		json.Unmarshal(actionsJSON, &pb.Actions)
 		pbs = append(pbs, pb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return pbs, nil
 }
@@ -155,10 +159,14 @@ func (e *Engine) ListExecutions(ctx context.Context, limit int) ([]Execution, er
 		var exec Execution
 		var actionsJSON []byte
 		if err := rows.Scan(&exec.ID, &exec.PlaybookID, &exec.TriggerEvent, &exec.Status, &actionsJSON, &exec.StartedAt, &exec.CompletedAt); err != nil {
-			continue
+			// (#872 R70) a scan error must surface, not truncate the exec list.
+			return nil, err
 		}
 		json.Unmarshal(actionsJSON, &exec.ActionsTaken)
 		execs = append(execs, exec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return execs, nil
 }

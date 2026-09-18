@@ -189,13 +189,19 @@ func (r *oauthMapRepo) List(ctx context.Context, table string, limit int) ([]map
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#872 R70) silently skipping a row truncates the list.
+			return nil, err
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
+		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -255,13 +261,19 @@ func (r *oauthMapRepo) ListByKey(ctx context.Context, table, key, value string, 
 		var data []byte
 		var created time.Time
 		if err := rows.Scan(&id, &data, &created); err != nil {
-			continue
+			// (#872 R70) same as List: a scan error must surface.
+			return nil, err
 		}
 		var m map[string]any
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt %s row %s: %w", table, id, err)
+		}
 		m["id"] = id
 		m["created_at"] = created
 		result = append(result, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

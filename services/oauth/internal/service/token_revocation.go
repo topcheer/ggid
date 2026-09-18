@@ -62,11 +62,15 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 		if s.tokenRepo != nil {
 			// Nil tenant: revocation matches by token hash alone (hash is a
 			// SHA-256 of a high-entropy token, so this is safe).
-			if err := s.tokenRepo.RevokeRefreshToken(context.Background(), uuid.Nil, tokenHash); err != nil {
+			// (#873 R70) bounded ctx (R67 pattern): an unbounded Background let
+			// a hung DB stall the RFC7009 revocation path.
+			rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := s.tokenRepo.RevokeRefreshToken(rctx, uuid.Nil, tokenHash); err != nil {
 				slog.Warn("oauth: failed to revoke refresh token in DB", "err", err)
 			} else {
 				durableOK = true
 			}
+			rcancel()
 		}
 		// Also blacklist the hash in Redis (covers cross-instance checks).
 		if s.rdb != nil {

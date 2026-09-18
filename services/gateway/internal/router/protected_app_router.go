@@ -558,6 +558,9 @@ func (r *ProtectedAppRouter) logAccess(app *ProtectedApp, req *http.Request, sta
 			// the raw header used to ride verbatim into the audit store.
 			RequestID: middleware.SanitizeRequestID(req.Header.Get("X-Request-ID")),
 		}
-		_ = r.auditPub.Publish(event)
+		// (#873 R70) a dropped access-log event is invisible - warn.
+		if err := r.auditPub.Publish(event); err != nil {
+			slog.Warn("ZTNA: access-log publish failed", "path", req.URL.Path, "error", err)
+		}
 	}
 }

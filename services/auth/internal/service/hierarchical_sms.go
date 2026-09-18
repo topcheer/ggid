@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/ggid/ggid/pkg/hierarchy"
 	"github.com/google/uuid"
@@ -28,10 +29,10 @@ type HierarchicalSMSSender struct {
 // is used when no DB config is found.
 func NewHierarchicalSMSSender(pool *pgxpool.Pool, tenantID *uuid.UUID, clientID *string, fallback SMSSender) *HierarchicalSMSSender {
 	return &HierarchicalSMSSender{
-		pool:           pool,
-		tenantID:       tenantID,
-		clientID:       clientID,
-		fallback:       fallback,
+		pool:     pool,
+		tenantID: tenantID,
+		clientID: clientID,
+		fallback: fallback,
 	}
 }
 
@@ -49,7 +50,11 @@ type SMSProviderConfig struct {
 }
 
 func (s *HierarchicalSMSSender) SendSMS(to, message string) error {
-	ctx := context.Background()
+	// (#873 R70) bounded ctx: the MFA send path used a naked Background, so
+	// a hung DB during the hierarchy lookup could stall SMS delivery for
+	// the full client timeout window.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	// Try hierarchical config lookup
 	cfg, err := hierarchy.GetConfig(ctx, s.pool, hierarchy.KeySMSProvider, s.tenantID, s.clientID, nil)

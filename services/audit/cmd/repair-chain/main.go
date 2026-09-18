@@ -50,9 +50,15 @@ func main() {
 	var tenantIDs []uuid.UUID
 	for tenants.Next() {
 		var id uuid.UUID
-		if err := tenants.Scan(&id); err == nil {
-			tenantIDs = append(tenantIDs, id)
+		if err := tenants.Scan(&id); err != nil {
+			// (#872 R70) a silently skipped tenant row silently SKIPS the
+			// repair itself - fatal instead.
+			log.Fatalf("scan tenant id: %v", err)
 		}
+		tenantIDs = append(tenantIDs, id)
+	}
+	if err := tenants.Err(); err != nil {
+		log.Fatalf("iterate tenants: %v", err)
 	}
 	tenants.Close()
 

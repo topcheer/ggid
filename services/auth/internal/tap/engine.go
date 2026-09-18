@@ -142,9 +142,13 @@ func (e *Engine) ListUserTAPs(ctx context.Context, tenantID, userID string) ([]T
 	for rows.Next() {
 		var r TAPRecord
 		if err := rows.Scan(&r.ID, &r.UserID, &r.CodeHash, &r.IssuedBy, &r.Reason, &r.ExpiresAt, &r.UsedAt, &r.CreatedAt); err != nil {
-			continue
+			// (#872 R70) a scan error must surface, not drop TAP rows.
+			return nil, err
 		}
 		records = append(records, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return records, nil
 }
