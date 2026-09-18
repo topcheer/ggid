@@ -58,6 +58,7 @@ func TestComputeDiff_AllCases(t *testing.T) {
 func TestPrivilegeCreep_AlertsNotConfigured(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("GET", "/api/v1/identity/privilege-creep/alerts", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handlePrivilegeCreep(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -68,6 +69,7 @@ func TestPrivilegeCreep_AlertsNotConfigured(t *testing.T) {
 func TestPrivilegeCreep_ScanNotConfigured(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("POST", "/api/v1/identity/privilege-creep/scan", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handlePrivilegeCreep(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -78,6 +80,7 @@ func TestPrivilegeCreep_ScanNotConfigured(t *testing.T) {
 func TestPrivilegeCreep_DiffRoute(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("GET", "/api/v1/identity/privilege-creep/diff/user-123", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handlePrivilegeCreep(w, req)
 	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
@@ -88,6 +91,7 @@ func TestPrivilegeCreep_DiffRoute(t *testing.T) {
 func TestPrivilegeCreep_WrongMethod(t *testing.T) {
 	h := &HTTPHandler{}
 	req := httptest.NewRequest("DELETE", "/api/v1/identity/privilege-creep/alerts", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	w := httptest.NewRecorder()
 	h.handlePrivilegeCreep(w, req)
 	if w.Code != http.StatusMethodNotAllowed {

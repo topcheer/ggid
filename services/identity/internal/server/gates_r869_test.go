@@ -24,6 +24,8 @@ func TestIdentityGateFamily_Ungated403_R869(t *testing.T) {
 		{"secrets-rotate", h.handleSecretsRotate, httptest.NewRequest(http.MethodPost, "/api/v1/admin/secrets/rotate/foo", nil)},
 		{"backup-list", h.handleBackupList, httptest.NewRequest(http.MethodGet, "/api/v1/admin/backups", nil)},
 		{"privilege-baseline", h.handlePrivilegeBaseline, httptest.NewRequest(http.MethodPut, "/api/v1/policy/roles/r1/baseline", nil)},
+		{"privilege-creep-scan", h.handlePrivilegeCreep, httptest.NewRequest(http.MethodPost, "/api/v1/identity/privilege-creep/scan", nil)},
+		{"secrets-health", h.handleSecretsHealth, httptest.NewRequest(http.MethodGet, "/api/v1/admin/secrets/health", nil)},
 	}
 	for _, tc := range cases {
 		w := httptest.NewRecorder()

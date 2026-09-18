@@ -235,6 +235,13 @@ func (h *HTTPHandler) handleSecretsRotate(w http.ResponseWriter, r *http.Request
 }
 
 func (h *HTTPHandler) handleSecretsHealth(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68, sa-264 gap) leaks vault/KMS configured-ness - under
+	// /api/v1/admin/, mirror the platform-only prefix policy like its
+	// siblings.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

@@ -15,6 +15,12 @@ import (
 // GET  /api/v1/identity/privilege-creep/diff/:user_id  user diff
 // POST /api/v1/identity/privilege-creep/scan          trigger scan
 func (h *HTTPHandler) handlePrivilegeCreep(w http.ResponseWriter, r *http.Request) {
+	// (#869 R68, sa-264 gap) the scan leg was left ungated by the first
+	// commit - same in-service-only gate as the baseline sibling.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/identity/privilege-creep")
 	path = strings.TrimPrefix(path, "/")
 
