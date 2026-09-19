@@ -1181,25 +1181,30 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get tenant from context or fall back to X-Tenant-ID header
+	// Get tenant from context or fall back to X-Tenant-ID header.
+	// (#925 R47) a malformed fallback tenant used to be swallowed (parse
+	// error dropped, uuid.Nil downstream); reject it explicitly.
 	tenantID := uuid.Nil
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err == nil {
 		tenantID = tc.TenantID
 	} else if tidStr := r.Header.Get("X-Tenant-ID"); tidStr != "" {
-		tenantID, _ = uuid.Parse(tidStr)
-	}
-
-	// Extract user_id from X-User-ID header (set by gateway after JWT validation)
-	// Fall back to JWT sub claim if header not present (direct access)
-	var userID uuid.UUID
-	if uidStr := r.Header.Get("X-User-ID"); uidStr != "" {
-		userID, err = uuid.Parse(uidStr)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid user_id")
+		var terr error
+		tenantID, terr = uuid.Parse(tidStr)
+		if terr != nil {
+			writeError(w, http.StatusBadRequest, "invalid tenant id")
 			return
 		}
-	} else if req.UserID != "" {
+	}
+
+	// (#925 R47) X-User-ID used to be the UNCONDITIONAL first source - on
+	// the direct-port face a caller fully controlled the target user. The
+	// header is gateway-injected convenience only, so trust order is now
+	// body user_id first, JWT sub last; gateway traffic carries the Bearer
+	// JWT (sub available) and no internal caller uses header-only identity
+	// for password change (sa-62 verified).
+	var userID uuid.UUID
+	if req.UserID != "" {
 		userID, err = uuid.Parse(req.UserID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid user_id")
@@ -1260,7 +1265,12 @@ func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 		tenantID = tc.TenantID
 	} else if tidStr := r.Header.Get("X-Tenant-ID"); tidStr != "" {
-		tenantID, _ = uuid.Parse(tidStr)
+		var terr error
+		tenantID, terr = uuid.Parse(tidStr) // (#925 R47) reject, don't swallow
+		if terr != nil {
+			writeError(w, http.StatusBadRequest, "invalid tenant id")
+			return
+		}
 	}
 
 	// SECURITY: Only allow querying own sessions — no user_id query param override.

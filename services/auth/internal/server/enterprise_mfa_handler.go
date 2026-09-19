@@ -317,11 +317,50 @@ func verifyYubiKeyOTP(ctx context.Context, clientID, secretKey string, servers [
 		if err != nil {
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
+		if err != nil {
+			continue
+		}
 
 		respParams := parseYubicoResponse(string(body))
 		if respParams["status"] == "OK" {
+			// (#924 R47) Yubico Validation Protocol v2.0 §3: a bare
+			// status=OK used to be accepted - a forged response (TLS MITM,
+			// compromised endpoint, or tampered sys_config yubico URL)
+			// passed ANY otp. Now the echoed otp+nonce must match the
+			// request and the response HMAC must verify (fail-closed when
+			// no secret_key is configured: an unsigned exchange cannot be
+			// authenticated).
+			if respParams["otp"] != otp || respParams["nonce"] != nonce {
+				return false, fmt.Errorf("Yubico response otp/nonce mismatch")
+			}
+			if secretKey == "" {
+				return false, fmt.Errorf("Yubico secret_key required for response verification")
+			}
+			rkeys := make([]string, 0, len(respParams))
+			for k := range respParams {
+				if k == "h" {
+					continue
+				}
+				rkeys = append(rkeys, k)
+			}
+			sort.Strings(rkeys)
+			var rsb strings.Builder
+			for i, k := range rkeys {
+				if i > 0 {
+					rsb.WriteByte('&')
+				}
+				rsb.WriteString(k)
+				rsb.WriteByte('=')
+				rsb.WriteString(respParams[k])
+			}
+			rmac := hmac.New(sha1.New, []byte(secretKey))
+			rmac.Write([]byte(rsb.String()))
+			want := base64.StdEncoding.EncodeToString(rmac.Sum(nil))
+			if !hmac.Equal([]byte(want), []byte(respParams["h"])) {
+				return false, fmt.Errorf("Yubico response signature mismatch")
+			}
 			return true, nil
 		}
 		return false, fmt.Errorf("Yubico status: %s", respParams["status"])
