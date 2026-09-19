@@ -31,6 +31,18 @@ func TestGenerateOpenAPISpec(t *testing.T) {
 	if spec.Components.SecuritySchemes["mtls"].Type != "mutualTLS" {
 		t.Error("missing mTLS")
 	}
+	// (#908 R41 follow-up) sync-rbac is POST-only in the handler - the spec
+	// previously advertised Get.
+	p := spec.Paths["/api/v1/identity/rebac/sync-rbac"]
+	if p == nil {
+		t.Fatal("sync-rbac path missing from spec")
+	}
+	if p.Get != nil {
+		t.Error("sync-rbac must not advertise Get (handler is POST-only)")
+	}
+	if p.Post == nil {
+		t.Error("sync-rbac must advertise Post")
+	}
 }
 
 func TestOpenAPISpecHandler(t *testing.T) {
