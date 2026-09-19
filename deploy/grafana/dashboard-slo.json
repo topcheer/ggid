@@ -2,15 +2,30 @@
 
 > Defines reliability targets for the GGID platform based on industry best practices.
 
+> (#893 R31) Metric reality note: RED/auth metrics are currently emitted ONLY by
+> the gateway edge (`services/gateway/internal/middleware/metrics.go`):
+> `ggid_http_requests_total{method,path,status}`,
+> `ggid_http_duration_seconds{method,path}`,
+> `ggid_auth_attempts_total{method,result}`,
+> `ggid_auth_failures_total`. Upstream services expose only the default
+> Go runtime/process metrics via a bare `promhttp.Handler()` - the per-service
+> rows in the SLO table below are TARGETS pending per-service instrumentation,
+> not currently distinguishable series. The old `ggid_requests_total` /
+> `ggid_request_duration_seconds` / `ggid_token_issued_total` names came from
+> the deleted `pkg/metrics` pseudo-baseline (0 importers, init() never ran) and
+> matched no series produced by any process. Queries below are rewritten
+> against the real gateway names; `by (service)` groupings are removed until a
+> `service` label exists.
+
 ## Service Level Indicators (SLIs)
 
 | SLI | Metric | Source | Query |
 |-----|--------|--------|-------|
-| Availability | % of successful requests (non-5xx) | Prometheus | `1 - (sum(rate(ggid_requests_total{status=~"5.."}[5m])) / sum(rate(ggid_requests_total[5m])))` |
-| Latency (p99) | 99th percentile request duration | Prometheus | `histogram_quantile(0.99, rate(ggid_request_duration_seconds_bucket[5m]))` |
-| Latency (p95) | 95th percentile request duration | Prometheus | `histogram_quantile(0.95, rate(ggid_request_duration_seconds_bucket[5m]))` |
-| Auth Success Rate | % successful authentications | Prometheus | `rate(ggid_auth_attempts_total{result="success"}[5m]) / rate(ggid_auth_attempts_total[5m])` |
-| Token Issue Rate | Tokens issued per second | Prometheus | `rate(ggid_token_issued_total[5m])` |
+| Availability | % of successful requests (non-5xx), gateway edge | Prometheus | `1 - (sum(rate(ggid_http_requests_total{status=~"5.."}[5m])) / sum(rate(ggid_http_requests_total[5m])))` |
+| Latency (p99) | 99th percentile request duration, gateway edge | Prometheus | `histogram_quantile(0.99, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))` |
+| Latency (p95) | 95th percentile request duration, gateway edge | Prometheus | `histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))` |
+| Auth Success Rate | % successful authentications | Prometheus | `sum(rate(ggid_auth_attempts_total{result="success"}[5m])) / sum(rate(ggid_auth_attempts_total[5m]))` |
+| Token Issue Rate | Tokens issued per second | - | NOT INSTRUMENTED (`ggid_token_issued_total` never existed; add a counter in the oauth token endpoint first) |
 
 ## Service Level Objectives (SLOs)
 
@@ -24,6 +39,9 @@
 | Org | 99.5% | 300ms | 150ms | 3.6h/month |
 | Audit | 99.9% | 500ms | 200ms | 43m/month |
 | MCP | 99.5% | 1s | 500ms | 3.6h/month |
+
+> Per-service rows beyond Gateway require per-service RED instrumentation
+> (single-producer gateway series cannot be split back out upstream).
 
 ## Error Budget Calculation
 
@@ -39,52 +57,52 @@ For 99.9% SLO over 30 days (43200 minutes):
 groups:
   - name: ggid-slo
     rules:
-      # Availability (5m window)
+      # Availability (5m window) - gateway edge series
       - record: ggid:availability_5m
         expr: |
           1 - (
-            sum(rate(ggid_requests_total{status=~"5.."}[5m])) by (service)
+            sum(rate(ggid_http_requests_total{status=~"5.."}[5m]))
             /
-            sum(rate(ggid_requests_total[5m])) by (service)
+            sum(rate(ggid_http_requests_total[5m]))
           )
 
       # Error rate
       - record: ggid:error_rate_5m
         expr: |
-          sum(rate(ggid_requests_total{status=~"5.."}[5m])) by (service)
+          sum(rate(ggid_http_requests_total{status=~"5.."}[5m]))
           /
-          sum(rate(ggid_requests_total[5m])) by (service)
+          sum(rate(ggid_http_requests_total[5m]))
 
       # Latency p99
       - record: ggid:latency_p99_5m
         expr: |
           histogram_quantile(0.99,
-            sum(rate(ggid_request_duration_seconds_bucket[5m])) by (service, le)
+            sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le)
           )
 
       # Latency p95
       - record: ggid:latency_p95_5m
         expr: |
           histogram_quantile(0.95,
-            sum(rate(ggid_request_duration_seconds_bucket[5m])) by (service, le)
+            sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le)
           )
 
       # Error budget burn rate (fast: 1h)
       - record: ggid:error_budget_burn_1h
         expr: |
           (
-            sum(rate(ggid_requests_total{status=~"5.."}[1h])) by (service)
+            sum(rate(ggid_http_requests_total{status=~"5.."}[1h]))
             /
-            sum(rate(ggid_requests_total[1h])) by (service)
+            sum(rate(ggid_http_requests_total[1h]))
           ) > 0.001  # 0.1% threshold for 99.9% SLO
 
       # Error budget burn rate (slow: 6h)
       - record: ggid:error_budget_burn_6h
         expr: |
           (
-            sum(rate(ggid_requests_total{status=~"5.."}[6h])) by (service)
+            sum(rate(ggid_http_requests_total{status=~"5.."}[6h]))
             /
-            sum(rate(ggid_requests_total[6h])) by (service)
+            sum(rate(ggid_http_requests_total[6h]))
           ) > 0.001
 ```
 
@@ -94,24 +112,24 @@ groups:
 groups:
   - name: ggid-slo-alerts
     rules:
-      # Fast burn — page immediately
+      # Fast burn - page immediately
       - alert: GgidErrorBudgetFastBurn
         expr: ggid:error_budget_burn_1h > 14.4
         for: 2m
         labels:
           severity: page
         annotations:
-          summary: "Error budget burning fast for {{ $labels.service }}"
-          description: "Service {{ $labels.service }} is burning error budget at >14.4x rate"
+          summary: "Error budget burning fast (gateway edge)"
+          description: "Gateway-edge error budget is burning at >14.4x rate"
 
-      # Slow burn — create ticket
+      # Slow burn - create ticket
       - alert: GgidErrorBudgetSlowBurn
         expr: ggid:error_budget_burn_6h > 3
         for: 15m
         labels:
           severity: ticket
         annotations:
-          summary: "Error budget burning slowly for {{ $labels.service }}"
+          summary: "Error budget burning slowly (gateway edge)"
 
       # Latency SLO violation
       - alert: GgidLatencyP99High
@@ -120,15 +138,15 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: "p99 latency > 500ms for {{ $labels.service }}"
+          summary: "p99 latency > 500ms (gateway edge)"
 ```
 
 ## Grafana Dashboard
 
 Create a dashboard with these panels:
-1. **SLO Overview**: Gauge per service showing availability % vs target
-2. **Error Budget Remaining**: Bar chart per service
-3. **Latency Percentiles**: p50/p95/p99 time series per service
-4. **Error Rate**: 5xx rate per service
-5. **Request Rate**: QPS per service
-6. **Auth Metrics**: Success/failure rate, token issuance rate
+1. **SLO Overview**: Gauge showing gateway-edge availability % vs target
+2. **Error Budget Remaining**: Bar chart
+3. **Latency Percentiles**: p50/p95/p99 time series
+4. **Error Rate**: 5xx rate (gateway edge)
+5. **Request Rate**: QPS (gateway edge)
+6. **Auth Metrics**: Success/failure rate (`ggid_auth_attempts_total` / `ggid_auth_failures_total`)
