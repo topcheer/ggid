@@ -1,152 +1,124 @@
-# GGID Service Level Objectives (SLO)
-
-> Defines reliability targets for the GGID platform based on industry best practices.
-
-> (#893 R31) Metric reality note: RED/auth metrics are currently emitted ONLY by
-> the gateway edge (`services/gateway/internal/middleware/metrics.go`):
-> `ggid_http_requests_total{method,path,status}`,
-> `ggid_http_duration_seconds{method,path}`,
-> `ggid_auth_attempts_total{method,result}`,
-> `ggid_auth_failures_total`. Upstream services expose only the default
-> Go runtime/process metrics via a bare `promhttp.Handler()` - the per-service
-> rows in the SLO table below are TARGETS pending per-service instrumentation,
-> not currently distinguishable series. The old `ggid_requests_total` /
-> `ggid_request_duration_seconds` / `ggid_token_issued_total` names came from
-> the deleted `pkg/metrics` pseudo-baseline (0 importers, init() never ran) and
-> matched no series produced by any process. Queries below are rewritten
-> against the real gateway names; `by (service)` groupings are removed until a
-> `service` label exists.
-
-## Service Level Indicators (SLIs)
-
-| SLI | Metric | Source | Query |
-|-----|--------|--------|-------|
-| Availability | % of successful requests (non-5xx), gateway edge | Prometheus | `1 - (sum(rate(ggid_http_requests_total{status=~"5.."}[5m])) / sum(rate(ggid_http_requests_total[5m])))` |
-| Latency (p99) | 99th percentile request duration, gateway edge | Prometheus | `histogram_quantile(0.99, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))` |
-| Latency (p95) | 95th percentile request duration, gateway edge | Prometheus | `histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))` |
-| Auth Success Rate | % successful authentications | Prometheus | `sum(rate(ggid_auth_attempts_total{result="success"}[5m])) / sum(rate(ggid_auth_attempts_total[5m]))` |
-| Token Issue Rate | Tokens issued per second | - | NOT INSTRUMENTED (`ggid_token_issued_total` never existed; add a counter in the oauth token endpoint first) |
-
-## Service Level Objectives (SLOs)
-
-| Service | Availability | p99 Latency | p95 Latency | Error Budget |
-|---------|-------------|-------------|-------------|--------------|
-| Gateway | 99.9% | 500ms | 200ms | 43m/month downtime |
-| Identity | 99.9% | 300ms | 150ms | 43m/month |
-| Auth | 99.95% | 500ms | 200ms | 22m/month |
-| OAuth | 99.9% | 300ms | 150ms | 43m/month |
-| Policy | 99.9% | 200ms | 100ms | 43m/month |
-| Org | 99.5% | 300ms | 150ms | 3.6h/month |
-| Audit | 99.9% | 500ms | 200ms | 43m/month |
-| MCP | 99.5% | 1s | 500ms | 3.6h/month |
-
-> Per-service rows beyond Gateway require per-service RED instrumentation
-> (single-producer gateway series cannot be split back out upstream).
-
-## Error Budget Calculation
-
-For 99.9% SLO over 30 days (43200 minutes):
-- **Total budget**: 0.1% × 43200 = 43.2 minutes of allowed downtime/errors
-- **Burn rate alerts**:
-  - **Page** (fast burn): 14.4x budget burn over 1h → 2% of monthly budget in 1h
-  - **Ticket** (slow burn): 3x budget burn over 6h → systematic degradation
-
-## Prometheus Recording Rules
-
-```yaml
-groups:
-  - name: ggid-slo
-    rules:
-      # Availability (5m window) - gateway edge series
-      - record: ggid:availability_5m
-        expr: |
-          1 - (
-            sum(rate(ggid_http_requests_total{status=~"5.."}[5m]))
-            /
-            sum(rate(ggid_http_requests_total[5m]))
-          )
-
-      # Error rate
-      - record: ggid:error_rate_5m
-        expr: |
-          sum(rate(ggid_http_requests_total{status=~"5.."}[5m]))
-          /
-          sum(rate(ggid_http_requests_total[5m]))
-
-      # Latency p99
-      - record: ggid:latency_p99_5m
-        expr: |
-          histogram_quantile(0.99,
-            sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le)
-          )
-
-      # Latency p95
-      - record: ggid:latency_p95_5m
-        expr: |
-          histogram_quantile(0.95,
-            sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le)
-          )
-
-      # Error budget burn rate (fast: 1h)
-      - record: ggid:error_budget_burn_1h
-        expr: |
-          (
-            sum(rate(ggid_http_requests_total{status=~"5.."}[1h]))
-            /
-            sum(rate(ggid_http_requests_total[1h]))
-          ) > 0.001  # 0.1% threshold for 99.9% SLO
-
-      # Error budget burn rate (slow: 6h)
-      - record: ggid:error_budget_burn_6h
-        expr: |
-          (
-            sum(rate(ggid_http_requests_total{status=~"5.."}[6h]))
-            /
-            sum(rate(ggid_http_requests_total[6h]))
-          ) > 0.001
-```
-
-## Alerting Rules
-
-```yaml
-groups:
-  - name: ggid-slo-alerts
-    rules:
-      # Fast burn - page immediately
-      - alert: GgidErrorBudgetFastBurn
-        expr: ggid:error_budget_burn_1h > 14.4
-        for: 2m
-        labels:
-          severity: page
-        annotations:
-          summary: "Error budget burning fast (gateway edge)"
-          description: "Gateway-edge error budget is burning at >14.4x rate"
-
-      # Slow burn - create ticket
-      - alert: GgidErrorBudgetSlowBurn
-        expr: ggid:error_budget_burn_6h > 3
-        for: 15m
-        labels:
-          severity: ticket
-        annotations:
-          summary: "Error budget burning slowly (gateway edge)"
-
-      # Latency SLO violation
-      - alert: GgidLatencyP99High
-        expr: ggid:latency_p99_5m > 0.5
-        for: 10m
-        labels:
-          severity: ticket
-        annotations:
-          summary: "p99 latency > 500ms (gateway edge)"
-```
-
-## Grafana Dashboard
-
-Create a dashboard with these panels:
-1. **SLO Overview**: Gauge showing gateway-edge availability % vs target
-2. **Error Budget Remaining**: Bar chart
-3. **Latency Percentiles**: p50/p95/p99 time series
-4. **Error Rate**: 5xx rate (gateway edge)
-5. **Request Rate**: QPS (gateway edge)
-6. **Auth Metrics**: Success/failure rate (`ggid_auth_attempts_total` / `ggid_auth_failures_total`)
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "Prometheus datasource scraping the gateway /metrics endpoint",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "title": "GGID SLO (gateway edge)",
+  "uid": "ggid-slo",
+  "tags": ["slo", "ggid", "#893"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": true,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "description": "#893 R31: all queries rewritten against the series the gateway actually emits (ggid_http_*/ggid_auth_*). The old ggid_requests_total/ggid_request_duration_seconds/ggid_token_issued_total names came from the deleted pkg/metrics pseudo-baseline and were produced by no process.",
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "SLO targets + metric reality note",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 0 },
+      "mode": "markdown",
+      "content": "# GGID Service Level Objectives\n\n> **Metric reality note (#893 R31):** RED/auth metrics are emitted ONLY by the gateway edge (`services/gateway/internal/middleware/metrics.go`): `ggid_http_requests_total{method,path,status}`, `ggid_http_duration_seconds{method,path}`, `ggid_auth_attempts_total{method,result}`, `ggid_auth_failures_total`. Upstream services expose only Go runtime/process metrics via a bare `promhttp.Handler()`. Per-service rows are TARGETS pending per-service instrumentation, not distinguishable series today; `by (service)` groupings are removed until a `service` label exists. `ggid_token_issued_total` (Token Issue Rate) is NOT INSTRUMENTED - add a counter in the oauth token endpoint first.\n\n| Service | Availability | p99 | p95 | Error Budget |\n|---|---|---|---|---|\n| Gateway | 99.9% | 500ms | 200ms | 43m/month |\n| Identity | 99.9% | 300ms | 150ms | 43m/month |\n| Auth | 99.95% | 500ms | 200ms | 22m/month |\n| OAuth | 99.9% | 300ms | 150ms | 43m/month |\n| Policy | 99.9% | 200ms | 100ms | 43m/month |\n| Org | 99.5% | 300ms | 150ms | 3.6h/month |\n| Audit | 99.9% | 500ms | 200ms | 43m/month |\n| MCP | 99.5% | 1s | 500ms | 3.6h/month |\n\n## Recording + alerting rules (Prometheus)\n\n```yaml\n groups:\n  - name: ggid-slo\n    rules:\n      - record: ggid:availability_5m\n        expr: 1 - (sum(rate(ggid_http_requests_total{status=~\"5..\"}[5m])) / sum(rate(ggid_http_requests_total[5m])))\n      - record: ggid:error_rate_5m\n        expr: sum(rate(ggid_http_requests_total{status=~\"5..\"}[5m])) / sum(rate(ggid_http_requests_total[5m]))\n      - record: ggid:latency_p99_5m\n        expr: histogram_quantile(0.99, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))\n      - record: ggid:latency_p95_5m\n        expr: histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))\n      - record: ggid:error_budget_burn_1h\n        expr: (sum(rate(ggid_http_requests_total{status=~\"5..\"}[1h])) / sum(rate(ggid_http_requests_total[1h]))) > 0.001\n      - record: ggid:error_budget_burn_6h\n        expr: (sum(rate(ggid_http_requests_total{status=~\"5..\"}[6h])) / sum(rate(ggid_http_requests_total[6h]))) > 0.001\n```\n\n```yaml\n groups:\n  - name: ggid-slo-alerts\n    rules:\n      - alert: GgidErrorBudgetFastBurn\n        expr: ggid:error_budget_burn_1h > 14.4\n        for: 2m\n        labels: { severity: page }\n        annotations: { summary: \"Error budget burning fast (gateway edge)\" }\n      - alert: GgidErrorBudgetSlowBurn\n        expr: ggid:error_budget_burn_6h > 3\n        for: 15m\n        labels: { severity: ticket }\n        annotations: { summary: \"Error budget burning slowly (gateway edge)\" }\n      - alert: GgidLatencyP99High\n        expr: ggid:latency_p99_5m > 0.5\n        for: 10m\n        labels: { severity: ticket }\n        annotations: { summary: \"p99 latency > 500ms (gateway edge)\" }\n```"
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Availability (gateway edge, 5m)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "1 - (sum(rate(ggid_http_requests_total{status=~\"5..\"}[5m])) / sum(rate(ggid_http_requests_total[5m])))",
+          "legendFormat": "availability"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.999 },
+              { "color": "green", "value": 0.9999 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Auth success rate (5m)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(rate(ggid_auth_attempts_total{result=\"success\"}[5m])) / sum(rate(ggid_auth_attempts_total[5m]))",
+          "legendFormat": "auth success"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "QPS (gateway edge)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(rate(ggid_http_requests_total[5m]))",
+          "legendFormat": "qps"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Latency p95/p99 (gateway edge)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 18 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "histogram_quantile(0.99, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "5xx error rate (gateway edge)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 18 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(rate(ggid_http_requests_total{status=~\"5..\"}[5m]))",
+          "legendFormat": "5xx/s"
+        }
+      ]
+    }
+  ]
+}
