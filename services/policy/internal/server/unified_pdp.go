@@ -431,6 +431,14 @@ func (s *HTTPServer) handleFlushPDPCache(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// SECURITY (#921 R46): the flush is a cross-tenant global singleton -
+	// platform admin only, and leave an audit trail (privileged ops are
+	// logged per repo convention; previously zero gate, zero audit).
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin privileges required to flush the PDP cache")
+		return
+	}
 	FlushPDPCache()
+	s.publishAuditEvent("policy.cache.flush", "success", "policy_cache", uuid.Nil, uuid.Nil)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "flushed"})
 }

@@ -16,6 +16,9 @@ import (
 )
 
 func jitListReqCtx(r *http.Request) *http.Request {
+	// (#921 R46) the list arms are now admin-gated like approve/reject;
+	// the R871 whitelist/bad-user_id legs run behind that gate.
+	r.Header.Set("X-Scopes", "platform:admin")
 	return r.WithContext(ggidtenant.WithContext(context.Background(),
 		&ggidtenant.Context{TenantID: uuid.New()}))
 }

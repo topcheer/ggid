@@ -1206,6 +1206,14 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, policyToJSON(policy))
 	case http.MethodPut, http.MethodPatch:
+		// SECURITY (#921 R46): rewriting an existing policy (Effect/Actions/
+		// Resources/Priority overwrite) carries at least the authorization
+		// weight of creating one - the create arm is gated at :1286, these
+		// must be too (in-service depth against bare-alias escape).
+		if !isAdminRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "admin privileges required to modify policies")
+			return
+		}
 		// Update policy in place (#73 R34): tenant-scoped single UPDATE,
 		// validation before mutation, attachments preserved.
 		var req struct {
@@ -1260,6 +1268,12 @@ func (s *HTTPServer) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 		s.publishAuditEvent("policy.update", "success", "policy", id, tenantID)
 		writeJSON(w, http.StatusOK, policyToJSON(updated))
 	case http.MethodDelete:
+		// SECURITY (#921 R46): deleting authorization-engine policies is
+		// admin-only, same as creation (:1286).
+		if !isAdminRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "admin privileges required to delete policies")
+			return
+		}
 		existing, err := s.policySvc.GetPolicy(r.Context(), id)
 		if err != nil {
 			writeServiceError(w, err)
@@ -2002,6 +2016,12 @@ func (s *HTTPServer) handleAttributeMapping(w http.ResponseWriter, r *http.Reque
 		}()})
 
 	case http.MethodPost:
+		// SECURITY (#921 R46): attribute→role mappings feed the authz input
+		// face; writes are admin-only like the sibling config handlers.
+		if !isAdminRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "admin privileges required to modify attribute mappings")
+			return
+		}
 		var req struct {
 			Attribute string `json:"attribute"`
 			Value     string `json:"value"`
@@ -2043,6 +2063,11 @@ func (s *HTTPServer) handleAttributeMapping(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusCreated, mapping)
 
 	case http.MethodDelete:
+		// SECURITY (#921 R46): admin-only, same as the POST arm above.
+		if !isAdminRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "admin privileges required to modify attribute mappings")
+			return
+		}
 		idStr := r.URL.Query().Get("id")
 		if idStr == "" {
 			writeJSONError(w, http.StatusBadRequest, "id query parameter is required")
@@ -2368,6 +2393,12 @@ func (s *HTTPServer) handleTimeConditions(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]any{"conditions": filtered, "count": len(filtered)})
 
 	case http.MethodPost:
+		// SECURITY (#921 R46): time-window allow/deny rules are policy
+		// configuration - admin-only like sibling config handlers.
+		if !isAdminRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "admin privileges required to modify time conditions")
+			return
+		}
 		var req struct {
 			Name        string `json:"name"`
 			TimeBetween string `json:"time_between"` // "09:00-17:00"

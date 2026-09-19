@@ -181,6 +181,12 @@ func (s *HTTPServer) jitCreateRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) jitListRequests(w http.ResponseWriter, r *http.Request) {
+	// SECURITY (#921 R46): tenant-wide listings expose other users'
+	// role/reason/approver data - gate like approve/reject/revoke.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
@@ -222,6 +228,11 @@ func (s *HTTPServer) jitListRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) jitListActive(w http.ResponseWriter, r *http.Request) {
+	// SECURITY (#921 R46): admin-only, same as jitListRequests.
+	if !isAdminRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
