@@ -105,8 +105,18 @@ func (r *verificationRepo) MarkUsed(ctx context.Context, tokenID string) error {
 	if r.pool == nil {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE verification_tokens SET used_at=now() WHERE id=$1`, tokenID)
-	return err
+	// (#929 R48) atomic single-use consumption (backup_codes_pg.go /
+	// tap engine.go precedent): guard on used_at IS NULL so a concurrent
+	// double-spend of the same token loses here instead of both passing
+	// ValidateToken and both marking used.
+	tag, err := r.pool.Exec(ctx, `UPDATE verification_tokens SET used_at=now() WHERE id=$1 AND used_at IS NULL`, tokenID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("token already used or not found")
+	}
+	return nil
 }
 
 // --- Validation Helpers ---
