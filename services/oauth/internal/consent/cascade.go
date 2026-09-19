@@ -212,8 +212,11 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 		// (#29 R44) audit_events is RLS-FORCED (036): the same tx must also
 		// carry the tenant session var or the UPDATE silently matches zero
 		// rows and the anonymization is a silent no-op.
+		// (sa-52 R44 post-fix) SET does not accept extended-protocol bind
+		// params - `SET LOCAL app.tenant_id = $1` is a guaranteed server-side
+		// syntax error under pgx. Use set_config like pkg/rls.setTenantOnTx.
 		if err == nil {
-			_, err = tx.Exec(ctx, `SET LOCAL app.tenant_id = $1`, tenantID)
+			_, err = tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID)
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx,
