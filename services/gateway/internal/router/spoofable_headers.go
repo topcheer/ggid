@@ -37,6 +37,10 @@ var spoofableIdentityHeaders = []string{
 	"X-Tenant-ID",
 	"X-Tier",
 	"X-API-Key",
+	// (#898 R33) never injected by the gateway (it signs
+	// X-Internal-Signature instead); strip client-supplied values so a
+	// dead header cannot masquerade as gateway attestation downstream.
+	"X-Internal-Secret",
 }
 
 // stripSpoofableIdentityHeaders removes every client-supplied identity
@@ -55,4 +59,5 @@ func stripSpoofableIdentityHeaders(h http.Header) {
 	h.Del("X-Tenant-ID")
 	h.Del("X-Tier")
 	h.Del("X-API-Key")
+	h.Del("X-Internal-Secret") // (#898 R33) dead credential header
 }

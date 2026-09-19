@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
+	gerr "github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -74,6 +75,50 @@ func (p *fakePool) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error
 
 func (p *fakePool) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.NewCommandTag(""), nil
+}
+
+// --- (#899 R33) backup-code / TOTP error-classification fakes ---
+
+// errRows: pgx.Rows whose iteration ends with Err set (a dropped
+// connection mid-iteration).
+type errRows struct{ *emptyRows }
+
+func (errRows) Err() error { return errors.New("connection reset mid-iteration") }
+
+// backupCodePool arms the MFA branch (mfaCount=1) and controls the
+// backup_codes rows + mfa secret scan behavior.
+type backupCodePool struct {
+	fakePool
+	rowsErr   error // non-nil: backup_codes iteration ends with Err set
+	secretErr error // non-nil: mfa secret Scan returns this error
+}
+
+func (p *backupCodePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	switch {
+	case strings.Contains(sql, "COUNT(*) FROM mfa_devices"):
+		return fakeRow{scanFn: func(dest ...any) error {
+			if ip, ok := dest[0].(*int); ok {
+				*ip = 1
+				return nil
+			}
+			return errors.New("bad dest")
+		}}
+	case strings.Contains(sql, "SELECT secret FROM mfa_devices"):
+		if p.secretErr != nil {
+			return fakeRow{scanFn: func(dest ...any) error { return p.secretErr }}
+		}
+	}
+	return p.fakePool.QueryRow(ctx, sql, args...)
+}
+
+func (p *backupCodePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "FROM backup_codes") {
+		if p.rowsErr != nil {
+			return errRows{&emptyRows{}}, nil
+		}
+		return &emptyRows{}, nil
+	}
+	return p.fakePool.Query(ctx, sql, args...)
 }
 
 // --- Tests ---
@@ -190,9 +235,6 @@ func TestPasswordGrant_WrongPassword(t *testing.T) {
 	}
 }
 
-// TestPasswordGrant_NoCredential_FailsClosed is the regression test for the
-// P0 auth bypass: when the credentials lookup errors or returns no row, the
-// grant must REJECT — never skip verification.
 func TestPasswordGrant_NoCredential_FailsClosed(t *testing.T) {
 	svc, clientRepo, _, _ := newTestOAuthService()
 	// credHash empty → credentials query "returns no row".
@@ -219,5 +261,100 @@ func TestPasswordGrant_NoCredential_FailsClosed(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("missing credential must fail closed, not skip verification")
+	}
+}
+
+// (#899 R33) infra failures must surface as Internal, never as a flat
+// "invalid backup code" / "invalid mfa code".
+func TestPasswordGrant_BackupCode_InfraErrNotFlattened(t *testing.T) {
+	svc, clientRepo, _, _ := newTestOAuthService()
+	hash, _ := pkgcrypto.HashPassword("correct-pass-123")
+	svc.SetPool(&backupCodePool{fakePool: fakePool{userID: uuid.New(), credHash: hash},
+		rowsErr: errors.New("conn reset")})
+	_ = clientRepo.CreateClient(context.Background(), testClient(t, clientRepo))
+
+	_, err := svc.PasswordGrant(context.Background(), &PasswordGrantRequest{
+		TenantID:   testTenantID,
+		Username:   "admin",
+		Password:   "correct-pass-123",
+		ClientID:   "ggid-console",
+		Scope:      []string{"openid"},
+		BackupCode: "12345678",
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	ge, ok := gerr.AsGGIDError(err)
+	if !ok || ge.Code != gerr.ErrInternal {
+		t.Fatalf("infra failure must be Internal, got %v", err)
+	}
+}
+
+// (#899 R33) a genuine no-match is still the business Unauthenticated arm.
+func TestPasswordGrant_BackupCode_BusinessFail(t *testing.T) {
+	svc, clientRepo, _, _ := newTestOAuthService()
+	hash, _ := pkgcrypto.HashPassword("correct-pass-123")
+	svc.SetPool(&backupCodePool{fakePool: fakePool{userID: uuid.New(), credHash: hash}})
+	_ = clientRepo.CreateClient(context.Background(), testClient(t, clientRepo))
+
+	_, err := svc.PasswordGrant(context.Background(), &PasswordGrantRequest{
+		TenantID:   testTenantID,
+		Username:   "admin",
+		Password:   "correct-pass-123",
+		ClientID:   "ggid-console",
+		Scope:      []string{"openid"},
+		BackupCode: "00000000",
+	})
+	ge, ok := gerr.AsGGIDError(err)
+	if !ok || ge.Code != gerr.ErrUnauthenticated {
+		t.Fatalf("no-match must stay Unauthenticated, got %v", err)
+	}
+}
+
+// (#899 R33) TOTP secret scan error is infra (Internal); ErrNoRows stays
+// the business "invalid mfa code" path.
+func TestPasswordGrant_TOTPSecret_ScanErrorClassified(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		secretErr error
+		wantCode  gerr.ErrorCode
+	}{
+		{"scan error is Internal", errors.New("disk i/o error"), gerr.ErrInternal},
+		{"ErrNoRows stays business", pgx.ErrNoRows, gerr.ErrUnauthenticated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, clientRepo, _, _ := newTestOAuthService()
+			hash, _ := pkgcrypto.HashPassword("correct-pass-123")
+			svc.SetPool(&backupCodePool{fakePool: fakePool{userID: uuid.New(), credHash: hash},
+				secretErr: tc.secretErr})
+			_ = clientRepo.CreateClient(context.Background(), testClient(t, clientRepo))
+
+			_, err := svc.PasswordGrant(context.Background(), &PasswordGrantRequest{
+				TenantID: testTenantID,
+				Username: "admin",
+				Password: "correct-pass-123",
+				ClientID: "ggid-console",
+				Scope:    []string{"openid"},
+				MFACode:  "000000",
+			})
+			ge, ok := gerr.AsGGIDError(err)
+			if !ok || ge.Code != tc.wantCode {
+				t.Fatalf("got %v, want code %v", err, tc.wantCode)
+			}
+		})
+	}
+}
+
+// testClient builds the standard password-grant client fixture.
+func testClient(t *testing.T, repo *mockClientRepo) *domain.OAuthClient {
+	t.Helper()
+	return &domain.OAuthClient{
+		ID:         uuid.New(),
+		TenantID:   testTenantID,
+		ClientID:   "ggid-console",
+		Name:       "Console",
+		Type:       domain.ClientTypePublic,
+		GrantTypes: []string{"password", "authorization_code", "refresh_token"},
+		Enabled:    true,
 	}
 }

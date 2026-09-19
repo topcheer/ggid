@@ -305,7 +305,9 @@ func (h *HTTPHandler) reviewSchedList(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) reviewSchedCreate(w http.ResponseWriter, r *http.Request) {
 	if h.reviewSchedRepo == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}, "count": 0})
+		// (#518-family R33) write endpoints fail honestly: a 200 with a
+		// list-shaped empty body fabricated persistence success.
+		writeJSONError(w, http.StatusServiceUnavailable, "review scheduling not configured")
 		return
 	}
 	tc, err := ggidtenant.FromContext(r.Context())
@@ -333,7 +335,8 @@ func (h *HTTPHandler) reviewSchedCreate(w http.ResponseWriter, r *http.Request) 
 
 func (h *HTTPHandler) reviewSchedUpdate(w http.ResponseWriter, r *http.Request, id string) {
 	if h.reviewSchedRepo == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}, "count": 0})
+		// (#518-family R33) write endpoints fail honestly.
+		writeJSONError(w, http.StatusServiceUnavailable, "review scheduling not configured")
 		return
 	}
 	var s ReviewSchedule
@@ -366,7 +369,8 @@ func (h *HTTPHandler) reviewSchedUpdate(w http.ResponseWriter, r *http.Request, 
 
 func (h *HTTPHandler) reviewSchedDelete(w http.ResponseWriter, r *http.Request, id string) {
 	if h.reviewSchedRepo == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}, "count": 0})
+		// (#518-family R33) write endpoints fail honestly.
+		writeJSONError(w, http.StatusServiceUnavailable, "review scheduling not configured")
 		return
 	}
 	tc, err := ggidtenant.FromContext(r.Context())
@@ -387,7 +391,8 @@ func (h *HTTPHandler) reviewSchedDelete(w http.ResponseWriter, r *http.Request, 
 
 func (h *HTTPHandler) reviewSchedRun(w http.ResponseWriter, r *http.Request) {
 	if h.reviewSchedRepo == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": []any{}, "count": 0})
+		// (#518-family R33) write endpoints fail honestly.
+		writeJSONError(w, http.StatusServiceUnavailable, "review scheduling not configured")
 		return
 	}
 	// (#298 R122) real campaign wiring: mirror the POST /access-review-campaigns

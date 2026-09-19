@@ -2615,6 +2615,11 @@ func (s *HTTPServer) resolveActorNames(ctx context.Context, ids map[uuid.UUID]bo
 			result[id] = username
 		}
 	}
+	// (#496 family R33) iteration interrupted mid-batch silently dropped
+	// the remaining usernames (actors rendered as bare UUIDs, zero signal).
+	if err := rows.Err(); err != nil {
+		slog.Warn("username batch resolve truncated", "error", err)
+	}
 	return result
 }
 

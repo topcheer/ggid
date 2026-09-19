@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
@@ -39,19 +38,22 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 			// by the gateway) is an accepted alternative credential —
 			// console/SDK use JWTs, external IdPs use SCIM tokens.
 			if isAlias && r.Header.Get("X-Tenant-ID") != "" {
-				// SECURITY: Only accept X-Scopes from gateway-verified requests.
-				// Gateway strips and re-sets X-Scopes from signature-verified JWT.
-				// Require GGID_INTERNAL_SECRET to prevent direct-to-service bypass.
-				internalSecret := r.Header.Get("X-Internal-Secret")
-				expectedSecret := os.Getenv("GGID_INTERNAL_SECRET")
-				// SECURITY: Require non-empty expected secret to prevent empty==empty bypass
-				// when GGID_INTERNAL_SECRET is not configured.
-				if expectedSecret != "" && internalSecret != "" && len(internalSecret) == len(expectedSecret) && subtle.ConstantTimeCompare([]byte(internalSecret), []byte(expectedSecret)) == 1 {
-					// (#463 R260) delegate to the sb* canonical family.
-					if sbHasAdminScope(r.Header.Get("X-Scopes")) {
-						next.ServeHTTP(w, r)
-						return
-					}
+				// (#898 R33) SECURITY: the gateway attestation is the relay
+				// HMAC this request already passed (RelayAuthPathOnly: every
+				// non-whitelisted path requires a valid, method+path-bound
+				// signature; whitelisted unsigned paths get their identity
+				// headers stripped, so a forged X-Scopes never survives). The
+				// gateway strip-then-rederives X-Scopes/X-Tenant-ID from the
+				// verified JWT — a non-empty tenant + admin scope here proves
+				// transit through the gateway. The previous X-Internal-Secret
+				// equality check had NO injector anywhere in the fleet (the
+				// gateway signs X-Internal-Signature, never this header), so
+				// the documented console/SDK JWT route could never satisfy
+				// it — a dead credential path that 401'd 100% of the time.
+				// (#463 R260) delegate to the sb* canonical family.
+				if sbHasAdminScope(r.Header.Get("X-Scopes")) {
+					next.ServeHTTP(w, r)
+					return
 				}
 			}
 			// SECURITY: SCIM endpoints require a valid SCIM bearer token.

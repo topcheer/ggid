@@ -47,8 +47,36 @@ func TestReviewSched_RunNotConfigured(t *testing.T) {
 	req.Header.Set("X-Scopes", "tenant:admin") // (#295 R120) schedules handler is admin-gated now
 	w := httptest.NewRecorder()
 	h.handleReviewSchedules(w, req)
-	if w.Code != http.StatusOK && w.Code != http.StatusServiceUnavailable {
-		t.Errorf("expected 200 or 503, got %d", w.Code)
+	// (#518-family R33) tightened: write arms now fail deterministically
+	// 503 — a nil repo used to fabricate 200 with a list-shaped body.
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503, got %d", w.Code)
+	}
+}
+
+// (#518-family R33) nil-repo write endpoints must fail 503, not
+// fabricate 200 success with a list-shaped body.
+func TestReviewSched_WriteArms_NotConfigured_503(t *testing.T) {
+	h := &HTTPHandler{}
+	cases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"create", http.MethodPost, "/api/v1/identity/review-schedules"},
+		{"update", http.MethodPut, "/api/v1/identity/review-schedules/some-id"},
+		{"delete", http.MethodDelete, "/api/v1/identity/review-schedules/some-id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("X-Scopes", "tenant:admin")
+			w := httptest.NewRecorder()
+			h.handleReviewSchedules(w, req)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s: expected 503, got %d (body %s)", tc.name, w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

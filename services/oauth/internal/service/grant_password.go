@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -19,9 +20,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
+
+// errInvalidBackupCode is the BUSINESS failure sentinel (empty code, no
+// row matches, or the used-mark UPDATE lost the race). Everything else
+// verifyBackupCode returns is infra (#899 R33) and must surface as
+// Internal instead of masquerading as a bad code.
+var errInvalidBackupCode = stderrors.New("invalid backup code")
 
 func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequest) (*TokenResponse, error) {
 	if req.Username == "" || req.Password == "" {
@@ -129,14 +137,31 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 			if req.BackupCode != "" {
 				bcID, bcErr := s.verifyBackupCode(ctx, tenantID, userID, req.BackupCode)
 				if bcErr != nil {
+					// (#899 R33) infra failures must not masquerade as "invalid
+					// backup code": a DB transient told honest users their valid
+					// code was wrong, with zero observability.
+					if !stderrors.Is(bcErr, errInvalidBackupCode) {
+						slog.Warn("backup code verification unavailable",
+							"user_id", userID, "tenant_id", tenantID, "error", bcErr)
+						return nil, errors.Internal("backup code verification", bcErr)
+					}
 					return nil, errors.New(errors.ErrUnauthenticated, "invalid backup code")
 				}
 				_ = bcID
 			} else {
 				var secret string
-				s.pool.QueryRow(ctx,
+				qErr := s.pool.QueryRow(ctx,
 					`SELECT secret FROM mfa_devices WHERE tenant_id = $1 AND user_id = $2 AND enabled = true AND verified_at IS NOT NULL LIMIT 1`,
 					tenantID, userID).Scan(&secret)
+				// (#899 R33) a scan error is infra, not "no device": the old code
+				// only checked secret == "", so a DB fault turned a valid TOTP
+				// user into "invalid mfa code" with no signal. ErrNoRows stays
+				// the business empty-secret path.
+				if qErr != nil && !stderrors.Is(qErr, pgx.ErrNoRows) {
+					slog.Warn("mfa secret lookup failed",
+						"user_id", userID, "tenant_id", tenantID, "error", qErr)
+					return nil, errors.Internal("mfa secret lookup", qErr)
+				}
 				if secret != "" {
 					dec, dErr := pkgcrypto.DecryptTOTPSecret(secret)
 					if dErr != nil {
@@ -170,6 +195,12 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 		}
 		if req.BackupCode != "" {
 			if _, err := s.verifyBackupCode(ctx, tenantID, userID, req.BackupCode); err != nil {
+				// (#899 R33) same classification as the MFA arm above.
+				if !stderrors.Is(err, errInvalidBackupCode) {
+					slog.Warn("backup code verification unavailable",
+						"user_id", userID, "tenant_id", tenantID, "error", err)
+					return nil, errors.Internal("backup code verification", err)
+				}
 				return nil, errors.New(errors.ErrUnauthenticated, "invalid backup code")
 			}
 		}
@@ -303,7 +334,7 @@ func validateTOTP(secret, code string) bool {
 func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uuid.UUID, code string) (uuid.UUID, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return uuid.Nil, fmt.Errorf("empty backup code")
+		return uuid.Nil, errInvalidBackupCode
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, code_hash FROM backup_codes WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL LIMIT 20`,
@@ -332,7 +363,7 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 				return uuid.Nil, execErr
 			}
 			if tag.RowsAffected() == 0 {
-				return uuid.Nil, fmt.Errorf("invalid backup code")
+				return uuid.Nil, errInvalidBackupCode
 			}
 			return id, nil
 		}
@@ -343,11 +374,17 @@ func (s *OAuthService) verifyBackupCode(ctx context.Context, tenantID, userID uu
 					return uuid.Nil, execErr
 				}
 				if tag.RowsAffected() == 0 {
-					return uuid.Nil, fmt.Errorf("invalid backup code")
+					return uuid.Nil, errInvalidBackupCode
 				}
 				return id, nil
 			}
 		}
 	}
-	return uuid.Nil, fmt.Errorf("invalid backup code")
+	// (#899 R33) #495/#496 family: iteration interrupted by a dropped
+	// connection ended the loop early and a VALID backup code was judged
+	// invalid. Surface it so the call site classifies it as infra.
+	if err := rows.Err(); err != nil {
+		return uuid.Nil, fmt.Errorf("iterate backup codes: %w", err)
+	}
+	return uuid.Nil, errInvalidBackupCode
 }
