@@ -412,7 +412,9 @@ func addIdentityPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/identity/privilege-creep/"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Privilege Creep")}
 	m["/api/v1/identity/privileged-operations"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Privileged Operations")}
 	m["/api/v1/identity/provisioning/log"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Provisioning Log")}
-	m["/api/v1/identity/rebac/sync-rbac"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Rebac Sync Rbac")}
+	// (#908 R41 follow-up) sync-rbac is POST-only in the handler - the
+	// spec previously advertised Get.
+	m["/api/v1/identity/rebac/sync-rbac"] = OpenAPIPath{Post: op([]string{"Identity"}, "V1 Identity Rebac Sync Rbac")}
 	m["/api/v1/identity/review-schedules"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Review Schedules")}
 	m["/api/v1/identity/review-schedules/"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Review Schedules")}
 	m["/api/v1/identity/risk-scoring/config"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Risk Scoring Config")}

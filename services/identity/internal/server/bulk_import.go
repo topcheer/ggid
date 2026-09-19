@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -55,6 +56,10 @@ type ImportError struct {
 	Reason string `json:"reason"`
 }
 
+// bulkImportTimeout bounds the synchronous import loop (#802 R41).
+// Package var so tests can shrink it to zero.
+var bulkImportTimeout = 15 * time.Second
+
 // handleBulkImport handles POST /api/v1/identity/users/bulk-import.
 // Accepts pre-hashed passwords from source systems (LDAP, other IdPs).
 // Validates each hash format, stores users, marks for transparent re-hash on next login.
@@ -104,7 +109,31 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 		Errors: []ImportError{},
 	}
 
+	// (#802 R40 comment leg) the loop below serially creates up to 10k
+	// users (per-user argon2id + 2-4 DB round trips each). Past the
+	// gateway's 20s ResponseHeaderTimeout the client got a 504 with zero
+	// per-row status while completed rows persisted (retry poisoned by
+	// username 409s). Mirror scim/bulk.go (#282 R114): 15s deadline leaves
+	// headroom so the partial result reaches the client; remaining rows
+	// are marked honestly instead of the batch aborting invisibly.
+	// Bigger batches belong on import-async (30min background job).
+	ctx, cancel := context.WithTimeout(r.Context(), bulkImportTimeout)
+	defer cancel()
+
 	for i, user := range req.Users {
+		if err := ctx.Err(); err != nil {
+			// #802: mark every remaining row (mirrors the SCIM bulk 408
+			// family) - the client sees exactly which rows never ran.
+			for j := i; j < len(req.Users); j++ {
+				email := req.Users[j].Email
+				if email == "" {
+					email = fmt.Sprintf("row_%d", j)
+				}
+				result.Failed++
+				result.Errors = append(result.Errors, ImportError{Email: email, Reason: "import deadline exceeded (15s) - use import-async for large batches"})
+			}
+			break
+		}
 		if user.Email == "" {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{Email: fmt.Sprintf("row_%d", i), Reason: "email is required"})
@@ -156,7 +185,7 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 			Password:    user.Password, // CreateUser hashes it internally
 			DisplayName: strings.TrimSpace(user.FirstName + " " + user.LastName),
 		}
-		createdUser, err := h.svc.CreateUser(r.Context(), input)
+		createdUser, err := h.svc.CreateUser(ctx, input)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "create user failed"})
@@ -175,7 +204,7 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			_, execErr := h.svc.Pool().Exec(r.Context(),
+			_, execErr := h.svc.Pool().Exec(ctx,
 				`UPDATE credentials SET secret = $1 WHERE user_id = $2 AND type = 'password'`,
 				secretHash, createdUser.ID)
 			if execErr != nil {
@@ -205,7 +234,7 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 			// before assigning it. Without this, an attacker can assign
 			// any role_id from another tenant, escalating privileges.
 			var roleTenant uuid.UUID
-			err := h.svc.Pool().QueryRow(r.Context(),
+			err := h.svc.Pool().QueryRow(ctx,
 				`SELECT tenant_id FROM roles WHERE id = $1`, roleUUID).Scan(&roleTenant)
 			if err != nil {
 				result.Failed++
@@ -217,7 +246,7 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "role does not belong to tenant"})
 				continue
 			}
-			_, execErr := h.svc.Pool().Exec(r.Context(),
+			_, execErr := h.svc.Pool().Exec(ctx,
 				`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 				createdUser.ID, roleUUID)
 			if execErr != nil {

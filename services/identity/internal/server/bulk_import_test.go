@@ -1,8 +1,81 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	ggidtenant "github.com/ggid/ggid/pkg/tenant"
+	"github.com/ggid/ggid/services/identity/internal/domain"
+	"github.com/ggid/ggid/services/identity/internal/repository"
+	"github.com/ggid/ggid/services/identity/internal/service"
 )
+
+// (#802 R41) the synchronous import loop must be deadline-bounded: past
+// the 15s cap every remaining row is marked "deadline exceeded" (SCIM
+// bulk 408 family) and the partial result still reaches the client -
+// instead of the gateway's 20s header timeout eating the whole response
+// while completed rows silently persisted.
+type r802BulkRepo struct {
+	repository.UserRepository // embed: CreateUser only; expect ZERO calls
+	createCalls               int
+}
+
+func (m *r802BulkRepo) CreateUser(ctx context.Context, u *domain.User) error {
+	m.createCalls++
+	return nil
+}
+
+func TestBulkImport_DeadlineMarksRemainingRows_R802(t *testing.T) {
+	old := bulkImportTimeout
+	bulkImportTimeout = 0 // WithTimeout(ctx, 0): expired at first loop-head check
+	defer func() { bulkImportTimeout = old }()
+
+	repo := &r802BulkRepo{}
+	h := &HTTPHandler{svc: service.NewIdentityService(repo)}
+
+	body := `{"users":[
+		{"email":"a@x.io","password":"pw1"},
+		{"email":"b@x.io","password":"pw2"},
+		{"password":"pw3"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/identity/users/bulk-import", strings.NewReader(body))
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), &ggidtenant.Context{
+		TenantID: uuid.MustParse("550e8400-e29b-41d4-a716-446655440000"),
+	}))
+	rr := httptest.NewRecorder()
+	h.handleBulkImport(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("deadline result must still be 200 with per-row status, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var res BulkImportResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if res.Imported != 0 {
+		t.Fatalf("expired deadline must import nothing, got %d", res.Imported)
+	}
+	if res.Failed != 3 || len(res.Errors) != 3 {
+		t.Fatalf("every row must be marked, got Failed=%d Errors=%d", res.Failed, len(res.Errors))
+	}
+	for i, e := range res.Errors {
+		if !strings.Contains(e.Reason, "deadline exceeded") {
+			t.Fatalf("row %d reason must cite deadline, got %q", i, e.Reason)
+		}
+	}
+	if res.Errors[0].Email != "a@x.io" || res.Errors[2].Email != "row_2" {
+		t.Fatalf("row identity must survive (email or row_N), got %q / %q", res.Errors[0].Email, res.Errors[2].Email)
+	}
+	if repo.createCalls != 0 {
+		t.Fatalf("expired deadline must not attempt any CreateUser, got %d", repo.createCalls)
+	}
+}
 
 func TestDetectHashType_Argon2id(t *testing.T) {
 	if dt := DetectHashType("argon2id$1$4096$1$salt.hash", ""); dt != "argon2id" {
