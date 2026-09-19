@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/metadata"
@@ -183,5 +184,28 @@ func TestPropagateRequestID_RoundTrip(t *testing.T) {
 
 	if capturedID != "round-trip-id" {
 		t.Errorf("captured ID = %q, want 'round-trip-id'", capturedID)
+	}
+}
+
+// (#sa-54 R45) PropagateRequestID must sanitize the incoming header like
+// the mounted RequestID middlewares (#554 R318): raw control characters
+// used to flow into response headers and gRPC metadata.
+func TestPropagateRequestID_SanitizesHeader(t *testing.T) {
+	var got string
+	h := PropagateRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = w.Header().Get("X-Request-ID")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Request-ID", "bad\x01\x02id"+strings.Repeat("x", 200))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if strings.ContainsAny(got, "\x01\x02") {
+		t.Fatalf("control characters must be stripped, got %q", got)
+	}
+	if len(got) > 128 {
+		t.Fatalf("id must be capped at 128 chars, got %d", len(got))
+	}
+	if got == "" {
+		t.Fatal("sanitized id must not be empty (fallback to generated uuid)")
 	}
 }

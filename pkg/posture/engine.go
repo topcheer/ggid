@@ -303,7 +303,13 @@ func (e *Engine) GetLatestScore(ctx context.Context, tenantID, deviceID string) 
 		}
 		return nil, fmt.Errorf("posture latest score: %w", err)
 	}
-	_ = json.Unmarshal(checksJSON, &result.Checks)
+	// (#sa-53 R45) column-level twin of the #371 R177 fix above: a
+	// corrupt/truncated checks payload used to decode-swallow into an empty
+	// slice while Score/Compliant still computed - the compliance API
+	// answered 200 with "compliant, zero checks" evidence.
+	if err := json.Unmarshal(checksJSON, &result.Checks); err != nil {
+		return nil, fmt.Errorf("posture checks decode: %w", err)
+	}
 	result.Compliant = result.Score >= e.GetPolicy(tenantID).MinScore
 	return &result, nil
 }

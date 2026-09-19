@@ -11,7 +11,7 @@ import (
 
 // gRPC metadata key for request ID propagation.
 const (
-	GRPCRequestIDKey  = "x-request-id"
+	GRPCRequestIDKey   = "x-request-id"
 	GRPCTraceParentKey = "traceparent"
 )
 
@@ -89,6 +89,14 @@ func RequestIDFromIncomingMetadata(md metadata.MD) string {
 func PropagateRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
+		if requestID == "" {
+			requestID = uuid.New().String()
+		}
+		// (#sa-54 R45) the mounted RequestID middlewares sanitize (≤128,
+		// printable ASCII) since #554 R318 - this exported twin echoed raw
+		// control characters into response headers, context, and gRPC
+		// metadata. Align with the same guard.
+		requestID = sanitizeRequestID(requestID)
 		if requestID == "" {
 			requestID = uuid.New().String()
 		}
