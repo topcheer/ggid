@@ -111,3 +111,77 @@ func TestOpenAPIPaths_BareRewriteAliases(t *testing.T) {
 		}
 	}
 }
+
+// (#914 R43) honest-501/verb pin: endpoints that were converted to honest
+// 501 stubs must be advertised as 501 with the RIGHT verb set, and SCIM
+// RFC 7644 PATCH must be expressible. The pre-R43 spec advertised 200s and
+// wrong verbs (e.g. backups/trigger as GET, isolation-check with a
+// phantom POST) - and OpenAPIPath had no Patch field at all.
+func TestOpenAPISpec_Honest501AndPatch_R914(t *testing.T) {
+	m := generatePaths(nil)
+
+	is501 := func(p OpenAPIPath, verb string) bool {
+		var v any
+		switch verb {
+		case "get":
+			v = p.Get
+		case "post":
+			v = p.Post
+		}
+		op, ok := v.(*OpenAPIOperation)
+		if !ok || op == nil {
+			return false
+		}
+		_, has501 := op.Responses["501"]
+		return has501
+	}
+
+	cases := []struct {
+		path string
+		verb string
+	}{
+		{"/api/v1/audit/isolation-check", "get"},
+		{"/api/v1/audit/siem/metrics", "get"},
+		{"/api/v1/org/vendors", "get"},
+		{"/api/v1/org/cost-centers", "get"},
+		{"/api/v1/org/tenants/migrate", "post"},
+		{"/api/v1/admin/backups/trigger", "post"},
+		{"/api/v1/admin/backups/", "post"},
+	}
+	for _, tc := range cases {
+		p, ok := m[tc.path]
+		if !ok {
+			t.Errorf("%s missing from spec", tc.path)
+			continue
+		}
+		if !is501(p, tc.verb) {
+			t.Errorf("%s: expected %s -> 501 op, got %+v", tc.path, tc.verb, p)
+		}
+	}
+
+	// Wrong-verb regression: these must NOT be advertised.
+	if m["/api/v1/audit/isolation-check"].Post != nil {
+		t.Error("isolation-check: phantom POST advertised (handler is GET-only)")
+	}
+	if m["/api/v1/org/vendors"].Post != nil {
+		t.Error("vendors: phantom POST advertised (handler is GET-only)")
+	}
+	if m["/api/v1/admin/backups/trigger"].Get != nil {
+		t.Error("backups/trigger: GET advertised (handler is POST-only)")
+	}
+	// timeline/reconstruct is a REAL endpoint (Post 200; session leg 501) -
+	// it must keep the normal op, never op501 (sa-47 reverse-fabrication
+	// guard).
+	if m["/api/v1/audit/timeline/reconstruct"].Post == nil {
+		t.Error("timeline/reconstruct: POST op missing")
+	}
+
+	// SCIM RFC 7644 PATCH must be expressible and registered.
+	su, ok := m["/scim/v2/Users/"]
+	if !ok || su.Patch == nil {
+		t.Error("/scim/v2/Users/ with Patch op missing (RFC 7644 sec 3.5.2)")
+	}
+	if sg := m["/scim/v2/Groups/"]; sg.Patch == nil {
+		t.Error("/scim/v2/Groups/ with Patch op missing")
+	}
+}
