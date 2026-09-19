@@ -2274,6 +2274,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			handleConsentScreen(w, r)
 			return
 		}
+		// Sub-path: validate secret strength (#903 R37) - restores the
+		// documented POST /api/v1/oauth/clients/{id}/validate-secret route.
+		// The flat registration this handler used to be reachable through
+		// could only ever return 400: its path parsing expects the
+		// clients/{id} shape.
+		if strings.HasSuffix(r.URL.Path, "/validate-secret") {
+			handleValidateClientSecret(w, r)
+			return
+		}
 		// Sub-path: secret rotation
 		if strings.HasSuffix(r.URL.Path, "/rotate-secret") || strings.HasSuffix(r.URL.Path, "/secret-status") {
 			handleClientSecretRotation(w, r, oauthSvc)
@@ -3084,7 +3093,6 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	mux.HandleFunc("/api/v1/oauth/scope-drift", handleScopeDrift)
 	mux.HandleFunc("/api/v1/oauth/secret-compare", handleSecretCompare)
 	mux.HandleFunc("/api/v1/oauth/secret-history", handleSecretHistory)
-	mux.HandleFunc("/api/v1/oauth/validate-client-secret", handleValidateClientSecret)
 	mux.HandleFunc("/api/v1/oauth/resource-indicator", handleResourceIndicator)
 	mux.HandleFunc("/api/v1/oauth/resource-allowed", handleResourceAllowed)
 	mux.HandleFunc("/api/v1/oauth/token-events/stream", handleTokenEventStream)

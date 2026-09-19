@@ -548,7 +548,7 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/token/dpop-verify"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Dpop Verify")}
 	m["/api/v1/oauth/tokens/validate-audience"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Tokens Validate Audience")}
 	m["/api/v1/oauth/userinfo"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Userinfo")}
-	m["/api/v1/oauth/validate-client-secret"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Validate Client Secret")}
+	m["/api/v1/oauth/clients/{id}/validate-secret"] = OpenAPIPath{Post: op([]string{"Auth"}, "Validate client secret strength")}
 	m["/oauth/userinfo"] = OpenAPIPath{Get: op([]string{"OAuth"}, "Enhanced UserInfo: profile + roles + groups + permissions + risk_level")}
 }
 
