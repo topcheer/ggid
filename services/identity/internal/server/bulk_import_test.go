@@ -134,3 +134,32 @@ func TestVerifyMultiHash_NeedsRehash(t *testing.T) {
 		t.Error("bcrypt hash should require rehash")
 	}
 }
+
+// (#802 R46) the role prefetch must dedupe: 10k users sharing one role yield
+// a single-element id list (one ANY($1) query), malformed ids are skipped,
+// and empty payloads yield no ids so Pool() is never touched.
+func TestCollectDistinctRoleIDs_R802(t *testing.T) {
+	r1 := "11111111-1111-1111-1111-111111111111"
+	r2 := "22222222-2222-2222-2222-222222222222"
+	users := []BulkImportUser{
+		{Email: "a@x.io", RoleID: r1},
+		{Email: "b@x.io", RoleID: r1},        // duplicate
+		{Email: "c@x.io", RoleID: r2},
+		{Email: "d@x.io", RoleID: "garbage"}, // malformed, skipped
+		{Email: "e@x.io"},                    // no role
+	}
+	ids := collectDistinctRoleIDs(users)
+	if len(ids) != 2 {
+		t.Fatalf("expected 2 distinct parseable ids, got %d: %v", len(ids), ids)
+	}
+	got := map[string]bool{}
+	for _, id := range ids {
+		got[id.String()] = true
+	}
+	if !got[r1] || !got[r2] {
+		t.Fatalf("both distinct ids must survive, got %v", got)
+	}
+	if all := collectDistinctRoleIDs(nil); len(all) != 0 {
+		t.Fatalf("empty payload must yield no ids (Pool untouched), got %v", all)
+	}
+}

@@ -131,17 +131,7 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 	// never touched the pool for role-less payloads either).
 	roleTenants := map[uuid.UUID]uuid.UUID{}
 	if !req.DryRun {
-		seen := map[uuid.UUID]bool{}
-		var ids []uuid.UUID
-		for _, user := range req.Users {
-			id, perr := uuid.Parse(user.RoleID)
-			if perr != nil || seen[id] {
-				continue
-			}
-			seen[id] = true
-			ids = append(ids, id)
-		}
-		if len(ids) > 0 && h.svc.Pool() != nil {
+		if ids := collectDistinctRoleIDs(req.Users); len(ids) > 0 && h.svc.Pool() != nil {
 			if rows, qerr := h.svc.Pool().Query(ctx,
 				`SELECT id, tenant_id FROM roles WHERE id = ANY($1)`, ids); qerr == nil {
 				for rows.Next() {
@@ -408,3 +398,21 @@ func VerifyMultiHash(password, storedHash string) (valid bool, needsRehash bool)
 
 // suppress unused
 var _ = uuid.Nil
+
+// collectDistinctRoleIDs returns the deduplicated set of parseable role ids
+// from an import payload (#802 R46): the prefetch query runs once over the
+// distinct set instead of once per row (N+1). Malformed ids are skipped here
+// and reported per-row by the import loop.
+func collectDistinctRoleIDs(users []BulkImportUser) []uuid.UUID {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	for _, user := range users {
+		id, perr := uuid.Parse(user.RoleID)
+		if perr != nil || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
+}
