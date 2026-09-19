@@ -25,11 +25,11 @@ type ShadowMirrorConfig struct {
 // ShadowMirror duplicates a percentage of traffic to a canary backend asynchronously.
 // Shadow requests never block or affect the primary response.
 type ShadowMirror struct {
-	cfg     *ShadowMirrorConfig
-	client  *http.Client
-	total   atomic.Uint64
+	cfg      *ShadowMirrorConfig
+	client   *http.Client
+	total    atomic.Uint64
 	mirrored atomic.Uint64
-	mu      sync.Mutex
+	mu       sync.Mutex
 }
 
 // NewShadowMirror creates a shadow traffic mirror.
@@ -62,15 +62,33 @@ func (sm *ShadowMirror) Middleware(next http.Handler) http.Handler {
 		sm.total.Add(1)
 
 		if shouldMirror {
-			// Clone the request body for shadow
+			// Clone the request body for shadow.
+			// (#825 R49) cap the mirror buffer: the unbounded io.ReadAll
+			// here mirrored injectTenantIntoBody's pre-LimitReader bug - a
+			// streamed multi-GB body would be fully materialized in memory
+			// before the async shadow send. Over-cap bodies skip mirroring
+			// (primary request served unchanged via MultiReader restore).
 			var bodyBytes []byte
+			overCap := false
 			if r.Body != nil {
-				bodyBytes, _ = io.ReadAll(r.Body)
-				r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				const mirrorBodyCap = 10 << 20 // 10MB, fleet BodyLimit canon
+				capped, _ := io.ReadAll(io.LimitReader(r.Body, mirrorBodyCap+1))
+				if int64(len(capped)) > mirrorBodyCap {
+					overCap = true
+					// Restore the primary body: what we read + the unread tail.
+					r.Body = struct {
+						io.Reader
+						io.Closer
+					}{io.MultiReader(bytes.NewReader(capped), r.Body), r.Body}
+				} else {
+					bodyBytes = capped
+					r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				}
 			}
-
-			// Fire shadow request asynchronously
-			go sm.sendShadow(r.Clone(r.Context()), bodyBytes, start)
+			if !overCap {
+				// Fire shadow request asynchronously
+				go sm.sendShadow(r.Clone(r.Context()), bodyBytes, start)
+			}
 		}
 
 		// Serve primary request (never blocked by shadow)

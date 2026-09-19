@@ -295,10 +295,13 @@ func New(cfg *conf.Config) (*Server, error) {
 		Addr:           cfg.HTTP.Addr,
 		MaxHeaderBytes: 1 << 20, // 1MB max headers
 		// (#611 R37) fleet canon: recovery outermost (see org main.go:179).
-		Handler: middleware.PanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#825 R49) RequestID + SecurityHeaders join (oauth canon): direct
+		// requests get a correlation key and the direct face carries
+		// HSTS/X-Frame-Options/CSP.
+		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			internalMW.ServeHTTP(w, r)
-		})),
+		})))),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	}

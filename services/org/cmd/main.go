@@ -179,10 +179,12 @@ func main() {
 		// (#825 R47) RequestID joins PanicRecovery (auth/identity/oauth
 		// canon): direct-connect (#410-family) requests previously had no
 		// request_id, so error envelopes and logs had no correlation key.
-		Handler: middleware.PanicRecovery(middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// (#825 R49) SecurityHeaders joins (oauth canon): direct face
+		// carries HSTS/X-Frame-Options/CSP.
+		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			protectedMux.ServeHTTP(w, r)
-		}))),
+		})))),
 	}
 
 	go func() {
