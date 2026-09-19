@@ -105,7 +105,7 @@ func APIMetering(dbURL string, config MeteringConfig) func(http.Handler) http.Ha
 			agg.record(usageRecord{
 				TenantID:  tenantID,
 				Method:    r.Method,
-				Path:      r.URL.Path,
+				Path:      normalizeMeteredPath(r.URL.Path), // (#922 R46) route template, not per-id path
 				Status:    ww.status,
 				Duration:  duration,
 				Timestamp: start.Unix(),
@@ -296,3 +296,56 @@ func (w *usageStatusWriter) Flush() {
 // Unwrap (#386 R192) same Hijack-chain hardening as the other wrappers - the
 // metering writer sits on API paths that could proxy upgrades too.
 func (w *usageStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// normalizeMeteredPath (#922 R46) collapses per-resource identifier segments
+// to a route template so GROUP BY path aggregates by endpoint instead of by
+// instance: /api/v1/users/<uuid> was nearly unique per row, degrading the
+// Top-Endpoints dashboard into count=1 noise while bloating the aggregation
+// hash table. UUIDs, long hex tokens, and numeric ids are replaced with {id}.
+func normalizeMeteredPath(p string) string {
+	segments := strings.Split(p, "/")
+	for i, seg := range segments {
+		if isIDSegment(seg) {
+			segments[i] = "{id}"
+		}
+	}
+	return strings.Join(segments, "/")
+}
+
+// isIDSegment reports whether a path segment looks like a resource id rather
+// than a route literal: 32/36-char hex/UUID shapes, hex tokens >= 16 chars,
+// or pure-numeric ids.
+func isIDSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	if isAllDigits(seg) {
+		return true
+	}
+	// strip canonical UUID dashes and test hex length 32 or 36-char form
+	compact := strings.ReplaceAll(seg, "-", "")
+	if len(compact) >= 16 && isAllHex(compact) {
+		return true
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func isAllHex(s string) bool {
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return len(s) > 0
+}

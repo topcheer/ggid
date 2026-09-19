@@ -1,9 +1,9 @@
 package server
 
 import (
-	"github.com/jackc/pgx/v5"
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"strings"
 	"time"
@@ -14,15 +14,15 @@ import (
 
 // UserDelegation represents a delegated permission from one user to another.
 type UserDelegation struct {
-	ID          string    `json:"id"`
-	TenantID    string    `json:"tenant_id"`
-	DelegatorID string    `json:"delegator_id"`
-	DelegateeID string    `json:"delegatee_id"`
-	Scopes      []string  `json:"scopes"`
-	ResourceID  string    `json:"resource_id,omitempty"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	ID          string     `json:"id"`
+	TenantID    string     `json:"tenant_id"`
+	DelegatorID string     `json:"delegator_id"`
+	DelegateeID string     `json:"delegatee_id"`
+	Scopes      []string   `json:"scopes"`
+	ResourceID  string     `json:"resource_id,omitempty"`
+	ExpiresAt   time.Time  `json:"expires_at"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // delegationRepo manages user_delegations in PostgreSQL.
@@ -104,12 +104,18 @@ func (r *delegationRepo) Create(ctx context.Context, d *UserDelegation) error {
 }
 
 func (r *delegationRepo) ListByUser(ctx context.Context, tenantID, userID uuid.UUID) ([]*UserDelegation, error) {
+	// (#922 R46) active-only + LIMIT: the single consumer is the "my
+	// delegations" listing; siblings (session ListByUser) already filter
+	// to active. Unfiltered, revoked/expired rows accumulate forever and
+	// the payload grows unbounded over the years.
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, tenant_id::text, delegator_id::text, delegatee_id::text, scopes, resource_id,
 		        expires_at, revoked_at, created_at
 		 FROM user_delegations
 		 WHERE tenant_id = $1 AND (delegator_id = $2 OR delegatee_id = $2)
-		 ORDER BY created_at DESC`, tenantID, userID)
+		   AND expires_at > now() AND revoked_at IS NULL
+		 ORDER BY created_at DESC
+		 LIMIT 500`, tenantID, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -352,7 +352,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		slog.Error("bootstrap: create tenant failed", "error", err)
 	} else {
-		tenantRespBody, _ := io.ReadAll(tenantResp.Body)
+		tenantRespBody, _ := io.ReadAll(io.LimitReader(tenantResp.Body, 2<<20))
 		tenantResp.Body.Close()
 		// (#321 R135) a downstream rejection (e.g. name too long per #317)
 		// must surface as its 4xx, not fall into resolve-by-slug and die as
@@ -386,7 +386,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		}
 		resolveResp, err := client.Do(resolveReq)
 		if err == nil {
-			resolveBody, _ := io.ReadAll(resolveResp.Body)
+			resolveBody, _ := io.ReadAll(io.LimitReader(resolveResp.Body, 2<<20))
 			resolveResp.Body.Close()
 			var resolveResult map[string]any
 			if json.Unmarshal(resolveBody, &resolveResult) == nil {
@@ -420,7 +420,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, r, http.StatusBadGateway, "auth service unavailable")
 		return
 	}
-	regRespBody, _ := io.ReadAll(regResp.Body)
+	regRespBody, _ := io.ReadAll(io.LimitReader(regResp.Body, 2<<20))
 	regResp.Body.Close()
 
 	if regResp.StatusCode == http.StatusConflict {
@@ -690,7 +690,7 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		writeGatewayJSONError(w, r, http.StatusBadGateway, "credential verification failed")
 		return
 	}
-	verifyRespBody, _ := io.ReadAll(verifyResp.Body)
+	verifyRespBody, _ := io.ReadAll(io.LimitReader(verifyResp.Body, 2<<20))
 	verifyResp.Body.Close()
 	var verifyResult map[string]any
 	json.Unmarshal(verifyRespBody, &verifyResult)

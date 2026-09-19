@@ -74,11 +74,14 @@ func (r *apiKeyRepo) CreateWithID(ctx context.Context, tenantID, keyID uuid.UUID
 
 // ListByTenant returns all API keys for a tenant (excluding key_hash).
 func (r *apiKeyRepo) ListByTenant(ctx context.Context, tenantID uuid.UUID) ([]APIKeyRecord, error) {
+	// (#922 R46) LIMIT: rotation keeps minting new keys while old ones are
+	// never pruned; without a bound the admin listing grows unbounded.
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, tenant_id, name, scopes, status, created_at, expires_at, last_used_at
 		FROM api_keys
 		WHERE tenant_id = $1
-		ORDER BY created_at DESC`,
+		ORDER BY created_at DESC
+		LIMIT 500`,
 		tenantID,
 	)
 	if err != nil {
