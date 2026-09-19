@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,19 +22,19 @@ import (
 
 // WasmPluginConfig defines a Wasm plugin's configuration.
 type WasmPluginConfig struct {
-	Name       string            `json:"name"`       // unique plugin identifier
-	WasmPath   string            `json:"wasm_path"`  // path to .wasm file
-	Config     map[string]string `json:"config"`     // plugin-specific config passed as env
-	Enabled    bool              `json:"enabled"`    // whether plugin is active
-	Signature  string            `json:"signature"`  // optional HMAC-SHA256 hex signature of the wasm binary
+	Name      string            `json:"name"`      // unique plugin identifier
+	WasmPath  string            `json:"wasm_path"` // path to .wasm file
+	Config    map[string]string `json:"config"`    // plugin-specific config passed as env
+	Enabled   bool              `json:"enabled"`   // whether plugin is active
+	Signature string            `json:"signature"` // optional HMAC-SHA256 hex signature of the wasm binary
 }
 
 // WasmResourceLimits enforces sandbox resource constraints.
 type WasmResourceLimits struct {
-	MaxMemoryBytes uint32        // default: 16MB (256 pages * 64KB)
-	ExecutionFuel  int64         // default: 10000 (simulated via timeout)
-	Timeout        time.Duration // default: 100ms per execution
-	VerifySignature bool         // default: true — reject unsigned/tampered plugins
+	MaxMemoryBytes  uint32        // default: 16MB (256 pages * 64KB)
+	ExecutionFuel   int64         // default: 10000 (simulated via timeout)
+	Timeout         time.Duration // default: 100ms per execution
+	VerifySignature bool          // default: true — reject unsigned/tampered plugins
 }
 
 // DefaultWasmResourceLimits returns the production-safe defaults.
@@ -323,7 +324,12 @@ func WasmMiddleware(host *WasmPluginHost, pluginNames []string) func(http.Handle
 
 				result, err := host.Execute(ctx, name, PhaseRequest, pluginCtx)
 				if err != nil {
-					continue // skip on plugin error, don't block request
+					// (#932 R49) keep the skip (blocking semantics belong to
+					// the wiring decision) but never silently: a security
+					// plugin that errors on every request used to be
+					// indistinguishable from one that passes everything.
+					slog.Warn("wasm plugin execute failed (skipped)", "plugin", name, "error", err)
+					continue
 				}
 				if result.ShouldBlock {
 					w.Header().Set("Content-Type", "application/json")

@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -114,7 +116,14 @@ func (s *PluginStore) GetPlugin(ctx context.Context, name string) ([]byte, []str
 	err := s.pool.QueryRow(ctx, `SELECT wasm_bytes, hooks, enabled FROM plugins WHERE name = $1`, name).
 		Scan(&wasmBytes, &hooks, &enabled)
 	if err != nil {
-		return nil, nil, false, nil
+		// (#932 R49) only a genuinely absent row is "not found": every
+		// other Scan error (DB outage among them) used to collapse into
+		// (nil,nil,false,nil), making reload silently skip the plugin and
+		// still log success.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, fmt.Errorf("plugin lookup failed: %w", err)
 	}
 	return wasmBytes, hooks, enabled, nil
 }
@@ -221,7 +230,10 @@ func (m *LifecycleManager) InvokeHook(ctx context.Context, hook LifecycleHook, p
 	return nil
 }
 
-// ReloadFromStore hot-reloads plugins from PG. Atomic swap — old modules are replaced.
+// ReloadFromStore hot-reloads plugins from PG. (#932 R49) NOTE: this does
+// NOT load new binaries (no bytes loader yet) and does NOT unload old ones -
+// the old "atomic swap" comment overstated it. Bytes-loader implementation
+// is a hard prerequisite before any production wiring of this manager.
 func (m *LifecycleManager) ReloadFromStore(ctx context.Context) error {
 	// Always increment version to signal a reload attempt.
 	m.reloadVersion.Add(1)
@@ -236,29 +248,33 @@ func (m *LifecycleManager) ReloadFromStore(ctx context.Context) error {
 		return fmt.Errorf("list plugins: %w", err)
 	}
 
+	skipped := 0
 	for _, p := range plugins {
 		if !p.Enabled {
 			continue
 		}
-		wasmBytes, hooks, _, err := m.store.GetPlugin(ctx, p.Name)
-		if err != nil || wasmBytes == nil {
+		wasmBytes, _, _, err := m.store.GetPlugin(ctx, p.Name)
+		if err != nil {
+			// (#932 R49) a lookup failure is distinguishable from absence
+			// now: log it and count it as skipped, never as loaded.
+			slog.Warn("plugin hot-reload: lookup failed", "plugin", p.Name, "error", err)
+			skipped++
 			continue
 		}
-		// Load into host (replaces existing if same name).
-		cfg := WasmPluginConfig{
-			Name:     p.Name,
-			WasmPath: "", // loaded from bytes
+		if wasmBytes == nil {
+			skipped++
+			continue
 		}
-		_ = cfg // Host.LoadPlugin expects file path; for hot reload we'd need a bytes loader.
-		// Register hooks.
-		var lh []LifecycleHook
-		for _, h := range hooks {
-			lh = append(lh, LifecycleHook(h))
-		}
-		m.RegisterPlugin(p.Name, lh)
+		// (#932 R49) registering hooks without loading the binary would make
+		// every later Execute fail with "plugin not found" (and the fail-open
+		// caller swallows it) - so until a bytes loader exists, reload only
+		// reports honestly. See issue ledger: wiring PRs must implement
+		// wazero CompileModule(bytes) loading first.
+		skipped++
+		continue
 	}
 
-	slog.Info("plugins hot-reloaded", "count", len(plugins), "version", m.reloadVersion.Load())
+	slog.Info("plugins hot-reloaded", "count", len(plugins), "loaded", len(plugins)-skipped, "skipped", skipped, "version", m.reloadVersion.Load())
 	return nil
 }
 
