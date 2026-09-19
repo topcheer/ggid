@@ -105,3 +105,21 @@ func TestCAPolicy_ConditionsCap(t *testing.T) {
 		t.Fatalf("100 entries must pass, got %q", msg)
 	}
 }
+
+// (#sa-49 R44) rule name is capped at creation - it was the only
+// unvalidated field (priority/lists all capped) and flowed into the
+// unbounded TEXT column plus every check response's matched_rule echo.
+func TestGeofencingCreate_NameTooLongRejected(t *testing.T) {
+	h := &Handler{}
+	body := `{"name":"` + strings.Repeat("x", 201) + `","priority":1,"action":"allow"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/geofencing", strings.NewReader(body))
+	req.Header.Set("X-Tenant-Id", "11111111-1111-1111-1111-111111111111")
+	rec := httptest.NewRecorder()
+	h.handleGeofencing(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("201-char name must be 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "name too long") {
+		t.Fatalf("expected name-too-long error, got: %s", rec.Body.String())
+	}
+}

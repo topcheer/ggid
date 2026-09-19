@@ -77,3 +77,37 @@ func TestDetectImpossibleTravel_SameCityFloatTSAllowed(t *testing.T) {
 
 // same tests below use strconv directly; helper removed (itoan clashes with
 // password_strength_api.go's itoa(n int)).
+
+// (#sa-49 R44) Out-of-range coordinates must 400: they produced meaningless
+// Haversine distances that diluted risk scoring.
+func TestDetectImpossibleTravel_OutOfRangeCoordsRejected(t *testing.T) {
+	h := &Handler{}
+	body := `{"user_id":"u1","login_events":[` +
+		`{"latitude":1e15,"longitude":-0.12,"timestamp":"2026-09-20T10:00:00Z","city":"London","country":"GB"},` +
+		`{"latitude":40.7,"longitude":-74.0,"timestamp":"2026-09-20T10:01:00Z","city":"NYC","country":"US"}]}`
+	rec := httptest.NewRecorder()
+	h.handleDetectImpossibleTravel(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/detect-impossible-travel", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range latitude must be 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// (#sa-49 R44) Event count is capped: the analysis work per request is
+// bounded (sort + pairwise scan).
+func TestDetectImpossibleTravel_TooManyEventsRejected(t *testing.T) {
+	h := &Handler{}
+	var b strings.Builder
+	b.WriteString(`{"user_id":"u1","login_events":[`)
+	for i := 0; i < 1001; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"latitude":51.5,"longitude":-0.12,"timestamp":"2026-09-20T10:00:00Z","city":"L","country":"GB"}`)
+	}
+	b.WriteString(`]}`)
+	rec := httptest.NewRecorder()
+	h.handleDetectImpossibleTravel(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/detect-impossible-travel", strings.NewReader(b.String())))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf(">1000 events must be 400, got %d", rec.Code)
+	}
+}

@@ -169,6 +169,14 @@ func (h *Handler) handleGeofencing(w http.ResponseWriter, r *http.Request) {
 		if req.Name == "" {
 			req.Name = "unnamed-rule"
 		}
+		// (#sa-49 R44) name was the only unvalidated field in this handler
+		// (priority/country/region all capped above): a ~1MB name flowed into
+		// the unbounded TEXT column, the in-memory store, and every check
+		// response's matched_rule echo.
+		if len(req.Name) > 200 {
+			writeError(w, http.StatusBadRequest, "name too long (max 200 chars)")
+			return
+		}
 		// (#140 R57) rule fields were stored verbatim: case-sensitive
 		// matching made a 'us' rule never fire against login country
 		// 'US' (silent deny/require_mfa), and arrays had no caps.

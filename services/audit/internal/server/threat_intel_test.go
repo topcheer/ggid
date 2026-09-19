@@ -149,3 +149,22 @@ func TestThreatCheckResult_CleanNoMatchIs200False(t *testing.T) {
 		t.Fatalf("clean no-match must be matched:false, got %s", rec.Body.String())
 	}
 }
+
+// (#sa-49 R44) source_type must be whitelisted at creation: a typo'd value
+// used to be stored and the collector silently fell back to the OTX domain
+// adapter, contradicting the declared source type.
+func TestThreatIntelCreate_BadSourceTypeRejected(t *testing.T) {
+	repo := repository.NewThreatIntelRepository(nil)
+	s := &HTTPServer{threatIntelRepo: repo}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/threat-intel/sources",
+		strings.NewReader(`{"name":"s","source_type":"ips","api_endpoint":"https://feed.example.com/x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.handleThreatIntel(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("source_type=ips must be 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "ip, domain, url") {
+		t.Fatalf("error must enumerate valid source types, got: %s", rec.Body.String())
+	}
+}

@@ -318,7 +318,17 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				jtiBlocklist.CleanupExpired(ctx)
+				// (#498 R286 pattern, sa-50 R44) this loop had NO recover at all:
+				// a panicking CleanupExpired would take down the whole auth
+				// process. Recover per iteration and keep evicting.
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("JTI blocklist cleanup tick panicked (loop continues): %v", r)
+						}
+					}()
+					jtiBlocklist.CleanupExpired(ctx)
+				}()
 			}
 		}
 	}()

@@ -558,9 +558,20 @@ func (c *JWKSClient) StartRefresh(ctx context.Context, interval time.Duration) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := c.refreshJWKS(); err != nil {
-					slog.Error("JWKS refresh error", "err", err)
-				}
+				// (#498 R286 pattern, sa-50 R44) per-iteration recover: the
+				// top-level-only recover let a single panic kill the refresh
+				// loop forever - the keyset froze and auth-side key rotation
+				// broke token verification with no alert.
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("JWKS refresh tick panicked (loop continues)", "error", r)
+						}
+					}()
+					if err := c.refreshJWKS(); err != nil {
+						slog.Error("JWKS refresh error", "err", err)
+					}
+				}()
 			}
 		}
 	}()

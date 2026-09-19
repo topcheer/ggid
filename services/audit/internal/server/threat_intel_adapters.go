@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,9 @@ import (
 	"github.com/ggid/ggid/services/audit/internal/repository"
 	"github.com/google/uuid"
 )
+
+// maxFeedBodyBytes caps external feed response bodies (#sa-49 R44).
+const maxFeedBodyBytes = 32 << 20 // 32MB
 
 // IntelAdapter fetches threat indicators from an external source.
 type IntelAdapter interface {
@@ -75,7 +79,9 @@ func (a *AbuseIPDBAdapter) Fetch(ctx context.Context, client *http.Client) ([]re
 			CountryCode          string `json:"countryCode"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	// (#sa-49 R44) cap the feed response body: a hijacked/malicious feed
+	// endpoint could stream an unbounded body and exhaust audit memory.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxFeedBodyBytes)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("abuseipdb decode: %w", err)
 	}
 
@@ -148,7 +154,7 @@ func (o *OTXAdapter) Fetch(ctx context.Context, client *http.Client) ([]reposito
 			Title     string `json:"title"`
 		} `json:"results"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxFeedBodyBytes)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("otx decode: %w", err)
 	}
 

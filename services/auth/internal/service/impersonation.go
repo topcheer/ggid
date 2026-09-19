@@ -51,29 +51,39 @@ func StartImpersonationCleanup(ctx context.Context) {
 		for {
 			select {
 			case <-ticker.C:
-				now := time.Now().UTC()
-				impersonationMu.Lock()
-				for id, t := range impersonationStore {
-					if now.After(t.ExpiresAt) {
-						delete(impersonationStore, id)
+				// (#498 R286 pattern, sa-50 R44) per-iteration recover: a single
+				// panicking cleanup permanently stopped token eviction (unbounded
+				// in-memory growth) with only one error log.
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("impersonation cleanup tick panicked (loop continues): %v", r)
+						}
+					}()
+					now := time.Now().UTC()
+					impersonationMu.Lock()
+					for id, t := range impersonationStore {
+						if now.After(t.ExpiresAt) {
+							delete(impersonationStore, id)
+						}
 					}
-				}
-				expiryNotifMu.Lock()
-				for uid, n := range expiryNotifs {
-					if now.After(n.ExpiresAt) {
-						delete(expiryNotifs, uid)
+					expiryNotifMu.Lock()
+					for uid, n := range expiryNotifs {
+						if now.After(n.ExpiresAt) {
+							delete(expiryNotifs, uid)
+						}
 					}
-				}
-				for uid, ch := range expiryChannels {
-					select {
-					case <-ch:
-					default:
-						close(ch)
-						delete(expiryChannels, uid)
+					for uid, ch := range expiryChannels {
+						select {
+						case <-ch:
+						default:
+							close(ch)
+							delete(expiryChannels, uid)
+						}
 					}
-				}
-				expiryNotifMu.Unlock()
-				impersonationMu.Unlock()
+					expiryNotifMu.Unlock()
+					impersonationMu.Unlock()
+				}()
 			case <-ctx.Done():
 				return
 			}
@@ -283,7 +293,16 @@ func init() {
 		for {
 			select {
 			case <-jtiTicker.C:
-				cleanupJTIBlocklist()
+				// (#498 R286 pattern, sa-50 R44) same per-iteration recover as
+				// the impersonation cleanup above.
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("JTI cleanup tick panicked (loop continues): %v", r)
+						}
+					}()
+					cleanupJTIBlocklist()
+				}()
 			case <-jtiCleanupDone:
 				return
 			}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -58,6 +59,13 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// (#sa-49 R44) bound the per-request analysis work (sort + pairwise
+	// scan): a 1MB body can carry ~10k events.
+	if len(req.LoginEvents) > 1000 {
+		writeError(w, http.StatusBadRequest, "too many login_events (max 1000)")
+		return
+	}
+
 	// Parse and sort events by timestamp
 	type parsedEvent struct {
 		Latitude  float64
@@ -74,6 +82,12 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 	for idx, e := range req.LoginEvents {
 		lat, _ := e["latitude"].(float64)
 		lon, _ := e["longitude"].(float64)
+		// (#sa-49 R44) out-of-range coordinates produced meaningless
+		// Haversine distances that diluted the risk scoring.
+		if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("login_event[%d]: latitude/longitude out of range", idx))
+			return
+		}
 		city, _ := e["city"].(string)
 		country, _ := e["country"].(string)
 		ip, _ := e["ip_address"].(string)
@@ -107,14 +121,10 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 		})
 	}
 
-	// Sort by timestamp
-	for i := 0; i < len(events); i++ {
-		for j := i + 1; j < len(events); j++ {
-			if events[j].Timestamp.Before(events[i].Timestamp) {
-				events[i], events[j] = events[j], events[i]
-			}
-		}
-	}
+	// (#sa-49 R44) O(n log n) sort replaces the O(n^2) bubble sort - the
+	// old double loop burned seconds of CPU on the auth service for large
+	// event arrays.
+	sort.Slice(events, func(i, j int) bool { return events[i].Timestamp.Before(events[j].Timestamp) })
 
 	// Check consecutive pairs for impossible travel
 	const maxSpeedKmh = 900.0 // ~speed of commercial jet

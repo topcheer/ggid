@@ -65,6 +65,15 @@ func (s *HTTPServer) handleThreatIntelSources(w http.ResponseWriter, r *http.Req
 			writeJSONError(w, http.StatusBadRequest, "name, source_type, and api_endpoint are required")
 			return
 		}
+		// (#sa-49 R44) source_type had no whitelist: a typo'd value ("ips")
+		// was stored and the collector silently fell back to the OTX
+		// domain adapter - indicator type contradicted the declared source.
+		switch req.SourceType {
+		case "ip", "domain", "url":
+		default:
+			writeJSONError(w, http.StatusBadRequest, "source_type must be one of: ip, domain, url")
+			return
+		}
 		// (#767 R499) the stored endpoint is polled server-side by the
 		// threat-intel collector (adapters fetch it with the API key header
 		// on a default Transport) - an unvalidated URL is a persistent SSRF
