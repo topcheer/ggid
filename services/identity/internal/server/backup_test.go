@@ -31,21 +31,28 @@ func TestBackupRepo_TriggerNotImplemented(t *testing.T) {
 }
 
 // (#246 R98) the trigger/verify/restore handlers must return 501, never a
-// fabricated completed/verified/initiated status.
+// fabricated completed/verified/initiated status. (#911 R42) they are now
+// gated on platform:admin like handleBackupList - the 501 assertions run
+// with the scope header set.
 func TestBackupHandlers_NotImplemented501(t *testing.T) {
 	h := &HTTPHandler{}
+	mk := func(path string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("X-Scopes", "platform:admin")
+		return req
+	}
 	w := httptest.NewRecorder()
-	h.handleBackupTrigger(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/trigger", nil))
+	h.handleBackupTrigger(w, mk("/api/v1/admin/backups/trigger"))
 	if w.Code != http.StatusNotImplemented {
 		t.Fatalf("trigger must 501, got %d", w.Code)
 	}
 	w2 := httptest.NewRecorder()
-	h.handleBackupVerify(w2, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/x/verify", nil))
+	h.handleBackupVerify(w2, mk("/api/v1/admin/backups/x/verify"))
 	if w2.Code != http.StatusNotImplemented {
 		t.Fatalf("verify must 501, got %d", w2.Code)
 	}
 	w3 := httptest.NewRecorder()
-	h.handleBackupRestore(w3, httptest.NewRequest(http.MethodPost, "/api/v1/admin/backups/x/restore", nil))
+	h.handleBackupRestore(w3, mk("/api/v1/admin/backups/x/restore"))
 	if w3.Code != http.StatusNotImplemented {
 		t.Fatalf("restore must 501, got %d", w3.Code)
 	}

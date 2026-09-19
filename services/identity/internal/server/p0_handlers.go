@@ -224,6 +224,13 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 // KB-260: Global key rotation
 // POST /api/v1/admin/keys/rotate
 func (h *HTTPHandler) handleKeyRotation(w http.ResponseWriter, r *http.Request) {
+	// (#911 R42) gate-first (#908 principle): platform key material
+	// mutation gets the in-service scope gate even while the handler is
+	// an honest 501 pointing at the auth service's real implementation.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

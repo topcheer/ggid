@@ -3,6 +3,10 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"time"
+
+	"github.com/ggid/ggid/services/audit/internal/domain"
+	"github.com/google/uuid"
 )
 
 type TimelineEvent struct {
@@ -62,27 +66,96 @@ func (s *HTTPServer) handleTimelineReconstruct(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	result := TimelineResult{
-		UserID:    req.UserID,
-		SessionID: req.SessionID,
-		OrderedEvents: []TimelineEvent{
-			{Timestamp: "2025-01-15T09:00:00Z", EventType: "login", Source: "auth-service", Severity: "info", Detail: "Successful login"},
-			{Timestamp: "2025-01-15T09:05:00Z", EventType: "token_issued", Source: "oauth-service", Severity: "info", Detail: "Access token granted"},
-			{Timestamp: "2025-01-15T09:15:00Z", EventType: "api_call", Source: "gateway", Severity: "info", Detail: "GET /api/v1/users"},
-			{Timestamp: "2025-01-15T09:30:00Z", EventType: "permission_denied", Source: "policy-service", Severity: "warning", Detail: "Attempted admin endpoint"},
-			{Timestamp: "2025-01-15T10:00:00Z", EventType: "logout", Source: "auth-service", Severity: "info", Detail: "Session terminated"},
-		},
-		CorrelationChain: []string{"login", "token_issued", "api_call", "permission_denied", "logout"},
-		GapsDetected: []GapDetected{
-			{StartTime: "2025-01-15T09:30:00Z", EndTime: "2025-01-15T10:00:00Z", Duration: "30m", Severity: "low"},
-		},
-		AnomalyWindows: []AnomalyWindow{
-			{WindowStart: "2025-01-15T09:28:00Z", WindowEnd: "2025-01-15T09:32:00Z", AnomalyType: "privilege_escalation_attempt", Score: 0.72, EventTypes: []string{"permission_denied"}},
-		},
-		EventCount:      5,
-		ReconstructedAt: "2025-01-15T10:05:00Z",
+	// (#909 R42) forensics surface: the old body returned the same
+	// fabricated 2025-01-15 script (including an invented
+	// "privilege_escalation_attempt" anomaly window) for ANY input -
+	// investigators responded to events that never happened. Rebuild
+	// from the real event store instead (aggregation_handler pattern).
+	tenantIDStr := r.Header.Get("X-Tenant-ID")
+	if tenantIDStr == "" {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, "invalid tenant context")
+		return
+	}
+	// session-scoped reconstruction is not backed by ListFilter yet;
+	// answer honestly instead of silently ignoring the filter.
+	if req.SessionID != "" {
+		writeJSONError(w, http.StatusNotImplemented, "session_id-scoped timeline reconstruction not implemented")
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	to := time.Now().UTC()
+	from := to.Add(-24 * time.Hour)
+	if req.StartTime != "" {
+		t, err := time.Parse(time.RFC3339, req.StartTime)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid start_time (RFC3339 required)")
+			return
+		}
+		from = t
+	}
+	if req.EndTime != "" {
+		t, err := time.Parse(time.RFC3339, req.EndTime)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid end_time (RFC3339 required)")
+			return
+		}
+		to = t
+	}
+	filter := domain.ListFilter{
+		TenantID:  tenantID,
+		StartTime: &from,
+		EndTime:   &to,
+		OrderBy:   "created_at",
+	}
+	if req.UserID != "" {
+		uid, err := uuid.Parse(req.UserID)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		filter.ActorID = &uid
+	}
+	events, _, err := s.svc.ListEvents(r.Context(), filter, 1, 10000)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+
+	ordered := make([]TimelineEvent, 0, len(events))
+	chain := make([]string, 0, len(events))
+	for _, e := range events {
+		severity := "info"
+		if e.Result == domain.ResultFailure || e.Result == domain.ResultDenied {
+			severity = "warning"
+		}
+		detail := e.Action
+		if e.ResourceName != "" {
+			detail = e.Action + " " + e.ResourceName
+		}
+		ordered = append(ordered, TimelineEvent{
+			Timestamp: e.CreatedAt.UTC().Format(time.RFC3339),
+			EventType: e.Action,
+			Source:    e.ResourceType,
+			Severity:  severity,
+			Detail:    detail,
+		})
+		chain = append(chain, e.Action)
+	}
+	// GapsDetected/AnomalyWindows are derived analytics with no real
+	// computation yet - empty arrays, never fabricated defaults.
+	writeJSON(w, http.StatusOK, TimelineResult{
+		UserID:           req.UserID,
+		SessionID:        req.SessionID,
+		OrderedEvents:    ordered,
+		CorrelationChain: chain,
+		GapsDetected:     []GapDetected{},
+		AnomalyWindows:   []AnomalyWindow{},
+		EventCount:       len(ordered),
+		ReconstructedAt:  time.Now().UTC().Format(time.RFC3339),
+	})
 }

@@ -155,6 +155,13 @@ func (h *HTTPHandler) handleBackupList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleBackupTrigger(w http.ResponseWriter, r *http.Request) {
+	// (#911 R42) gate-first (#908 principle): mutating /api/v1/admin/
+	// endpoints mirror the gateway platform-only prefix in-service even
+	// while the handler is an honest 501 - handleBackupList already gates.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -171,6 +178,19 @@ func (h *HTTPHandler) handleBackupTrigger(w http.ResponseWriter, r *http.Request
 }
 
 func (h *HTTPHandler) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
+	// (#911 R42) the mux registers this handler as the /api/v1/admin/backups/
+	// fallback, so POST .../{id}/restore lands HERE and used to answer
+	// "backup verification not implemented" (wrong surface). Dispatch to
+	// the restore handler whose TrimSuffix parses the id correctly.
+	if strings.HasSuffix(r.URL.Path, "/restore") {
+		h.handleBackupRestore(w, r)
+		return
+	}
+	// (#911 R42) gate-first: see handleBackupTrigger.
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -188,6 +208,12 @@ func (h *HTTPHandler) handleBackupVerify(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *HTTPHandler) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	// (#911 R42) gate-first: see handleBackupTrigger. Reachable via the
+	// handleBackupVerify fallback dispatch (see there).
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

@@ -562,20 +562,22 @@ func (s *HTTPServer) handleWebhookTest(w http.ResponseWriter, r *http.Request, w
 
 // handleWebhookDeliveries - GET /api/v1/webhooks/{id}/deliveries
 func (s *HTTPServer) handleWebhookDeliveries(w http.ResponseWriter, r *http.Request, whID string) {
-	// Return empty list for now — delivery tracking would require persistent storage
-	writeJSON(w, http.StatusOK, map[string]any{
-		"deliveries": []any{},
-		"count":      0,
-	})
+	// (#910 R42) honest 501: no delivery store exists (webhook_delivery
+	// has zero migration/repo matches repo-wide); the old 200-empty
+	// masqueraded as "tracked but nothing happened" for every webhook.
+	_ = whID
+	writeJSONError(w, http.StatusNotImplemented, "webhook delivery tracking is not implemented: no delivery store exists")
 }
 
 // handleWebhookDeliveryRetry - POST /api/v1/webhooks/{id}/deliveries/{deliveryId}/retry
 func (s *HTTPServer) handleWebhookDeliveryRetry(w http.ResponseWriter, r *http.Request, whID string, deliveryID string) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":      "retrying",
-		"delivery_id": deliveryID,
-		"webhook_id":  whID,
-	})
+	// (#910 R42) the old body answered 200 "retrying" without performing
+	// ANY retry - fabricated action confirmation. The real resend path is
+	// the webhook-level retry (webhook_delivery_handler.go, does a real
+	// HTTP POST); do not confuse the two.
+	_ = whID
+	_ = deliveryID
+	writeJSONError(w, http.StatusNotImplemented, "delivery-level retry is not implemented; use the webhook-level resend endpoint")
 }
 
 // handleWebhookRotateSecret - POST /api/v1/webhooks/{id}/rotate-secret

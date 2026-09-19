@@ -1,12 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // WASMPlugin represents a WebAssembly plugin.
@@ -26,55 +22,21 @@ type WASMPlugin struct {
 // POST /api/v1/plugins/:name/disable
 // DELETE /api/v1/plugins/:name
 func (h *HTTPHandler) handlePluginsRoute(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-
-	// POST /api/v1/plugins/upload
-	if strings.HasSuffix(path, "/upload") && r.Method == http.MethodPost {
-		// Parse multipart or JSON metadata.
-		var meta struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&meta); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		if meta.Name == "" {
-			writeJSONError(w, http.StatusBadRequest, "name required")
-			return
-		}
-		plugin := WASMPlugin{
-			ID: uuid.New().String(), Name: meta.Name, Version: meta.Version,
-			Status: "enabled", CreatedAt: time.Now().UTC(),
-		}
-		writeJSON(w, http.StatusCreated, plugin)
+	// (#910/#911 R42) plugin lifecycle is code-execution grade: the old
+	// body had NO in-service gate and fabricated success on every mutation
+	// (201 "enabled" on upload, 200 "enabled"/"disabled" on toggle, 204 on
+	// delete) with zero storage. The real WASM runtime (wazero) lives in
+	// the gateway middleware, not identity. Platform-admin gate first,
+	// then honest 501 for mutations; the GET list stays an honest empty
+	// stub (no engine, no rows to lie about).
+	if !sbHasPlatformAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
 		return
 	}
-
-	// GET /api/v1/plugins — list
+	path := r.URL.Path
 	if path == "/api/v1/plugins" && r.Method == http.MethodGet {
 		writeJSON(w, http.StatusOK, map[string]any{"plugins": []WASMPlugin{}, "count": 0})
 		return
 	}
-
-	// POST /api/v1/plugins/:name/enable or /disable
-	if (strings.HasSuffix(path, "/enable") || strings.HasSuffix(path, "/disable")) && r.Method == http.MethodPost {
-		action := "enabled"
-		if strings.HasSuffix(path, "/disable") {
-			action = "disabled"
-		}
-		name := strings.TrimSuffix(strings.TrimSuffix(path, "/enable"), "/disable")
-		name = strings.TrimPrefix(name, "/api/v1/plugins/")
-		writeJSON(w, http.StatusOK, map[string]any{"status": action, "plugin": name})
-		return
-	}
-
-	// DELETE /api/v1/plugins/:name
-	if r.Method == http.MethodDelete {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	writeJSONError(w, http.StatusNotImplemented, "plugin management is not implemented in identity; the WASM runtime (wazero) lives in the gateway")
 }

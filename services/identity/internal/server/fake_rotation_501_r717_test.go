@@ -16,7 +16,10 @@ func TestFabricatedRotationTwins_501_R717(t *testing.T) {
 	s := &HTTPHandler{}
 
 	// POST /api/v1/admin/keys/rotate (identity shadow twin)
+	// (#911 R42) gated on platform:admin like the other /api/v1/admin/
+	// mutating stubs - set the scope to reach the 501 assertion.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/keys/rotate", strings.NewReader(`{"key_type":"jwt-signing"}`))
+	req.Header.Set("X-Scopes", "platform:admin")
 	rr := httptest.NewRecorder()
 	s.handleKeyRotation(rr, req)
 	if rr.Code != http.StatusNotImplemented {
@@ -25,8 +28,9 @@ func TestFabricatedRotationTwins_501_R717(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "auth service") {
 		t.Fatalf("handleKeyRotation: 501 body should point at the auth service, got %s", rr.Body.String())
 	}
-	// Method gate still applies.
+	// Method gate still applies (with scope set).
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/keys/rotate", nil)
+	req.Header.Set("X-Scopes", "platform:admin")
 	rr = httptest.NewRecorder()
 	s.handleKeyRotation(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
