@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/ggid/ggid/pkg/audit"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -148,14 +150,29 @@ func (r *devicePostureRepo) GetByDevice(ctx context.Context, tenantID uuid.UUID,
 	var checksJSON []byte
 	err := row.Scan(&dp.ID, &dp.TenantID, &dp.DeviceID, &dp.UserID, &dp.TrustLevel, &dp.ComplianceScore, &dp.Compliant, &checksJSON, &dp.LastCheckAt, &dp.LastSeen, &dp.CreatedAt, &dp.UpdatedAt)
 	if err != nil {
-		return nil, nil // not found
+		// (#840族R49) only a genuinely absent row is "no data": every other
+		// Scan error (pool exhaustion, timeout, type mismatch) used to
+		// collapse into nil,nil and the handler answered a fabricated
+		// 200 "no posture data" - a DB outage looked like mass
+		// non-compliance instead of a failure.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("posture lookup failed: %w", err)
 	}
+	// Corrupt checks JSON: serve the row but never cache the degraded
+	// form (the old path cached a checks-less posture for 5 minutes,
+	// solidifying the corruption).
+	cacheable := true
 	if len(checksJSON) > 0 {
-		json.Unmarshal(checksJSON, &dp.Checks)
+		if uerr := json.Unmarshal(checksJSON, &dp.Checks); uerr != nil {
+			slog.Warn("device posture checks decode failed", "tenant_id", tenantID, "device_id", deviceID, "error", uerr)
+			cacheable = false
+		}
 	}
 
 	// Cache for 5 minutes.
-	if r.rdb != nil {
+	if r.rdb != nil && cacheable {
 		key := fmt.Sprintf("ggid:posture:%s:%s", tenantID, deviceID)
 		if data, err := json.Marshal(dp); err == nil {
 			r.rdb.Set(ctx, key, data, 5*time.Minute)
@@ -263,7 +280,15 @@ func (h *HTTPHandler) handleDevicePosture(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet:
 		dp, err := h.devicePostureRepo.GetByDevice(r.Context(), tc.TenantID, deviceID)
-		if err != nil || dp == nil {
+		if err != nil {
+			// (#840族R49) a lookup failure is a 500 with a log line, not a
+			// fabricated 200 "no posture data" (the old shape made DB
+			// outages look like compliant:false ground truth).
+			slog.Error("device posture lookup failed", "tenant_id", tc.TenantID, "device_id", deviceID, "error", err)
+			writeJSONError(w, http.StatusInternalServerError, "posture lookup failed")
+			return
+		}
+		if dp == nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"device_id":     deviceID,
 				"compliant":     false,
