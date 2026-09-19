@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -160,6 +161,35 @@ func TestPathToolsRejectInjectedIDs(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&hits); n == 0 {
 		t.Error("gateway stub was never hit with valid IDs")
+	}
+}
+
+// TestAuditActionQueryEscape (#896 R32 follow-up): the action filter is a
+// free-form string (e.g. user.login) so it is QueryEscape'd rather than
+// charset-validated; injected separators must arrive percent-encoded.
+func TestAuditActionQueryEscape(t *testing.T) {
+	var mu sync.Mutex
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = r.URL.RawQuery
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	c := client.New(srv.URL, "test-token", "11111111-1111-1111-1111-111111111111")
+	tool, ok := NewRegistry().Find("list_audit_events")
+	if !ok {
+		t.Fatal("list_audit_events not found")
+	}
+	if _, err := tool.Handler(context.Background(), c, map[string]any{"action": "user.login&limit=1#x"}); err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got != "page_size=50&action=user.login%26limit%3D1%23x" {
+		t.Errorf("action not escaped, raw query = %q", got)
 	}
 }
 
