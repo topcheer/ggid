@@ -84,6 +84,22 @@ func (h *HTTPHandler) createAccessRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// SECURITY (#935 R50): requester binding. The requester of record must
+	// be the VERIFIED caller (gateway-derived X-User-ID) for self-service
+	// creates; only admins may create on behalf of another user. The old
+	// path took requester_id verbatim from the body, letting any
+	// authenticated tenant user forge governance records in someone else's
+	// name - and dodge the service-layer self-approval guard (which compares
+	// RequesterID == approverID). Same canon as the approver binding below.
+	callerID, ok := verifiedUserID(w, r)
+	if !ok {
+		return
+	}
+	if requesterID != callerID && !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "requester_id must match verified identity")
+		return
+	}
+
 	req, err := h.accessRequestSvc.CreateAccessRequest(
 		ctx, tenantFromContext(ctx), requesterID,
 		domain.ResourceType(body.ResourceType), body.ResourceID, body.Reason,
@@ -109,6 +125,27 @@ func (h *HTTPHandler) listAccessRequests(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+
+	// SECURITY (#935 R50): non-admin callers see only their own requests.
+	// The tenant-wide list previously returned every user's requests
+	// (requester, resource, free-text reason) to ANY authenticated tenant
+	// user: the gateway admin prefix "/api/v1/access-requests/" only
+	// anchors subpaths (approve/deny), so the bare base path - where this
+	// list lives - bypasses the admin gate. The in-service scope check is
+	// the authoritative filter (admins keep the full tenant view).
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		callerID, ok := verifiedUserID(w, r)
+		if !ok {
+			return
+		}
+		own := make([]*domain.AccessRequest, 0, len(requests))
+		for _, rq := range requests {
+			if rq.RequesterID == callerID {
+				own = append(own, rq)
+			}
+		}
+		requests = own
 	}
 	if requests == nil {
 		requests = []*domain.AccessRequest{}
