@@ -5504,12 +5504,12 @@ paths:
       responses:
         '200': { description: OK }
   /api/v1/users/cleanup-inactive:
-    get:
+    post:
       tags: [Identity]
       summary: Cleanup Inactive
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/users/consent-registry:
     get:
       tags: [Identity]

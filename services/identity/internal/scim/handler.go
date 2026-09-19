@@ -486,7 +486,15 @@ func (h *Handler) searchUsers(ctx context.Context, w http.ResponseWriter, r *htt
 func (h *Handler) createUser(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	// Decode raw body first to detect EnterpriseUser extension schema
 	var rawBody map[string]json.RawMessage
-	bodyBytes, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 10<<20)) // 10MB limit
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10<<20)) // 10MB limit
+	if err != nil {
+		// (#785 family / R42 sa-42 note) a swallowed MaxBytesReader error
+		// fell through to Unmarshal on TRUNCATED bytes - the caller got a
+		// misleading 400 "invalid syntax" instead of the 413 signal. Same
+		// shape as the SCIM bulk endpoint below.
+		writeSCIMError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
 	if err := json.Unmarshal(bodyBytes, &rawBody); err != nil {
 		writeSCIMErrorWithType(w, http.StatusBadRequest, ScimTypeInvalidSyntax, "invalid request body")
 		return
