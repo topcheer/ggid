@@ -120,6 +120,41 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), bulkImportTimeout)
 	defer cancel()
 
+	// (#802 R46) dedupe role lookups: 10k users sharing one role used to
+	// run the identical `SELECT tenant_id FROM roles WHERE id = $1` once per
+	// user inside the loop below (classic N+1). Prefetch the distinct set
+	// once (at most a few rows) and resolve tenant membership from the map.
+	// A prefetch failure degrades to per-row "invalid role_id" below - the
+	// same terminal semantics the historical per-row SELECT error produced.
+	// Pool() is touched only when at least one parseable RoleID exists:
+	// the r802 test fake panics on Pool() by design (the historical loop
+	// never touched the pool for role-less payloads either).
+	roleTenants := map[uuid.UUID]uuid.UUID{}
+	if !req.DryRun {
+		seen := map[uuid.UUID]bool{}
+		var ids []uuid.UUID
+		for _, user := range req.Users {
+			id, perr := uuid.Parse(user.RoleID)
+			if perr != nil || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) > 0 && h.svc.Pool() != nil {
+			if rows, qerr := h.svc.Pool().Query(ctx,
+				`SELECT id, tenant_id FROM roles WHERE id = ANY($1)`, ids); qerr == nil {
+				for rows.Next() {
+					var id, tid uuid.UUID
+					if rows.Scan(&id, &tid) == nil {
+						roleTenants[id] = tid
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+
 	for i, user := range req.Users {
 		if err := ctx.Err(); err != nil {
 			// #802: mark every remaining row (mirrors the SCIM bulk 408
@@ -233,10 +268,10 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 			// SECURITY: Verify the role belongs to the caller's tenant
 			// before assigning it. Without this, an attacker can assign
 			// any role_id from another tenant, escalating privileges.
-			var roleTenant uuid.UUID
-			err := h.svc.Pool().QueryRow(ctx,
-				`SELECT tenant_id FROM roles WHERE id = $1`, roleUUID).Scan(&roleTenant)
-			if err != nil {
+			// (#802 R46) resolved from the prefetched map instead of a
+			// per-row SELECT (N+1 dedupe; miss == invalid role).
+			roleTenant, ok := roleTenants[roleUUID]
+			if !ok {
 				result.Failed++
 				result.Errors = append(result.Errors, ImportError{Email: user.Email, Reason: "invalid role_id"})
 				continue
