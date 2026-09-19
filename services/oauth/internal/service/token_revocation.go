@@ -95,17 +95,34 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 		// DEFINER function created by migration 058; fall back to a
 		// corrected raw UPDATE (revoked_at form) on pre-058 environments.
 		if s.pool != nil {
-			if _, err := s.pool.Exec(context.Background(),
-				`SELECT revoke_auth_refresh_by_hash($1)`, tokenHash); err != nil {
-				if _, uerr := s.pool.Exec(context.Background(),
-					`UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`,
-					tokenHash); uerr != nil {
-					slog.Warn("oauth: failed to revoke auth refresh token in DB", "err", uerr)
-				} else {
+			// (#29 Option-B honesty, R44) The fn returns the revoked-row count.
+			// Claim durable success ONLY when a row was actually revoked: the
+			// pre-058 raw fallback runs with an empty app.tenant_id and
+			// RLS-FORCED refresh_tokens (047) silently match zero rows - a
+			// no-error no-match UPDATE must not report the revocation as done.
+			var revoked int
+			if err := s.pool.QueryRow(context.Background(),
+				`SELECT revoke_auth_refresh_by_hash($1)`, tokenHash).Scan(&revoked); err == nil {
+				if revoked > 0 {
 					durableOK = true
+				} else {
+					slog.Info("oauth: auth refresh mirror revoked 0 rows (already revoked or unknown token)")
 				}
 			} else {
-				durableOK = true
+				ct, uerr := s.pool.Exec(context.Background(),
+					`UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL`,
+					tokenHash)
+				switch {
+				case uerr != nil:
+					slog.Warn("oauth: failed to revoke auth refresh token in DB", "err", uerr)
+				case ct.RowsAffected() > 0:
+					durableOK = true
+				default:
+					// No error but no rows: already revoked, unknown token, or
+					// (pre-058 + enforced RLS) the tenant-blind fallback was
+					// filtered out. Do not claim durable success.
+					slog.Info("oauth: auth refresh fallback matched 0 rows (already revoked, unknown token, or enforced RLS on pre-058)")
+				}
 			}
 		}
 		if durableOK {

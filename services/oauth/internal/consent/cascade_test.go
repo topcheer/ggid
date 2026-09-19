@@ -2,6 +2,7 @@ package consent
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -131,5 +132,21 @@ func TestGDPRErase_NilPool_NoFabricatedSCIM(t *testing.T) {
 		if a.Type == "notify_app" && a.Status == "ok" {
 			t.Fatal("#252 GDPR erase must not report SCIM apps as notified")
 		}
+	}
+}
+
+// (#29 R44) Tenant RLS discipline: the cascade UPDATE...RETURNING helper
+// must reject an invalid tenant id honestly instead of running unscoped.
+// (The RLS tx path itself needs a live PostgreSQL - see docker PG replay
+// notes in .ggcode/memory/r44 - so the unit nail pins the parse gate.)
+func TestUpdateReturningIDs_InvalidTenantFailsClosed(t *testing.T) {
+	engine := NewEngine(nil) // parse gate fires before any pool deref
+	_, err := engine.updateReturningIDs(context.Background(), "not-a-uuid",
+		`UPDATE refresh_tokens SET revoked_at = now() WHERE tenant_id = $1 RETURNING id::text`, "not-a-uuid")
+	if err == nil {
+		t.Fatal("invalid tenant id must fail closed, got nil")
+	}
+	if !strings.Contains(err.Error(), "invalid tenant id") {
+		t.Fatalf("expected invalid tenant id error, got: %v", err)
 	}
 }

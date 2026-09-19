@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -173,7 +176,7 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	piiTables := []string{"users", "user_profiles", "user_contact_info"}
 	for _, table := range piiTables {
 		if e.pool != nil {
-			_, err := e.pool.Exec(ctx, fmt.Sprintf(
+			_, err := e.tenantExec(ctx, tenantID, fmt.Sprintf(
 				`UPDATE %s SET email='[DELETED]', phone='[DELETED]', full_name='[DELETED]' WHERE id = $1 AND tenant_id = $2`, table), userID, tenantID)
 			status := "ok"
 			detail := fmt.Sprintf("PII deleted from %s", table)
@@ -206,6 +209,12 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 		if err == nil {
 			_, err = tx.Exec(ctx, `SET LOCAL app.allow_audit_mutation = 'on'`)
 		}
+		// (#29 R44) audit_events is RLS-FORCED (036): the same tx must also
+		// carry the tenant session var or the UPDATE silently matches zero
+		// rows and the anonymization is a silent no-op.
+		if err == nil {
+			_, err = tx.Exec(ctx, `SET LOCAL app.tenant_id = $1`, tenantID)
+		}
 		if err == nil {
 			_, err = tx.Exec(ctx,
 				`UPDATE audit_events
@@ -232,7 +241,7 @@ func (e *Engine) GDPRErase(ctx context.Context, userID, tenantID string) (*Casca
 	// 5. Remove from groups, roles, delegations.
 	for _, table := range []string{"user_roles", "group_members", "delegations"} {
 		if e.pool != nil {
-			_, err := e.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE user_id = $1 AND tenant_id = $2`, table), userID, tenantID)
+			_, err := e.tenantExec(ctx, tenantID, fmt.Sprintf(`DELETE FROM %s WHERE user_id = $1 AND tenant_id = $2`, table), userID, tenantID)
 			// (#833 R50) a failed DELETE said "skipped" while Detail still
 			// claimed "removed from X" - the compliance report lied about
 			// orphaned grants with zero server-side trace. Honest status +
@@ -303,21 +312,14 @@ func (e *Engine) revokeTokensForScope(ctx context.Context, userID, tenantID, sco
 		slog.Info("consent cascade: revoke tokens for scope (dev mode)", "user", userID, "scope", scope)
 		return []string{"tok_mock_1", "tok_mock_2"}, nil
 	}
-	// SECURITY (R93 P1): Include tenant_id in WHERE to enforce tenant isolation.
-	rows, err := e.pool.Query(ctx,
+	// SECURITY (R93 P1): tenant_id stays in WHERE for defense-in-depth.
+	// (#29 R44) refresh_tokens is RLS-FORCED (047): the bare pool.Query ran
+	// with an empty app.tenant_id and silently matched zero rows under
+	// enforced RLS, voiding the consent cascade. Route through the tenant
+	// RLS tx so app.tenant_id is set for the statement.
+	return e.updateReturningIDs(ctx, tenantID,
 		`UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND tenant_id = $1 AND user_id = $2 AND scope @> $3::text[] RETURNING id::text`,
 		tenantID, userID, []string{scope})
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var tokens []string
-	for rows.Next() {
-		var id string
-		rows.Scan(&id)
-		tokens = append(tokens, id)
-	}
-	return tokens, rows.Err()
 }
 
 func (e *Engine) invalidateSessions(ctx context.Context, userID, tenantID, scope string) ([]string, error) {
@@ -330,24 +332,49 @@ func (e *Engine) invalidateSessions(ctx context.Context, userID, tenantID, scope
 	if err != nil {
 		return nil, fmt.Errorf("marshal scope: %w", err)
 	}
-	// SECURITY (R93 P1): Include tenant_id in WHERE to enforce tenant isolation.
-	rows, err := e.pool.Query(ctx,
+	// SECURITY (R93 P1): tenant_id stays in WHERE for defense-in-depth.
+	// (#29 R44) sessions is RLS-enforced (036): same empty-GUC silent
+	// zero-row hazard as refresh_tokens above - use the tenant RLS tx.
+	return e.updateReturningIDs(ctx, tenantID,
 		`UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND metadata->'scopes' @> $3::jsonb RETURNING id::text`,
 		tenantID, userID, scopeJSON)
+}
+
+// updateReturningIDs runs an UPDATE ... RETURNING id::text statement under
+// the tenant RLS session var. refresh_tokens (047) and sessions (036) are
+// RLS-enforced; before R44 the bare pool.Query carried no app.tenant_id and
+// silently matched zero rows under enforced RLS, voiding consent cascades.
+func (e *Engine) updateReturningIDs(ctx context.Context, tenantID, sql string, args ...any) ([]string, error) {
+	tid, err := uuid.Parse(tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("invalidate sessions query: %w", err)
+		return nil, fmt.Errorf("consent cascade: invalid tenant id: %w", err)
+	}
+	tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tid})
+	tx, err := rls.BeginTxWithTenant(tctx, e.pool)
+	if err != nil {
+		return nil, fmt.Errorf("consent cascade: begin tenant tx: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(tctx))
+	rows, err := tx.Query(tctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("consent cascade: tenant update: %w", err)
 	}
 	defer rows.Close()
-	var sessions []string
+	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			slog.Error("consent cascade: session ID scan failed", "error", err)
-			continue
+			return nil, fmt.Errorf("consent cascade: scan id: %w", err)
 		}
-		sessions = append(sessions, id)
+		ids = append(ids, id)
 	}
-	return sessions, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("consent cascade: rows: %w", err)
+	}
+	if err := tx.Commit(tctx); err != nil {
+		return nil, fmt.Errorf("consent cascade: commit: %w", err)
+	}
+	return ids, nil
 }
 
 // notifySCIMApps is intentionally unimplemented: no SCIM notifier is wired
@@ -360,8 +387,15 @@ func (e *Engine) revokeAllTokens(ctx context.Context, userID, tenantID string) (
 	if e.pool == nil {
 		return []string{"all_tokens_revoked"}, nil
 	}
-	// SECURITY (R93 P1): Include tenant_id to enforce tenant isolation.
-	ct, err := e.pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND tenant_id = $1 AND user_id = $2`, tenantID, userID)
+	// SECURITY (R93 P1): tenant_id stays in WHERE for defense-in-depth.
+	// (#29 R44) RLS-FORCED refresh_tokens (047) needs the tenant session
+	// var set or the UPDATE silently matches zero rows.
+	tid, err := uuid.Parse(tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("consent cascade: invalid tenant id: %w", err)
+	}
+	tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tid})
+	ct, err := rls.WithTenantExec(tctx, e.pool, `UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND tenant_id = $1 AND user_id = $2`, tenantID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("revoke all tokens: %w", err)
 	}
@@ -369,12 +403,28 @@ func (e *Engine) revokeAllTokens(ctx context.Context, userID, tenantID string) (
 	return make([]string, count), nil
 }
 
+// tenantExec runs a data-modifying statement under the tenant RLS session
+// var (same discipline as revokeAllTokens/updateReturningIDs). Tables in
+// the GDPR cascade span both RLS-forced (users/user_roles/group_members,
+// 036) and non-RLS tables (user_profiles/user_contact_info/delegations);
+// routing all of them through the tenant tx is uniform and future-proof.
+func (e *Engine) tenantExec(ctx context.Context, tenantID, sql string, args ...any) (pgconn.CommandTag, error) {
+	tid, err := uuid.Parse(tenantID)
+	if err != nil {
+		return pgconn.CommandTag{}, fmt.Errorf("consent cascade: invalid tenant id: %w", err)
+	}
+	tctx := tenant.WithContext(ctx, &tenant.Context{TenantID: tid})
+	return rls.WithTenantExec(tctx, e.pool, sql, args...)
+}
+
+// (#29 R44) sessions is RLS-enforced (036): bare pool.Exec with an empty
+// app.tenant_id silently matched zero rows under enforced RLS.
 func (e *Engine) revokeAllSessions(ctx context.Context, userID, tenantID string) ([]string, error) {
 	if e.pool == nil {
 		return []string{"all_sessions_revoked"}, nil
 	}
-	// SECURITY (R93 P1): Include tenant_id to enforce tenant isolation.
-	ct, err := e.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`, tenantID, userID)
+	// SECURITY (R93 P1): tenant_id stays in WHERE for defense-in-depth.
+	ct, err := e.tenantExec(ctx, tenantID, `UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL`, tenantID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("revoke all sessions: %w", err)
 	}
