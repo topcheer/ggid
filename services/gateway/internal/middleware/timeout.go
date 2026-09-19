@@ -71,8 +71,17 @@ func (w *timeoutResponseWriter) writeTimeout(timeout time.Duration) {
 	}})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-Timeout", timeout.String())
+	// (#931 R49) bound the 504 write itself: a client that stops reading
+	// (full receive buffer) used to block this Write forever, pinning the
+	// outer handler, the connection, and both goroutines with no server
+	// deadline to bail us out (WriteTimeout is deliberately absent for the
+	// SSE routes). A 2s write deadline + Connection: close lets net/http
+	// tear the connection down, which also unblocks the inner handler's
+	// body read.
+	w.Header().Set("Connection", "close")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Second))
 	w.ResponseWriter.WriteHeader(http.StatusGatewayTimeout)
-	w.ResponseWriter.Write(body)
+	_, _ = w.ResponseWriter.Write(body)
 }
 
 func (w *timeoutResponseWriter) Write(b []byte) (int, error) {
