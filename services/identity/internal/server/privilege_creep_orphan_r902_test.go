@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,7 +42,11 @@ func TestDetectOrphans_SkipsAndDeterminism_R902(t *testing.T) {
 	}
 
 	got := detectOrphans(perms, map[string]bool{active: true})
-	if len(got) != 2 || got[0] != a || got[1] != b {
-		t.Fatalf("expected sorted orphans [%s %s], got %v (#902 R37)", a, b, got)
+	// (#902 sa-25) a/b are random UUIDs: the expectation must be sorted,
+	// not hard-coded as [a b] - that assumed a < b and flaked ~50%.
+	want := []string{a, b}
+	sort.Strings(want)
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("expected sorted orphans %v, got %v (#902 R37)", want, got)
 	}
 }

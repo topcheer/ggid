@@ -109,7 +109,7 @@
 
 | Endpoint | Status | Issue |
 |----------|--------|-------|
-| `GET /api/v1/oauth/validate-client-secret` | **REAL** | Entropy calculation (functional) |
+| `POST /api/v1/oauth/clients/:id/validate-secret` | **REAL** | Entropy calculation (functional; route restored #903 R37 - flat GET ghost path removed) |
 | `POST /api/v1/oauth/clients/:id/lifecycle` | **STUB** | In-memory state, no real lifecycle processing |
 | `POST /api/v1/oauth/client-onboarding` | **STUB** | Generates random secret, does NOT persist to DB |
 
