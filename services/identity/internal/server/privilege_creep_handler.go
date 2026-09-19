@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -131,7 +133,14 @@ func (h *HTTPHandler) pcTriggerScan(w http.ResponseWriter, r *http.Request) {
 		ActiveUserIDs   []string            `json:"active_user_ids"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		// (#900 R35, #664 R56 canon) malformed JSON must be an honest 400,
+		// not a silent-success "no users to scan" - operators believed the
+		// scan ran while the payload was discarded. An empty body (io.EOF)
+		// remains the legitimate no-op trigger.
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
 
 	if len(req.ActiveUserIDs) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{

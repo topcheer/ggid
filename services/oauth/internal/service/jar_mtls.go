@@ -31,6 +31,14 @@ func (s *OAuthService) ValidateAuthorizationRequest(ctx context.Context, clientI
 		if err != nil {
 			return nil, errors.InvalidArgument("unable to resolve request_uri")
 		}
+		// (#900 R35 backlog / sa-288) defense-in-depth mirror of the
+		// HTTP-layer binding check (server.go:591): the pushed request
+		// belongs to exactly one client - the claims below are constructed
+		// with iss=pushed.ClientID, so a mismatch would attribute another
+		// client's pushed request to this caller.
+		if pushed.ClientID != clientID {
+			return nil, errors.InvalidArgument("request_uri belongs to a different client")
+		}
 		return jwt.MapClaims{
 			"iss":                   pushed.ClientID,
 			"response_type":         pushed.ResponseType,
@@ -116,7 +124,7 @@ func (s *OAuthService) ValidateJARRequest(ctx context.Context, clientID, request
 		return nil, errors.InvalidArgument("request JWT iss MUST equal client_id")
 	}
 
-	// Validate exp — default 10 minutes if missing.
+	// Validate exp - default 10 minutes if missing.
 	var expiresAt time.Time
 	if expClaim, ok := claims["exp"]; ok {
 		switch exp := expClaim.(type) {

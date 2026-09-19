@@ -302,7 +302,14 @@ func (h *HTTPHandler) handleDevicePosture(w http.ResponseWriter, r *http.Request
 			Checks:   input.Checks,
 		}
 		if input.UserID != "" {
-			uid, _ := uuid.Parse(input.UserID)
+			// (#900 R35) a non-UUID user_id must not silently become the zero
+			// UUID - it would persist (Upsert below) and ride CAEP events as a
+			// ghost user association (caepComplianceEvent device_user_id).
+			uid, err := uuid.Parse(input.UserID)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid user_id")
+				return
+			}
 			dp.UserID = &uid
 		}
 
