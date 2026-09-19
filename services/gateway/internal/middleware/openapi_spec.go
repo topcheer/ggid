@@ -24,6 +24,7 @@ type OpenAPIPath struct {
 	Get    any `json:"get,omitempty"`
 	Post   any `json:"post,omitempty"`
 	Put    any `json:"put,omitempty"`
+	Patch  any `json:"patch,omitempty"` // (#914 R43) RFC 7644 SCIM PATCH and friends were inexpressible
 	Delete any `json:"delete,omitempty"`
 }
 
@@ -421,6 +422,9 @@ func addIdentityPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/identity/role-mining"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Role Mining")}
 	m["/api/v1/identity/saml/attribute-mapping"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Saml Attribute Mapping")}
 	m["/api/v1/identity/saml/sp-health"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Saml Sp Health")}
+	m["/scim/v2/Users"] = OpenAPIPath{Get: op([]string{"Identity"}, "SCIM Users (RFC 7644)"), Post: op([]string{"Identity"}, "SCIM Users (RFC 7644)")}
+	m["/scim/v2/Users/"] = OpenAPIPath{Patch: op([]string{"Identity"}, "SCIM User PATCH (RFC 7644 sec 3.5.2)"), Put: op([]string{"Identity"}, "SCIM User replace"), Delete: op([]string{"Identity"}, "SCIM User delete")}
+	m["/scim/v2/Groups/"] = OpenAPIPath{Patch: op([]string{"Identity"}, "SCIM Group PATCH (RFC 7644)")}
 	m["/api/v1/identity/scim/config"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Scim Config")}
 	m["/api/v1/identity/scim/config/sync"] = OpenAPIPath{Put: op([]string{"Identity"}, "V1 Identity Scim Config Sync")}
 	m["/api/v1/identity/scim/error-recovery"] = OpenAPIPath{Get: op([]string{"Identity"}, "V1 Identity Scim Error Recovery")}
@@ -572,7 +576,7 @@ func addAuditPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/audit/alerts/test"] = OpenAPIPath{Get: op([]string{"Audit"}, "Test"), Post: op([]string{"Audit"}, "Test")}
 	m["/api/v1/audit/anomalies/detect"] = OpenAPIPath{Get: op([]string{"Audit"}, "Detect"), Post: op([]string{"Audit"}, "Detect")}
 	m["/api/v1/audit/anomaly-detection"] = OpenAPIPath{Get: op([]string{"Audit"}, "Anomaly Detection"), Post: op([]string{"Audit"}, "Anomaly Detection")}
-	m["/api/v1/audit/anomaly-detection/"] = OpenAPIPath{Get: op([]string{"Audit"}, "Anomaly Detection"), Post: op([]string{"Audit"}, "Anomaly Detection")}
+	m["/api/v1/audit/anomaly-detection/"] = OpenAPIPath{Patch: op([]string{"Audit"}, "Anomaly Detection status update")}
 	m["/api/v1/audit/ccm/history"] = OpenAPIPath{Get: op([]string{"CCM"}, "Get compliance history")}
 	m["/api/v1/audit/ccm/results"] = OpenAPIPath{Get: op([]string{"CCM"}, "Get compliance monitoring results")}
 	m["/api/v1/audit/ccm/run"] = OpenAPIPath{Post: op([]string{"CCM"}, "Trigger compliance scan")}
@@ -632,7 +636,7 @@ func addAuditPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/audit/integrity/sign-pqc"] = OpenAPIPath{Get: op([]string{"Audit"}, "Sign Pqc"), Post: op([]string{"Audit"}, "Sign Pqc")}
 	m["/api/v1/audit/integrity/verify"] = OpenAPIPath{Get: op([]string{"Audit"}, "Verify"), Post: op([]string{"Audit"}, "Verify")}
 	m["/api/v1/audit/integrity/verify-pqc"] = OpenAPIPath{Get: op([]string{"Audit"}, "Verify Pqc"), Post: op([]string{"Audit"}, "Verify Pqc")}
-	m["/api/v1/audit/isolation-check"] = OpenAPIPath{Get: op([]string{"Audit"}, "Isolation Check"), Post: op([]string{"Audit"}, "Isolation Check")}
+	m["/api/v1/audit/isolation-check"] = OpenAPIPath{Get: op501([]string{"Audit"}, "Isolation Check")}
 	m["/api/v1/audit/itdr/composite-rules"] = OpenAPIPath{Get: op([]string{"Audit"}, "Composite Rules"), Post: op([]string{"Audit"}, "Composite Rules")}
 	m["/api/v1/audit/itdr/composite-rules/"] = OpenAPIPath{Get: op([]string{"Audit"}, "Composite Rules"), Post: op([]string{"Audit"}, "Composite Rules")}
 	m["/api/v1/audit/itdr/detections"] = OpenAPIPath{Get: op([]string{"Audit"}, "Detections"), Post: op([]string{"Audit"}, "Detections")}
@@ -666,7 +670,7 @@ func addAuditPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/audit/siem/forwarder-config"] = OpenAPIPath{Get: op([]string{"Audit"}, "Forwarder Config"), Post: op([]string{"Audit"}, "Forwarder Config")}
 	m["/api/v1/audit/siem/health"] = OpenAPIPath{Get: op([]string{"Audit"}, "Health"), Post: op([]string{"Audit"}, "Health")}
 	m["/api/v1/audit/siem/health-check"] = OpenAPIPath{Get: op([]string{"Audit"}, "Health Check"), Post: op([]string{"Audit"}, "Health Check")}
-	m["/api/v1/audit/siem/metrics"] = OpenAPIPath{Get: op([]string{"Audit"}, "Metrics"), Post: op([]string{"Audit"}, "Metrics")}
+	m["/api/v1/audit/siem/metrics"] = OpenAPIPath{Get: op501([]string{"Audit"}, "Metrics")}
 	m["/api/v1/audit/stats"] = OpenAPIPath{Get: op([]string{"Audit"}, "Aggregate audit statistics")}
 	m["/api/v1/audit/stream"] = OpenAPIPath{Get: op([]string{"Audit"}, "Stream"), Post: op([]string{"Audit"}, "Stream")}
 	m["/api/v1/audit/tamper-check"] = OpenAPIPath{Get: op([]string{"Audit"}, "Tamper Check"), Post: op([]string{"Audit"}, "Tamper Check")}
@@ -676,7 +680,7 @@ func addAuditPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/audit/threat-intel/sources"] = OpenAPIPath{Get: op([]string{"Audit"}, "Sources"), Post: op([]string{"Audit"}, "Sources")}
 	m["/api/v1/audit/threat-intel/sources/"] = OpenAPIPath{Get: op([]string{"Audit"}, "Sources"), Post: op([]string{"Audit"}, "Sources")}
 	m["/api/v1/audit/threat-intel/stats"] = OpenAPIPath{Get: op([]string{"Audit"}, "Stats"), Post: op([]string{"Audit"}, "Stats")}
-	m["/api/v1/audit/timeline/reconstruct"] = OpenAPIPath{Get: op([]string{"Audit"}, "Reconstruct"), Post: op([]string{"Audit"}, "Reconstruct")}
+	m["/api/v1/audit/timeline/reconstruct"] = OpenAPIPath{Post: op([]string{"Audit"}, "Reconstruct")}
 	m["/api/v1/audit/verify-integrity"] = OpenAPIPath{Get: op([]string{"Audit"}, "Verify Integrity"), Post: op([]string{"Audit"}, "Verify Integrity")}
 	m["/api/v1/audit/webhooks"] = OpenAPIPath{Get: op([]string{"Audit"}, "Webhooks"), Post: op([]string{"Audit"}, "Webhooks")}
 	m["/api/v1/audit/webhooks/"] = OpenAPIPath{Get: op([]string{"Audit"}, "Webhooks"), Post: op([]string{"Audit"}, "Webhooks")}
@@ -687,19 +691,19 @@ func addAuditPaths(m map[string]OpenAPIPath) {
 
 func addOrgPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/org/budget-tracking"] = OpenAPIPath{Get: op([]string{"Org"}, "V1 Org Budget Tracking")}
-	m["/api/v1/org/cost-centers"] = OpenAPIPath{Get: op([]string{"Other"}, "Cost Centers"), Post: op([]string{"Other"}, "Cost Centers")}
+	m["/api/v1/org/cost-centers"] = OpenAPIPath{Get: op501([]string{"Other"}, "Cost Centers")}
 	m["/api/v1/org/department-analytics"] = OpenAPIPath{Get: op([]string{"Other"}, "Department Analytics"), Post: op([]string{"Other"}, "Department Analytics")}
 	m["/api/v1/org/reporting-structure"] = OpenAPIPath{Get: op([]string{"Other"}, "Reporting Structure"), Post: op([]string{"Other"}, "Reporting Structure")}
 	m["/api/v1/org/stats/membership-trends"] = OpenAPIPath{Get: op([]string{"Other"}, "Membership Trends"), Post: op([]string{"Other"}, "Membership Trends")}
 	m["/api/v1/org/team-insights"] = OpenAPIPath{Get: op([]string{"Other"}, "Team Insights"), Post: op([]string{"Other"}, "Team Insights")}
-	m["/api/v1/org/tenants/migrate"] = OpenAPIPath{Get: op([]string{"Other"}, "Migrate"), Post: op([]string{"Other"}, "Migrate")}
-	m["/api/v1/org/vendors"] = OpenAPIPath{Get: op([]string{"Other"}, "Vendors"), Post: op([]string{"Other"}, "Vendors")}
+	m["/api/v1/org/tenants/migrate"] = OpenAPIPath{Post: op501([]string{"Other"}, "Migrate")}
+	m["/api/v1/org/vendors"] = OpenAPIPath{Get: op501([]string{"Other"}, "Vendors")}
 }
 
 func addAdminPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/admin/backups"] = OpenAPIPath{Get: op([]string{"Admin"}, "List backups")}
-	m["/api/v1/admin/backups/"] = OpenAPIPath{Get: op([]string{"Admin"}, "V1 Admin Backups")}
-	m["/api/v1/admin/backups/trigger"] = OpenAPIPath{Post: op([]string{"Admin"}, "Trigger backup")}
+	m["/api/v1/admin/backups/"] = OpenAPIPath{Post: op501([]string{"Admin"}, "Verify or restore backup (dispatch by id suffix)")}
+	m["/api/v1/admin/backups/trigger"] = OpenAPIPath{Post: op501([]string{"Admin"}, "Trigger backup")}
 	m["/api/v1/admin/config"] = OpenAPIPath{Get: op([]string{"Admin"}, "Config"), Post: op([]string{"Admin"}, "Config")}
 	m["/api/v1/admin/config/"] = OpenAPIPath{Get: op([]string{"Admin"}, "Config"), Post: op([]string{"Admin"}, "Config")}
 	m["/api/v1/admin/email/config"] = OpenAPIPath{Get: op([]string{"Admin"}, "Config"), Post: op([]string{"Admin"}, "Config")}

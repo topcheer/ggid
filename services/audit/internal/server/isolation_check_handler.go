@@ -2,58 +2,22 @@ package httpserver
 
 import (
 	"net/http"
-	"time"
-
-	"github.com/ggid/ggid/services/audit/internal/domain"
-	"github.com/google/uuid"
 )
 
 // GET /api/v1/audit/isolation-check
-// Verifies tenant A's audit events don't leak to tenant B.
+//
+// (#912 R43) The old body fed an EMPTY ListFilter into svc.ListEvents:
+// TenantID=uuid.Nil means the service ALWAYS returned InvalidArgument, the
+// check body never ran, and the endpoint answered a perpetual
+// status:"pass" plus a hardcoded "rls_enabled": true - a tenant-isolation
+// security control that structurally could not fail. Even with a filter,
+// per-event tenant bucketing over a single-tenant-scoped list can never
+// observe a cross-tenant leak; a real check needs repo-level unscoped
+// enumeration (per-tenant walk). Honest 501 until that exists (#53 canon).
 func (s *HTTPServer) handleIsolationCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-
-	ctx := r.Context()
-	crossTenantLeaks := 0
-	totalEventsChecked := 0
-	unscopedEvents := 0
-
-	if s.svc != nil {
-		events, _, err := s.svc.ListEvents(ctx, domain.ListFilter{}, 1, 1000)
-		if err == nil {
-			tenantBuckets := make(map[string]map[string]bool) // eventID -> set of tenant IDs
-			for _, ev := range events {
-				totalEventsChecked++
-				if ev.TenantID == uuid.Nil {
-					unscopedEvents++
-					continue
-				}
-				key := ev.ID.String()
-				if tenantBuckets[key] == nil {
-					tenantBuckets[key] = make(map[string]bool)
-				}
-				tenantBuckets[key][ev.TenantID.String()] = true
-				if len(tenantBuckets[key]) > 1 {
-					crossTenantLeaks++
-				}
-			}
-		}
-	}
-
-	status := "pass"
-	if crossTenantLeaks > 0 || unscopedEvents > 0 {
-		status = "fail"
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":               status,
-		"cross_tenant_leaks":   crossTenantLeaks,
-		"unscoped_events":      unscopedEvents,
-		"total_events_checked": totalEventsChecked,
-		"last_check_at":        time.Now().UTC().Format(time.RFC3339),
-		"rls_enabled":          true,
-	})
+	writeJSONError(w, http.StatusNotImplemented, "cross-tenant isolation check is not implemented")
 }

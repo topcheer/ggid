@@ -1349,24 +1349,31 @@ func (s *HTTPServer) handleOrgMemberByID(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Find and remove the membership
-	members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
-		TenantID: tenantID, OrgID: &orgID,
-	}, 1, 500)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-
-	for _, m := range members {
-		if m.UserID == userID {
-			if err := s.memberSvc.Remove(r.Context(), m.ID, tenantID); err != nil {
-				writeServiceError(w, err)
+	// Find and remove the membership (#913 R43): page through members
+	// instead of trusting the first 500 - with >500 members the target
+	// could sit on a later page and the delete silently no-op'd to a 404.
+	const memberPageSize = 500
+	for page := 1; ; page++ {
+		members, err := s.memberSvc.List(r.Context(), repository.ListMembersFilter{
+			TenantID: tenantID, OrgID: &orgID,
+		}, page, memberPageSize)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		for _, m := range members {
+			if m.UserID == userID {
+				if err := s.memberSvc.Remove(r.Context(), m.ID, tenantID); err != nil {
+					writeServiceError(w, err)
+					return
+				}
+				// (#696 R68) DELETE-family canon: 204 like the four siblings.
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			// (#696 R68) DELETE-family canon: 204 like the four siblings.
-			w.WriteHeader(http.StatusNoContent)
-			return
+		}
+		if len(members) < memberPageSize {
+			break
 		}
 	}
 

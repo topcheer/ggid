@@ -50,19 +50,19 @@ paths:
       responses:
         '200': { description: OK }
   /api/v1/admin/backups/:
-    get:
+    post:
       tags: [Admin]
-      summary: 
+      summary: Verify or restore backup (dispatch by id suffix; honest 501)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/admin/backups/trigger:
-    get:
+    post:
       tags: [Admin]
-      summary: Trigger
+      summary: Trigger backup (honest 501 - backup engine not implemented)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/admin/config:
     get:
       tags: [Admin]
@@ -780,10 +780,10 @@ paths:
   /api/v1/audit/isolation-check:
     get:
       tags: [Audit]
-      summary: Isolation Check
+      summary: Isolation Check (not implemented - honest 501; formerly a structural always-pass, #912)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/audit/itdr/composite-rules:
     get:
       tags: [Audit]
@@ -1018,10 +1018,10 @@ paths:
   /api/v1/audit/siem/metrics:
     get:
       tags: [Audit]
-      summary: Metrics
+      summary: Metrics (not implemented - honest 501)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/audit/stats:
     get:
       tags: [Audit]
@@ -1086,12 +1086,13 @@ paths:
       responses:
         '200': { description: OK }
   /api/v1/audit/timeline/reconstruct:
-    get:
+    post:
       tags: [Audit]
-      summary: Reconstruct
+      summary: Reconstruct (real event-store rebuild; session-scoped variant honest 501)
       security: [{BearerAuth: []}]
       responses:
         '200': { description: OK }
+        '501': { description: Not Implemented (session_id scope) }
   /api/v1/audit/verify-integrity:
     get:
       tags: [Audit]
@@ -4216,10 +4217,10 @@ paths:
   /api/v1/org/vendors:
     get:
       tags: [Other]
-      summary: Vendors
+      summary: Vendors (not implemented - honest 501; no vendor store exists, #909)
       security: [{BearerAuth: []}]
       responses:
-        '200': { description: OK }
+        '501': { description: Not Implemented }
   /api/v1/organizations:
     get:
       tags: [Other]

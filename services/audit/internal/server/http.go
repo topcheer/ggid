@@ -669,8 +669,10 @@ func (s *HTTPServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	filter.StartTime = startTime
 	filter.EndTime = endTime
 
-	// Export up to 10,000 events
-	events, _, err := s.svc.ListEvents(r.Context(), filter, 1, 10000)
+	// Export up to 10,000 events (#913 R43): fetchEventsPaged traverses
+	// pages - ListEvents silently clamps pageSize>500 to 50, so the old
+	// single call with 10000 exported exactly 50 events.
+	events, _, err := fetchEventsPaged(r.Context(), s.svc, filter, 10000)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -919,9 +921,9 @@ func (s *HTTPServer) handleCorrelate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch events
-	events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
+	events, _, err := fetchEventsPaged(r.Context(), s.svc, domain.ListFilter{
 		TenantID: tenantID,
-	}, 1, 500) // page=1, pageSize=500 (was offset 24950 bug)
+	}, 500) // single window by design (interactive); #913 paged helper
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1282,9 +1284,9 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 	terms := strings.Fields(strings.ToLower(query))
 
 	// Fetch events
-	events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
+	events, _, err := fetchEventsPaged(r.Context(), s.svc, domain.ListFilter{
 		TenantID: tenantID,
-	}, 1, 500) // page=1, pageSize=500 (was offset 24950 bug)
+	}, 500) // single window by design (interactive); #913 paged helper
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1428,9 +1430,9 @@ func (s *HTTPServer) handleVerifyIntegrity(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	events, total, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
+	events, total, err := fetchEventsPaged(r.Context(), s.svc, domain.ListFilter{
 		TenantID: tenantID,
-	}, 1, 500) // page=1, pageSize=500 (was offset 24950 bug)
+	}, 10000) // (#913 R43) full-chain traversal up to 10k; chain_complete stays honest beyond
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -2341,11 +2343,11 @@ func (s *HTTPServer) handleComplianceReport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	events, _, err := s.svc.ListEvents(r.Context(), domain.ListFilter{
+	events, _, err := fetchEventsPaged(r.Context(), s.svc, domain.ListFilter{
 		TenantID:  tenantID,
 		StartTime: &startTime,
 		EndTime:   &endTime,
-	}, 1, 500)
+	}, 10000) // (#913 R43) compliance report needs the full window, not page one
 	if err != nil {
 		writeJSONErrorR(w, r, http.StatusInternalServerError, "failed to query events")
 		return
@@ -2423,11 +2425,11 @@ type auditEventQueryAdapter struct {
 }
 
 func (a *auditEventQueryAdapter) QueryEvents(ctx context.Context, from, to time.Time, actionTypes []string) ([]compliance.AuditEvent, error) {
-	events, _, err := a.svc.ListEvents(ctx, domain.ListFilter{
+	events, _, err := fetchEventsPaged(ctx, a.svc, domain.ListFilter{
 		TenantID:  a.tenantID,
 		StartTime: &from,
 		EndTime:   &to,
-	}, 1, 500)
+	}, 10000) // (#913 R43) evidence adapter: full window, not page one
 	if err != nil {
 		return nil, err
 	}

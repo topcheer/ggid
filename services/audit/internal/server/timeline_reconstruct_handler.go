@@ -120,35 +120,13 @@ func (s *HTTPServer) handleTimelineReconstruct(w http.ResponseWriter, r *http.Re
 		}
 		filter.ActorID = &uid
 	}
-	// (#909 R43) ListEvents silently clamps pageSize>500 to 50, so the old
-	// single call with 10000 only ever fetched the first page. Traverse
-	// pages of 500 until the repo-reported total is reached (or the
-	// 10000-event sanity cap), keeping the reconstruction complete.
-	// Every page INCLUDING the first uses fetchPageSize so offsets line up.
-	const (
-		fetchPageSize = 500
-		maxTimeline   = 10000
-	)
-	events, total, err := s.svc.ListEvents(r.Context(), filter, 1, fetchPageSize)
+	// (#909/#913 R43) fetchEventsPaged traverses ListEvents pages (the svc
+	// silently clamps pageSize>500 to 50 - a single call only ever fetched
+	// page one) up to the 10000-event sanity cap.
+	events, _, err := fetchEventsPaged(r.Context(), s.svc, filter, 10000)
 	if err != nil {
 		writeServiceError(w, err)
 		return
-	}
-	for page := 2; len(events) < maxTimeline && len(events) < total; page++ {
-		pageSize := fetchPageSize
-		if len(events)+pageSize > maxTimeline {
-			pageSize = maxTimeline - len(events)
-		}
-		more, t, err := s.svc.ListEvents(r.Context(), filter, page, pageSize)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		total = t
-		events = append(events, more...)
-		if len(more) < pageSize {
-			break
-		}
 	}
 
 	ordered := make([]TimelineEvent, 0, len(events))
