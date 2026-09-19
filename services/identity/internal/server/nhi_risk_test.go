@@ -228,14 +228,27 @@ func TestNHIRisk_AlertsEndpoint(t *testing.T) {
 		nhiRiskEngine: func() *NHIRiskEngine { e := NewNHIRiskEngine(); e.SetPGRepo(NewNHIRiskPGRepo(nil)); return e }(),
 	}
 
+	// (#894 R31) tenant context required like the rest of the family.
 	req := httptest.NewRequest("GET", "/api/v1/identity/nhi/risk-alerts", nil)
 	req.Header.Set("X-Scopes", "tenant:admin") // (#303 R124) risk handler is admin-gated now
+	req = req.WithContext(ggidtenant.WithContext(req.Context(),
+		&ggidtenant.Context{TenantID: uuid.New()}))
 	w := httptest.NewRecorder()
 
 	h.handleNHIRisk(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// (#894 R31) missing tenant context is a 400 now (was a 200 empty
+	// body that hid assembly faults as "no alerts").
+	noTC := httptest.NewRequest("GET", "/api/v1/identity/nhi/risk-alerts", nil)
+	noTC.Header.Set("X-Scopes", "tenant:admin")
+	w2 := httptest.NewRecorder()
+	h.handleNHIRisk(w2, noTC)
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without tenant context, got %d: %s", w2.Code, w2.Body.String())
 	}
 }
 

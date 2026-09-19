@@ -34,12 +34,25 @@ func (h *HTTPHandler) handleNHIRisk(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/identity/nhi")
 
 	switch {
-	case strings.HasPrefix(path, "/risk-alerts") && r.Method == http.MethodGet:
+	case strings.HasPrefix(path, "/risk-alerts"):
+		// (#894 R31) method checked before the per-NHI Contains fallback so
+		// a wrong-method call on a literal route 405s instead of being
+		// hijacked into the /<id>/risk arm's 400 INVALID_ID.
+		if r.Method != http.MethodGet {
+			errors.WriteSimpleAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+			return
+		}
 		h.nhiRiskAlerts(w, r)
-	case strings.HasPrefix(path, "/risk/scan") && r.Method == http.MethodPost:
+	case strings.HasPrefix(path, "/risk/scan"):
+		if r.Method != http.MethodPost {
+			errors.WriteSimpleAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+			return
+		}
 		h.nhiRiskScan(w, r)
 	case strings.Contains(path, "/risk") && r.Method == http.MethodGet:
-		// GET /api/v1/identity/nhi/:id/risk
+		// GET /api/v1/identity/nhi/:id/risk (#894 R31: reachable via the
+		// /nhi/ subtree delegation in handleNHIDecommission; previously this
+		// arm was dead behind the mux and the documented route 405'd)
 		h.nhiGetRisk(w, r, path)
 	default:
 		errors.WriteSimpleAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
@@ -125,16 +138,14 @@ func (h *HTTPHandler) nhiGetRisk(w http.ResponseWriter, r *http.Request, path st
 func (h *HTTPHandler) nhiRiskAlerts(w http.ResponseWriter, r *http.Request) {
 	threshold := 50 // high and above
 
-	// (#458 R247) tenant-bound like the per-NHI read; no tenant context =
-	// honest empty view (fail-closed).
+	// (#458 R247) tenant-bound like the per-NHI read.
+	// (#894 R31) no tenant context is now a 400 like every other arm in
+	// the family (the per-NHI read 400s at the same precondition): the
+	// previous 200+empty made an assembly fault indistinguishable from a
+	// genuinely clean tenant for alert consumers.
 	tc, tcErr := ggidtenant.FromContext(r.Context())
 	if tcErr != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"alerts":    []*NHIRiskScore{},
-			"count":     0,
-			"threshold": threshold,
-			"source":    "denied-no-tenant",
-		})
+		errors.WriteSimpleAPIError(w, http.StatusBadRequest, "TENANT_REQUIRED", "tenant context required")
 		return
 	}
 	// Try PG first (persistent), fall back to in-memory.

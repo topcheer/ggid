@@ -3,8 +3,8 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -35,20 +35,27 @@ func (h *HTTPHandler) handleNHIInventory(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// (#890 R30) type/status/limit/offset are pushed down to SQL instead of
-	// materializing the full tenant inventory per request. limit mirrors the
-	// applyUsersListPaging canon (default 200, cap 1000; offset cap 100000).
+	// materializing the full tenant inventory per request.
+	// (#894 R31) limit/offset are strict: strconv.Atoi rejects partial
+	// numeric junk ("200abc") and non-numerics with an explicit 400 - the
+	// earlier lenient Sscanf parse silently rewrote page sizes on typos
+	// (attribute-history is the strict-query canon in this service).
 	f := NHIListFilter{Type: r.URL.Query().Get("type"), Status: r.URL.Query().Get("status")}
 	if v := r.URL.Query().Get("limit"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
-			f.Limit = n
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeJSONError(w, http.StatusBadRequest, "invalid limit param")
+			return
 		}
+		f.Limit = n
 	}
 	if v := r.URL.Query().Get("offset"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 {
-			f.Offset = n
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid offset param")
+			return
 		}
+		f.Offset = n
 	}
 	list, err := h.nhiPGRepo.ListNHI(r.Context(), tenantID, f)
 	if err != nil {
@@ -96,6 +103,14 @@ func (h *HTTPHandler) handleNHIDecommission(w http.ResponseWriter, r *http.Reque
 	// in-memory today.
 	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	// (#894 R31) the /nhi/ subtree is also the only mux entry for
+	// GET /nhi/{id}/risk: the documented per-NHI risk read used to fall
+	// through to the POST check below and 405'd unconditionally. Delegate
+	// to the risk family (same admin gate) before the method check.
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/risk") {
+		h.handleNHIRisk(w, r)
 		return
 	}
 	if r.Method != http.MethodPost {
