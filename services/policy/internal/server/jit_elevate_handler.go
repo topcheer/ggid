@@ -90,11 +90,17 @@ func (s *HTTPServer) handleJITElevate(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:   time.Now().UTC(),
 	}
 
-	if s.jitRepo != nil {
-		if err := s.jitRepo.Create(r.Context(), jitReq); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to create JIT request")
-			return
-		}
+	// (#808 R36) nil store used to skip persistence yet still return 202
+	// pending_approval with a request_id that no approval flow can ever
+	// find (fabricated acceptance). Honest 503: the server is not wired to
+	// a JIT store, so elevation cannot be requested here.
+	if s.jitRepo == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "JIT store not configured; elevation requests are not accepted")
+		return
+	}
+	if err := s.jitRepo.Create(r.Context(), jitReq); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to create JIT request")
+		return
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{

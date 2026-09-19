@@ -42,6 +42,13 @@ func (s *HTTPServer) SetJITRepo(repo *repository.JITRequestRepository) {
 // POST   /api/v1/policies/jit/requests/{id}/reject   — reject
 // POST   /api/v1/policies/jit/requests/{id}/revoke   — revoke
 func (s *HTTPServer) handleJIT(w http.ResponseWriter, r *http.Request) {
+	// (#808 R36) every JIT sub-route dereferences s.jitRepo (e.g. the
+	// pending-dedup List in jitCreateRequest); with no store injected this
+	// panics. Fail honestly with 503 instead of crashing the request.
+	if s.jitRepo == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "JIT store not configured")
+		return
+	}
 	path := r.URL.Path
 
 	if path == "/api/v1/policies/jit/request" && r.Method == http.MethodPost {
