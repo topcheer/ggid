@@ -56,12 +56,7 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 			limit = v
 		}
 	}
-	offset := 0
-	if o := r.URL.Query().Get("offset"); o != "" {
-		if v, err := parseIntSafe(o); err == nil && v >= 0 {
-			offset = v
-		}
-	}
+	offset := clampDashboardOffset(r.URL.Query().Get("offset"))
 
 	actionFilter := r.URL.Query().Get("action")
 	severityFilter := r.URL.Query().Get("severity")
@@ -313,6 +308,24 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 }
 
 // --- helpers ---
+
+// maxDashboardOffset caps pagination OFFSET for the global audit dashboard.
+// (#927 R48) offset had only a lower bound while limit was capped at 500:
+// a platform:admin caller could pass MaxInt64 and force PG to scan and
+// discard the whole cross-tenant audit_events table per request.
+const maxDashboardOffset = 100000
+
+// clampDashboardOffset parses the offset query param, defaulting to 0 for
+// absent/negative/oversized values (mirrors the limit clamp style above).
+func clampDashboardOffset(raw string) int {
+	if raw == "" {
+		return 0
+	}
+	if v, err := parseIntSafe(raw); err == nil && v >= 0 && v <= maxDashboardOffset {
+		return v
+	}
+	return 0
+}
 
 func parseIntSafe(s string) (int, error) {
 	var v int
