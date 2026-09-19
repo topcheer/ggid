@@ -74,7 +74,11 @@ func TestExpiredBlockedIPRow(t *testing.T) {
 	}
 }
 
-// (#425 R219) sessions DELETE unknown sub-paths now 404 (was 400).
+// (#425 R219) sessions DELETE unknown sub-paths 404'd (was 400) after the
+// pre-switch identity check. (#925 R48) the identity gate now requires a
+// verified JWT (X-User-ID/X-Tenant-ID headers are no longer identity), so
+// unauthenticated DELETEs 401 BEFORE the routing contract - the 404-not-400
+// contract itself is unchanged post-auth.
 func TestSessionsDelete_UnknownSubPath404(t *testing.T) {
 	h := &Handler{}
 	for _, path := range []string{
@@ -85,11 +89,11 @@ func TestSessionsDelete_UnknownSubPath404(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodDelete, path, nil)
 		req.Header.Set("X-Tenant-ID", uuid.New().String())
-		req.Header.Set("X-User-ID", uuid.New().String()) // satisfy the pre-switch identity check
+		req.Header.Set("X-User-ID", uuid.New().String()) // no longer identity (#925 R48)
 		rr := httptest.NewRecorder()
 		h.handleSessions(rr, req)
-		if rr.Code != http.StatusNotFound {
-			t.Fatalf("DELETE %s: got %d want 404 (#425)", path, rr.Code)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("DELETE %s: got %d want 401 (#925 identity gate precedes R219 routing)", path, rr.Code)
 		}
 	}
 }

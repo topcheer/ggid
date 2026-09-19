@@ -1260,46 +1260,42 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 // --- Sessions ---
 
 func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
-	// Get tenant ID from context, or fall back to X-Tenant-ID header.
+	// (#925 R48) Identity comes from the verified JWT only (r215/r245/r246
+	// convention: X-User-ID alone is not identity). The header used to win
+	// unconditionally, so a direct-port caller could list or revoke sessions
+	// as any user. Tenant: context middleware first, then the token claim.
+	claims := jwt.MapClaims{}
+	if _, perr := jwt.ParseWithClaims(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), claims, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+		}
+		return h.authSvc.PublicKey(), nil
+	}); perr != nil {
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	userStr, uok := claims["sub"].(string)
+	if !uok || userStr == "" {
+		writeError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+	userID, err := uuid.Parse(userStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
 	tenantID := uuid.Nil
-	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
+	if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
 		tenantID = tc.TenantID
-	} else if tidStr := r.Header.Get("X-Tenant-ID"); tidStr != "" {
-		var terr error
-		tenantID, terr = uuid.Parse(tidStr) // (#925 R47) reject, don't swallow
-		if terr != nil {
+	} else if tid, tok := claims["tenant_id"].(string); tok && tid != "" {
+		tenantID, err = uuid.Parse(tid)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid tenant id")
 			return
 		}
 	}
-
-	// SECURITY: Only allow querying own sessions — no user_id query param override.
-	// Admin access should go through a separate admin endpoint with RBAC.
-	userIDStr := r.Header.Get("X-User-ID")
-	if userIDStr == "" {
-		// Fallback: extract user_id from JWT token (direct service-to-service calls without gateway).
-		authHeader := r.Header.Get("Authorization")
-		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-		claims := jwt.MapClaims{}
-		_, parseErr := jwt.ParseWithClaims(tokenStr, claims, func(tok *jwt.Token) (any, error) {
-			if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
-				return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
-			}
-			return h.authSvc.PublicKey(), nil
-		})
-		if parseErr != nil {
-			writeError(w, http.StatusUnauthorized, "invalid token")
-			return
-		}
-		userIDStr, _ = claims["sub"].(string)
-		if userIDStr == "" {
-			writeError(w, http.StatusBadRequest, "user_id is required")
-			return
-		}
-	}
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user_id")
+	if tenantID == uuid.Nil {
+		writeError(w, http.StatusBadRequest, "tenant id is required")
 		return
 	}
 
@@ -1347,7 +1343,10 @@ func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"sessions": enriched, "total": len(enriched)})
 
 	case http.MethodDelete:
-		sessionIDStr := r.URL.Path[len("/api/v1/auth/sessions/"):]
+		// (#925 R48) TrimPrefix: the fixed-offset slice panicked on the
+		// exact /sessions path (len 22 < prefix len 23) - an authenticated
+		// DELETE there crashed the handler instead of 404ing.
+		sessionIDStr := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/sessions/")
 		// (#425 R219) mirror the #423 reevaluate contract: unknown or
 		// multi-segment sub-paths under /sessions/ are routing errors
 		// (404), not validation errors; a valid UUID still 404s later if
@@ -1361,14 +1360,10 @@ func (h *Handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
-		// SECURITY: Verify session belongs to caller's tenant AND user before revoking.
-		callerTenant := r.Header.Get("X-Tenant-ID")
-		callerUserID := r.Header.Get("X-User-ID")
-		if callerTenant == "" || callerUserID == "" {
-			writeError(w, http.StatusForbidden, "tenant and user context required")
-			return
-		}
-		if err := h.authSvc.RevokeSessionScoped(r.Context(), sessionID, callerTenant, callerUserID); err != nil {
+		// SECURITY (#925 R48): scope comes from the verified identity parsed
+		// above (JWT sub + tenant). The X-Tenant-ID/X-User-ID headers re-read
+		// here were forgeable on the direct port.
+		if err := h.authSvc.RevokeSessionScoped(r.Context(), sessionID, tenantID.String(), userID.String()); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to revoke session")
 			return
 		}
@@ -2027,8 +2022,14 @@ func (h *Handler) handleWebAuthnListCredentials(w http.ResponseWriter, r *http.R
 		tenantID = tc.TenantID
 	}
 	if err != nil || tenantID == uuid.Nil {
-		// Fallback to X-Tenant-ID header (set by gateway)
-		tenantID, _ = uuid.Parse(r.Header.Get("X-Tenant-ID"))
+		// Fallback to X-Tenant-ID header (set by gateway). (#925 R48)
+		// Explicit 400 instead of silently degrading to uuid.Nil.
+		var terr error
+		tenantID, terr = uuid.Parse(r.Header.Get("X-Tenant-ID"))
+		if terr != nil {
+			writeError(w, http.StatusBadRequest, "invalid tenant id")
+			return
+		}
 	}
 	userIDStr := r.Header.Get("X-User-ID")
 	if userIDStr == "" {

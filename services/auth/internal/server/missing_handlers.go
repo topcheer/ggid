@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -52,12 +53,17 @@ func userIDFromClaims(claims jwt.MapClaims) (uuid.UUID, error) {
 	return uid, nil
 }
 
-// tenantIDFromClaimsOrHeader extracts tenant UUID from claims or X-Tenant-ID header.
-func tenantIDFromClaimsOrHeader(claims jwt.MapClaims, r *http.Request) (uuid.UUID, error) {
-	if tid, ok := claims["tenant_id"].(string); ok && tid != "" {
-		return uuid.Parse(tid)
+// tenantIDFromClaimsOrHeader extracts tenant UUID from verified token claims.
+// (#925 R48) claims-only: every token this service issues carries tenant_id
+// (AccessTokenClaims serializes it unconditionally), so the X-Tenant-ID
+// header fallback only ever served valid-token holders pivoting tenants via
+// a forgeable header on the direct port. Callers map the error to 4xx.
+func tenantIDFromClaimsOrHeader(claims jwt.MapClaims, _ *http.Request) (uuid.UUID, error) {
+	tid, ok := claims["tenant_id"].(string)
+	if !ok || tid == "" {
+		return uuid.Nil, errors.New("tenant_id claim required")
 	}
-	return uuid.Parse(r.Header.Get("X-Tenant-ID"))
+	return uuid.Parse(tid)
 }
 
 // handleMFAStatus returns MFA enrollment status for the current user.
