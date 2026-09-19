@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -132,5 +134,66 @@ func TestWSSessionRegistry_ListSessions(t *testing.T) {
 		if info.ID == "" {
 			t.Error("expected non-empty ID")
 		}
+	}
+}
+
+// TestWSSessionRegistry_ConcurrentBroadcastSerializedPerSession_R840 pins the
+// per-session write serialization (#840): concurrent BroadcastToTenant and
+// SendToUser calls targeting the same session must never interleave
+// OnMessage - gorilla/websocket connections panic on concurrent writes.
+// Run with -race; the max-concurrency assertion catches interleaving even
+// without the race detector firing.
+func TestWSSessionRegistry_ConcurrentBroadcastSerializedPerSession_R840(t *testing.T) {
+	r := NewWSSessionRegistry()
+	var inside, maxInside, total atomic.Int32
+	cb := func(msg []byte) {
+		cur := inside.Add(1)
+		for {
+			old := maxInside.Load()
+			if cur <= old || maxInside.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		time.Sleep(2 * time.Millisecond) // widen the interleave window
+		total.Add(1)
+		inside.Add(-1)
+	}
+	r.Register(&WSSession{ID: "s1", TenantID: "t1", UserID: "u1", OnMessage: cb})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); r.BroadcastToTenant("t1", []byte("m")) }()
+		go func() { defer wg.Done(); r.SendToUser("u1", []byte("m")) }()
+	}
+	wg.Wait()
+
+	if got := maxInside.Load(); got != 1 {
+		t.Fatalf("expected per-session delivery serialized (max concurrency 1), got %d", got)
+	}
+	if got := total.Load(); got != 16 {
+		t.Fatalf("expected 16 deliveries, got %d", got)
+	}
+}
+
+// TestWSSessionRegistry_RegisterCap_R840 pins the registry capacity (#840):
+// Register must refuse sessions beyond defaultMaxWSSessions and accept again
+// after an Unregister frees a slot.
+func TestWSSessionRegistry_RegisterCap_R840(t *testing.T) {
+	r := NewWSSessionRegistry()
+	for i := 0; i < defaultMaxWSSessions; i++ {
+		if !r.Register(&WSSession{ID: fmt.Sprintf("s%d", i)}) {
+			t.Fatalf("register %d rejected before cap", i)
+		}
+	}
+	if r.Register(&WSSession{ID: "overflow"}) {
+		t.Fatal("expected register rejected at cap")
+	}
+	if r.Count() != defaultMaxWSSessions {
+		t.Fatalf("expected %d sessions, got %d", defaultMaxWSSessions, r.Count())
+	}
+	r.Unregister("s0")
+	if !r.Register(&WSSession{ID: "after-free"}) {
+		t.Fatal("expected register accepted after Unregister freed a slot")
 	}
 }

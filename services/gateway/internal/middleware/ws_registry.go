@@ -14,16 +14,24 @@ type WSSession struct {
 	RemoteAddr string
 	// OnMessage is called when a broadcast targets this session.
 	// The implementation writes the message to the underlying WS connection.
+	// Contract: the implementation MUST SetWriteDeadline before writing
+	// (gorilla-style) - the registry serializes calls per session but cannot
+	// enforce a deadline on a connection it does not own.
 	OnMessage func(msg []byte)
+
+	// writeMu serializes OnMessage delivery per session. gorilla/websocket
+	// connections panic on concurrent writes; two broadcasts targeting the
+	// same session must never interleave (#840, #752 precedent).
+	writeMu sync.Mutex
 }
 
 // WSSessionRegistry maintains active WebSocket connections keyed by session ID,
 // with indexes for tenant-wide and user-targeted broadcast.
 type WSSessionRegistry struct {
-	mu         sync.RWMutex
-	sessions   map[string]*WSSession        // session ID → session
-	byTenant   map[string]map[string]bool   // tenant ID → set of session IDs
-	byUser     map[string]map[string]bool   // user ID → set of session IDs
+	mu       sync.RWMutex
+	sessions map[string]*WSSession      // session ID → session
+	byTenant map[string]map[string]bool // tenant ID → set of session IDs
+	byUser   map[string]map[string]bool // user ID → set of session IDs
 }
 
 // NewWSSessionRegistry creates an empty registry.
@@ -35,10 +43,19 @@ func NewWSSessionRegistry() *WSSessionRegistry {
 	}
 }
 
-// Register adds a WebSocket session to the registry.
-func (r *WSSessionRegistry) Register(sess *WSSession) {
+// defaultMaxWSSessions caps registry growth. Without a cap, a session-leak
+// in a future wiring path would grow the registry unboundedly (#840).
+const defaultMaxWSSessions = 10000
+
+// Register adds a WebSocket session to the registry. It returns false when
+// the registry is at capacity - the session is NOT registered in that case.
+func (r *WSSessionRegistry) Register(sess *WSSession) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if len(r.sessions) >= defaultMaxWSSessions {
+		return false
+	}
 
 	r.sessions[sess.ID] = sess
 
@@ -55,6 +72,7 @@ func (r *WSSessionRegistry) Register(sess *WSSession) {
 		}
 		r.byUser[sess.UserID][sess.ID] = true
 	}
+	return true
 }
 
 // Unregister removes a session from the registry.
@@ -135,7 +153,11 @@ func (r *WSSessionRegistry) BroadcastToTenant(tenantID string, msg []byte) int {
 		sess, ok := r.sessions[id]
 		r.mu.RUnlock()
 		if ok && sess.OnMessage != nil {
+			// Per-session write serialization (#840): concurrent broadcasts
+			// hitting the same session must not interleave OnMessage calls.
+			sess.writeMu.Lock()
 			sess.OnMessage(msg)
+			sess.writeMu.Unlock()
 			delivered++
 		}
 	}
@@ -159,7 +181,10 @@ func (r *WSSessionRegistry) SendToUser(userID string, msg []byte) int {
 		sess, ok := r.sessions[id]
 		r.mu.RUnlock()
 		if ok && sess.OnMessage != nil {
+			// Per-session write serialization (#840): see BroadcastToTenant.
+			sess.writeMu.Lock()
 			sess.OnMessage(msg)
+			sess.writeMu.Unlock()
 			delivered++
 		}
 	}
