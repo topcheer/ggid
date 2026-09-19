@@ -3,12 +3,14 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -234,7 +236,14 @@ func (r *ThreatIntelRepository) CheckIndicator(ctx context.Context, tenantID uui
 		&ind.ID, &ind.TenantID, &ind.SourceID, &ind.IndicatorType, &ind.IndicatorValue,
 		&ind.Severity, &ind.Confidence, &ind.FirstSeen, &ind.LastSeen, &ind.ExpiresAt, &metaBytes)
 	if err != nil {
-		return nil, nil // no match
+		// (#sa-49 R44) ErrNoRows is a legitimate "no match"; any other error
+		// is a DB fault and must propagate. Returning nil,nil for both made
+		// the /check verdict endpoint answer "matched:false" with HTTP 200
+		// while the database was down - a fail-open on a blacklist decision.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("check indicator: %w", err)
 	}
 	if metaBytes != nil {
 		json.Unmarshal(metaBytes, &ind.Metadata)

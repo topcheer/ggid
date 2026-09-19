@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,5 +121,31 @@ func TestThreatIntelSources_SSRFIntake(t *testing.T) {
 	}
 	if w := post(`{"name":"m","source_type":"otx","api_endpoint":"file:///etc/passwd"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("non-http scheme must 400, got %d", w.Code)
+	}
+}
+
+// (#sa-49 R44) A repo error must render 503 - the historical
+// err != nil || match == nil arm answered matched:false with 200 while the
+// database was down (fail-open on a blacklist verdict).
+func TestThreatCheckResult_DBErrorIs503(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeThreatCheckResult(rec, nil, stderrors.New("db down"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("DB error must be 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"matched"`) {
+		t.Fatalf("DB error must not fabricate a matched verdict: %s", rec.Body.String())
+	}
+}
+
+// Clean no-match stays 200 matched:false (nil pool / ErrNoRows path).
+func TestThreatCheckResult_CleanNoMatchIs200False(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeThreatCheckResult(rec, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clean no-match must be 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"matched":false`) {
+		t.Fatalf("clean no-match must be matched:false, got %s", rec.Body.String())
 	}
 }

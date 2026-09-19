@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,10 +38,31 @@ func (h *Handler) StartCAEScanner(ctx context.Context, pool *pgxpool.Pool, inter
 				slog.Info("CAE: background scanner stopped")
 				return
 			case <-ticker.C:
-				h.runCAESweep(ctx, pool)
+				// (#498 R286 pattern, R44) per-iteration recover: with only
+				// the top-level recover, a single panicking sweep killed the
+				// scanner goroutine permanently - continuous access
+				// evaluation silently stopped until process restart while
+				// everything else kept running.
+				caeSweepTick(func() { h.runCAESweep(ctx, pool) })
 			}
 		}
 	}()
+}
+
+// caePanicsTotal counts recovered scanner-tick panics (ops signal + test
+// observable).
+var caePanicsTotal atomic.Int64
+
+// caeSweepTick runs one scanner sweep with per-iteration panic recovery so a
+// single panicking sweep cannot kill the CAE scanner loop.
+func caeSweepTick(sweep func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("CAE scanner tick panicked (loop continues)", "error", r)
+			caePanicsTotal.Add(1)
+		}
+	}()
+	sweep()
 }
 
 // runCAESweep queries all active sessions and evaluates each against CAP policies.
@@ -103,7 +126,13 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 
 			// Publish session revocation event for other services.
 			if h.auditPublisher != nil {
-				h.publishAuditEventWithMeta(nil, "session.cae_revoke", "success",
+				// (sa-51 R44) nil *http.Request was a guaranteed nil-deref
+				// panic inside publishAuditEventWithMeta (r.Context(),
+				// r.RemoteAddr, r.UserAgent) on the FIRST denied session -
+				// historically the exact vector that killed the scanner
+				// sweep. Synthesize a context-carrying request instead.
+				h.publishAuditEventWithMeta((&http.Request{}).WithContext(ctx),
+					"session.cae_revoke", "success",
 					"session", sessionID.String(), sessionID,
 					map[string]any{
 						"user_id":    userID,

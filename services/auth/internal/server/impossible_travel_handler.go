@@ -2,11 +2,12 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/ggid/ggid/pkg/geo"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/ggid/ggid/pkg/geo"
 	"github.com/google/uuid"
 )
 
@@ -68,7 +69,9 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 	}
 
 	var events []parsedEvent
-	for _, e := range req.LoginEvents {
+	// (#sa-49 R44) indexed: a bad/missing timestamp must be reported with the
+	// event position, not silently zero-valued.
+	for idx, e := range req.LoginEvents {
 		lat, _ := e["latitude"].(float64)
 		lon, _ := e["longitude"].(float64)
 		city, _ := e["city"].(string)
@@ -78,9 +81,24 @@ func (h *Handler) handleDetectImpossibleTravel(w http.ResponseWriter, r *http.Re
 		var ts time.Time
 		switch v := e["timestamp"].(type) {
 		case string:
-			ts, _ = time.Parse(time.RFC3339, v)
+			parsed, perr := time.Parse(time.RFC3339, v)
+			if perr != nil {
+				// (#664/#667 canon, R44) A swallowed parse error used to
+				// zero-value the timestamp: zero-ts events sorted to the
+				// front, pairs hit timeDiff <= 0 and were skipped, and the
+				// endpoint fabricated is_detected:false / "allow" - an
+				// input-format error silently flipped a risk verdict.
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("login_event[%d]: invalid RFC3339 timestamp: %q", idx, v))
+				return
+			}
+			ts = parsed
 		case float64:
 			ts = time.Unix(int64(v), 0)
+		default:
+			// Missing or non-numeric/string timestamp: same fail-open
+			// hazard as an unparseable one.
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("login_event[%d]: timestamp is required (RFC3339 string or unix seconds)", idx))
+			return
 		}
 		events = append(events, parsedEvent{
 			Latitude: lat, Longitude: lon,

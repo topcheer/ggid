@@ -155,7 +155,20 @@ func (s *HTTPServer) handleThreatIntelCheck(w http.ResponseWriter, r *http.Reque
 	}
 
 	match, err := s.threatIntelRepo.CheckIndicator(r.Context(), tenantID, req.IndicatorType, req.Indicator)
-	if err != nil || match == nil {
+	writeThreatCheckResult(w, match, err)
+}
+
+// writeThreatCheckResult renders the /check verdict. Extracted for the R44
+// regression nail: a repo error must yield 503, only a clean no-match is a
+// 200 matched:false - the historical err!=nil||match==nil arm fabricated
+// "clean" 200s while the database was down (fail-open on a blacklist
+// decision).
+func writeThreatCheckResult(w http.ResponseWriter, match *repository.ThreatIndicator, err error) {
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "threat intel check unavailable")
+		return
+	}
+	if match == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"matched": false})
 		return
 	}
