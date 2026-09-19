@@ -56,3 +56,19 @@ func TestTokenClaims_MalformedPostBody_R900(t *testing.T) {
 		t.Fatalf("expected 400 for malformed POST body, got %d", w.Code)
 	}
 }
+
+// (#901 R36) a POST body over the 1MB MaxBytesReader cap is a size
+// rejection: must be 413 (same policy as the 16KB token cap below), not a
+// misclassified 400 "invalid JSON body".
+func TestTokenClaims_PostBodyTooLarge_R36(t *testing.T) {
+	huge := `{"token":"` + strings.Repeat("a", 2<<20) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/token/claims", strings.NewReader(huge))
+	w := httptest.NewRecorder()
+	handleTokenClaims(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >1MB POST body, got %d: %s (#901 R36)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "request body too large") {
+		t.Fatalf("expected honest 'request body too large', got %s (#901 R36)", w.Body.String())
+	}
+}

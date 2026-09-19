@@ -79,3 +79,20 @@ func TestPrivilegeCreep_ScanEmptyBody_NoOp_R900(t *testing.T) {
 		t.Errorf("expected no-op message, got: %s", w.Body.String())
 	}
 }
+
+// (#901 R36) a scan body over the 1MB MaxBytesReader cap is a size
+// rejection: must be 413, not a misclassified 400 "invalid JSON body".
+func TestPrivilegeCreep_ScanBodyTooLarge_R36(t *testing.T) {
+	h := &HTTPHandler{pcRepo: &privilegeCreepRepo{}}
+	huge := `{"active_user_ids":["` + strings.Repeat("a", 2<<20) + `"]}`
+	req := tenantCtxReq(http.MethodPost, "/api/v1/identity/privilege-creep/scan", huge)
+	req.Header.Set("X-Scopes", "tenant:admin")
+	w := httptest.NewRecorder()
+	h.handlePrivilegeCreep(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >1MB scan body, got %d: %s (#901 R36)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "request body too large") {
+		t.Fatalf("expected honest 'request body too large', got %s (#901 R36)", w.Body.String())
+	}
+}

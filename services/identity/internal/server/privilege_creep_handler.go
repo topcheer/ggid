@@ -134,6 +134,13 @@ func (h *HTTPHandler) pcTriggerScan(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		// (#901 R36) MaxBytesReader overflow is a size rejection, not a
+		// parse error - classify as 413 (gateway router.go:426 canon).
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
 		// (#900 R35, #664 R56 canon) malformed JSON must be an honest 400,
 		// not a silent-success "no users to scan" - operators believed the
 		// scan ran while the payload was discarded. An empty body (io.EOF)
