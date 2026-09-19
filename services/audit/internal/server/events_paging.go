@@ -26,6 +26,10 @@ func fetchEventsPaged(ctx context.Context, svc *service.AuditService, filter dom
 		if len(events)+pageSize > maxEvents {
 			pageSize = maxEvents - len(events)
 		}
+		// NOTE (sa-48): the trim above only stays offset-aligned when
+		// maxEvents is a multiple of fetchPageSize - every caller today
+		// passes 500 or 10000. If you need a non-multiple cap, switch to
+		// page = len(events)/fetchPageSize + 1 arithmetic instead.
 		more, t, err := svc.ListEvents(ctx, filter, page, pageSize)
 		if err != nil {
 			return nil, 0, err
