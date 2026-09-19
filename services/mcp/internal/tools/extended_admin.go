@@ -64,8 +64,13 @@ var extendedAdminTools = []Tool{
 		// (#883 R75) canon oauth_clients family (route_permissions.go:64).
 		RequiredScopes: []string{"oauth_clients:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			cid, ok := argPathID(args, "client_id")
+			if !ok {
+				return nil, fmt.Errorf("client_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/oauth/clients/%s", argStr(args, "client_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/oauth/clients/%s", cid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -128,11 +133,16 @@ var extendedAdminTools = []Tool{
 		},
 		RequiredScopes: []string{"roles:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			rid, ok := argPathID(args, "role_id")
+			if !ok {
+				return nil, fmt.Errorf("role_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			body := map[string]any{
 				"permissions": argStrSlice(args, "permissions"),
 			}
 			var result any
-			if err := c.Post(ctx, fmt.Sprintf("/api/v1/roles/%s/permissions", argStr(args, "role_id")), body, &result); err != nil {
+			if err := c.Post(ctx, fmt.Sprintf("/api/v1/roles/%s/permissions", rid), body, &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -150,8 +160,13 @@ var extendedAdminTools = []Tool{
 		},
 		RequiredScopes: []string{"roles:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			rid, ok := argPathID(args, "role_id")
+			if !ok {
+				return nil, fmt.Errorf("role_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Get(ctx, fmt.Sprintf("/api/v1/roles/%s/permissions", argStr(args, "role_id")), &result); err != nil {
+			if err := c.Get(ctx, fmt.Sprintf("/api/v1/roles/%s/permissions", rid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -217,8 +232,13 @@ var extendedAdminTools = []Tool{
 		// (#882 R74) webhooks canon: delete.
 		RequiredScopes: []string{"webhooks:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			wid, ok := argPathID(args, "webhook_id")
+			if !ok {
+				return nil, fmt.Errorf("webhook_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/webhooks/%s", argStr(args, "webhook_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/webhooks/%s", wid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -287,8 +307,13 @@ var extendedAdminTools = []Tool{
 		},
 		RequiredScopes: []string{"api_keys:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			kid, ok := argPathID(args, "key_id")
+			if !ok {
+				return nil, fmt.Errorf("key_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/api-keys/%s", argStr(args, "key_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/api-keys/%s", kid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -507,7 +532,13 @@ var extendedAdminTools = []Tool{
 		RequiredScopes: []string{"orgs:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			path := "/api/v1/departments"
-			if oid := argStr(args, "org_id"); oid != "" {
+			// (#896 R32) query-injected ID: an unvalidated value appends
+			// arbitrary parameters (&) or truncates the path (#).
+			if _, exists := args["org_id"]; exists {
+				oid, ok := argPathID(args, "org_id")
+				if !ok {
+					return nil, fmt.Errorf("org_id must be a non-empty ID of letters, digits, '-' or '_'")
+				}
 				path += "?org_id=" + oid
 			}
 			var result any
@@ -532,7 +563,13 @@ var extendedAdminTools = []Tool{
 		RequiredScopes: []string{"orgs:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			path := "/api/v1/teams"
-			if oid := argStr(args, "org_id"); oid != "" {
+			// (#896 R32) query-injected ID: an unvalidated value appends
+			// arbitrary parameters (&) or truncates the path (#).
+			if _, exists := args["org_id"]; exists {
+				oid, ok := argPathID(args, "org_id")
+				if !ok {
+					return nil, fmt.Errorf("org_id must be a non-empty ID of letters, digits, '-' or '_'")
+				}
 				path += "?org_id=" + oid
 			}
 			var result any
@@ -556,7 +593,12 @@ var extendedAdminTools = []Tool{
 		RequiredScopes: []string{"users:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
 			path := "/api/v1/users/export"
+			// (#896 R32) whitelist the format enum before it reaches the
+			// query string.
 			if f := argStr(args, "format"); f != "" {
+				if f != "csv" && f != "json" {
+					return nil, fmt.Errorf("format must be csv or json")
+				}
 				path += "?format=" + f
 			}
 			var result any

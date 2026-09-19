@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -74,6 +75,14 @@ func (c *Client) do(ctx context.Context, method, path string, body, result any) 
 			return fmt.Errorf("marshal body: %w", err)
 		}
 		bodyReader = bytes.NewReader(data)
+	}
+
+	// (#896 R32) Defense-in-depth: tools validate path-injected IDs via
+	// argPathID, but a future tool that forgets must fail loudly here
+	// instead of sending dot-segment/separator-mangled paths to the
+	// gateway, whose RBAC judges the raw path.
+	if strings.Contains(path, "..") || strings.ContainsAny(path, " #\\") {
+		return fmt.Errorf("invalid request path %q: rejected by safety check", path)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)

@@ -22,8 +22,13 @@ var adminTools = []Tool{
 		},
 		RequiredScopes: []string{"users:delete"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/users/%s", argStr(args, "user_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/users/%s", uid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -47,6 +52,11 @@ var adminTools = []Tool{
 		},
 		RequiredScopes: []string{"users:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			body := map[string]any{}
 			for _, k := range []string{"display_name", "email", "phone", "status", "locale", "timezone"} {
 				if v, ok := args[k]; ok {
@@ -54,7 +64,7 @@ var adminTools = []Tool{
 				}
 			}
 			var result any
-			if err := c.Patch(ctx, fmt.Sprintf("/api/v1/users/%s", argStr(args, "user_id")), body, &result); err != nil {
+			if err := c.Patch(ctx, fmt.Sprintf("/api/v1/users/%s", uid), body, &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -98,8 +108,13 @@ var adminTools = []Tool{
 		},
 		RequiredScopes: []string{"roles:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			rid, ok := argPathID(args, "role_id")
+			if !ok {
+				return nil, fmt.Errorf("role_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/roles/%s", argStr(args, "role_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/roles/%s", rid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -118,8 +133,17 @@ var adminTools = []Tool{
 		},
 		RequiredScopes: []string{"roles:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected IDs: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
+			rid, ok := argPathID(args, "role_id")
+			if !ok {
+				return nil, fmt.Errorf("role_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/users/%s/roles/%s", argStr(args, "user_id"), argStr(args, "role_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/users/%s/roles/%s", uid, rid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -137,8 +161,13 @@ var adminTools = []Tool{
 		},
 		RequiredScopes: []string{"policies:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			pid, ok := argPathID(args, "policy_id")
+			if !ok {
+				return nil, fmt.Errorf("policy_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/policies/%s", argStr(args, "policy_id")), &result); err != nil {
+			if err := c.Delete(ctx, fmt.Sprintf("/api/v1/policies/%s", pid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil

@@ -42,8 +42,13 @@ var userTools = []Tool{
 		},
 		RequiredScopes: []string{"users:read"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Get(ctx, fmt.Sprintf("/api/v1/users/%s", argStr(args, "user_id")), &result); err != nil {
+			if err := c.Get(ctx, fmt.Sprintf("/api/v1/users/%s", uid), &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -89,8 +94,13 @@ var userTools = []Tool{
 		},
 		RequiredScopes: []string{"users:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Post(ctx, fmt.Sprintf("/api/v1/users/%s/lock", argStr(args, "user_id")), nil, &result); err != nil {
+			if err := c.Post(ctx, fmt.Sprintf("/api/v1/users/%s/lock", uid), nil, &result); err != nil {
 				return nil, err
 			}
 			return result, nil
@@ -108,8 +118,13 @@ var userTools = []Tool{
 		},
 		RequiredScopes: []string{"users:write"},
 		Handler: func(ctx context.Context, c *client.Client, args map[string]any) (any, error) {
+			// (#896 R32) path-injected ID: validate before assembly.
+			uid, ok := argPathID(args, "user_id")
+			if !ok {
+				return nil, fmt.Errorf("user_id must be a non-empty ID of letters, digits, '-' or '_'")
+			}
 			var result any
-			if err := c.Post(ctx, fmt.Sprintf("/api/v1/users/%s/unlock", argStr(args, "user_id")), nil, &result); err != nil {
+			if err := c.Post(ctx, fmt.Sprintf("/api/v1/users/%s/unlock", uid), nil, &result); err != nil {
 				return nil, err
 			}
 			return result, nil

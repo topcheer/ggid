@@ -3,6 +3,7 @@ package authprovider
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/ggid/ggid/pkg/auth/multihash"
 	"github.com/ggid/ggid/pkg/crypto"
@@ -111,7 +112,14 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*A
 	// asynchronously. This fires regardless of which verifier matched.
 	if p.rehashCb != nil && multihash.NeedsRehash(lc.PasswordHash) {
 		format := multihash.DetectFormat(lc.PasswordHash)
+		// (#897 R32) Detach from the request lifecycle: net/http cancels
+		// r.Context() the moment the login handler returns, which raced
+		// this async DB write into "context canceled" (same failure mode
+		// as jml_engine.go #55 R28). Values survive; a timeout bounds the
+		// detached write.
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		go func() {
+			defer cancel()
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("rehash callback panicked",
@@ -124,7 +132,7 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*A
 				"user_id", lc.UserID,
 				"old_format", format,
 				"new_format", "argon2id")
-			p.rehashCb(ctx, lc.UserID, creds.Password, lc.PasswordHash)
+			p.rehashCb(bgCtx, lc.UserID, creds.Password, lc.PasswordHash)
 		}()
 	}
 

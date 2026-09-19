@@ -4,6 +4,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/ggid/ggid/services/mcp/internal/client"
@@ -120,6 +121,33 @@ func argStr(args map[string]any, key string) string {
 	return ""
 }
 
+// argPathID extracts an ID arg destined for URL path interpolation and
+// validates its charset. (#896 R32) Raw argStr values were concatenated
+// into gateway request paths, so a crafted value ("../users/<uuid>",
+// "x?admin=1", "a#b") rewrote the outbound route past the tool's
+// scope-declared surface: gateway RBAC judges the raw path, and the
+// query/fragment forms inject parameters with no privilege at all.
+// The allowlist charset [A-Za-z0-9_-] admits UUIDs and opaque IDs while
+// making dot-segment, separator, and escape injection impossible.
+func argPathID(args map[string]any, key string) (string, bool) {
+	v, ok := args[key]
+	if !ok {
+		return "", false
+	}
+	s := fmt.Sprintf("%v", v)
+	if s == "" || len(s) > 128 {
+		return "", false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return "", false
+		}
+	}
+	return s, true
+}
+
 // argAny extracts an arg with a default value.
 func argAny(args map[string]any, key string, def any) any {
 	if v, ok := args[key]; ok {
@@ -145,13 +173,22 @@ func argStrSlice(args map[string]any, key string) []string {
 	return nil
 }
 
-// argInt extracts an int arg.
+// argInt extracts an int arg. (#896 R32) Out-of-range, non-finite, or
+// fractional numerics fall back to def: float64 values beyond int range
+// convert to implementation-defined saturating results, and negatives
+// flowed into page/limit query strings unvalidated.
 func argInt(args map[string]any, key string, def int) int {
 	if v, ok := args[key]; ok {
 		switch n := v.(type) {
 		case float64:
+			if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 1e9 || n != math.Trunc(n) {
+				return def
+			}
 			return int(n)
 		case int:
+			if n < 0 || n > 1e9 {
+				return def
+			}
 			return n
 		}
 	}

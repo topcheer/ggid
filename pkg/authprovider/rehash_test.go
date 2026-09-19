@@ -95,6 +95,60 @@ func TestCorruptedHashReturnsErrInternal(t *testing.T) {
 	}
 }
 
+// TestRehashCtxSurvivesRequestCancellation (#897 R32) verifies that the
+// rehash goroutine detaches from the request lifecycle: net/http cancels
+// r.Context() the moment the login handler returns, which raced the async
+// DB write into "context canceled". The callback ctx must stay usable
+// after the request ctx is canceled.
+func TestRehashCtxSurvivesRequestCancellation(t *testing.T) {
+	pw := "testpw-rehash-cancel"
+	bcryptHash, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
+
+	store := &mockCredentialStore{
+		credential: &LocalCredential{
+			UserID:       uuid.New(),
+			Username:     "rehash-cancel-user",
+			Status:       "active",
+			PasswordHash: string(bcryptHash),
+		},
+	}
+
+	ctx, cancel := context.WithCancel(localCtx(t))
+	defer cancel()
+
+	var cbCtxErr error
+	done := make(chan struct{})
+	provider := NewLocalProvider(store)
+	provider.SetRehashCallback(func(cbCtx context.Context, _ uuid.UUID, _, _ string) {
+		defer close(done)
+		// Simulate the login handler returning (and net/http canceling
+		// the request ctx) while the rehash work is still in flight.
+		cancel()
+		select {
+		case <-cbCtx.Done():
+			cbCtxErr = cbCtx.Err()
+		case <-time.After(100 * time.Millisecond):
+			cbCtxErr = nil // still alive: detached from the request ctx
+		}
+	})
+
+	if _, err := provider.Authenticate(ctx, Credentials{
+		Username: "rehash-cancel-user",
+		Password: pw,
+	}); err != nil {
+		t.Fatalf("authentication failed: %v", err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rehash callback was not invoked")
+	}
+	if cbCtxErr != nil {
+		t.Errorf("rehash ctx must survive request cancellation, got: %v", cbCtxErr)
+	}
+}
+
 // TestArgon2idNoRehash verifies that Argon2id hashes do NOT trigger rehash.
 func TestArgon2idNoRehash(t *testing.T) {
 	pw := "testpw-argon-norehash"
