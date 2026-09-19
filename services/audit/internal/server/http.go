@@ -1386,10 +1386,27 @@ func getIntegritySecret() []byte {
 			return
 		}
 		if os.Getenv("GGID_AUDIT_INTEGRITY_ALLOW_INSECURE_DEFAULT") == "true" {
+			// SECURITY (#527 R304): opt-in insecure default must not be
+			// silent — tamper-evidence silently downgraded to a
+			// publicly-known key is indistinguishable from a healthy
+			// deployment. Loud first-use warning; behavior unchanged.
+			warnInsecureIntegrityDefault()
 			integritySecretKey = []byte("ggid-audit-integrity-key-v1") // dev/test only
 		}
 	})
 	return integritySecretKey
+}
+
+// warnInsecureIntegrityDefault (#527 R304): loud first-use warning when the
+// opt-in insecure HMAC default arms the tamper-evidence chain with a
+// publicly-known key. An operator who sets the flag in production must not
+// mistake a silently-downgraded chain for a healthy one. Extracted from
+// getIntegritySecret's sync.Once for testability; behavior unchanged.
+func warnInsecureIntegrityDefault() {
+	slog.Error("audit integrity verification armed with the INSECURE hardcoded default key " +
+		"(GGID_AUDIT_INTEGRITY_ALLOW_INSECURE_DEFAULT=true): tamper-evidence is forgeable by " +
+		"anyone with the source. Set GGID_AUDIT_INTEGRITY_KEY (or AUDIT_HASH_CHAIN_SECRET) " +
+		"in production deployments.")
 }
 
 func (s *HTTPServer) handleVerifyIntegrity(w http.ResponseWriter, r *http.Request) {
