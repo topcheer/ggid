@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"strings"
@@ -124,7 +125,17 @@ func (ps *PasswordService) CheckHistory(ctx context.Context, tenantID, userID uu
 	for _, entry := range history {
 		match, err := crypto.VerifyPassword(newPassword, entry.Secret)
 		if err != nil {
-			continue // skip malformed entries
+			// (#R50, sa-69 P2 ledger #5) Malformed entry: unknown hash format
+			// (e.g. plaintext or foreign format written directly to
+			// credentials.secret by bulk import) that later rotated into history.
+			// Silently skipping it let a user reuse that exact old value verbatim
+			// - the very reuse the policy exists to block. Fall back to
+			// constant-time equality: only an exact stored-value match is
+			// blocked; well-formed entries below still verify via argon2id/bcrypt.
+			if subtle.ConstantTimeCompare([]byte(entry.Secret), []byte(newPassword)) == 1 {
+				return ErrPasswordReused
+			}
+			continue
 		}
 		if match {
 			return ErrPasswordReused

@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -225,7 +227,20 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 				continue
 			}
 			baseline, err := r.GetBaseline(ctx, tenantID, roleID)
-			if err != nil || baseline == nil {
+			if err != nil {
+				// (#R50, sa-69 P2 ledger #2) GetBaseline folds ErrNoRows and real
+				// DB failures into the same error. Previously BOTH were cached as
+				// "no baseline" and skipped: a transient DB fault mid-scan made
+				// every permission of the affected roles count as excess → false
+				// high-severity alerts for all their users, with zero observability.
+				// Now: no baseline row is a legitimate skip; anything else aborts.
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return 0, fmt.Errorf("privilege creep scan: load baseline for role %s: %w", roleID, err)
+				}
+				baselineCache[roleID] = nil
+				continue
+			}
+			if baseline == nil {
 				baselineCache[roleID] = nil
 				continue
 			}
