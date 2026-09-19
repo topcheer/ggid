@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/services/org/internal/domain"
 	"github.com/google/uuid"
 
@@ -74,7 +75,10 @@ func (r *DeptRepository) Create(ctx context.Context, dept *domain.Department, te
 	// (was a same-row tautological subquery).
 	_, err = tx.Exec(ctx, `UPDATE departments SET path = $2::ltree WHERE id = $1 AND tenant_id = $3`, dept.ID, dept.Path, tenantID)
 	if err != nil {
-		return fmt.Errorf("update dept path: %w", err)
+		// (#907 R39) typed error so the write-arm failure reaches
+		// writeServiceError's log path; was a bare fmt.Errorf whose cause
+		// was unreachable from both the response and the server log.
+		return errors.Wrap(errors.ErrInternal, "update dept path", err)
 	}
 	return tx.Commit(ctx)
 }
@@ -144,7 +148,10 @@ func (r *DeptRepository) UpdatePathPrefix(ctx context.Context, oldPrefix, newPre
 		UPDATE departments SET path = text2ltree(replace(path::text, $1, $2))
 		WHERE path <@ $1::ltree`, oldPrefix, newPrefix)
 	if err != nil {
-		return fmt.Errorf("update path prefix: %w", err)
+		// (#907 R39) same as the Create path-fix arm: typed error keeps the
+		// DB cause reachable for logging (Exec never returns ErrNoRows, so
+		// mapErr's NotFound branch would be dead code here - Wrap is exact).
+		return errors.Wrap(errors.ErrInternal, "update path prefix", err)
 	}
 	return nil
 }

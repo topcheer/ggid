@@ -1334,3 +1334,39 @@ func TestMembershipService_Invite_GenericRepoErrorStillWrapped_R849(t *testing.T
 		t.Fatalf("generic failure must wrap into ErrInternal, got %T %v", err, err)
 	}
 }
+
+// (#906 R39) repo maps a missing parent to NotFound (mapErr) - DeptService.Create
+// used to flatten it into ErrInternal (500). Must pass through as 404 semantics
+// (#849 Invite-family fix; the dept arm was missed).
+func TestDeptService_Create_NotFoundPassthrough_R906(t *testing.T) {
+	repo := &mockDeptRepo{err: ggiderrors.NotFound("department (parent)", uuid.New().String())}
+	svc := NewDeptService(repo)
+
+	_, err := svc.Create(context.Background(), &domain.Department{
+		Name: "Eng", OrgID: uuid.New(),
+	}, uuid.New())
+	if err == nil {
+		t.Fatal("expected NotFound from missing-parent path")
+	}
+	ge, ok := err.(*ggiderrors.GGIDError)
+	if !ok {
+		t.Fatalf("error must stay a *GGIDError (404 semantics), got %T: %v", err, err)
+	}
+	if ge.Code != ggiderrors.ErrNotFound {
+		t.Fatalf("code must be ErrNotFound, got %v", ge.Code)
+	}
+}
+
+// (#906 R39) non-NotFound repo errors must still wrap into ErrInternal.
+func TestDeptService_Create_GenericRepoErrorStillWrapped_R906(t *testing.T) {
+	repo := &mockDeptRepo{err: errors.New("connection refused")}
+	svc := NewDeptService(repo)
+
+	_, err := svc.Create(context.Background(), &domain.Department{
+		Name: "Eng", OrgID: uuid.New(),
+	}, uuid.New())
+	ge, ok := err.(*ggiderrors.GGIDError)
+	if !ok || ge.Code != ggiderrors.ErrInternal {
+		t.Fatalf("generic failure must wrap into ErrInternal, got %T %v", err, err)
+	}
+}

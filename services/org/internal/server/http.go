@@ -1875,6 +1875,13 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {
+	// (#907 R39) responses stay sanitized (WriteAPIError flattens unknown
+	// errors to "internal server error"), so for ErrInternal this log is the
+	// only place the DB failure cause (constraint/deadlock/connection)
+	// survives. Business 4xx paths stay quiet.
+	if ge, ok := errors.AsGGIDError(err); !ok || ge.Code == errors.ErrInternal {
+		log.Printf("org: service error: %v", err)
+	}
 	errors.WriteAPIError(w, err, "")
 }
 

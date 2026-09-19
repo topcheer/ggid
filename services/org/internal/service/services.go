@@ -238,6 +238,12 @@ func (s *DeptService) Create(ctx context.Context, dept *domain.Department, tenan
 		return nil, errors.InvalidArgument("department name is required")
 	}
 	if err := s.repo.Create(ctx, dept, tenantID); err != nil {
+		// (#906 R39) the repo maps a missing parent to NotFound via mapErr -
+		// preserve the 404 semantics instead of flattening it into a 500
+		// (#849 Invite-family fix; the dept arm was missed).
+		if ne, ok := err.(*errors.GGIDError); ok && ne.Code == errors.ErrNotFound {
+			return nil, ne
+		}
 		return nil, errors.Wrap(errors.ErrInternal, "create department", err)
 	}
 	return dept, nil
