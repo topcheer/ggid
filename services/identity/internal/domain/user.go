@@ -84,21 +84,27 @@ type UpdateUserInput struct {
 
 // ListUsersFilter holds query parameters for listing users.
 type ListUsersFilter struct {
-	TenantID        uuid.UUID
-	Search          string     // matches username or email (ILIKE)
-	UsernameExact   string     // (#133) exact username match (unique index point query)
-	EmailExact      string     // (#133) exact email match (unique index point query)
-	Status          *UserStatus
-	CreatedAfter    *time.Time // filter: users created after this time
-	CreatedBefore   *time.Time // filter: users created before this time
-	LastLoginAfter  *time.Time // filter: users who logged in after this time
-	OrgID           *uuid.UUID // filter: users in this org
-	RoleID          *uuid.UUID // filter: users with this role
-	ExternalID      string     // SCIM: filter by externalId
-	PageSize        int
-	Offset          int
-	SortBy          string // username, email, created_at, last_login_at
-	SortDesc        bool
+	TenantID       uuid.UUID
+	Search         string // matches username or email (ILIKE)
+	UsernameExact  string // (#133) exact username match (unique index point query)
+	EmailExact     string // (#133) exact email match (unique index point query)
+	Status         *UserStatus
+	CreatedAfter   *time.Time // filter: users created after this time
+	CreatedBefore  *time.Time // filter: users created before this time
+	LastLoginAfter *time.Time // filter: users who logged in after this time
+	OrgID          *uuid.UUID // filter: users in this org
+	RoleID         *uuid.UUID // filter: users with this role
+	ExternalID     string     // SCIM: filter by externalId
+	PageSize       int
+	Offset         int
+	SortBy         string // username, email, created_at, last_login_at
+	SortDesc       bool
+	// (#827 R40) keyset cursor: rows strictly after (CursorCreatedAt,
+	// CursorID) in the (created_at ASC, id ASC) stable total order.
+	// Honored only for the default created_at-ASC sort; other shapes
+	// keep OFFSET paging.
+	CursorCreatedAt *time.Time
+	CursorID        uuid.UUID
 }
 
 // ListUsersResult holds paginated results.

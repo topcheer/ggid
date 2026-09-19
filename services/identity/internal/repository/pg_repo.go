@@ -347,13 +347,27 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		argIdx++
 	}
 
+	// (#827 R40) keyset cursor: strictly after (created_at, id) in the
+	// stable total order (#373 R179 id tiebreak). Honored only for the
+	// default created_at-ASC shape (the export loop's sort); other sorts
+	// keep OFFSET paging. idx_users_created_at backs the seek.
+	if filter.CursorCreatedAt != nil && (filter.SortBy == "" || filter.SortBy == "created_at") && !filter.SortDesc {
+		where = append(where, fmt.Sprintf("(created_at, id) > ($%d::timestamptz, $%d::uuid)", argIdx, argIdx+1))
+		args = append(args, *filter.CursorCreatedAt, filter.CursorID)
+		argIdx += 2
+	}
+
 	whereClause := strings.Join(where, " AND ")
 
-	// Count total.
-	countQuery := fmt.Sprintf("SELECT count(*) FROM users WHERE %s", whereClause)
-	var total int
-	if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "count users", err)
+	// Count total. Skipped in keyset mode (#827 R40): the export loop
+	// pages to exhaustion and never reads Total, and the per-page count(*)
+	// is a full scan - at 1k pages that is half the N^2 cost being fixed.
+	total := 0
+	if filter.CursorCreatedAt == nil {
+		countQuery := fmt.Sprintf("SELECT count(*) FROM users WHERE %s", whereClause)
+		if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+			return nil, ggiderrors.Wrap(ggiderrors.ErrInternal, "count users", err)
+		}
 	}
 
 	// Build ORDER BY.
@@ -404,7 +418,15 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		Users: users,
 		Total: total,
 	}
-	if filter.Offset+pageSize < total {
+	if filter.CursorCreatedAt != nil {
+		// (#827 R40) keyset mode: NextOffset is only a has-more signal
+		// (the exact offset is unknowable without the skipped count). A
+		// full page claims "more"; the final short page - or one extra
+		// empty fetch when the total divides evenly - signals stop via 0.
+		if len(users) == pageSize {
+			result.NextOffset = pageSize
+		}
+	} else if filter.Offset+pageSize < total {
 		result.NextOffset = filter.Offset + pageSize
 	}
 

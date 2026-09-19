@@ -1662,11 +1662,18 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 	// (#827 R48) the export previously buffered EVERY page into one slice
 	// (100k users = 30-60MB, doubled transiently for the json map build)
 	// before writing anything. Stream per page instead: constant memory,
-	// partial results still hit the client early. The OFFSET pagination
-	// itself remains (keyset needs a repo cursor - tracked leg).
+	// partial results still hit the client early.
+	// (#827 R40) OFFSET paging replaced by a keyset cursor: each page
+	// starts strictly after the previous page's last (created_at, id) -
+	// a constant index seek per page instead of O(offset) skipped rows
+	// (1e5 users was ~50M cumulative row visits), and deep pages no
+	// longer shift under concurrent writes. See pg_repo ListUsers.
 	const exportPageSize = 100  // pg_repo's hard cap per call
 	const exportHardLimit = 1e5 // bound time for very large tenants
 	total := 0
+
+	// keyset cursor state; nil cursor = first page from the top.
+	curCreatedAt, curID := (*time.Time)(nil), uuid.UUID{}
 
 	switch format {
 	case "csv":
@@ -1681,9 +1688,11 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 			}
 			return s
 		}
-		for offset := 0; ; offset += exportPageSize {
+		for {
 			result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
-				PageSize: exportPageSize, Offset: offset,
+				PageSize:        exportPageSize,
+				CursorCreatedAt: curCreatedAt,
+				CursorID:        curID,
 			})
 			if err != nil {
 				writeServiceError(w, err)
@@ -1703,6 +1712,10 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 					u.CreatedAt.Format(time.RFC3339),
 				})
 			}
+			if n := len(result.Users); n > 0 {
+				last := result.Users[n-1]
+				curCreatedAt, curID = &last.CreatedAt, last.ID
+			}
 			wr.Flush()
 			total += len(result.Users)
 			if result.NextOffset == 0 || total >= exportHardLimit {
@@ -1716,9 +1729,11 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Disposition", `attachment; filename="users_export.json"`)
 		io.WriteString(w, `{"users":[`)
 		first := true
-		for offset := 0; ; offset += exportPageSize {
+		for {
 			result, err := h.svc.ListUsers(ctx, &domain.ListUsersFilter{
-				PageSize: exportPageSize, Offset: offset,
+				PageSize:        exportPageSize,
+				CursorCreatedAt: curCreatedAt,
+				CursorID:        curID,
 			})
 			if err != nil {
 				writeServiceError(w, err)
@@ -1744,6 +1759,10 @@ func (h *HTTPHandler) handleExportUsers(w http.ResponseWriter, r *http.Request) 
 				}
 				first = false
 				w.Write(b)
+			}
+			if n := len(result.Users); n > 0 {
+				last := result.Users[n-1]
+				curCreatedAt, curID = &last.CreatedAt, last.ID
 			}
 			total += len(result.Users)
 			if result.NextOffset == 0 || total >= exportHardLimit {
