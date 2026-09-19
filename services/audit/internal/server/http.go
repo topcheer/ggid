@@ -175,6 +175,23 @@ func (s *HTTPServer) StartRetentionCleanup(ctx context.Context, interval time.Du
 					s.retention.lastRun = time.Now().UTC()
 					s.retention.lastDeleted = deleted
 					s.retention.mu.Unlock()
+					// (#923 R46) api_usage_log retention: migration 048 promised
+					// "retain 30 days (audit service retention job handles
+					// deletion)" but no DELETE was ever wired — the table grows
+					// unbounded (100 rps ≈ 8.6M rows/day → 3.15B+/year) and the
+					// (tenant_id, created_at) index bloats with it. Same tick,
+					// separate knob (usage rows are ~1000x audit events).
+					usageDays := 30
+					if v := os.Getenv("GGID_USAGE_RETENTION_DAYS"); v != "" {
+						if n, perr := strconv.Atoi(v); perr == nil && n > 0 {
+							usageDays = n
+						}
+					}
+					if uDeleted, uErr := s.cleanupOldUsage(ctx, usageDays); uErr != nil {
+						slog.Error("usage retention cleanup failed", "error", uErr)
+					} else if uDeleted > 0 {
+						slog.Info("api_usage_log retention", "deleted", uDeleted, "retention_days", usageDays)
+					}
 				}()
 			}
 		}

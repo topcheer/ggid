@@ -358,3 +358,26 @@ func (s *HTTPServer) handleUsageDispatch(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
+
+// cleanupOldUsage enforces api_usage_log retention (#923 R46): migration 048
+// promised "retain 30 days (audit service retention job handles deletion)"
+// but no DELETE was ever wired, so the table (written once per authenticated
+// gateway request) grew unbounded — 100 rps ≈ 8.6M rows/day → 3.15B+/year —
+// dragging the (tenant_id, created_at DESC) index and every dashboard
+// aggregation with it. Called from the same retention tick as
+// CleanupOldEvents; rows have no hash chain so a plain cutoff DELETE is safe.
+func (s *HTTPServer) cleanupOldUsage(ctx context.Context, retentionDays int) (int64, error) {
+	if s.pool == nil {
+		return 0, nil // in-memory mode (tests / pool-less deployments)
+	}
+	if retentionDays <= 0 {
+		retentionDays = 30
+	}
+	before := time.Now().UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	ct, err := s.pool.Exec(ctx,
+		`DELETE FROM api_usage_log WHERE created_at < $1`, before)
+	if err != nil {
+		return 0, err
+	}
+	return ct.RowsAffected(), nil
+}
