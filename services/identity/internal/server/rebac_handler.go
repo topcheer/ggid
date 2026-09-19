@@ -110,6 +110,13 @@ func (h *HTTPHandler) rebacWriteTuple(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#904 R38) propagate the write: drop cached check results for this
+	// object so grant/revoke decisions are visible immediately instead of
+	// riding out the 60s TTL (negative cache included).
+	if h.rebacCache != nil {
+		h.rebacCache.InvalidateOnWrite(r.Context(), tc.TenantID.String(), req.Namespace, req.Object)
+	}
+
 	writeJSON(w, http.StatusCreated, tuple)
 }
 
@@ -158,6 +165,12 @@ func (h *HTTPHandler) rebacDeleteTuple(w http.ResponseWriter, r *http.Request) {
 	if err := h.rebacRepo.DeleteTuple(r.Context(), tc.TenantID, req.Namespace, req.Object, req.Relation, req.Subject); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to delete tuple")
 		return
+	}
+
+	// (#904 R38) same propagation contract as the write arm: a revoke must
+	// not keep serving stale allowed=true from the cache.
+	if h.rebacCache != nil {
+		h.rebacCache.InvalidateOnWrite(r.Context(), tc.TenantID.String(), req.Namespace, req.Object)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

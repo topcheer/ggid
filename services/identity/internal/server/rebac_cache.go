@@ -62,20 +62,32 @@ func (c *rebacCache) CheckWithCache(ctx context.Context, req CheckRequest) Check
 }
 
 // InvalidateOnWrite clears cached check results when tuples change.
-// Called by WriteTuple/DeleteTuple.
+// Called by WriteTuple/DeleteTuple (#904 R38 - the call sites live in
+// rebacWriteTuple/rebacDeleteTuple after a successful repo write).
 func (c *rebacCache) InvalidateOnWrite(ctx context.Context, tenantID, ns, obj string) {
 	if c.rdb == nil {
 		return
 	}
-	// Delete all cached checks for this object (wildcard pattern).
-	pattern := fmt.Sprintf("ggid:rebac:%s:%s:%s#*", tenantID, ns, obj)
-	iter := c.rdb.Scan(ctx, 0, pattern, 100).Iterator()
-	var keys []string
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
+	// Delete all cached checks for this object. Two key families share the
+	// object scope: per-check results (#*) and the direct-subjects set (ds:).
+	for _, pattern := range invalidatePatterns(tenantID, ns, obj) {
+		iter := c.rdb.Scan(ctx, 0, pattern, 100).Iterator()
+		var keys []string
+		for iter.Next(ctx) {
+			keys = append(keys, iter.Val())
+		}
+		if len(keys) > 0 {
+			c.rdb.Del(ctx, keys...)
+		}
 	}
-	if len(keys) > 0 {
-		c.rdb.Del(ctx, keys...)
+}
+
+// invalidatePatterns returns the Redis SCAN patterns covering every cache
+// key family scoped to one (tenant, namespace, object).
+func invalidatePatterns(tenantID, ns, obj string) []string {
+	return []string{
+		fmt.Sprintf("ggid:rebac:%s:%s:%s#*", tenantID, ns, obj),
+		fmt.Sprintf("ggid:rebac:ds:%s:%s:%s:*", tenantID, ns, obj),
 	}
 }
 
