@@ -32,6 +32,15 @@ func (h *HTTPHandler) handleReBACSyncRBAC(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// SECURITY (#908 R40): RBAC→ReBAC sync writes authorization tuples -
+	// the same privilege primitive as the tuple write/delete gate (#207
+	// R81, rebac_handler.go). The stub has no write path yet, but the
+	// gate must land before the policy-service integration does.
+	if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")

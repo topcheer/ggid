@@ -30,6 +30,11 @@ func TestSDJWTAndBulkImport_AdminGate(t *testing.T) {
 		{"import-async", "/api/v1/identity/users/import-async/create",
 			`{"users":[]}`,
 			h.handleImportAsync},
+		// (#908 R40) sync-rbac writes ReBAC tuples (once the policy-service
+		// leg lands) - same privilege primitive as tuples, must be gated.
+		{"rebac-sync", "/api/v1/identity/rebac/sync-rbac",
+			`{}`,
+			h.handleReBACSyncRBAC},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
