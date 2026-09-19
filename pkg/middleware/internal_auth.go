@@ -2,9 +2,11 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -22,9 +24,19 @@ const (
 	InternalAuthHeaderTimestamp = "X-Internal-Timestamp"
 	// InternalAuthHeaderSignature is the HMAC-SHA256 signature.
 	InternalAuthHeaderSignature = "X-Internal-Signature"
+	// InternalAuthHeaderSignatureV2 is the body-bound HMAC-SHA256 signature
+	// (R47 strict binding; only verified when StrictBodyBinding is set).
+	InternalAuthHeaderSignatureV2 = "X-Internal-Signature-V2"
+	// InternalAuthHeaderBodyDigest carries the SHA-256 hex digest of the
+	// request body that the V2 signature binds.
+	InternalAuthHeaderBodyDigest = "X-Internal-Body-Digest"
 
 	// defaultReplayWindow is the max time skew allowed (seconds).
 	defaultReplayWindow = 120
+
+	// strictBodyCap bounds body buffering for digest computation on both the
+	// sign and verify sides; internal service-to-service JSON stays far below.
+	strictBodyCap = 10 << 20
 )
 
 // InternalAuthConfig configures the internal auth middleware.
@@ -33,6 +45,14 @@ type InternalAuthConfig struct {
 	PrevSecret   []byte   // optional, for key rotation
 	ReplayWindow int64    // seconds; defaults to 120
 	Whitelist    []string // paths that skip internal auth
+	// StrictBodyBinding (R47) additionally requires the X-Internal-Signature-V2
+	// + X-Internal-Body-Digest pair and verifies the V2 signature over the
+	// v1 domain PLUS the body digest. This closes the same-path body-swap
+	// replay inside the 120s window (R45 sa-54 P2). Opt-in because rolling it
+	// out requires every signer to call SignInternalRequestStrict first;
+	// SignInternalRequestStrict emits BOTH signatures so mixed fleets verify
+	// during the rollout (legacy verifiers use V1, strict ones require V2).
+	StrictBodyBinding bool
 }
 
 // LoadInternalSecret loads the internal auth secret from env vars.
@@ -155,6 +175,19 @@ func InternalAuth(cfg InternalAuthConfig) func(http.Handler) http.Handler {
 			// hardening) the identity headers are bound too so a captured
 			// signature cannot be replayed with a swapped X-User-ID.
 			payload := relayPayloadFromReq(service, tsStr, reqID, r)
+
+			// (#R47) strict body binding: within the replay window a captured
+			// V1 signature could be replayed against the SAME method+path with
+			// a DIFFERENT body. Strict mode requires the V2 signature whose
+			// domain includes the SHA-256 digest of the received body, so any
+			// body swap (or digest-header forgery) fails verification.
+			if cfg.StrictBodyBinding {
+				if !verifyStrictBodyBinding(w, r, cfg, payload) {
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 
 			// Try current secret, then prev.
 			if !verifyHMAC(cfg.Secret, payload, sigHex) {
@@ -510,4 +543,80 @@ func relaySignatureValid(cfg InternalAuthConfig, r *http.Request) bool {
 
 func SignRelayRequest(req *http.Request, secret []byte) {
 	SignInternalRequest(req, RelayServiceName, secret)
+}
+
+// SignInternalRequestStrict signs an outbound internal request with BOTH the
+// legacy V1 signature (method+path+identity headers) and the V2 body-bound
+// signature (V1 domain + SHA-256 body digest). Legacy verifiers keep working
+// from V1 during a mixed-version rollout; verifiers with StrictBodyBinding
+// require the V2 pair. Bodies larger than strictBodyCap fall back to V1-only
+// with a warning (streaming uploads should not go through internal JSON
+// endpoints anyway).
+func SignInternalRequestStrict(req *http.Request, serviceName string, secret []byte) {
+	if len(secret) == 0 || req == nil {
+		return
+	}
+	// Buffer the body first (restored below) so the digest covers the exact
+	// bytes the verifier will re-read.
+	var body []byte
+	if req.Body != nil {
+		buf, err := io.ReadAll(io.LimitReader(req.Body, strictBodyCap+1))
+		if err != nil || len(buf) > strictBodyCap {
+			log.Printf("WARNING: SignInternalRequestStrict: body unavailable or over cap (%d) - signing V1 only for %s %s", strictBodyCap, req.Method, req.URL.Path)
+			req.Body = io.NopCloser(bytes.NewReader(buf))
+			SignInternalRequest(req, serviceName, secret)
+			return
+		}
+		body = buf
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	SignInternalRequest(req, serviceName, secret) // sets service/ts/V1 headers
+	tsStr := req.Header.Get(InternalAuthHeaderTimestamp)
+	reqID := req.Header.Get("X-Request-ID")
+	digest := hex.EncodeToString(sha256Sum(body))
+	payloadV2 := relayPayloadFromReq(serviceName, tsStr, reqID, req) + "|" + digest
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(payloadV2))
+	req.Header.Set(InternalAuthHeaderBodyDigest, digest)
+	req.Header.Set(InternalAuthHeaderSignatureV2, hex.EncodeToString(mac.Sum(nil)))
+}
+
+// verifyStrictBodyBinding enforces the V2 signature pair: the digest header
+// must match the received body (constant-time) and the V2 HMAC over the v1
+// payload + digest must verify against the current or previous secret. The
+// body is fully restored for the downstream handler.
+func verifyStrictBodyBinding(w http.ResponseWriter, r *http.Request, cfg InternalAuthConfig, payloadV1 string) bool {
+	sigV2 := r.Header.Get(InternalAuthHeaderSignatureV2)
+	digestHdr := r.Header.Get(InternalAuthHeaderBodyDigest)
+	if sigV2 == "" || digestHdr == "" {
+		deny(w, r, "strict body binding requires V2 signature headers")
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, strictBodyCap+1))
+	if err != nil || len(body) > strictBodyCap {
+		deny(w, r, "body unavailable or over cap for strict binding")
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	digest := hex.EncodeToString(sha256Sum(body))
+	// Constant-time compare over the equal-length hex encodings (both 64
+	// bytes); mixing hex-string bytes with raw decoded bytes never matched.
+	if !hmac.Equal([]byte(digest), []byte(digestHdr)) {
+		deny(w, r, "body digest mismatch")
+		return false
+	}
+	payloadV2 := payloadV1 + "|" + digestHdr
+	if !verifyHMAC(cfg.Secret, payloadV2, sigV2) {
+		if !(len(cfg.PrevSecret) > 0 && verifyHMAC(cfg.PrevSecret, payloadV2, sigV2)) {
+			deny(w, r, "invalid V2 signature")
+			return false
+		}
+	}
+	return true
+}
+
+// sha256Sum is a tiny helper so hex encoding of the array-sum works.
+func sha256Sum(b []byte) []byte {
+	s := sha256.Sum256(b)
+	return s[:]
 }

@@ -4,7 +4,12 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 )
+
+// warnEmptyHostAllowlistOnce keeps the disabled-validation warning to one
+// line per process regardless of how many times the middleware is built.
+var warnEmptyHostAllowlistOnce sync.Once
 
 // HostValidationConfig configures the Host header allowlist.
 type HostValidationConfig struct {
@@ -24,6 +29,15 @@ func HostValidation(cfg HostValidationConfig) func(http.Handler) http.Handler {
 	hostSet := make(map[string]bool)
 	for _, h := range cfg.AllowedHosts {
 		hostSet[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	// (R47) empty allowlist keeps the historical allow-all semantics (a
+	// multi-tenant SaaS legitimately serves wildcard customer domains), but
+	// it silently disables DNS-rebinding protection - make that loud instead
+	// of silent (mirrors warnEmptyInternalAuthSecret's one-line precedent).
+	if len(hostSet) == 0 {
+		warnEmptyHostAllowlistOnce.Do(func() {
+			slog.Warn("HostValidation: empty allowlist - Host header validation is DISABLED (set allowed_hosts or GATEWAY_ALLOWED_HOSTS to enable)")
+		})
 	}
 
 	portSet := make(map[string]bool)
