@@ -136,6 +136,14 @@ func (r *MemoryCodeRepository) ConsumeCode(_ context.Context, codeHash string) (
 	if !ok {
 		return nil, ErrCodeNotFound
 	}
+	// (#928 R48) contract parity with the PG twin (consumeCodeSQL: used=false
+	// AND expires_at>NOW()) and the mock contract in oauth_service_test.go:
+	// expired/used codes must not be redeemable. Delete so the entry does
+	// not linger either way.
+	if c.Used || c.ExpiresAt.Before(time.Now()) {
+		delete(r.codes, codeHash)
+		return nil, fmt.Errorf("authorization code expired or already used")
+	}
 	delete(r.codes, codeHash)
 	return c, nil
 }
