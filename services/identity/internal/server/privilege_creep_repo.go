@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -197,6 +198,10 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 	// Build expected permissions from baselines for each user.
 	baselineCache := make(map[string][]string)
 
+	// (#902 R37-A) loop invariant hoisted: this used to be rebuilt on every
+	// iteration below (O(U^2) - ~700M map inserts at the 1MB body cap).
+	activeSet := toSet(activeUserIDs)
+
 	for _, userID := range activeUserIDs {
 		_, err := uuid.Parse(userID)
 		if err != nil {
@@ -205,7 +210,6 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 
 		roles := userRoles[userID]
 		actualPerms := userPermissions[userID]
-		activeSet := toSet(activeUserIDs)
 
 		// Collect expected permissions from all role baselines.
 		var expectedPerms []string
@@ -254,21 +258,26 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 			}
 		}
 
-		// Alert: orphan permissions — user has permissions but is not in active users list.
-		if !activeSet[userID] && len(actualPerms) > 0 {
-			alert := &PrivilegeCreepAlert{
-				TenantID: tenantID.String(),
-				UserID:   userID,
-				Type:     "orphan_permissions",
-				Detail:   map[string]any{"permissions": actualPerms},
-				Severity: "high",
-				Status:   "open",
-			}
-			if err := r.CreateAlert(ctx, alert); err != nil {
-				slog.Warn("failed to create orphan alert", "user_id", userID, "error", err)
-			} else {
-				alertCount++
-			}
+	}
+
+	// (#902 R37-B) orphan permissions: users that still carry permissions
+	// but are absent from the active list. The old in-loop check
+	// (!activeSet[userID]) could never fire because the loop iterated
+	// exactly the members of activeSet - silently disabling the orphan
+	// detection the docstring above promises.
+	for _, userID := range detectOrphans(userPermissions, activeSet) {
+		alert := &PrivilegeCreepAlert{
+			TenantID: tenantID.String(),
+			UserID:   userID,
+			Type:     "orphan_permissions",
+			Detail:   map[string]any{"permissions": userPermissions[userID]},
+			Severity: "high",
+			Status:   "open",
+		}
+		if err := r.CreateAlert(ctx, alert); err != nil {
+			slog.Warn("failed to create orphan alert", "user_id", userID, "error", err)
+		} else {
+			alertCount++
 		}
 	}
 
@@ -276,6 +285,25 @@ func (r *privilegeCreepRepo) RunScan(ctx context.Context, tenantID uuid.UUID, us
 		"tenant_id", tenantID, "users_scanned", len(activeUserIDs), "alerts", alertCount)
 
 	return alertCount, nil
+}
+
+// (#902 R37) detectOrphans returns the sorted user IDs that still carry
+// permissions but are absent from the active set (empty permission lists
+// and invalid UUIDs are skipped). Pure function so the orphan-detection
+// contract is testable without a pool.
+func detectOrphans(userPermissions map[string][]string, activeSet map[string]bool) []string {
+	var orphans []string
+	for userID, perms := range userPermissions {
+		if len(perms) == 0 || activeSet[userID] {
+			continue
+		}
+		if _, err := uuid.Parse(userID); err != nil {
+			continue
+		}
+		orphans = append(orphans, userID)
+	}
+	sort.Strings(orphans)
+	return orphans
 }
 
 // ResolveAlert marks an alert as resolved.
