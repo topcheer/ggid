@@ -584,7 +584,6 @@ func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID
 	return "", false, nil
 }
 
-// sodLoadCurrentRoles fetches the user's currently-held role keys. It is a
 // sodCurrentRolesSQL loads the user's role key set for SoD conflict
 // evaluation. (#998 R72) the system_role branch is REQUIRED: instance-level
 // system roles belong to the user's effective role face (the twin repo
