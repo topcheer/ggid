@@ -313,7 +313,12 @@ func (h *HTTPHandler) jitListMappings(w http.ResponseWriter, r *http.Request) {
 	tc, _ := ggidtenant.FromContext(r.Context())
 	var mappings []*JITMapping
 	if h.jitRepo != nil && tc != nil {
-		mappings, _ = h.jitRepo.List(r.Context(), tc.TenantID)
+		var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+		mappings, err = h.jitRepo.List(r.Context(), tc.TenantID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to load JIT mappings")
+			return
+		}
 	}
 	if mappings == nil {
 		mappings = []*JITMapping{}
@@ -341,7 +346,12 @@ func (h *HTTPHandler) jitDryRun(w http.ResponseWriter, r *http.Request) {
 	// Find mapping.
 	var mapping *JITMapping
 	if h.jitRepo != nil && tc != nil {
-		mapping, _ = h.jitRepo.Find(r.Context(), tc.TenantID, req.Protocol, req.IdpEntityID)
+		var ferr error // (#956 R58) infra error must not masquerade as 404 (#949 canon)
+		mapping, ferr = h.jitRepo.Find(r.Context(), tc.TenantID, req.Protocol, req.IdpEntityID)
+		if ferr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to load JIT mapping")
+			return
+		}
 	}
 	if mapping == nil {
 		writeJSONError(w, http.StatusNotFound, "no JIT mapping found for protocol/entity")
