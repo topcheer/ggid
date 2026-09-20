@@ -15,10 +15,27 @@ type directoryHealthIssue struct {
 	Examples    []string `json:"examples,omitempty"`
 }
 
-var directoryHealthStore = struct {
+// directoryHealthState carries the shared last-scan timestamp; named
+// (not anonymous) so it can carry the locked accessor below (#997 R72).
+type directoryHealthState struct {
 	sync.RWMutex
 	lastChecked string
-}{lastChecked: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)}
+}
+
+var directoryHealthStore = directoryHealthState{
+	lastChecked: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
+}
+
+// lastFullScan returns a copy of lastChecked under RLock (#997 R72): the
+// two response read sites previously read the shared string with no lock
+// while the success path writes it under Lock - a data race on the Go
+// string header (ptr+len two machine words) that -race flags on any
+// concurrent GET pair. Copy-inside-lock is the package canon.
+func (s *directoryHealthState) lastFullScan() string {
+	s.RLock()
+	defer s.RUnlock()
+	return s.lastChecked
+}
 
 // GET /api/v1/identity/directory-health
 func (h *HTTPHandler) handleDirectoryHealth(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +59,7 @@ func (h *HTTPHandler) handleDirectoryHealth(w http.ResponseWriter, r *http.Reque
 			"high_severity_count": 0,
 			"compliance_issues":   []directoryHealthIssue{},
 			"checked_at":          now.Format(time.RFC3339),
-			"last_full_scan":      directoryHealthStore.lastChecked,
+			"last_full_scan":      directoryHealthStore.lastFullScan(),
 			"error":               "unable to query user directory",
 		})
 		return
@@ -119,6 +136,6 @@ func (h *HTTPHandler) handleDirectoryHealth(w http.ResponseWriter, r *http.Reque
 		"compliance_issues":   issues,
 		"severity_counts":     severityCounts,
 		"checked_at":          now.Format(time.RFC3339),
-		"last_full_scan":      directoryHealthStore.lastChecked,
+		"last_full_scan":      directoryHealthStore.lastFullScan(),
 	})
 }
