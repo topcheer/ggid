@@ -87,4 +87,9 @@ func main() {
 		totalBroken += tenantBroken
 	}
 	fmt.Printf("Total broken chains: %d\n", totalBroken)
+	// (#964 R61 follow-up, sa-118) detected tampering must also exit non-zero,
+	// otherwise automation reading the exit code sees success on a broken chain.
+	if totalBroken > 0 {
+		os.Exit(1)
+	}
 }
