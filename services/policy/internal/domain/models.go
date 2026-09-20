@@ -18,6 +18,22 @@ const (
 	ScopeResource     ScopeType = "resource"
 )
 
+// validScopeTypes mirrors the user_roles.scope_type PG ENUM exactly
+// (001_all_up.sql:108, services/policy/migrations/000002:48). The schema
+// is the single source of truth - callers passing anything else hit
+// 22P01 (see #961: the HTTP layer hardcoded "tenant" and every assign
+// 500'd).
+var validScopeTypes = map[ScopeType]bool{
+	ScopeGlobal:       true,
+	ScopeOrganization: true,
+	ScopeDepartment:   true,
+	ScopeTeam:         true,
+	ScopeResource:     true,
+}
+
+// Valid reports whether s is a member of the DB ENUM vocabulary.
+func (s ScopeType) Valid() bool { return validScopeTypes[s] }
+
 // Effect defines whether an ABAC policy allows or denies access.
 type Effect string
 

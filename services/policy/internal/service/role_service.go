@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -387,6 +388,12 @@ func tenantIDFromHTTPRequest(ctx context.Context) uuid.UUID {
 // AssignRole assigns a role to a user within a specific scope.
 // SECURITY: Prevents self-assignment and cross-tenant role assignment.
 func (s *RoleService) AssignRole(ctx context.Context, userID, roleID uuid.UUID, scopeType domain.ScopeType, scopeID, grantedBy uuid.UUID, expiresAt *time.Time) error {
+	// (#961 R60) the DB column is a PG ENUM - anything outside its
+	// vocabulary is a 22P01 500, not a server fault. Fail as a client
+	// error at the edge.
+	if !scopeType.Valid() {
+		return errors.New(errors.ErrInvalidArgument, fmt.Sprintf("invalid scope_type %q (allowed: global, organization, department, team, resource)", scopeType))
+	}
 	// SECURITY FIX: Prevent self-assignment to avoid privilege escalation
 	if userID == grantedBy {
 		return errors.New(errors.ErrPermissionDenied, "cannot assign roles to yourself")
@@ -417,6 +424,11 @@ func (s *RoleService) AssignRole(ctx context.Context, userID, roleID uuid.UUID, 
 // SECURITY (R27 P1): validate role ownership before revoke — prevents
 // cross-tenant role revocation by guessing UUIDs.
 func (s *RoleService) RevokeRole(ctx context.Context, userID, roleID uuid.UUID, scopeType domain.ScopeType, scopeID uuid.UUID) error {
+	// (#961 R60) same ENUM vocabulary guard as AssignRole (the revoke
+	// predicates bind the same column).
+	if !scopeType.Valid() {
+		return errors.New(errors.ErrInvalidArgument, fmt.Sprintf("invalid scope_type %q (allowed: global, organization, department, team, resource)", scopeType))
+	}
 	tenantID := tenantIDFromHTTPRequest(ctx)
 	role, err := s.roleRepo.GetByID(ctx, roleID, tenantID)
 	if err != nil {

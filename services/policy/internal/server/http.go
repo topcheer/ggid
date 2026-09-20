@@ -753,7 +753,7 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.roleSvc.AssignRole(r.Context(), userID, roleID, "tenant", scopeID, grantedBy, nil); err != nil {
+	if err := s.roleSvc.AssignRole(r.Context(), userID, roleID, domain.ScopeOrganization, scopeID, grantedBy, nil); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -842,7 +842,7 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 		// apply and the rows actually land. Repo Assign is an upsert
 		// (ON CONFLICT DO UPDATE), so re-assigning an existing grant is an
 		// idempotent refresh, counted as assigned.
-		if err := s.roleSvc.AssignRole(r.Context(), uid, roleID, "tenant", tenantID, grantedBy, nil); err != nil {
+		if err := s.roleSvc.AssignRole(r.Context(), uid, roleID, domain.ScopeOrganization, tenantID, grantedBy, nil); err != nil {
 			// (#823 R47) raw err.Error() leaked the pgx internals to the
 			// client inside the 200 envelope (table/constraint names,
 			// SQLSTATE, connection details on DB faults). Typed errors keep

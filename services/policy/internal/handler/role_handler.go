@@ -198,6 +198,11 @@ func (h *RoleHandler) AssignRole(ctx context.Context, req *pb.AssignRoleRequest)
 		t := req.GetExpiresAt().AsTime()
 		expiresAt = &t
 	}
+	// (#961 R60) reject scope_type values outside the DB ENUM vocabulary
+	// as InvalidArgument instead of a 22P01-flavored Internal.
+	if !domain.ScopeType(req.GetScopeType()).Valid() {
+		return nil, status.Error(codes.InvalidArgument, "invalid scope_type (allowed: global, organization, department, team, resource)")
+	}
 	if err := h.roleSvc.AssignRole(ctx, userID, roleID, domain.ScopeType(req.GetScopeType()), scopeID, grantedBy, expiresAt); err != nil {
 		return nil, toGRPCError(err)
 	}
