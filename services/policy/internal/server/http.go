@@ -585,16 +585,24 @@ func (s *HTTPServer) checkSODForAssignment(ctx context.Context, tenantID, userID
 }
 
 // sodLoadCurrentRoles fetches the user's currently-held role keys. It is a
-// package seam so tests can drive the fail-closed path without a live pool;
-// prod implementation reads via s.pool (nil pool = no roles, skip).
+// sodCurrentRolesSQL loads the user's role key set for SoD conflict
+// evaluation. (#998 R72) the system_role branch is REQUIRED: instance-level
+// system roles belong to the user's effective role face (the twin repo
+// user_role_policy_repo.go selects `r.tenant_id = $2 OR r.system_role`),
+// so a system role paired with a tenant role in an SoD conflict pair must
+// be visible here too - previously the tenant-only predicate silently
+// excluded them and the assignment/JIT/bulk gates approved conflicts.
+const sodCurrentRolesSQL = `SELECT r.key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		 WHERE ur.user_id = $1 AND (r.tenant_id = $2 OR r.system_role = true)`
+
+// sodLoadCurrentRoles is a package seam so tests can drive the fail-closed
+// path without a live pool; prod implementation reads via s.pool
+// (nil pool = no roles, skip).
 var sodLoadCurrentRoles = func(ctx context.Context, s *HTTPServer, userID, tenantID uuid.UUID) ([]string, error) {
 	if s.pool == nil {
 		return nil, nil
 	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT r.key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-		 WHERE ur.user_id = $1 AND r.tenant_id = $2`,
-		userID, tenantID)
+	rows, err := s.pool.Query(ctx, sodCurrentRolesSQL, userID, tenantID)
 	if err != nil {
 		return nil, err
 	}
