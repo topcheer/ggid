@@ -112,6 +112,17 @@ func (s *HTTPServer) handleITDRAcknowledge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// SECURITY (#938 R50/R51): status flips are forensics-destroying
+	// mutations on tenant detection rows. The #663 canon gates every ITDR
+	// mutation face; the rules legs took platformAdminScope (platform-wide
+	// config) but detection triage data is tenant-scoped, so this takes the
+	// #826 tenantAdminScopeAny gate - previously ANY authenticated tenant
+	// member could acknowledge/resolve detections.
+	if !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 5 {
 		writeJSONError(w, http.StatusBadRequest, "detection ID required")
@@ -134,6 +145,13 @@ func (s *HTTPServer) handleITDRAcknowledge(w http.ResponseWriter, r *http.Reques
 func (s *HTTPServer) handleITDRResolve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	// SECURITY (#938 R50/R51): same gate as acknowledge - the resolve leg
+	// additionally flips false_positive, wholesale erasing detection signal.
+	if !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 
