@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	ggidcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -103,5 +104,63 @@ func TestRefreshToken_SingleUserRolesFetch_R65(t *testing.T) {
 	// string + the internal WithAMR refetch for the roles claim).
 	if n := pool.userRolesJoinCount(); n != 1 {
 		t.Fatalf("user_roles join ran %d times per refresh, want exactly 1 (queries: %v)", n, pool.queries)
+	}
+}
+
+// TestExchangeAuthorizationCode_SingleUserRolesFetch_R65 pins the OTHER
+// leg of the prefetchedRoles contract: the authorization_code exchange
+// passes nil (its :87 role-keys fetch belongs to code CREATION, a different
+// request), so WithAMR must run its internal fetch exactly once - not
+// zero (roles claim must not vanish) and not twice.
+func TestExchangeAuthorizationCode_SingleUserRolesFetch_R65(t *testing.T) {
+	svc, clientRepo, _, _ := newTestOAuthService()
+
+	userID := uuid.New()
+	secretHash, _ := ggidcrypto.HashPassword("r65-exchange-secret")
+	clientRepo.clients["r65_ex_client"] = &domain.OAuthClient{
+		ID:               uuid.New(),
+		TenantID:         testTenantID,
+		ClientID:         "r65_ex_client",
+		ClientSecretHash: secretHash,
+		Type:             domain.ClientTypeConfidential,
+		RedirectURIs:     []string{"https://app.example.com/callback"},
+		Enabled:          true,
+	}
+
+	plainCode, err := svc.CreateAuthorizationCode(context.Background(), &AuthorizeRequest{
+		TenantID:     testTenantID,
+		ClientID:     "r65_ex_client",
+		RedirectURI:  "https://app.example.com/callback",
+		ResponseType: "code",
+		State:        "s",
+		Scope:        []string{"openid", "profile"},
+		Nonce:        "n",
+		UserID:       userID,
+	})
+	if err != nil {
+		t.Fatalf("CreateAuthorizationCode: %v", err)
+	}
+
+	// Wire the counting pool only AFTER code creation so the count isolates
+	// the exchange mint (creation's :87 role-keys fetch is a different request).
+	pool := &r65CountingPool{}
+	svc.SetPool(pool)
+
+	resp, err := svc.ExchangeAuthorizationCode(context.Background(), &TokenExchangeRequest{
+		TenantID:     testTenantID,
+		GrantType:    "authorization_code",
+		Code:         plainCode,
+		RedirectURI:  "https://app.example.com/callback",
+		ClientID:     "r65_ex_client",
+		ClientSecret: "r65-exchange-secret",
+	})
+	if err != nil {
+		t.Fatalf("ExchangeAuthorizationCode: %v", err)
+	}
+	if resp.AccessToken == "" {
+		t.Fatal("expected non-empty access_token")
+	}
+	if n := pool.userRolesJoinCount(); n != 1 {
+		t.Fatalf("user_roles join ran %d times per exchange mint, want exactly 1 (nil-prefetch internal fetch; queries: %v)", n, pool.queries)
 	}
 }
