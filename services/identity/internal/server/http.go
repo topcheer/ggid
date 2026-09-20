@@ -972,8 +972,9 @@ func (h *HTTPHandler) getUser(ctx context.Context, userID uuid.UUID, w http.Resp
 		return
 	}
 	m := userToJSON(user)
-	// Enrich with roles (same as listUsers does)
-	userRolesMap := h.batchGetUserRoles(ctx, []*domain.User{user})
+	// Enrich with roles (same as listUsers does); tenant-scoped when the
+	// trusted header is present (#995 R71).
+	userRolesMap := h.batchGetUserRoles(ctx, []*domain.User{user}, tenantFromHeader(r))
 	if roles, ok := userRolesMap[user.ID]; ok {
 		m["roles"] = roles
 	} else {
@@ -1084,8 +1085,9 @@ func (h *HTTPHandler) listUsers(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 
-	// Batch-fetch roles for all users in a single query to avoid N+1.
-	userRolesMap := h.batchGetUserRoles(ctx, result.Users)
+	// Batch-fetch roles for all users in a single query to avoid N+1;
+	// tenant-scoped when the trusted header is present (#995 R71).
+	userRolesMap := h.batchGetUserRoles(ctx, result.Users, tenantFromHeader(r))
 
 	users := make([]map[string]any, len(result.Users))
 	for i, u := range result.Users {
@@ -1437,7 +1439,46 @@ func userToJSON(u *domain.User) map[string]any {
 
 // batchGetUserRoles fetches roles for all given users in a single query,
 // returning a map of user_id → list of role info. Returns empty map on error.
-func (h *HTTPHandler) batchGetUserRoles(ctx context.Context, users []*domain.User) map[uuid.UUID][]map[string]any {
+// tenantFromHeader resolves the gateway-trusted X-Tenant-ID header to a
+// UUID, returning uuid.Nil when absent/unparseable (callers then fall back
+// to the unfiltered legacy shape - display-only paths).
+func tenantFromHeader(r *http.Request) uuid.UUID {
+	if v := r.Header.Get("X-Tenant-ID"); v != "" {
+		if id, err := uuid.Parse(v); err == nil {
+			return id
+		}
+	}
+	return uuid.Nil
+}
+
+// userRolesBatchQuery (#995 R71) builds the user_roles batch lookup.
+// When tenantID is non-Nil the roles join is tenant-scoped, aligning this
+// read with queryUserPermissions (same handler, r.tenant_id = $2) and the
+// oauth fetchUserRolesAndKeys join - previously the login-context leg fed
+// the auth roles claim with the CROSS-TENANT union of a user's role rows,
+// so a user holding roles in tenant B minted a tenant-A social token whose
+// roles claim leaked tenant-B role names into tenant-A dynamic RBAC
+// matching (rbac_dynamic matches names/keys tenant-independently by
+// design). Nil tenant keeps the legacy unfiltered shape for callers with
+// no tenant context (display enrichment only).
+func userRolesBatchQuery(userIDs []uuid.UUID, tenantID uuid.UUID) (string, []any) {
+	sqlStr := `
+		SELECT ur.user_id, ur.role_id::text, COALESCE(r.name, r.key, ur.role_id::text), ur.created_at
+		FROM user_roles ur
+		LEFT JOIN roles r ON r.id = ur.role_id
+		WHERE ur.user_id = ANY($1)`
+	args := []any{userIDs}
+	if tenantID != uuid.Nil {
+		sqlStr += `
+		AND r.tenant_id = $2`
+		args = append(args, tenantID)
+	}
+	sqlStr += `
+		ORDER BY ur.created_at DESC`
+	return sqlStr, args
+}
+
+func (h *HTTPHandler) batchGetUserRoles(ctx context.Context, users []*domain.User, tenantID uuid.UUID) map[uuid.UUID][]map[string]any {
 	result := make(map[uuid.UUID][]map[string]any)
 	pool := h.svc.Pool()
 	if pool == nil || len(users) == 0 {
@@ -1450,13 +1491,8 @@ func (h *HTTPHandler) batchGetUserRoles(ctx context.Context, users []*domain.Use
 		userIDs[i] = u.ID
 	}
 
-	rows, err := pool.Query(ctx, `
-		SELECT ur.user_id, ur.role_id::text, COALESCE(r.name, r.key, ur.role_id::text), ur.created_at
-		FROM user_roles ur
-		LEFT JOIN roles r ON r.id = ur.role_id
-		WHERE ur.user_id = ANY($1)
-		ORDER BY ur.created_at DESC
-	`, userIDs)
+	sqlStr, args := userRolesBatchQuery(userIDs, tenantID)
+	rows, err := pool.Query(ctx, sqlStr, args...)
 	if err != nil {
 		return result
 	}
@@ -1937,7 +1973,11 @@ func (h *HTTPHandler) handleUserLoginContext(ctx context.Context, userID uuid.UU
 		return
 	}
 	m := userToJSON(user)
-	userRolesMap := h.batchGetUserRoles(ctx, []*domain.User{user})
+	// (#995 R71) login-context feeds the auth roles claim: the batch MUST be
+	// tenant-scoped with the same trusted header source as the permissions
+	// leg below - the cross-tenant union leaked foreign role names into the
+	// minted JWT roles claim.
+	userRolesMap := h.batchGetUserRoles(ctx, []*domain.User{user}, tenantFromHeader(r))
 	if roles, ok := userRolesMap[user.ID]; ok {
 		m["roles"] = roles
 	} else {
