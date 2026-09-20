@@ -150,7 +150,16 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 			// cannot pass JWT validation anywhere, so the revocation is
 			// advisory only - keep RFC 7009's 200 (no probe signal).
 		}
-		revokedTokens.Store(tokenHash, int64(0))
+		// (#944 R53) mirror the Redis leg's 24h TTL: the local fallback used
+		// to store int64(0), which the sweeper's `expUnix > 0` branch
+		// explicitly skips - unparseable-token revocations accumulated
+		// forever in no-Redis deployments and during Redis outages (exactly
+		// when logout/retry traffic floods in), with no cap on revokedTokens.
+		// A real expiry keeps IsTokenRevoked's presence check intact for 24h
+		// (an unparseable token can never validate anywhere anyway - #770
+		// R500 advisory semantics) and then ages out via the existing
+		// sweeper int64 branch.
+		revokedTokens.Store(tokenHash, unparseableRevokeExpiry())
 		return nil
 	}
 
@@ -365,6 +374,13 @@ func (s *OAuthService) IsTokenRevoked(tokenStr string) bool {
 	}
 
 	return false
+}
+
+// unparseableRevokeExpiry (#944 R53) is the local-fallback TTL for
+// unparseable-token revocations - it mirrors the Redis leg's 24h TTL. The
+// value MUST be > 0 so the sweeper's int64 branch (expUnix > 0) ages it out.
+func unparseableRevokeExpiry() int64 {
+	return time.Now().Add(24 * time.Hour).Unix()
 }
 
 func hashTokenSHA256(token string) string {
