@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -66,14 +67,22 @@ func (t *JTIReplayTracker) cleanupLoop() {
 		case <-t.done:
 			return
 		case <-ticker.C:
-			t.mu.Lock()
-			now := time.Now()
-			for jti, exp := range t.seen {
-				if now.After(exp) {
-					delete(t.seen, jti)
+			// (#464 R61) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("jti replay cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				t.mu.Lock()
+				now := time.Now()
+				for jti, exp := range t.seen {
+					if now.After(exp) {
+						delete(t.seen, jti)
+					}
 				}
-			}
-			t.mu.Unlock()
+				t.mu.Unlock()
+			}()
 		}
 	}
 }

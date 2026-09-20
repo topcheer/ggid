@@ -96,14 +96,22 @@ func (s *botRateStore) cleanupLoop(window time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
-			s.mu.Lock()
-			now := time.Now()
-			for key, log := range s.buckets {
-				if now.After(log.expires) {
-					delete(s.buckets, key)
+			// (#464 R61) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("botdetect store cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				s.mu.Lock()
+				now := time.Now()
+				for key, log := range s.buckets {
+					if now.After(log.expires) {
+						delete(s.buckets, key)
+					}
 				}
-			}
-			s.mu.Unlock()
+				s.mu.Unlock()
+			}()
 		case <-s.done:
 			return
 		}

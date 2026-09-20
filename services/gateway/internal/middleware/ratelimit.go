@@ -13,6 +13,7 @@ package middleware
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -232,14 +233,22 @@ func (rl *RateLimiter) cleanup() {
 		case <-rl.done:
 			return
 		case <-ticker.C:
-			rl.mu.Lock()
-			now := time.Now()
-			for k, b := range rl.buckets {
-				if now.After(b.expireAt) {
-					delete(rl.buckets, k)
+			// (#464 R61) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("rate limiter cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				rl.mu.Lock()
+				now := time.Now()
+				for k, b := range rl.buckets {
+					if now.After(b.expireAt) {
+						delete(rl.buckets, k)
+					}
 				}
-			}
-			rl.mu.Unlock()
+				rl.mu.Unlock()
+			}()
 		}
 	}
 }

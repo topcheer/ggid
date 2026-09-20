@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -90,14 +91,22 @@ func (rc *RequestCoalescer) cleanupLoop() {
 		case <-rc.done:
 			return
 		case <-ticker.C:
-			rc.mu.Lock()
-			now := time.Now()
-			for k, v := range rc.cache {
-				if now.After(v.expires) {
-					delete(rc.cache, k)
+			// (#464 R61) per-tick recover (was: no recover at all).
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("request coalescer cleanup panic (tick skipped)", "error", r)
+					}
+				}()
+				rc.mu.Lock()
+				now := time.Now()
+				for k, v := range rc.cache {
+					if now.After(v.expires) {
+						delete(rc.cache, k)
+					}
 				}
-			}
-			rc.mu.Unlock()
+				rc.mu.Unlock()
+			}()
 		}
 	}
 }
