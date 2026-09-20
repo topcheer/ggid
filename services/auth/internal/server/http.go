@@ -1486,7 +1486,11 @@ func (h *Handler) mfaVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// SECURITY: Verify device ownership before allowing MFA verification.
-	devices, _ := h.authSvc.MFAService().ListDevices(r.Context(), uuid.MustParse(authUserID))
+	// (#979 R66) subjectUUID is the JWT-verified identity for the whole
+	// handler — the first-enrollment invalidation below reuses it instead of
+	// re-deriving identity from the client-forgeable X-User-ID header.
+	subjectUUID := uuid.MustParse(authUserID)
+	devices, _ := h.authSvc.MFAService().ListDevices(r.Context(), subjectUUID)
 	owned := false
 	for _, d := range devices {
 		if d.ID == deviceID {
@@ -1514,28 +1518,13 @@ func (h *Handler) mfaVerify(w http.ResponseWriter, r *http.Request) {
 	if wasFirstEnrollment {
 		tc, terr := ggidtenant.FromContext(r.Context())
 		if terr == nil {
-			// SECURITY: Use authenticated user ID from JWT, not client-forgeable header.
-			authUserID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
-			if authUserID == uuid.Nil {
-				// Fallback: parse from JWT in Authorization header.
-				authHeader := r.Header.Get("Authorization")
-				tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-				claims := jwt.MapClaims{}
-				_, parseErr := jwt.ParseWithClaims(tokenStr, claims, func(tok *jwt.Token) (any, error) {
-					if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
-						return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
-					}
-					return h.authSvc.PublicKey(), nil
-				})
-				if parseErr == nil {
-					if sub, ok := claims["sub"].(string); ok {
-						authUserID, _ = uuid.Parse(sub)
-					}
-				}
-			}
-			if authUserID != uuid.Nil {
-				h.TriggerInvalidation(tc.TenantID, authUserID, InvReasonMFAEnrollment, "")
-			}
+			// SECURITY (#979 R66): invalidate using the JWT-verified subjectUUID
+			// from the ownership check above. The previous block re-derived
+			// identity from the client-forgeable X-User-ID header FIRST (its
+			// comment claimed the opposite), so on a direct-to-auth deployment
+			// a first-enroller could trigger session invalidation for an
+			// arbitrary forged user UUID.
+			h.TriggerInvalidation(tc.TenantID, subjectUUID, InvReasonMFAEnrollment, "")
 		}
 	}
 
@@ -3700,7 +3689,15 @@ func (h *Handler) forceLogout(w http.ResponseWriter, r *http.Request) {
 
 	exceptSessionID := uuid.Nil
 	if body.ExceptSessionID != "" {
-		exceptSessionID, _ = uuid.Parse(body.ExceptSessionID)
+		// (#981 R66) the field is optional, but a value that IS provided must
+		// parse — the old `_` swallowed garbage into uuid.Nil, silently
+		// flipping "keep this one session" into "revoke everything".
+		var perr error
+		exceptSessionID, perr = uuid.Parse(body.ExceptSessionID)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "invalid except_session_id")
+			return
+		}
 	}
 
 	count, err := h.authSvc.ForceLogout(r.Context(), tenantID, userID, exceptSessionID)
