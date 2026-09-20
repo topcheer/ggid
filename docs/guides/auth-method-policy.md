@@ -2,6 +2,12 @@
 
 ## Overview
 
+> **STATUS (#967 R62): enforcement is NOT yet wired.** Policies stored via
+> this API or the console Security Policy page are currently not enforced
+> at login: the evaluator (`CheckMethodAllowed`) exists but no
+> login/MFA/social flow calls it. Treat this feature as staged configuration
+> until the wiring ships (see issue #967 for the plan and preconditions).
+
 The Auth Method Policy engine controls which authentication methods are available per user, per group, per tenant, and per application. It enables progressive security posture — from passwordless-first to high-assurance enterprise SSO.
 
 ## Policy Dimensions

@@ -169,11 +169,28 @@ func (r *AuthMethodPolicyRepository) CheckMethodAllowed(ctx context.Context, ten
 			ORDER BY priority DESC`,
 			tenantID, groups,
 		)
-		if qerr == nil {
+		if qerr != nil {
+			// (#967 R62) fail-open on DB fault is the documented r322
+			// decision, but a swallowed fault deserves a signal: the gate
+			// silently allowed every method while the DB was down.
+			slog.Error("auth method policy query failed (gate fail-open)", "error", qerr)
+		} else {
 			for rows.Next() {
-				if p, serr := scanAuthMethodPolicyRow(rows); serr == nil && p != nil {
+				p, serr := scanAuthMethodPolicyRow(rows)
+				if serr != nil {
+					// (#967 R62) a skipped row is a silently unenforced policy;
+					// keep the tolerant semantics but log it.
+					slog.Warn("auth method policy scan error (row skipped)", "error", serr)
+					continue
+				}
+				if p != nil {
 					groupSet[p.GroupID] = p
 				}
+			}
+			if rerr := rows.Err(); rerr != nil {
+				// (#967 R62) truncated policy set = missing forbidden/required
+				// checks; the loop below still evaluates what was fetched.
+				slog.Error("auth method policy iteration error (partial policy set)", "error", rerr)
 			}
 			rows.Close()
 		}
