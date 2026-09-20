@@ -83,9 +83,19 @@ func (s *HTTPServer) handleAccessReviews(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		// Default manager_id to the JWT subject if not provided.
+		// (#981 R66) a missing/garbage header used to fall through as
+		// uuid.Nil — the row landed with a zero-uuid manager and became
+		// invisible to every manager-filtered ListPending query (orphan
+		// attribution; the gateway also strips X-User-ID for m2m/API-key
+		// callers). Mirror the policy canon (#948 R55): both sources empty
+		// -> honest 400.
 		managerID := parseUUID(req.ManagerID)
 		if managerID == uuid.Nil {
 			managerID, _ = uuid.Parse(r.Header.Get("X-User-ID"))
+		}
+		if managerID == uuid.Nil {
+			writeJSONError(w, http.StatusBadRequest, "manager identity (manager_id or X-User-ID) required")
+			return
 		}
 		review, err := repo.Create(r.Context(), tenantID, managerID, parseUUID(req.UserID), req.Roles)
 		if err != nil {

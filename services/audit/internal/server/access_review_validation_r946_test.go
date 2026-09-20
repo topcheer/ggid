@@ -70,9 +70,10 @@ func TestAccessReviewCreate_RolesBounds_R946(t *testing.T) {
 	}
 
 	// Leg 5: bounded roles pass validation to the repo layer (nil pool ->
-	// 500 "internal", proving validation passed).
+	// 500 "internal", proving validation passed). (#981 R66) the body now
+	// carries a manager_id - manager identity became required in R981.
 	w = httptest.NewRecorder()
-	s.handleAccessReviews(w, r946Req(target, `{"user_id":"33333333-3333-3333-3333-333333333333","roles":["admin","auditor"]}`))
+	s.handleAccessReviews(w, r946Req(target, `{"manager_id":"33333333-3333-3333-3333-333333333333","user_id":"33333333-3333-3333-3333-333333333333","roles":["admin","auditor"]}`))
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("bounded roles must pass validation (nil pool -> 500), got %d body=%s", w.Code, w.Body.String())
 	}
