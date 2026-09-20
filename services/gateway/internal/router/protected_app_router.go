@@ -520,7 +520,18 @@ func startPostureCacheJanitor(r *ProtectedAppRouter) {
 			ticker := time.NewTicker(10 * time.Minute)
 			defer ticker.Stop()
 			for now := range ticker.C {
-				r.sweepPostureCache(now)
+				// (#960 family, R60) per-tick recover per the #464/#484
+				// canon: the sync.Once means a single panicked sweep would
+				// permanently kill the janitor and the cache would grow
+				// unbounded again (#960's original disease).
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							slog.Error("posture cache janitor: sweep panicked", "panic", rec)
+						}
+					}()
+					r.sweepPostureCache(now)
+				}()
 			}
 		}()
 	})
