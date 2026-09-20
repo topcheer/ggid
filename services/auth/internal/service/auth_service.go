@@ -251,8 +251,10 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	// SECURITY: Look up session ID BEFORE revoking (revoke deletes the record).
 	tokenHash := hashToken(refreshToken)
 	var sessionID uuid.UUID
+	var wmTenantID, wmUserID uuid.UUID // (#957 R58) for the degraded-tracking watermark fallback below
 	if rt, err := s.tokenService.FindRefreshTokenByHash(ctx, tokenHash); err == nil && rt != nil {
 		sessionID = rt.SessionID
+		wmTenantID, wmUserID = rt.TenantID, rt.UserID
 	}
 	// (#27/#30) Cross-store mirror: the presented token may be oauth-native
 	// (oidc_refresh_tokens, same sha256 scheme) - the auth-store lookup above
@@ -309,6 +311,20 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	if s.jtiBlocklist != nil && liveJTI != "" && liveExp.After(time.Now()) {
 		if err := s.jtiBlocklist.Revoke(ctx, liveJTI, liveExp); err != nil {
 			slog.Warn("logout: JTI blocklist write failed - access token survives until exp", "error", err) // (#26)
+		}
+	}
+	// (#957 R58) Degraded-tracking fallback: sessions whose INSERT failed at
+	// login (grant_password.go fail-open per #21) never persisted a jti, so
+	// the blocklist above cannot fire and the whole token family was immune
+	// to logout for its lifetime. Fail-closed direction: when no live JTI
+	// could be captured but the caller is known, write a per-user
+	// revoked-before watermark (same mechanism as RevokeUser #120 R50 /
+	// LogoutAll). Over-revocation of the user's other unexpired access
+	// tokens is accepted: they re-authenticate; under-revocation is not.
+	if s.jtiBlocklist != nil && liveJTI == "" && wmUserID != uuid.Nil {
+		wmTTL := 24 * time.Hour
+		if err := s.jtiBlocklist.SetRevokedBefore(ctx, wmTenantID.String(), wmUserID.String(), time.Now().UTC(), wmTTL); err != nil {
+			slog.Warn("logout: degraded-tracking watermark fallback failed - access token survives until exp", "error", err)
 		}
 	}
 	return nil
