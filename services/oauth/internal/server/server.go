@@ -310,7 +310,7 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 		// the authorize re-check bounced it (consent loop). The inner
 		// RelayAuthPathOnly already strips forged headers when the relay
 		// signature is absent/invalid (#337 R148/#563 semantics preserved).
-		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.RequestID(middleware.PanicRecovery(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			// (#338 R148) the login/consent HTML pages are renderable on the
 			// direct port - deny framing outright (clickjacking of the IdP

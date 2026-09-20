@@ -298,7 +298,7 @@ func New(cfg *conf.Config) (*Server, error) {
 		// (#825 R49) RequestID + SecurityHeaders join (oauth canon): direct
 		// requests get a correlation key and the direct face carries
 		// HSTS/X-Frame-Options/CSP.
-		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.RequestID(middleware.PanicRecovery(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			internalMW.ServeHTTP(w, r)
 		})))),

@@ -279,7 +279,7 @@ func main() {
 		// request_id, so error envelopes and logs had no correlation key.
 		// (#825 R49) SecurityHeaders joins (oauth canon): direct face
 		// carries HSTS/X-Frame-Options/CSP.
-		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.RequestID(middleware.PanicRecovery(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			protectedMux.ServeHTTP(w, r)
 		})))),

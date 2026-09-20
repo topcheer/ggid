@@ -489,7 +489,7 @@ func main() {
 		// (#825 R49) RequestID (direct-connect correlation key) and
 		// SecurityHeaders (oauth canon: HSTS/X-Frame-Options/CSP on the
 		// direct face) join the chain.
-		Handler: middleware.PanicRecovery(middleware.RequestID(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: middleware.RequestID(middleware.PanicRecovery(middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			internalMW.ServeHTTP(w, r)
 		})))),

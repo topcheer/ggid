@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -44,6 +46,12 @@ func (s *AuthService) AssessLoginRisk(ctx context.Context, tenantID, userID uuid
 	// 1. Check for excessive failed attempts from this IP.
 	ipFailKey := fmt.Sprintf("ggid:risk:ipfail:%s", ip)
 	failCount, err := s.rateLimiter.rdb.Get(ctx, ipFailKey).Int()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		// (R64 sa-127) Risk scoring leg degraded: real Redis error means the
+		// IP-failure signal is invisible and the assessment stays Low
+		// (step-up never triggers). Fail-open kept, signal added (#852/#307).
+		slog.Warn("risk scoring degraded: IP failure-count leg skipped (Redis read failed)", "error", err, "ip", ip)
+	}
 	if err == nil && failCount > 0 {
 		if failCount >= 5 {
 			assessment.Score += 40
@@ -96,6 +104,11 @@ func (s *AuthService) AssessLoginRisk(ctx context.Context, tenantID, userID uuid
 	// 5. Check for brute-force patterns across users from same IP.
 	bfKey := fmt.Sprintf("ggid:risk:bruteforce:%s", ip)
 	multiUser, err := s.rateLimiter.rdb.Get(ctx, bfKey).Int()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		// (R64 sa-127) Same degrade family as the ipfail leg above: real
+		// error hides the brute-force pattern signal. Fail-open + signal.
+		slog.Warn("risk scoring degraded: brute-force pattern leg skipped (Redis read failed)", "error", err, "ip", ip)
+	}
 	if err == nil && multiUser >= 3 {
 		assessment.Score += 30
 		assessment.Level = RiskLevelHigh
@@ -179,6 +192,13 @@ func (s *AuthService) BlockSuspiciousIP(ctx context.Context, ip string, duration
 func (s *AuthService) IsIPBlocked(ctx context.Context, ip string) bool {
 	key := fmt.Sprintf("ggid:risk:blocked:%s", ip)
 	_, err := s.rateLimiter.rdb.Get(ctx, key).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		// (R64 sa-127) Real Redis error: the IP blocklist is silently OFF
+		// for this check. Fail-open kept (fail-closed would block every
+		// login during a Redis blip), signal added (#852/#307 pattern).
+		slog.Warn("IP blocklist check degraded (Redis read failed - blocklist is bypassable this window)", "error", err, "ip", ip)
+		return false
+	}
 	return err == nil
 }
 

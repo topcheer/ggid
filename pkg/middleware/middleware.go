@@ -173,7 +173,17 @@ func RequestID(next http.Handler) http.Handler {
 		id := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 		w.Header().Set("X-Request-ID", id)
 		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		// (R64 sa-128) Propagate the minted id inward via the request header
+		// too: RequestID only wrote the response header before, so a nested
+		// RequestID (handler-level wrap under a server-level chain, e.g. the
+		// auth/identity ServeHTTP pairs) could not see the outer id and
+		// minted a second one - response header, inner logs and outer panic
+		// envelope then disagreed on the correlation key. Setting it on the
+		// derived request makes nesting idempotent: the inner copy reads the
+		// same value back. Client-supplied ids round-trip unchanged.
+		r2 := r.Clone(ctx)
+		r2.Header.Set("X-Request-ID", id)
+		next.ServeHTTP(w, r2)
 	})
 }
 

@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -96,6 +98,13 @@ func (s *AccountLockoutService) IsLocked(ctx context.Context, tenantID uuid.UUID
 	key := fmt.Sprintf("ggid:lockout:%s:%s", tenantID, identifier)
 	count, err := s.rdb.Get(ctx, key).Int()
 	if err != nil {
+		if !errors.Is(err, redis.Nil) {
+			// (R64 sa-127) Real Redis error: the brute-force lockout is
+			// silently OFF for this check. Keep the fail-open degrade
+			// (fail-closed would deny login to everyone during a Redis
+			// blip) but leave a signal behind (#852/#307 pattern).
+			slog.Warn("account lockout check degraded (Redis read failed - lockout is bypassable this window)", "error", err, "tenant_id", tenantID)
+		}
 		return false
 	}
 	return count >= s.maxAttempts

@@ -976,6 +976,14 @@ func (s *AuthService) CheckSessionTimeout(ctx context.Context, sessionID uuid.UU
 			if err == nil && time.Since(lastActive) > s.cfg.SessionTimeout.IdleTimeout {
 				return ErrSessionExpired
 			}
+		} else if !stderrors.Is(err, redis.Nil) {
+			// (R64 sa-127) redis.Nil is the legitimate "no activity yet" miss;
+			// any other error means the idle-timeout check is silently
+			// degraded (stale sessions pass) for this request. Fail-open is
+			// kept deliberately (failing closed would log out every user
+			// during a Redis blip) but it must leave a signal behind
+			// (#852/#307 pattern).
+			slog.Warn("session idle-timeout check degraded (Redis read failed - stale sessions pass this window)", "error", err, "session_id", sessionID)
 		}
 		now := time.Now().Format(time.RFC3339)
 		ttl := s.cfg.SessionTimeout.IdleTimeout
