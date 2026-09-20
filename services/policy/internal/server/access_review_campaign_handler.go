@@ -68,6 +68,11 @@ func (s *HTTPServer) handleReviewCampaignsActive(w http.ResponseWriter, r *http.
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !hasAdminScopeAny(r) {
+		// (#958 R59) same in-service gate as the sibling campaign verbs.
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	tenantID, tok := requireTenantHeader(w, r)
 	if !tok {
 		return
@@ -76,11 +81,14 @@ func (s *HTTPServer) handleReviewCampaignsActive(w http.ResponseWriter, r *http.
 	var result []*ReviewCampaign
 	if s.campaignRepo != nil {
 		active, err := s.campaignRepo.ListActive(r.Context(), tenantID)
-		if err == nil {
-			for _, c := range active {
-				if c.Status == "active" {
-					result = append(result, c)
-				}
+		if err != nil {
+			// (#958 R59) DB fault fabricated an empty 200 (#956 canon).
+			writeJSONError(w, http.StatusInternalServerError, "failed to load campaigns")
+			return
+		}
+		for _, c := range active {
+			if c.Status == "active" {
+				result = append(result, c)
 			}
 		}
 	}
@@ -95,6 +103,17 @@ func (s *HTTPServer) handleReviewCampaignsActive(w http.ResponseWriter, r *http.
 }
 
 func (s *HTTPServer) createReviewCampaign(w http.ResponseWriter, r *http.Request) {
+	// (#958 R59) in-service admin gate: the route relied on the gateway
+	// admin prefix alone - a direct connect let any authenticated caller
+	// mint campaigns (identity twin fixed in #259; policy leg now aligned).
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tenantID, tok := requireTenantHeader(w, r)
+	if !tok {
+		return
+	}
 	var req struct {
 		TenantID      string `json:"tenant_id"`
 		Scope         string `json:"scope"`
@@ -111,9 +130,16 @@ func (s *HTTPServer) createReviewCampaign(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "scope is required")
 		return
 	}
-	tenantID := callerTenant(r)
 	if req.ReviewerID == "" {
 		writeJSONError(w, http.StatusBadRequest, "reviewer_id is required")
+		return
+	}
+	// (#958 R59) reviewer_id passed through verbatim before and the repo
+	// swallowed the parse error, persisting uuid.Nil for garbage strings
+	// (#948 canon: fail closed at the edge).
+	reviewerID, rerr := uuid.Parse(req.ReviewerID)
+	if rerr != nil {
+		writeJSONError(w, http.StatusBadRequest, "reviewer_id must be a valid UUID")
 		return
 	}
 	if req.DeadlineHours <= 0 {
@@ -133,7 +159,7 @@ func (s *HTTPServer) createReviewCampaign(w http.ResponseWriter, r *http.Request
 		TenantID:   tenantID,
 		Scope:      req.Scope,
 		ScopeID:    req.ScopeID,
-		ReviewerID: req.ReviewerID,
+		ReviewerID: reviewerID.String(),
 		Deadline:   now.Add(time.Duration(req.DeadlineHours) * time.Hour),
 		Status:     "active",
 		CreatedAt:  now,
@@ -226,30 +252,38 @@ func (s *HTTPServer) executeCampaignRevoke(ctx context.Context, c *ReviewCampaig
 }
 
 func (s *HTTPServer) listReviewCampaigns(w http.ResponseWriter, r *http.Request) {
+	// (#958 R59) gate + fail-closed tenant binding: previously listed with
+	// an empty tenant (repo folded it to uuid.Nil) and folded repo errors
+	// into fabricated empty 200s (#622/#956 canon).
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tenantID, tok := requireTenantHeader(w, r)
+	if !tok {
+		return
+	}
 	status := r.URL.Query().Get("status")
 
-	if s.campaignRepo != nil {
-		active, err := s.campaignRepo.ListActive(r.Context(), "")
-		if err == nil {
-			if status != "" {
-				var filtered []*ReviewCampaign
-				for _, c := range active {
-					if c.Status == status {
-						filtered = append(filtered, c)
-					}
-				}
-				active = filtered
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"campaigns": active, "count": len(active)})
-			return
-		}
+	if s.campaignRepo == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"campaigns": []*ReviewCampaign{}, "count": 0})
+		return
 	}
-
-	result := []*ReviewCampaign{}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"campaigns": result,
-		"count":     len(result),
-	})
+	active, err := s.campaignRepo.ListActive(r.Context(), tenantID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load campaigns")
+		return
+	}
+	if status != "" {
+		var filtered []*ReviewCampaign
+		for _, c := range active {
+			if c.Status == status {
+				filtered = append(filtered, c)
+			}
+		}
+		active = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"campaigns": active, "count": len(active)})
 }
 
 func (s *HTTPServer) submitReviewCampaign(w http.ResponseWriter, r *http.Request, campaignID string) {

@@ -24,10 +24,15 @@ func NewCampaignRepo(pool *pgxpool.Pool) *CampaignRepo {
 }
 
 func (r *CampaignRepo) Create(ctx context.Context, c *ReviewCampaign) error {
+	// (#958 R59) validation holds regardless of pool: garbage reviewer
+	// strings previously degraded to uuid.Nil silently.
+	reviewerID, err := uuid.Parse(c.ReviewerID)
+	if err != nil {
+		return fmt.Errorf("invalid reviewer_id: %w", err)
+	}
 	if r.pool == nil {
 		return nil
 	}
-	reviewerID, _ := uuid.Parse(c.ReviewerID)
 	var deadline interface{}
 	if !c.Deadline.IsZero() {
 		deadline = c.Deadline
@@ -41,10 +46,15 @@ func (r *CampaignRepo) Create(ctx context.Context, c *ReviewCampaign) error {
 }
 
 func (r *CampaignRepo) ListActive(ctx context.Context, tenantID string) ([]*ReviewCampaign, error) {
+	// (#958 R59) empty/garbage tenant no longer folds to uuid.Nil
+	// (callers used to pass "" and match the wrong - or every - row).
+	tid, perr := uuid.Parse(tenantID)
+	if perr != nil {
+		return nil, fmt.Errorf("invalid tenant id: %w", perr)
+	}
 	if r.pool == nil {
 		return []*ReviewCampaign{}, nil
 	}
-	tid, _ := uuid.Parse(tenantID)
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, tenant_id, scope, scope_id, reviewer_id, deadline, status, decision, notes, created_at, submitted_at
 		FROM iga_campaigns WHERE tenant_id = $1 AND status = 'active' ORDER BY created_at DESC
