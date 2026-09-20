@@ -3,23 +3,17 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"time"
-
-	"github.com/google/uuid"
 )
 
-type ProvisioningEvent struct {
-	ID         string         `json:"id"`
-	EventType  string         `json:"event_type"` // create, update, delete
-	SourceIDP  string         `json:"source_idp"` // e.g. okta, azure-ad
-	ExternalID string         `json:"external_id"`
-	UserData   map[string]any `json:"user_data"`
-	Status     string         `json:"status"`
-	Message    string         `json:"message,omitempty"`
-	Timestamp  time.Time      `json:"timestamp"`
-}
-
 // POST /api/v1/users/provision-webhook — receive external IdP provisioning events
+//
+// (#53 R65) STATUS: NOT IMPLEMENTED. The switch below used to fabricate a
+// 200 {"provisioning_status":"processed"} receipt without a single side
+// effect (the "Would call h.svc.CreateUser" TODO never landed) - an IdP
+// pushing a deprovision event got a success receipt while the user kept
+// every credential. Until real provisioning persistence lands (see #53
+// vanishing-mutating-stubs family), fail honestly with 501 so callers can
+// retry/alert instead of trusting a fabricated receipt (#967 canon).
 func (h *HTTPHandler) handleProvisionWebhook(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -55,40 +49,9 @@ func (h *HTTPHandler) handleProvisionWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	now := time.Now().UTC()
-	status := "processed"
-	message := ""
-
-	switch req.EventType {
-	case "create":
-		// Would call h.svc.CreateUser with mapped fields
-		message = "user created from " + req.SourceIDP
-	case "update":
-		message = "user updated from " + req.SourceIDP
-	case "delete":
-		message = "user deprovisioned from " + req.SourceIDP
-	default:
-		status = "ignored"
-		message = "unknown event_type: " + req.EventType
-	}
-
-	event := ProvisioningEvent{
-		ID: uuid.New().String(), EventType: req.EventType, SourceIDP: req.SourceIDP,
-		ExternalID: req.ExternalID, Status: status, Message: message, Timestamp: now,
-		UserData: map[string]any{
-			"email": req.Email, "username": req.Username,
-			"first_name": req.FirstName, "last_name": req.LastName,
-			"attributes": req.Attributes,
-		},
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"provisioning_status": status,
-		"event_id":            event.ID,
-		"event_type":          event.EventType,
-		"source_idp":          event.SourceIDP,
-		"external_id":         event.ExternalID,
-		"message":             message,
-		"processed_at":        now.Format(time.RFC3339),
-	})
+	// (#53 R65) No persistence wired: acknowledge honestly instead of
+	// fabricating a processed receipt (was: unconditional 200 "processed"
+	// with a per-event-type success message and zero writes).
+	writeJSONError(w, http.StatusNotImplemented,
+		"provision-webhook receiver is not implemented: events are not persisted or acted on; do not rely on this endpoint (see issue #53)")
 }
