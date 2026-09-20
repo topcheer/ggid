@@ -99,6 +99,13 @@ func repairTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (
 		}
 		events = append(events, e)
 	}
+	// (#964 R61) without rows.Err() a mid-iteration disconnect yielded a
+	// truncated event prefix that was then re-chained and committed as a
+	// "complete" repair (exit 0 while the chain tail stayed broken).
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, 0, fmt.Errorf("iterate audit events: %w", err)
+	}
 	rows.Close()
 
 	tx, err := pool.Begin(ctx)
