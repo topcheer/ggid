@@ -57,6 +57,16 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 		}
 	}
 	offset := clampDashboardOffset(r.URL.Query().Get("offset"))
+	// (#968 R62) keyset cursor: deep OFFSET pages re-scan the scanned range
+	// on the partitioned audit table; `before` (RFC3339 created_at of the
+	// last row of the previous page) lets the planner seek straight into the
+	// (created_at DESC) index instead of skipping rows.
+	before := time.Time{}
+	if v := r.URL.Query().Get("before"); v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			before = t
+		}
+	}
 
 	actionFilter := r.URL.Query().Get("action")
 	severityFilter := r.URL.Query().Get("severity")
@@ -91,11 +101,19 @@ func (s *HTTPServer) handleGlobalAuditDashboard(w http.ResponseWriter, r *http.R
 			args = append(args, severityFilter)
 			argIdx++
 		}
+		if !before.IsZero() {
+			// (#968 R62) keyset page: created_at < cursor replaces OFFSET.
+			query += ` AND created_at < $` + intToStr(argIdx)
+			args = append(args, before)
+			argIdx++
+		}
 		query += ` ORDER BY created_at DESC LIMIT $` + intToStr(argIdx)
 		args = append(args, limit)
 		argIdx++
-		query += ` OFFSET $` + intToStr(argIdx)
-		args = append(args, offset)
+		if before.IsZero() {
+			query += ` OFFSET $` + intToStr(argIdx)
+			args = append(args, offset)
+		}
 
 		rows, err := s.pool.Query(r.Context(), query, args...)
 		if err != nil {
@@ -221,17 +239,26 @@ func (s *HTTPServer) handleGlobalThreatDashboard(w http.ResponseWriter, r *http.
 	}
 	if s.pool != nil {
 		var totalIocs int
+		// (#968 R62) was COUNT over threat_intel_indicators - a table that
+		// does not exist (the collector writes threat_indicators,
+		// threat_intel_repo.go). The query failed on a missing relation, the
+		// error was swallowed, and the dashboard reported a permanent
+		// fabricated zero while feeds ingested thousands of rows.
 		err := s.pool.QueryRow(r.Context(),
-			`SELECT COUNT(*) FROM threat_intel_indicators WHERE expires_at IS NULL OR expires_at > $1`,
+			`SELECT COUNT(*) FROM threat_indicators WHERE expires_at IS NULL OR expires_at > $1`,
 			now).Scan(&totalIocs)
 		if err == nil {
 			threatIndicators["total_indicators"] = totalIocs
+		} else {
+			slog.Warn("global dashboard: threat indicator count failed", "error", err)
 		}
 		var activeFeeds int
 		err = s.pool.QueryRow(r.Context(),
 			`SELECT COUNT(*) FROM threat_intel_sources WHERE enabled = true`).Scan(&activeFeeds)
 		if err == nil {
 			threatIndicators["active_feeds"] = activeFeeds
+		} else {
+			slog.Warn("global dashboard: active feed count failed", "error", err)
 		}
 	}
 
