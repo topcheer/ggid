@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -212,9 +214,16 @@ func SignInternalRequest(req *http.Request, serviceName string, secret []byte) {
 	}
 	ts := time.Now().Unix()
 	tsStr := strconv.FormatInt(ts, 10)
+	// (R64 sa-129 P0 fix) Mint-and-Set an empty X-Request-ID BEFORE
+	// signing: receiver-side RequestID middleware now propagates a minted id
+	// inward via the header, so a sender that signs reqID="" while sending
+	// no header gets its signature torn apart by the receiver's minted id
+	// (HMAC mismatch -> 403). Minting here makes the signed id the id on the
+	// wire, and the receiver's outer RequestID round-trips it unchanged.
 	reqID := req.Header.Get("X-Request-ID")
 	if reqID == "" {
-		reqID = ""
+		reqID = uuid.New().String()
+		req.Header.Set("X-Request-ID", reqID)
 	}
 	payload := relayPayloadFromReq(serviceName, tsStr, reqID, req)
 	mac := hmac.New(sha256.New, secret)
