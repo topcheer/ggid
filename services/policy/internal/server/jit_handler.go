@@ -130,12 +130,15 @@ func (s *HTTPServer) jitCreateRequest(w http.ResponseWriter, r *http.Request) {
 	// the nil role failed later.
 	userID, uerr := uuid.Parse(req.UserID)
 	if uerr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid user_id is required"})
+		// (#812 family R65) was an inline {"error":"..."} flat envelope;
+		// the same function's other 400s use the structured writeJSONError
+		// envelope - one endpoint must not flip shapes by failure path.
+		writeJSONError(w, http.StatusBadRequest, "valid user_id is required")
 		return
 	}
 	roleID, rerr := uuid.Parse(req.RoleID)
 	if rerr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid role_id is required"})
+		writeJSONError(w, http.StatusBadRequest, "valid role_id is required") // (#812 family R65)
 		return
 	}
 
