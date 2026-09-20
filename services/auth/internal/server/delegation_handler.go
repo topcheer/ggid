@@ -162,7 +162,14 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 	for _, sc := range callerScopes {
 		held[sc] = true
 	}
-	isDelegAdmin := hasAuthScopeIn(callerScopes, "platform:admin") || hasAuthScopeIn(callerScopes, "tenant:admin")
+	// (#945 R54) the subset bypass is platform:admin ONLY. tenant:admin used
+	// to bypass too - a tenant admin could mint delegations for scopes they
+	// do NOT hold (including platform:admin itself), a cross-tier escalation
+	// primitive that activates the moment delegation enforcement is wired
+	// into the token/policy path (records persist in user_delegations).
+	// Platform admins conceptually hold the platform scope universe; tenant
+	// admins delegate what their role actually holds.
+	isDelegAdmin := hasAuthScopeIn(callerScopes, "platform:admin")
 	if len(callerScopes) == 0 && !isDelegAdmin {
 		// fail-closed on absent entitlement evidence (same stance as #60)
 		writeError(w, http.StatusForbidden, "no verifiable caller scopes")
