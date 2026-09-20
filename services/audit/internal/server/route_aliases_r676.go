@@ -8,14 +8,13 @@ package httpserver
 // real-path-exists → honest failure, never fabricated success).
 
 import (
-	"io"
 	"net/http"
 	"strings"
 )
 
 // handleAuditRouteTree dispatches the console-shape subtrees.
 //
-//	GET/POST      /api/v1/audit/anomalies            → detect-simulation list
+//	GET/POST      /api/v1/audit/anomalies            → 501 honest (#999)
 //	POST          /api/v1/audit/anomalies/{id}/{act} → 501 honest
 //	DELETE        /api/v1/audit/rules/{id}           → delegate (query-param DELETE)
 //	PATCH         /api/v1/audit/rules/{id}           → real enable toggle
@@ -29,12 +28,13 @@ func (s *HTTPServer) handleAuditRouteTree(w http.ResponseWriter, r *http.Request
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/audit/")
 	switch {
 	case rest == "anomalies" && r.Method == http.MethodGet:
-		// Reuse the detector (read-only run with an empty JSON body); the
-		// collection shape the console expects comes from its response.
-		rr := withMethod(r, http.MethodPost, nil)
-		rr.Body = io.NopCloser(strings.NewReader("{}"))
-		rr.ContentLength = 2
-		s.handleAnomalyDetect(w, rr)
+		// (#999 R72) previously re-dispatched to the fabricated detector
+		// (empty-body POST replay) - the console anomalies page displayed 4
+		// hardcoded fake incidents as if real. Honest 501 pointing at the
+		// rule-driven engine; the console page degrades to its existing
+		// `.catch(() => [])` empty state (anomalyDetect.noAnomalies).
+		writeJSONError(w, http.StatusNotImplemented,
+			"on-demand anomaly detection is not implemented - rule-driven detection is available via GET /api/v1/audit/anomaly-detection?check=true")
 		return
 	case strings.HasPrefix(rest, "anomalies/"):
 		// dismiss|escalate would mutate nothing real (simulated entries

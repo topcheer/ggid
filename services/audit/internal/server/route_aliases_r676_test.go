@@ -25,11 +25,12 @@ func r676Req(method, path, tenant string, body string) *http.Request {
 
 func TestRouteAliases_R676(t *testing.T) {
 	s := &HTTPServer{}
-	// anomalies collection reachable (200 from detector reuse)
+	// anomalies collection: honest 501 (#999 R72) - the detector reuse
+	// previously fed the console 4 hardcoded fake incidents
 	rr := httptest.NewRecorder()
 	s.handleAuditRouteTree(rr, r676Req(http.MethodGet, "/api/v1/audit/anomalies", "t1", ""))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("anomalies GET: want 200, got %d", rr.Code)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("anomalies GET: want 501, got %d", rr.Code)
 	}
 	// triage actions: honest 501 (not 404)
 	rr = httptest.NewRecorder()
