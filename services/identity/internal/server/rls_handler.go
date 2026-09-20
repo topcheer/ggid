@@ -66,10 +66,10 @@ func (r *rlsRepo) GetRLSStatus(ctx context.Context) ([]map[string]any, error) {
 		 JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE n.nspname = 'public' AND c.relname = ANY($1) AND c.relkind = 'r'`, tables)
 	if qerr != nil {
-		for _, table := range tables {
-			result = append(result, map[string]any{"table": table, "rls_enabled": false, "exists": false})
-		}
-		return result, nil
+		// (#956 R58) a failed catalog query previously folded into 15
+		// "exists:false" rows with nil error -- DB outage was
+		// indistinguishable from "every table missing" (#949 canon).
+		return nil, qerr
 	}
 	defer rows.Close()
 	byTable := map[string][2]bool{}
@@ -188,7 +188,12 @@ func (h *HTTPHandler) handleRLSStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var status []map[string]any
 	if h.rlsRepo != nil {
-		status, _ = h.rlsRepo.GetRLSStatus(r.Context())
+		var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+		status, err = h.rlsRepo.GetRLSStatus(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to load RLS status")
+			return
+		}
 	}
 	if status == nil {
 		status = []map[string]any{}
@@ -208,7 +213,12 @@ func (h *HTTPHandler) handleRLSTest(w http.ResponseWriter, r *http.Request) {
 	}
 	var result map[string]any
 	if h.rlsRepo != nil {
-		result, _ = h.rlsRepo.RunIsolationTest(r.Context())
+		var err error // (#956 R58) DB error must not fold into a skipped-looking 200 (#949 canon)
+		result, err = h.rlsRepo.RunIsolationTest(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to run isolation test")
+			return
+		}
 	}
 	if result == nil {
 		result = map[string]any{"status": "skipped", "reason": "no database connection"}

@@ -263,7 +263,12 @@ func (h *HTTPHandler) handleRateLimits(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var limits []*TenantRateLimit
 		if h.rateLimitRepo != nil && tc != nil {
-			limits, _ = h.rateLimitRepo.List(r.Context(), tc.TenantID)
+			var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+			limits, err = h.rateLimitRepo.List(r.Context(), tc.TenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load rate limits")
+				return
+			}
 		}
 		if limits == nil {
 			limits = []*TenantRateLimit{}

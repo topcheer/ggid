@@ -120,7 +120,12 @@ func (h *HTTPHandler) fedEntities(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var entities []*FederationEntity
 		if h.fedRepo != nil && tc != nil {
-			entities, _ = h.fedRepo.ListEntities(r.Context(), tc.TenantID)
+			var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+			entities, err = h.fedRepo.ListEntities(r.Context(), tc.TenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load federation entities")
+				return
+			}
 		}
 		if entities == nil {
 			entities = []*FederationEntity{}
@@ -204,7 +209,12 @@ func (h *HTTPHandler) fedTransformRules(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		var rules []*TransformRule
 		if h.fedRepo != nil && tc != nil {
-			rules, _ = h.fedRepo.ListTransformRules(r.Context(), tc.TenantID)
+			var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+			rules, err = h.fedRepo.ListTransformRules(r.Context(), tc.TenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load transform rules")
+				return
+			}
 		}
 		if rules == nil {
 			rules = []*TransformRule{}

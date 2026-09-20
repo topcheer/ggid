@@ -64,13 +64,18 @@ func (h *Handler) handleTrustedDevices(w http.ResponseWriter, r *http.Request) {
 			// ListJSONTenant's SQL deliberately keeps legacy ""-tenant rows
 			// visible, and this arm hides them from tenant admins.
 			var rows []map[string]any
+			var derr error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
 			switch {
 			case tenantAdminBounded && callerTenant != "":
-				rows, _ = h.memMapRepo.ListJSONTenant(r.Context(), "auth_trusted_devices_json", callerTenant, 1000)
+				rows, derr = h.memMapRepo.ListJSONTenant(r.Context(), "auth_trusted_devices_json", callerTenant, 1000)
 			case isAdmin:
-				rows, _ = h.memMapRepo.ListJSONLimit(r.Context(), "auth_trusted_devices_json", 1000)
+				rows, derr = h.memMapRepo.ListJSONLimit(r.Context(), "auth_trusted_devices_json", 1000)
 			default:
-				rows, _ = h.memMapRepo.ListJSONByUser(r.Context(), "auth_trusted_devices_json", userID, 1000)
+				rows, derr = h.memMapRepo.ListJSONByUser(r.Context(), "auth_trusted_devices_json", userID, 1000)
+			}
+			if derr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load trusted devices")
+				return
 			}
 			if len(rows) > 0 {
 				var devices []map[string]any

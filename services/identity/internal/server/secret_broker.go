@@ -400,7 +400,12 @@ func (h *HTTPHandler) sbTargets(w http.ResponseWriter, r *http.Request, tc *ggid
 	case http.MethodGet:
 		var targets []*SecretTarget
 		if h.secretBrokerRepo != nil && tc != nil {
-			targets, _ = h.secretBrokerRepo.ListTargets(r.Context(), tc.TenantID)
+			var err error // (#956 R58) DB error must not fold into a fake-empty 200 (#949 canon)
+			targets, err = h.secretBrokerRepo.ListTargets(r.Context(), tc.TenantID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to load secret targets")
+				return
+			}
 		}
 		if targets == nil {
 			targets = []*SecretTarget{}
