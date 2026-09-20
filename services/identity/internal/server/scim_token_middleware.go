@@ -109,11 +109,13 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 		tokenHash := hashSCIMToken(token)
 		var scimToken *SCIMToken
 		var entry *scimTokenCacheEntry
+		var prev *scimTokenCacheEntry
 		if v, ok := scimTokenCache.Load(tokenHash); ok {
 			if e := v.(*scimTokenCacheEntry); time.Since(e.cachedAt) < scimTokenCacheTTL {
 				entry, scimToken = e, e.token
 			} else {
 				scimTokenCache.Delete(tokenHash) // lazy eviction of expired entries
+				prev = e
 			}
 		}
 		if scimToken == nil {
@@ -128,6 +130,13 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 			}
 			scimToken = fetched
 			entry = &scimTokenCacheEntry{token: fetched, cachedAt: time.Now()}
+			// (sa-79 follow-up) carry the debounce timestamp across TTL
+			// rebuilds: without this, the 5s entry expiry reset the counter
+			// and the effective write gap degraded to ~TTL under sustained
+			// load, not the promised scimLastUsedMinWriteGap.
+			if prev != nil {
+				entry.lastUsedWrite.Store(prev.lastUsedWrite.Load())
+			}
 			scimTokenCache.Store(tokenHash, entry)
 		}
 

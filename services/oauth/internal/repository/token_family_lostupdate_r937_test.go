@@ -48,8 +48,10 @@ func TestMarkTheft_SingleAtomicExec_NoRead_R937(t *testing.T) {
 			t.Fatalf("leg2: atomic upsert must shape %q server-side, sql=%s", want, sql)
 		}
 	}
-	if strings.Contains(sql, "EXCLUDED.data\n\t\tON CONFLICT") {
-		t.Fatalf("leg2: upsert must not wholesale-replace data")
+	// (sa-79 follow-up) was a dead always-false pattern; the meaningful pin
+	// is that the OLD wholesale form is absent from the atomic upsert.
+	if strings.Contains(sql, "SET data = EXCLUDED.data") {
+		t.Fatalf("leg2: upsert must not wholesale-replace data (old SET data = EXCLUDED.data form present)")
 	}
 }
 
