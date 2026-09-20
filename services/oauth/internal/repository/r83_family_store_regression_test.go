@@ -22,9 +22,11 @@ func (r famRow) Scan(dest ...any) error { return r.err }
 type famPool struct {
 	readErr error
 	execSQL []string
+	queries int
 }
 
 func (p *famPool) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	p.queries++
 	return famRow{err: p.readErr}
 }
 func (p *famPool) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
@@ -40,11 +42,20 @@ func TestPGTokenFamilyStore_ReadErrorNeverOverwrites(t *testing.T) {
 	if err := store.RegisterRotation(context.Background(), "fam-1", "old-1", "new-1"); err == nil {
 		t.Fatal("#212: RegisterRotation must return the read error")
 	}
-	if err := store.MarkTheft(context.Background(), "fam-1"); err == nil {
-		t.Fatal("#212: MarkTheft must return the read error")
-	}
-	if fp, ok := store.pool.(*famPool); ok && len(fp.execSQL) != 0 {
-		t.Fatalf("#212: no put() may run after a failed read, got %d Exec calls", len(fp.execSQL))
+	if fp, ok := store.pool.(*famPool); ok {
+		readsBeforeTheft := fp.queries
+		// (#937 R51) MarkTheft is now a single atomic upsert with NO read at
+		// all (subsumes the failed-read guard: no read, no overwrite surface)
+		// - it must succeed and issue exactly one Exec, zero additional reads.
+		if err := store.MarkTheft(context.Background(), "fam-1"); err != nil {
+			t.Fatalf("#937: atomic MarkTheft must not depend on reads: %v", err)
+		}
+		if fp.queries != readsBeforeTheft {
+			t.Fatalf("#937: MarkTheft must issue no reads, got %d", fp.queries-readsBeforeTheft)
+		}
+		if len(fp.execSQL) != 1 {
+			t.Fatalf("#212/#937: RegisterRotation must abort before put and MarkTheft exactly one Exec, got %d Exec calls", len(fp.execSQL))
+		}
 	}
 }
 
