@@ -6,21 +6,21 @@ import (
 )
 
 type RotationPolicy struct {
-	IntervalDays      int  `json:"interval_days"`
-	AutoRotate        bool `json:"auto_rotate"`
-	NotifyBeforeDays  int  `json:"notify_before_days"`
+	IntervalDays     int  `json:"interval_days"`
+	AutoRotate       bool `json:"auto_rotate"`
+	NotifyBeforeDays int  `json:"notify_before_days"`
 }
 
 type RotationSchedule struct {
-	CredentialID  string         `json:"credential_id"`
-	Policy        RotationPolicy `json:"policy"`
-	LastRotated   time.Time      `json:"last_rotated"`
-	NextDue       time.Time      `json:"next_due"`
+	CredentialID string         `json:"credential_id"`
+	Policy       RotationPolicy `json:"policy"`
+	LastRotated  time.Time      `json:"last_rotated"`
+	NextDue      time.Time      `json:"next_due"`
 }
 
 type DueRotation struct {
-	CredentialID  string `json:"credential_id"`
-	DaysOverdue   int    `json:"days_overdue"`
+	CredentialID string `json:"credential_id"`
+	DaysOverdue  int    `json:"days_overdue"`
 }
 
 type RotationResult struct {
@@ -49,7 +49,11 @@ func (rs *RotationScheduler) ScheduleRotation(credentialID string, policy Rotati
 		NextDue:      now.AddDate(0, 0, policy.IntervalDays),
 	}
 	rs.schedules[credentialID] = sched
-	return sched
+	// (R63 sa-125) Never leak the stored pointer: ExecuteRotation mutates the
+	// stored schedule in place under rs.mu, while HTTP handlers encode the
+	// returned value without holding the lock - a torn time.Time read.
+	snap := *sched
+	return &snap
 }
 
 func (rs *RotationScheduler) CheckDueRotations() []DueRotation {

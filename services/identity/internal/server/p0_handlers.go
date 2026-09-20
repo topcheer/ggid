@@ -9,6 +9,7 @@ import (
 	neturl "net/url"
 	"strings"
 
+	"github.com/ggid/ggid/pkg/auth/multihash"
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/repository"
 	"github.com/google/uuid"
@@ -171,6 +172,49 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// SECURITY (R63 sa-124): the request contract carries `password` as the
+	// step-up re-authentication for this irreversible destructive action, but
+	// it was decoded and silently ignored - a stolen session token alone could
+	// hard-delete the account without knowing the password. Verify it against
+	// the stored hash BEFORE the transaction starts. Passwordless accounts
+	// (empty hash, e.g. OIDC-only users) keep the confirm-only gate so the
+	// GDPR right to erasure is not denied to them.
+	tc, _ := ggidtenant.FromContext(r.Context())
+	if tc == nil {
+		writeJSONError(w, http.StatusForbidden, "tenant context required")
+		return
+	}
+	tenantID := tc.TenantID.String()
+	var storedHash string
+	if err := pool.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id = $1 AND tenant_id = $2`, userID, tenantID).Scan(&storedHash); err != nil {
+		// Fail-closed: without the stored hash we cannot re-authenticate, so
+		// refuse the destructive action rather than fall back to confirm-only.
+		slog.Error("GDPR delete: failed to load stored password hash", "error", err, "user_id", userIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to verify account credentials")
+		return
+	}
+	if storedHash != "" {
+		if req.Password == "" {
+			writeJSONError(w, http.StatusUnauthorized, "password required to delete account")
+			return
+		}
+		// (sa-126 R63) Use the canonical pkg/auth/multihash verifier (the same
+		// one the auth login side uses), NOT the identity-local bulk-import
+		// VerifyMultiHash: the local one returns false for ssha/pbkdf2/scrypt
+		// and compares bcrypt without pepper - users whose imported legacy
+		// hashes those types can log in but would be permanently locked out
+		// of self-service deletion even with the correct password.
+		if ok, _, verr := multihash.VerifyPassword(req.Password, storedHash); verr != nil || !ok {
+			if verr != nil {
+				slog.Error("GDPR delete: password verification failed", "error", verr, "user_id", userIDStr)
+			}
+			writeJSONError(w, http.StatusUnauthorized, "invalid password")
+			return
+		}
+	} else {
+		slog.Warn("GDPR delete: passwordless account, skipping password re-authentication (confirm-only gate)", "user_id", userIDStr)
+	}
+
 	// GDPR: hard delete or anonymize user data
 	// Delete credentials, sessions, passkeys, then anonymize user record
 	tx, err := pool.Begin(r.Context())
@@ -180,14 +224,8 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 	}
 	defer tx.Rollback(r.Context())
 
-	// SECURITY: Use tenant from JWT context (set by gateway), not client header.
-	// Prevents cross-tenant data deletion if request bypasses gateway.
-	tc, _ := ggidtenant.FromContext(r.Context())
-	if tc == nil {
-		writeJSONError(w, http.StatusForbidden, "tenant context required")
-		return
-	}
-	tenantID := tc.TenantID.String()
+	// SECURITY: tenant_id comes from the JWT context read above (set by
+	// gateway, never the client header) - prevents cross-tenant deletion.
 	deletions := repository.UserOwnedTables // (#379 R187) single source of truth - was a 16-table hand-synced copy
 	for _, name := range deletions {
 		if _, err := tx.Exec(r.Context(), "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", userID, tenantID); err != nil {
