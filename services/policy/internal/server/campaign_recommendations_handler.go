@@ -32,6 +32,14 @@ func (s *HTTPServer) handleCampaignRecommendations(w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#958 R59 continuation) in-service admin gate mirroring the sibling
+	// campaign verbs; previously only the R326 Nil-fail-closed tenant
+	// bound applied, so any authenticated direct-connect caller could
+	// enumerate a tenant's campaign recommendations.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 
 	if _, err := uuid.Parse(campaignID); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid campaign_id")

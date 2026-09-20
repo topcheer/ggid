@@ -16,6 +16,18 @@ type CampaignResult struct {
 }
 
 func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Request, campaignID string) {
+	// (#958 R59 continuation) zero gate + no tenant binding on either
+	// verb: POST wrote cross-tenant rows from a body-supplied campaign_id
+	// and GET listed every tenant's results. Mirrors the campaign verbs
+	// fixed in the same commit family.
+	if !hasAdminScopeAny(r) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
+	tenantID, tok := requireTenantHeader(w, r)
+	if !tok {
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		var req CampaignResult
@@ -24,11 +36,15 @@ func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
+		// Path segment is authoritative - body-supplied campaign_id is
+		// never trusted (auto_assign canon, http.go:2905).
+		req.CampaignID = campaignID
 		req.ItemID = uuid.New().String()
 		if s.policyMap != nil {
 			storeErr := s.policyMap.Store(r.Context(), "policy_campaign_results", req.ItemID, map[string]any{
 				"campaign_id": req.CampaignID, "user_id": req.UserID,
 				"role_id": req.RoleID, "decision": req.Decision,
+				"tenant_id": tenantID,
 			})
 			if storeErr != nil {
 				writeJSONError(w, http.StatusServiceUnavailable, "policy store unavailable")
@@ -37,7 +53,7 @@ func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusCreated, req)
 	case http.MethodGet:
-		campaignID := r.URL.Query().Get("campaign_id")
+		cid := r.URL.Query().Get("campaign_id")
 		var result []map[string]any
 		if s.policyMap != nil {
 			rows, err := s.policyMap.List(r.Context(), "policy_campaign_results")
@@ -47,7 +63,13 @@ func (s *HTTPServer) handleCampaignResults(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			for _, row := range rows {
-				if campaignID != "" && pmGetString(row, "campaign_id") != campaignID {
+				// (#958 R59) row-level tenant binding: rows are tagged with
+				// the caller tenant at write time; pre-fix rows carry no tag
+				// and stay hidden (fail-closed).
+				if pmGetString(row, "tenant_id") != tenantID {
+					continue
+				}
+				if cid != "" && pmGetString(row, "campaign_id") != cid {
 					continue
 				}
 				result = append(result, row)

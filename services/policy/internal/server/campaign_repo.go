@@ -70,8 +70,16 @@ func (r *CampaignRepo) GetByID(ctx context.Context, id, tenantID string) (*Revie
 	if r.pool == nil {
 		return nil, nil
 	}
-	cid, _ := uuid.Parse(id)
-	tid, _ := uuid.Parse(tenantID)
+	// (#958 R59 continuation) garbage no longer folds to uuid.Nil (which
+	// silently matched nothing - honest error instead).
+	cid, perr := uuid.Parse(id)
+	if perr != nil {
+		return nil, fmt.Errorf("invalid campaign id: %w", perr)
+	}
+	tid, terr := uuid.Parse(tenantID)
+	if terr != nil {
+		return nil, fmt.Errorf("invalid tenant id: %w", terr)
+	}
 	row := r.pool.QueryRow(ctx, `
 		SELECT id, tenant_id, scope, scope_id, reviewer_id, deadline, status, decision, notes, created_at, submitted_at
 		FROM iga_campaigns WHERE id = $1 AND tenant_id = $2
@@ -91,8 +99,15 @@ func (r *CampaignRepo) Submit(ctx context.Context, id, tenantID, decision, notes
 		// lie the handler used to convert into a fake completed 200.
 		return errors.New("campaign store unavailable")
 	}
-	cid, _ := uuid.Parse(id)
-	tid, _ := uuid.Parse(tenantID)
+	// (#958 R59 continuation) garbage no longer folds to uuid.Nil.
+	cid, perr := uuid.Parse(id)
+	if perr != nil {
+		return fmt.Errorf("invalid campaign id: %w", perr)
+	}
+	tid, terr := uuid.Parse(tenantID)
+	if terr != nil {
+		return fmt.Errorf("invalid tenant id: %w", terr)
+	}
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE iga_campaigns SET status = 'completed', decision = $3, notes = $4, submitted_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = 'active'

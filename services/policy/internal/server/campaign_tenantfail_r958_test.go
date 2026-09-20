@@ -117,3 +117,78 @@ func TestCampaignRepo_ParseFailClosed(t *testing.T) {
 		t.Fatal("ListActive with empty tenant: want error, got nil")
 	}
 }
+
+func TestCampaignResults_AdminGateTenantAndPathAuthority(t *testing.T) {
+	const cid = "33333333-3333-3333-3333-333333333333"
+	const path = "/api/v1/policies/access-reviews/campaigns/" + cid + "/results"
+	const tid = "11111111-1111-1111-1111-111111111111"
+
+	// 1. No scopes -> 403 (previously wrote/read cross-tenant unchecked).
+	s := &HTTPServer{policyMap: NewPolicyMapRepo(nil)}
+	w := httptest.NewRecorder()
+	s.handleCampaignResults(w, r958Req(http.MethodPost, path, `{"user_id":"u","role_id":"r","decision":"keep"}`, "", tid), cid)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no-scope results POST: got %d, want 403", w.Code)
+	}
+	w = httptest.NewRecorder()
+	s.handleCampaignResults(w, r958Req(http.MethodGet, path, "", "", tid), cid)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no-scope results GET: got %d, want 403", w.Code)
+	}
+
+	// 2. Admin scope but no tenant header -> 403.
+	w = httptest.NewRecorder()
+	s.handleCampaignResults(w, r958Req(http.MethodPost, path, `{"user_id":"u"}`, "tenant:admin", ""), cid)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no-tenant results POST: got %d, want 403", w.Code)
+	}
+
+	// 3. Gated POST reaches the (unavailable) store -> honest 503, proving
+	// gate order and the store path are intact.
+	w = httptest.NewRecorder()
+	s.handleCampaignResults(w, r958Req(http.MethodPost, path, `{"user_id":"u","role_id":"r","decision":"keep"}`, "tenant:admin", tid), cid)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("gated results POST: got %d, want 503 (store unavailable)", w.Code)
+	}
+
+	// 4. Gated GET with nil-pool store -> honest empty 200.
+	w = httptest.NewRecorder()
+	s.handleCampaignResults(w, r958Req(http.MethodGet, path, "", "tenant:admin", tid), cid)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "\"count\":0") {
+		t.Fatalf("gated results GET: got %d body %s, want 200 count:0", w.Code, w.Body.String())
+	}
+
+	// 5. Path campaign_id is authoritative: nil policyMap (store skipped)
+	// echoes the PATH id even when the body supplies a different one.
+	s2 := &HTTPServer{}
+	w = httptest.NewRecorder()
+	s2.handleCampaignResults(w, r958Req(http.MethodPost, path,
+		`{"campaign_id":"body-supplied-id","user_id":"u","decision":"keep"}`, "tenant:admin", tid), cid)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("path-authority POST: got %d, want 201", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), cid) || strings.Contains(w.Body.String(), "body-supplied-id") {
+		t.Fatalf("body campaign_id leaked into store/response: %s", w.Body.String())
+	}
+}
+
+func TestCampaignRecommendations_AdminGate(t *testing.T) {
+	s := &HTTPServer{}
+	const cid = "33333333-3333-3333-3333-333333333333"
+
+	// No scopes -> 403 (previously returned recommendations to anyone).
+	w := httptest.NewRecorder()
+	s.handleCampaignRecommendations(w, r958Req(http.MethodGet,
+		"/api/v1/policies/access-reviews/campaigns/"+cid+"/recommendations", "", "", ""), cid)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no-scope recommendations: got %d, want 403", w.Code)
+	}
+
+	// Gated request proceeds to campaign_id validation (garbage -> 400).
+	w = httptest.NewRecorder()
+	s.handleCampaignRecommendations(w, r958Req(http.MethodGet,
+		"/api/v1/policies/access-reviews/campaigns/not-a-uuid/recommendations", "", "tenant:admin", ""), "not-a-uuid")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("gated garbage campaign_id: got %d, want 400", w.Code)
+	}
+}
