@@ -226,9 +226,11 @@ func TestHandleAlertConfig_Post_InvalidJSON(t *testing.T) {
 func TestHandleAlertConfig_Post_InvalidSeverity(t *testing.T) {
 	srv := newTestServer(nil, nil)
 	body := `{"min_severity":"bogus"}`
+	// (#992 R70) invalid min_severity is now an honest 400 — the old shape
+	// silently kept the previous value while answering 200 "updated".
 	w := doRequestAdmin(srv, "POST", "/api/v1/audit/alerts/config", body)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 (invalid severity ignored), got %d", w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 (invalid min_severity rejected), got %d", w.Code)
 	}
 }
 

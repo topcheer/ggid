@@ -1987,7 +1987,7 @@ type AlertConfig struct {
 	webhookURL  string
 	emailTo     string
 	enabled     bool
-	minSeverity string // "info", "warning", "critical"
+	minSeverity string // "info", "warning", "high", "critical" (#992 R70)
 }
 
 var alertCfg = &AlertConfig{minSeverity: "warning"}
@@ -2044,7 +2044,11 @@ var alertDispatchSem = make(chan struct{}, 8)
 var directDispatchSem = make(chan struct{}, 64)
 
 // severityRank maps severity names to comparable numeric values.
-var severityRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
+// (#992 R70) "high" was missing while the rule POST whitelist accepts it
+// ("high is live contract") - rank lookups returned the 0 zero-value, so
+// every severity=high alert was silently dropped by the dispatch gate
+// even at min_severity=info, with no log.
+var severityRank = map[string]int{"info": 1, "warning": 2, "high": 3, "critical": 4}
 
 // dispatchAlert sends webhook + email notifications when anomaly rules trigger.
 func (s *HTTPServer) dispatchAlert(alert map[string]any) {
@@ -2239,6 +2243,15 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// (#992 R70) an invalid min_severity used to be silently skipped -
+		// the response said 200 "updated" while the config kept its old
+		// value. Honest 400 (validated before the lock, #108 R46 canon).
+		if req.MinSeverity != "" {
+			if _, ok := severityRank[req.MinSeverity]; !ok {
+				writeJSONErrorR(w, r, http.StatusBadRequest, "invalid min_severity")
+				return
+			}
+		}
 		alertCfg.mu.Lock()
 		if req.Enabled != nil {
 			alertCfg.enabled = *req.Enabled
@@ -2250,9 +2263,7 @@ func (s *HTTPServer) handleAlertConfig(w http.ResponseWriter, r *http.Request) {
 			alertCfg.emailTo = req.EmailTo
 		}
 		if req.MinSeverity != "" {
-			if _, ok := severityRank[req.MinSeverity]; ok {
-				alertCfg.minSeverity = req.MinSeverity
-			}
+			alertCfg.minSeverity = req.MinSeverity
 		}
 		// (#108 R46) snapshot under the lock; the response previously read
 		// the fields after Unlock (race with a concurrent POST).

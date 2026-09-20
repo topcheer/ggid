@@ -109,8 +109,13 @@ func (s *HTTPServer) handleAlertEvaluate(w http.ResponseWriter, r *http.Request)
 // evaluated during a DB outage).
 func (s *HTTPServer) evaluateRule(r *http.Request, rule map[string]any, tenantID uuid.UUID, since time.Time) (map[string]any, error) {
 	action, _ := rule["action"].(string)
-	threshold, _ := rule["threshold"].(int)
-	windowMins, _ := rule["window_minutes"].(int)
+	// (#992 R70) rules read back from JSONB decode numbers as float64:
+	// the plain .(int) assertion ALWAYS failed, silently resetting every
+	// configured threshold/window to the 5/5 default (floods for wide
+	// rules, missed incidents for sensitive ones). amGetInt accepts
+	// int/int64/float64 - same migration detectAnomalies already made.
+	threshold := amGetInt(rule, "threshold")
+	windowMins := amGetInt(rule, "window_minutes")
 	if threshold == 0 {
 		threshold = 5
 	}
