@@ -98,6 +98,7 @@ var publicPaths = []string{
 	"/saml/idp/metadata", // SAML IdP metadata (public)
 	// SECURITY: /saml/config and /saml/ are NOT public — require admin auth.
 	"/.well-known/",
+	"/mcp", // (#950 R56) MCP self-authenticates (JWT + constant-time API key, #800) - gateway JWTAuth would 401 API-key MCP clients; chain layers BEFORE JWTAuth (RateLimiter/BotDetect/HostValidation/SecurityHeaders/BodyLimit) still apply
 	"/docs",
 	"/api-docs",
 	"/login",
@@ -866,6 +867,16 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Audit rewrites: /api/v1/<feature>/... -> /api/v1/audit/<feature>/...
 	if prefix == "/api/v1/access-reviews" || prefix == "/api/v1/activity" || prefix == "/api/v1/exports" {
 		r.URL.Path = strings.Replace(r.URL.Path, "/api/v1/"+strings.TrimPrefix(prefix, "/api/v1/"), "/api/v1/audit/"+strings.TrimPrefix(prefix, "/api/v1/"), 1)
+	}
+
+	// (#950 R56) MCP strip rewrite: the mcp service mux registers /mcp and
+	// /mcp/audit (NOT /api/v1/mcp), so the un-rewritten forward was a
+	// guaranteed 404 - the gateway route existed but was dead, and the
+	// only working MCP path was the protocol-advertised direct connection
+	// to mcp:9060, bypassing this entire middleware chain. Rewrite
+	// /api/v1/mcp/... -> /mcp/...
+	if prefix == "/api/v1/mcp" {
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api/v1")
 	}
 
 	// (#399 R206) snapshot the timeout under the reload lock: this bare
