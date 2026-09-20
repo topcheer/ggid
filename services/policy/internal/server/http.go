@@ -694,10 +694,18 @@ func (s *HTTPServer) handleAssignRole(w http.ResponseWriter, r *http.Request) {
 
 	// Assign the role.
 	// SECURITY: extract grantedBy from the authenticated user's identity.
+	// (#948 R55) Fail closed, mirroring identity user_roles_handler.go
+	// (#79 R36): an unparseable X-User-ID used to degrade silently to
+	// uuid.Nil, which voided the self-assignment guard in role_service.go
+	// (Nil != any real userID) and wiped the audit attribution. The gateway
+	// director rewrites the header from the JWT, but policy performs no JWT
+	// verification of its own - any non-gateway path (or federated subject
+	// format) hit the Nil degradation.
 	grantedByStr := r.Header.Get("X-User-ID")
-	var grantedBy uuid.UUID
-	if grantedByStr != "" {
-		grantedBy, _ = uuid.Parse(grantedByStr)
+	grantedBy, err := uuid.Parse(grantedByStr)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "authenticated caller (X-User-ID) required")
+		return
 	}
 	// SECURITY: extract tenant ID from context for scopeID — NOT uuid.Nil which bypasses the
 	// AssignRole cross-tenant check in role_service.go.

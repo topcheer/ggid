@@ -262,9 +262,13 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 	}
 
 	// Get approver ID from header.
-	var approverID uuid.UUID
-	if uidStr := r.Header.Get("X-User-ID"); uidStr != "" {
-		approverID, _ = uuid.Parse(uidStr)
+	// (#948 R55) Fail closed (#79 R36 canon): unparseable X-User-ID used to
+	// degrade to uuid.Nil, voiding the self-approval (SoD) guard below and
+	// wiping the approver audit attribution.
+	approverID, err := uuid.Parse(r.Header.Get("X-User-ID"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "authenticated caller (X-User-ID) required")
+		return
 	}
 
 	// Fetch the request to get duration.
@@ -385,9 +389,13 @@ func (s *HTTPServer) jitReject(w http.ResponseWriter, r *http.Request, reqID uui
 		return
 	}
 
-	var approverID uuid.UUID
-	if uidStr := r.Header.Get("X-User-ID"); uidStr != "" {
-		approverID, _ = uuid.Parse(uidStr)
+	// (#948 R55) Fail closed (#79 R36 canon): unparseable X-User-ID used to
+	// degrade to uuid.Nil, wiping the rejecter audit attribution (Reject
+	// stores it as the decided_by actor).
+	approverID, err := uuid.Parse(r.Header.Get("X-User-ID"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "authenticated caller (X-User-ID) required")
+		return
 	}
 
 	if err := s.jitRepo.Reject(r.Context(), reqID, approverID); err != nil {
