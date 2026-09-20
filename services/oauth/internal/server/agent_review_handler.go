@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -147,13 +148,26 @@ func handleAgentReviewUpdate(w http.ResponseWriter, r *http.Request) {
 	if mapRepoVar != nil {
 		existing, err := mapRepoVar.Get(r.Context(), "oauth_agent_reviews", reviewID)
 		if err != nil {
+			// (#942 R53) classify per the #225 R89 canon: a genuine miss is a
+			// 404, but an infra failure is a 503 - the old code folded both into
+			// 404, so a DB outage answered "review not found".
+			if !errors.Is(err, errMapNotFound) {
+				writeJSONError(w, r, http.StatusServiceUnavailable, "review store unavailable")
+				return
+			}
 			writeJSONError(w, r, http.StatusNotFound, "review not found")
 			return
 		}
 		existing["decision"] = rv.Decision
 		existing["comment"] = rv.Comment
 		existing["timestamp"] = time.Now()
-		mapRepoVar.Store(r.Context(), "oauth_agent_reviews", reviewID, existing)
+		if err := mapRepoVar.Store(r.Context(), "oauth_agent_reviews", reviewID, existing); err != nil {
+			// (#942 R53) the admin decision was NOT persisted - answering 200
+			// here silently lost deny/exempt decisions on DB failures while the
+			// review item stayed pending forever. Fail honestly.
+			writeJSONError(w, r, http.StatusInternalServerError, "failed to persist review decision")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(existing)
 		return
