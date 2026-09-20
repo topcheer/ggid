@@ -9,6 +9,16 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// (#986 R68) STATUS - never wired in production: identity cmd/main.go
+// builds no Redis-backed cache and newRebacCache/SetReBACCache have zero
+// production callers, so every ReBAC check currently hits the DB directly.
+// This is a latent optimization layer, not an active one. DO NOT wire it up
+// as-is: InvalidateOnWrite walks the ENTIRE Redis keyspace TWICE per tuple
+// write (go-redis SCAN with MATCH filters results but does not bound the
+// scan), and CachedDirectSubjects never caches empty results (zero-member
+// relations re-hit the DB every call). Wiring requires versioned keys (or a
+// per-relation SADD index set) plus empty-result caching first.
+
 // rebacCache wraps a relationTupleRepo with Redis caching for Check results.
 // Cache key: ggid:rebac:{tenant}:{ns}:{obj}#{rel}@{subject}
 // TTL: 60s (short — balances performance with permission change propagation).

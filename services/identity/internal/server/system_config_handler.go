@@ -115,9 +115,12 @@ func (h *HTTPHandler) systemConfigPut(w http.ResponseWriter, r *http.Request) {
 		updatedBy = &uid
 	}
 
-	// (#473 R265) Upsert each key-value pair - a failed key now fails the
-	// PUT honestly (upserts are idempotent, retry-safe) instead of a
-	// fabricated {"updated":true} with keys that never persisted.
+	// (#473 R265) Upsert semantics kept honest: a failed key fails the PUT
+	// (upserts are idempotent, retry-safe). (#986 R68) One UNNEST round-trip
+	// for the whole PUT instead of N serial Execs — and the single statement
+	// is atomic, so a late failure leaves no partially-applied key set.
+	keys := make([]string, 0, len(req))
+	values := make([]string, 0, len(req))
 	for key, value := range req {
 		valueJSON, err := json.Marshal(value)
 		if err != nil {
@@ -125,25 +128,27 @@ func (h *HTTPHandler) systemConfigPut(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "failed to persist key "+key)
 			return
 		}
-
-		if updatedBy != nil {
-			_, err = h.svc.Pool().Exec(r.Context(), `
-				INSERT INTO sys_config (key, value, updated_by)
-				VALUES ($1, $2, $3)
-				ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW(), updated_by = $3`,
-				key, valueJSON, *updatedBy)
-		} else {
-			_, err = h.svc.Pool().Exec(r.Context(), `
-				INSERT INTO sys_config (key, value)
-				VALUES ($1, $2)
-				ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()`,
-				key, valueJSON)
-		}
-		if err != nil {
-			slog.Error("system config: upsert error", "key", key, "error", err)
-			writeJSONError(w, http.StatusInternalServerError, "failed to persist key "+key)
-			return
-		}
+		keys = append(keys, key)
+		values = append(values, string(valueJSON))
+	}
+	var err error
+	if updatedBy != nil {
+		_, err = h.svc.Pool().Exec(r.Context(), `
+			INSERT INTO sys_config (key, value, updated_by)
+			SELECT k, v, $1 FROM UNNEST($2::text[], $3::jsonb[]) AS t(k, v)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW(), updated_by = EXCLUDED.updated_by`,
+			*updatedBy, keys, values)
+	} else {
+		_, err = h.svc.Pool().Exec(r.Context(), `
+			INSERT INTO sys_config (key, value)
+			SELECT k, v FROM UNNEST($1::text[], $2::jsonb[]) AS t(k, v)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+			keys, values)
+	}
+	if err != nil {
+		slog.Error("system config: upsert error", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to persist config")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "keys": getMapKeys(req)})

@@ -182,7 +182,9 @@ func (r *CAERepository) ListTriggers(ctx context.Context, tenantID uuid.UUID) ([
 		return []*CAETrigger{}, nil
 	}
 	rows, err := r.pool.Query(ctx,
-		`SELECT id, event, condition, action, enabled, created_at FROM cae_triggers WHERE tenant_id = $1 ORDER BY created_at DESC`,
+		// (#986 R68) mirror sibling ListByTenant's bound: this was the only
+		// unbounded tenant read in the CAE repo.
+		`SELECT id, event, condition, action, enabled, created_at FROM cae_triggers WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 500`,
 		tenantID,
 	)
 	if err != nil {
