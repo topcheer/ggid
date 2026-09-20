@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,25 +13,26 @@ import (
 var resourceCache sync.Map // clientID → map[string]bool
 
 // SetAllowedResources configures allowed resources for a client.
-func SetAllowedResources(clientID string, resources []string) {
+// (#939 R52) ctx threaded - the PG leg used to pass nil (pgx panics).
+func SetAllowedResources(ctx context.Context, clientID string, resources []string) {
 	m := make(map[string]bool)
 	for _, r := range resources {
 		m[r] = true
 	}
 	resourceCache.Store(clientID, m)
 	if mapRepoVar != nil {
-		mapRepoVar.Store(nil, "oauth_resource_allow", clientID, map[string]any{"resources": resources})
+		mapRepoVar.Store(ctx, "oauth_resource_allow", clientID, map[string]any{"resources": resources})
 	}
 }
 
 // isResourceAllowed checks if a resource is allowed for a client.
-func isResourceAllowed(clientID, resource string) bool {
+func isResourceAllowed(ctx context.Context, clientID, resource string) bool {
 	if v, ok := resourceCache.Load(clientID); ok {
 		return v.(map[string]bool)[resource]
 	}
 	// Cache miss — try PG.
 	if mapRepoVar != nil {
-		if row, _ := mapRepoVar.Get(nil, "oauth_resource_allow", clientID); row != nil {
+		if row, _ := mapRepoVar.Get(ctx, "oauth_resource_allow", clientID); row != nil {
 			if resources, ok := row["resources"].([]any); ok {
 				m := make(map[string]bool)
 				for _, r := range resources {
@@ -63,7 +65,7 @@ func handleResourceIndicator(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "client_id and resource are required"})
 		return
 	}
-	allowed := isResourceAllowed(req.ClientID, req.Resource)
+	allowed := isResourceAllowed(r.Context(), req.ClientID, req.Resource)
 	writeJSON(w, http.StatusOK, map[string]any{"client_id": req.ClientID, "resource": req.Resource, "allowed": allowed})
 }
 
@@ -107,6 +109,6 @@ func handleResourceAllowed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	SetAllowedResources(req.ClientID, req.Resources)
+	SetAllowedResources(r.Context(), req.ClientID, req.Resources)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "client_id": req.ClientID, "resources": req.Resources, "updated_at": time.Now().UTC()})
 }

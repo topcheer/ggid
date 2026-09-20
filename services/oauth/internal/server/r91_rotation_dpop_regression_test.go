@@ -119,7 +119,7 @@ func TestTryBindDPoP_ConcurrentSingleWinner(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i] = TryBindTokenToDPoP("tok-r91-race", "jkt-racer-"+string(rune('a'+i)))
+			results[i] = TryBindTokenToDPoP(context.Background(), "tok-r91-race", "jkt-racer-"+string(rune('a'+i)))
 		}(i)
 	}
 	close(start)

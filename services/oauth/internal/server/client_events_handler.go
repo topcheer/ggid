@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -20,27 +19,8 @@ type clientEvent struct {
 	Timestamp string `json:"timestamp"`
 }
 
-// recordClientEvent adds a lifecycle event for the given client (thread-safe).
-func recordClientEvent(clientID, eventType, actorID, detail string) {
-	if clientID == "" {
-		return
-	}
-	evt := clientEvent{
-		ID:        uuid.New().String(),
-		ClientID:  clientID,
-		EventType: eventType,
-		ActorID:   actorID,
-		Detail:    detail,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	}
-	if mapRepoVar != nil {
-		// (#176 R70) direct map construction — was marshal->Unmarshal round-trip.
-		mapRepoVar.Store(context.Background(), "oauth_client_events", evt.ID, map[string]any{
-			"id": evt.ID, "client_id": evt.ClientID, "event_type": evt.EventType,
-			"actor_id": evt.ActorID, "detail": evt.Detail, "timestamp": evt.Timestamp,
-		})
-	}
-}
+// (#940 R52) recordClientEvent removed: zero callers repo-wide - the live
+// writer is the POST /clients/{id}/events leg below (inline, r.Context()).
 
 // GET /api/v1/oauth/clients/{id}/events — list lifecycle events for a client
 // POST /api/v1/oauth/clients/{id}/events — record a manual event

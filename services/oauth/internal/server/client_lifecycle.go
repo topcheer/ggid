@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -15,17 +14,6 @@ type ClientLifecycle struct {
 	SuspendedBy string     `json:"suspended_by,omitempty"`
 	Reason      string     `json:"reason,omitempty"`
 	UpdatedAt   time.Time  `json:"updated_at"`
-}
-
-func GetClientStatus(clientID string) string {
-	if mapRepoVar != nil {
-		if data, err := mapRepoVar.Get(context.Background(), "oauth_client_lifecycles", clientID); err == nil {
-			if status, ok := data["status"].(string); ok {
-				return status
-			}
-		}
-	}
-	return "active"
 }
 
 // POST /api/v1/oauth/clients/{id}/suspend
@@ -62,7 +50,10 @@ func handleClientLifecycle(w http.ResponseWriter, r *http.Request) {
 			By     string `json:"suspended_by"`
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil { writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"}); return }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
 		cl := &ClientLifecycle{
 			ClientID: clientID, Status: "suspended",
 			SuspendedAt: &now, SuspendedBy: req.By, Reason: req.Reason, UpdatedAt: now,

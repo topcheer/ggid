@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,16 +15,6 @@ import (
 // dpopCache is a read-through cache for DPoP binding lookups (hot path).
 // Persisted to PG via mapRepoVar for durability.
 var dpopCache sync.Map // token → jkt
-
-// BindTokenToDPoP associates an access token with a DPoP key thumbprint.
-// Persists to PG and caches in memory for fast lookups.
-// (#175 R70) Kept only for compatibility: bindings are now write-once -
-// use TryBindTokenToDPoP which refuses to re-bind a token already bound
-// to a DIFFERENT key (re-binding defeated RFC 9449 sender-constraining:
-// a thief could point a stolen token at their own key).
-func BindTokenToDPoP(token, jkt string) {
-	TryBindTokenToDPoP(token, jkt)
-}
 
 // dpopCacheCap mirrors the stateStore cap (grant_authorization_code.go):
 // each entry is small but an attacker-controlled token flood must not
@@ -43,13 +34,17 @@ func dpopCacheRoomy() bool {
 // TryBindTokenToDPoP binds token->jkt WRITE-ONCE. Returns false when the
 // token is already bound to a different key (re-bind attempt) or the
 // cache is full. Idempotent when jkt matches the existing binding.
-func TryBindTokenToDPoP(token, jkt string) bool {
+// (#939 R52) ctx is threaded from the caller: the persistence leg used to
+// pass a nil ctx - in PG mode pgx dereferences it (no nil defense) and
+// panicked on the token-issuance path; tests never saw it because the
+// mapRepo fallback (pool==nil) ignores ctx entirely.
+func TryBindTokenToDPoP(ctx context.Context, token, jkt string) bool {
 	// (#175 R70) consult the full read path first: a restart may have
 	// emptied dpopCache while PG still holds the binding.
 	// (#225 R89) a PG read ERROR must refuse the bind, not degrade the
 	// write-once guard to best-effort: the error-blind read let a re-bind
 	// to an attacker key pass precisely while the DB was flaky.
-	existing, readErr := checkTokenDPoPBindingE(token)
+	existing, readErr := checkTokenDPoPBindingE(ctx, token)
 	if readErr != nil {
 		return false
 	}
@@ -69,7 +64,7 @@ func TryBindTokenToDPoP(token, jkt string) bool {
 		}
 	}
 	if mapRepoVar != nil {
-		mapRepoVar.Store(nil, "oauth_dpop_bindings", token, map[string]any{"jkt": jkt})
+		mapRepoVar.Store(ctx, "oauth_dpop_bindings", token, map[string]any{"jkt": jkt})
 	}
 	return true
 }
@@ -78,21 +73,21 @@ func TryBindTokenToDPoP(token, jkt string) bool {
 // bound). Kept for compatibility with existing callers; security-critical
 // paths use checkTokenDPoPBindingE so a PG error is distinguishable from a
 // genuine miss (#225 R89).
-func CheckTokenDPoPBinding(token string) string {
-	jkt, _ := checkTokenDPoPBindingE(token)
+func CheckTokenDPoPBinding(ctx context.Context, token string) string {
+	jkt, _ := checkTokenDPoPBindingE(ctx, token)
 	return jkt
 }
 
 // checkTokenDPoPBindingE is the error-surfacing form: a non-nil error means
 // the persistence layer could not answer (infra failure), which callers
 // must treat as "unknown", never as "not bound".
-func checkTokenDPoPBindingE(token string) (string, error) {
+func checkTokenDPoPBindingE(ctx context.Context, token string) (string, error) {
 	if v, ok := dpopCache.Load(token); ok {
 		return v.(string), nil
 	}
 	// Cache miss — try PG.
 	if mapRepoVar != nil {
-		row, err := mapRepoVar.Get(nil, "oauth_dpop_bindings", token)
+		row, err := mapRepoVar.Get(ctx, "oauth_dpop_bindings", token)
 		if err != nil {
 			if errors.Is(err, errMapNotFound) {
 				return "", nil // genuine miss
@@ -220,11 +215,11 @@ func handleDPoPTokenBind(w http.ResponseWriter, r *http.Request) {
 	}
 	// (#225 R89) a binding-store read error must answer 503, not a 409
 	// "already bound" misdiagnosis (sa-78 completeness finding).
-	if _, bindErr := checkTokenDPoPBindingE(req.AccessToken); bindErr != nil {
+	if _, bindErr := checkTokenDPoPBindingE(r.Context(), req.AccessToken); bindErr != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "binding store unavailable"})
 		return
 	}
-	if !TryBindTokenToDPoP(req.AccessToken, jkt) { // (#175 R70) write-once: an already-bound token cannot be pointed at a different key
+	if !TryBindTokenToDPoP(r.Context(), req.AccessToken, jkt) { // (#175 R70) write-once: an already-bound token cannot be pointed at a different key
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "token already bound to a different DPoP key"})
 		return
 	}
@@ -253,7 +248,7 @@ func handleDPoPTokenVerify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "access_token is required"})
 		return
 	}
-	boundJKT, bindErr := checkTokenDPoPBindingE(req.AccessToken)
+	boundJKT, bindErr := checkTokenDPoPBindingE(r.Context(), req.AccessToken)
 	if bindErr != nil {
 		// (#225 R89) infra error must not be answered as is_bound:false -
 		// that turned an outage into a sender-constraining bypass oracle.

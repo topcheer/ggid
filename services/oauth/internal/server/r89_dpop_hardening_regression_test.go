@@ -41,14 +41,14 @@ func TestDPoPBindingRead_ErrorSurfaces_NotFalse(t *testing.T) {
 	defer func() { mapRepoVar = orig }()
 	dpopCache.Delete("tok-err-1")
 
-	if jkt := CheckTokenDPoPBinding("tok-err-1"); jkt != "" {
+	if jkt := CheckTokenDPoPBinding(context.Background(), "tok-err-1"); jkt != "" {
 		t.Fatalf("compat wrapper must still map error to empty, got %q", jkt)
 	}
-	if _, err := checkTokenDPoPBindingE("tok-err-1"); err == nil {
+	if _, err := checkTokenDPoPBindingE(context.Background(), "tok-err-1"); err == nil {
 		t.Fatal("#225: checkTokenDPoPBindingE must surface the infra error")
 	}
 	// Write-once guard must refuse (not best-effort) while the store is down.
-	if TryBindTokenToDPoP("tok-err-1", "jkt-a") {
+	if TryBindTokenToDPoP(context.Background(), "tok-err-1", "jkt-a") {
 		t.Fatal("#225: TryBindTokenToDPoP must refuse to bind on a read error")
 	}
 }

@@ -1,14 +1,10 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // ConsentReceipt is a GDPR-compliant record of user consent.
@@ -28,53 +24,11 @@ type ConsentReceipt struct {
 // receiptCache provides test/dev fallback when no DB is available.
 var receiptCache sync.Map
 
-// RecordConsentReceipt stores a consent receipt (called during OAuth consent flow).
-func RecordConsentReceipt(userID, clientID, purpose string, categories, thirdParties []string) *ConsentReceipt {
-	r := &ConsentReceipt{
-		ID:             uuid.New().String(),
-		UserID:         userID,
-		ClientID:       clientID,
-		Purpose:        purpose,
-		DataCategories: categories,
-		ThirdParties:   thirdParties,
-		Retention:      "365 days",
-		WithdrawURL:    "/api/v1/oauth/consent/" + "withdraw",
-		GrantedAt:      time.Now().UTC(),
-	}
-	expiry := time.Now().UTC().Add(365 * 24 * time.Hour)
-	r.ExpiresAt = &expiry
-	if mapRepoVar != nil {
-		b, _ := json.Marshal(r)
-		var dataMap map[string]any
-		json.Unmarshal(b, &dataMap)
-		mapRepoVar.Store(context.Background(), "oauth_consent_receipts", r.ID, dataMap)
-	}
-	// (#489 R278) the receipt cache had NO eviction - every production
-	// consent path stored a full ConsentReceipt (Scopes/Events slices)
-	// forever (the "test/dev fallback" comment understated the write
-	// path: Store is unconditional). Bound it.
-	// Evict oldest-granted beyond the cap (single sweep, approximate).
-	n := 0
-	oldestKey := ""
-	var oldestAt time.Time
-	receiptCache.Range(func(k, v any) bool {
-		n++
-		if rr, ok := v.(*ConsentReceipt); ok {
-			if oldestAt.IsZero() || rr.GrantedAt.Before(oldestAt) {
-				oldestAt = rr.GrantedAt
-				if ks, ok2 := k.(string); ok2 {
-					oldestKey = ks
-				}
-			}
-		}
-		return true
-	})
-	if n >= receiptCacheMax && oldestKey != "" {
-		receiptCache.Delete(oldestKey)
-	}
-	receiptCache.Store(r.ID, r)
-	return r
-}
+// (#940 R52) RecordConsentReceipt removed: zero callers repo-wide. It was
+// the ONLY writer of oauth_consent_receipts (and receiptCache) - the GET
+// receipt route now only serves rows written before its removal. Revisit
+// if the consent flow should persist GDPR receipts again (thread r.Context
+// through the grant path when reintroducing).
 
 // receiptCacheMax bounds the in-memory consent receipt cache.
 const receiptCacheMax = 1024

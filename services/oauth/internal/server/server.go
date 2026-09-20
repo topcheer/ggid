@@ -167,13 +167,11 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 				clientRepo = repository.NewPGClientRepository(pool)
 				codeRepo = repository.NewPGAuthorizationCodeRepository(pool)
 				tokenRepo = repository.NewPGIDTokenRepository(pool)
-				// Initialize persistent stores (PG-first, in-memory fallback)
+				// Initialize persistent stores (PG-first, in-memory fallback).
+				// (#940 R52) five dead adapters removed here (par/dpop/delegation/
+				// review/scopeLifecycle): assigned but never read anywhere - the
+				// real persistence flows through the service layer and mapRepoVar.
 				brandingAdapterVar = newBrandingAdapter(pool)
-				parAdapterVar = newPARAdapter(pool)
-				dpopAdapterVar = newDPoPAdapter(pool)
-				delegationAdapterVar = newDelegationAdapter(pool)
-				reviewAdapterVar = newReviewAdapter(pool)
-				scopeLifecycleAdapterVar = newScopeLifecycleAdapter(pool)
 				// Initialize map repo for remaining in-memory stores.
 				mapRepoVar = newOAuthMapRepo(pool)
 				consentHistoryPool = pool
@@ -1216,7 +1214,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			}
 			// Bind the access token to the DPoP key thumbprint.
 			jkt := computeKeyThumbprint(proof.PublicKey)
-			if resp != nil && resp.AccessToken != "" && TryBindTokenToDPoP(resp.AccessToken, jkt) { // (#175 R70) write-once: never silently rebind
+			if resp != nil && resp.AccessToken != "" && TryBindTokenToDPoP(r.Context(), resp.AccessToken, jkt) { // (#175 R70) write-once: never silently rebind
 				resp.TokenType = "DPoP"
 			}
 		}

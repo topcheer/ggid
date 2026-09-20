@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -81,16 +80,4 @@ func handleClientDeprecation(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// GetClientDeprecation returns deprecation status for header injection (internal)
-func GetClientDeprecation(clientID string) *ClientDeprecation {
-	if mapRepoVar != nil {
-		data, err := mapRepoVar.Get(context.Background(), "oauth_client_deprecations", clientID)
-		if err == nil {
-			b, _ := json.Marshal(data)
-			var dep ClientDeprecation
-			json.Unmarshal(b, &dep)
-			return &dep
-		}
-	}
-	return nil
-}
+// (#940 R52) GetClientDeprecation removed: zero callers repo-wide.

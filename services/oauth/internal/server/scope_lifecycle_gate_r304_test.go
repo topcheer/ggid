@@ -48,14 +48,19 @@ func TestScopeLifecycle_AdminGateAndValidation_R304(t *testing.T) {
 	}
 }
 
-// (#608 R36) the pg List query carries LIMIT 500 like its siblings
-// (review_pg.go, scope_store_pg.go). Nil pool fails closed.
-func TestPgScopeLifecycle_ListShapePinned(t *testing.T) {
-	// nil pool panics (uncontrolled) - so pin the query SHAPE textually
-	// instead: the LIMIT 500 cap is the #608 contract.
-	const want = "FROM scope_lifecycle ORDER BY created_at DESC LIMIT 500"
-	src, _ := os.ReadFile("scope_lifecycle_pg.go")
-	if !strings.Contains(string(src), want) {
-		t.Fatalf("List must carry the LIMIT 500 cap (shape: %s)", want)
+// (#940 R52) the scope-lifecycle PG adapter family was removed as dead code
+// (assigned in server.go but never read; real persistence flows through the
+// service layer and mapRepoVar). The old pin asserted the dead List query's
+// LIMIT 500 shape - replaced by a tombstone nail: the dead adapter files
+// must stay deleted, and the #608 concern (unbounded List) only ever
+// applied to that unreachable code.
+func TestPgScopeLifecycle_AdapterFamilyStaysDeleted(t *testing.T) {
+	for _, gone := range []string{
+		"par_pg.go", "dpop_pg.go", "delegation_pg.go",
+		"review_pg.go", "scope_store_pg.go", "scope_lifecycle_pg.go",
+	} {
+		if _, err := os.Stat(gone); err == nil {
+			t.Fatalf("%s resurrected: the #940 dead-adapter removal must stand (re-wire it through mapRepoVar/service layer with real callers instead)", gone)
+		}
 	}
 }
