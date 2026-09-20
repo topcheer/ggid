@@ -203,14 +203,16 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		}
 		safeScopes = narrowed
 	}
-	roleKeys, rkErr := s.fetchUserRoleKeys(ctx, req.TenantID, record.UserID)
+	// (R65) one fetchUserRolesAndKeys supplies BOTH the scope-string keys
+	// and the roles claim names; the mint used to refetch the same join.
+	roleNames, roleKeys, rkErr := s.fetchUserRolesAndKeys(ctx, req.TenantID, record.UserID)
 	if rkErr != nil {
 		// (#335 R147) fail-closed: refresh must not silently strip the
 		// user's role-derived scopes on a DB error.
 		return nil, errors.Internal("fetch user role keys", rkErr)
 	}
 	accessTokenScope := strings.TrimSpace(joinScopes(safeScopes) + " " + strings.Join(roleKeys, " "))
-	accessToken, expiresIn, err := s.issueAccessToken(ctx, record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope)
+	accessToken, expiresIn, err := s.issueAccessTokenWithAMR(ctx, record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope, nil, "", time.Time{}, nil, roleNames)
 	if err != nil {
 		return nil, err
 	}

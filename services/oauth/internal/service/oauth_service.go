@@ -663,7 +663,7 @@ func resolveAudience(requested, fallback string) string {
 }
 
 func (s *OAuthService) issueAccessToken(ctx context.Context, userID, tenantID uuid.UUID, audience, scope string) (string, int, error) {
-	return s.issueAccessTokenWithAMR(ctx, userID, tenantID, audience, scope, nil, "", time.Time{}, nil)
+	return s.issueAccessTokenWithAMR(ctx, userID, tenantID, audience, scope, nil, "", time.Time{}, nil, nil)
 }
 
 // fetchUserClaims retrieves user profile attributes (email, name) from the database
@@ -916,7 +916,7 @@ func (s *OAuthService) evaluateConditionalAccess(ctx context.Context, tenantID, 
 // Role names are in the `roles` claim (string array).
 // This separation follows OAuth 2.1 / OIDC spec: scope = client-requested
 // authorization scopes; permissions/roles are application-level attributes.
-func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, tenantID uuid.UUID, audience, scope string, amr []string, acr string, authTime time.Time, userAttrs map[string]string) (string, int, error) {
+func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, tenantID uuid.UUID, audience, scope string, amr []string, acr string, authTime time.Time, userAttrs map[string]string, prefetchedRoles []string) (string, int, error) {
 	now := time.Now()
 	expiresAt := now.Add(s.accessTokenLifetime())
 
@@ -931,9 +931,18 @@ func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, t
 	if permErr != nil {
 		return "", 0, fmt.Errorf("fetch user permissions: %w", permErr)
 	}
-	roles, _, rolesErr := s.fetchUserRolesAndKeys(ctx, tenantID, userID)
-	if rolesErr != nil {
-		return "", 0, fmt.Errorf("fetch user roles: %w", rolesErr)
+	// (R65) prefetchedRoles != nil: the caller (refresh / authorization_code
+	// grant) already ran fetchUserRolesAndKeys for the scope string's role
+	// keys - refetching the same join here doubled every mint's user_roles
+	// round trip. Password grant inlines its own claims (R36 canon); the
+	// issueAccessToken wrapper passes nil and keeps the internal fetch.
+	roles := prefetchedRoles
+	if roles == nil {
+		var rolesErr error
+		roles, _, rolesErr = s.fetchUserRolesAndKeys(ctx, tenantID, userID)
+		if rolesErr != nil {
+			return "", 0, fmt.Errorf("fetch user roles: %w", rolesErr)
+		}
 	}
 
 	claims := jwt.RegisteredClaims{
