@@ -23,8 +23,14 @@ type ComplianceEvidence struct {
 }
 
 var (
-	evidenceMu    sync.RWMutex
-	evidenceStore = make(map[string]*ComplianceEvidence)
+	evidenceMu sync.RWMutex
+	// (#996 R71) tenant-bucketed: the flat id-keyed map made every GET an
+	// O(all-tenants) scan under RLock and grew without bound; the bucket
+	// shape scopes both the scan and the growth accounting to one tenant.
+	evidenceStore = make(map[string]map[string]*ComplianceEvidence)
+	// (#996 R71) GET clamp: the response body used to grow unbounded with
+	// the tenant's collected evidence.
+	maxEvidenceListResults = 500
 )
 
 // (#152 R61) input bounds for evidence collection.
@@ -49,6 +55,15 @@ func (s *HTTPServer) handleComplianceEvidence(w http.ResponseWriter, r *http.Req
 	// caller up front and stamp + filter by tenant.
 	tenantID, ok := resolveValidatedTenant(w, r)
 	if !ok {
+		return
+	}
+	// (#996 R71) admin gate per the #826 R48 canon (tenantAdminScopeAny):
+	// this face used to accept writes from ANY authenticated tenant member
+	// - the in-memory compliance store is admin tooling, not self-service.
+	// Evidence is tenant-scoped data, so tenant-level admins qualify
+	// (platform/security/org admins too); plain members get 403.
+	if !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
 	}
 	switch r.Method {
@@ -108,20 +123,25 @@ func (s *HTTPServer) handleComplianceEvidence(w http.ResponseWriter, r *http.Req
 			CollectedBy: req.CollectedBy,
 		}
 		evidenceMu.Lock()
-		evidenceStore[ev.ID] = ev
+		bucket := evidenceStore[tenantID.String()]
+		if bucket == nil {
+			bucket = make(map[string]*ComplianceEvidence)
+			evidenceStore[tenantID.String()] = bucket
+		}
+		bucket[ev.ID] = ev
 		evidenceMu.Unlock()
 		writeJSON(w, http.StatusCreated, ev)
 
 	case http.MethodGet:
 		framework := r.URL.Query().Get("framework")
 		controlID := r.URL.Query().Get("control_id")
+		// (#996 R71) iterate ONLY this tenant's bucket - the old flat-map
+		// scan walked every tenant's entries under RLock (O(global N),
+		// cross-tenant latency amplification + response unbounded).
 		evidenceMu.RLock()
+		bucket := evidenceStore[tenantID.String()]
 		result := []*ComplianceEvidence{}
-		for _, ev := range evidenceStore {
-			// (#152 R61) tenant-scoped reads only
-			if ev.TenantID != tenantID.String() {
-				continue
-			}
+		for _, ev := range bucket {
 			if framework != "" && ev.Framework != framework {
 				continue
 			}
@@ -131,9 +151,15 @@ func (s *HTTPServer) handleComplianceEvidence(w http.ResponseWriter, r *http.Req
 			result = append(result, ev)
 		}
 		evidenceMu.RUnlock()
+		truncated := false
+		if len(result) > maxEvidenceListResults {
+			result = result[:maxEvidenceListResults]
+			truncated = true
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"evidence": result,
-			"count":    len(result),
+			"evidence":  result,
+			"count":     len(result),
+			"truncated": truncated,
 		})
 
 	default:

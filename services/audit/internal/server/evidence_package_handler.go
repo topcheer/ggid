@@ -151,14 +151,15 @@ func (s *HTTPServer) generateEvidencePackage(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// 2. Collect evidence items from the in-memory store (filtered by
-	// framework AND tenant - (#152 R61 sa-10) this loop used to have no
-	// tenant predicate, so GET /evidence-package returned every tenant's
-	// evidence items, defeating the family-wide tenant isolation fix).
+	// 2. Collect evidence items from the in-memory store (tenant bucket
+	// only - (#996 R71) the store is now tenant-bucketed and this loop
+	// used to walk the global flat map filtering framework AND tenant
+	// after the (#152 R61 sa-10) fix; the bucket lookup keeps the same
+	// isolation with O(this tenant) cost).
 	evidenceMu.RLock()
 	var evidenceItems []ComplianceEvidence
-	for _, ev := range evidenceStore {
-		if ev.Framework == framework && ev.TenantID == tenantID.String() {
+	for _, ev := range evidenceStore[tenantID.String()] {
+		if ev.Framework == framework {
 			evidenceItems = append(evidenceItems, *ev)
 		}
 	}

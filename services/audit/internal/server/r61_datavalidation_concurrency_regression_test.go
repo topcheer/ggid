@@ -85,7 +85,7 @@ func TestWebhooksPUT_Valid_ReturnsCopy(t *testing.T) {
 // (#152) compliance evidence is tenant-scoped and validates input.
 func TestComplianceEvidence_TenantScopingAndValidation(t *testing.T) {
 	saved := evidenceStore
-	evidenceStore = make(map[string]*ComplianceEvidence)
+	evidenceStore = make(map[string]map[string]*ComplianceEvidence) // (#996 R71) tenant-bucketed
 	defer func() { evidenceStore = saved }()
 
 	s := &HTTPServer{}
@@ -103,6 +103,7 @@ func TestComplianceEvidence_TenantScopingAndValidation(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/evidence",
 		strings.NewReader(`{"framework":"soc2","control_id":"CC6.1"}`))
 	req.Header.Set("X-Tenant-ID", r61TenantA)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#996 R71) admin gate
 	rr = httptest.NewRecorder()
 	s.handleComplianceEvidence(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -115,6 +116,7 @@ func TestComplianceEvidence_TenantScopingAndValidation(t *testing.T) {
 	// Tenant B sees none of tenant A's evidence.
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance/evidence", nil)
 	req.Header.Set("X-Tenant-ID", r61TenantB)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#996 R71) admin gate
 	rr = httptest.NewRecorder()
 	s.handleComplianceEvidence(rr, req)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"count":0`) {
@@ -125,6 +127,7 @@ func TestComplianceEvidence_TenantScopingAndValidation(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/evidence",
 		strings.NewReader(`{"framework":"soc2","control_id":"CC6.1","status":"bogus"}`))
 	req.Header.Set("X-Tenant-ID", r61TenantA)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#996 R71) admin gate
 	rr = httptest.NewRecorder()
 	s.handleComplianceEvidence(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -174,13 +177,14 @@ func TestEvidenceAttachments_TenantAndBounds(t *testing.T) {
 // tenants' evidence items (the loop had no tenant predicate).
 func TestEvidencePackage_TenantFilter(t *testing.T) {
 	saved := evidenceStore
-	evidenceStore = make(map[string]*ComplianceEvidence)
+	evidenceStore = make(map[string]map[string]*ComplianceEvidence) // (#996 R71) tenant-bucketed
 	defer func() { evidenceStore = saved }()
 
 	s := &HTTPServer{}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/compliance/evidence",
 		strings.NewReader(`{"framework":"soc2","control_id":"CC6.1"}`))
 	req.Header.Set("X-Tenant-ID", r61TenantA)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#996 R71) admin gate
 	rr := httptest.NewRecorder()
 	s.handleComplianceEvidence(rr, req)
 	if rr.Code != http.StatusCreated {
