@@ -566,18 +566,16 @@ func (h *Handler) handlePasswordHistoryCheck(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// GET /api/v1/auth/sessions/stream — SSE stream of active sessions
+// GET /api/v1/auth/sessions/stream — SSE stream of active sessions.
+// (#984 R67) This used to be a fabricated stub: it set event-stream
+// headers, emitted one {"status":"streaming"} event and returned —
+// clients saw a "live" stream that had already ended. Honest 501 until a
+// real implementation lands (a real stream must also raise auth's
+// WriteTimeout, currently the fleet SSE canon outlier at 10s).
 func (h *Handler) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	// Send initial event
-	w.Write([]byte("event: connected\ndata: {\"status\":\"streaming\"}\n\n"))
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
+	writeError(w, http.StatusNotImplemented, "session stream not implemented")
 }

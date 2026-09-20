@@ -1507,6 +1507,9 @@ func (s *HTTPServer) handleBulkAddMembers(w http.ResponseWriter, r *http.Request
 			Status:   domain.MembershipActive,
 		}
 		if _, err := s.memberSvc.Invite(r.Context(), membership); err != nil {
+			// (#984 R67) per-row root cause was discarded with no server-side
+			// trace for wholesale import failure.
+			slog.Warn("org member import: invite failed", "org_id", orgID, "user_id", uidStr, "error", err)
 			errors = append(errors, map[string]any{"user_id": uidStr, "error": "import failed"})
 			continue
 		}

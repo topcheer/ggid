@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -242,6 +243,9 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 	for _, uid := range req.UserIDs {
 		code, rec, err := h.tapEngine.Issue(r.Context(), tc.TenantID.String(), uid, "admin", req.Reason, ttl)
 		if err != nil {
+			// (#984 R67) the root cause used to vanish entirely — no log, and
+			// the audit event below still said "success".
+			slog.Warn("tap batch issue: issue failed", "user_id", uid, "error", err)
 			resp.Errors = append(resp.Errors, tapBatchError{UserID: uid, Error: "failed to issue TAP code"})
 			continue
 		}
@@ -253,14 +257,28 @@ func (h *Handler) tapBatch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Audit batch.
+	// Audit batch. (#984 R67) result now reflects the actual outcome.
 	h.publishAuditEventWithMeta(r,
-		"tap.batch_issue", "success",
+		"tap.batch_issue", tapBatchAuditStatus(len(req.UserIDs), len(resp.Issued), len(resp.Errors)),
 		"temporary_access_pass", "", uuid.Nil,
-		map[string]any{"count": len(resp.Issued), "reason": req.Reason},
+		map[string]any{"count": len(resp.Issued), "failed": len(resp.Errors), "reason": req.Reason},
 	)
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// tapBatchAuditStatus derives the audit result for a batch issue from the
+// outcome counts. (#984 R67) previously "success" unconditionally — an
+// all-failed batch still recorded tap.batch_issue success count=0.
+func tapBatchAuditStatus(requested, issued, failed int) string {
+	switch {
+	case failed == 0 && issued == requested:
+		return "success"
+	case issued == 0:
+		return "failure"
+	default:
+		return "partial"
+	}
 }
 
 // --- Audit Log ---
