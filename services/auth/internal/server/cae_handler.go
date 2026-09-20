@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -214,7 +215,15 @@ func (h *Handler) caeStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	byAction, _ := h.caeRepo.CountByAction(r.Context(), tc.TenantID, 15)
+	// (#949 R55) do not fold the query error into zero-counts: an operator
+	// seeing total_evaluations:0 during an incident must be able to tell
+	// "no evaluations" from "stats query failed".
+	byAction, err := h.caeRepo.CountByAction(r.Context(), tc.TenantID, 15)
+	if err != nil {
+		slog.Error("CAE: status CountByAction failed", "tenant_id", tc.TenantID, "error", err)
+		errors.WriteSimpleAPIError(w, http.StatusInternalServerError, "INTERNAL", "failed to query CAE statistics")
+		return
+	}
 	total := 0
 	for _, c := range byAction {
 		total += c
@@ -228,8 +237,16 @@ func (h *Handler) caeStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // caeRun triggers a manual CAE evaluation sweep.
-// In production this is called by a cron job every 15 minutes.
-// With a DB pool, it scans active sessions and re-evaluates CAP policies.
+// In production the background cron job runs the same sweep every 15 minutes
+// (StartCAEScanner); this endpoint is the operator's "sweep NOW" lever for
+// incident response.
+// With a DB pool, it scans active sessions and re-evaluates CAP policies
+// via the same runCAESweep the cron uses. (#949 R55) the old body never
+// scanned anything: it logged one synthetic action:"allow" evaluation for
+// SessionID "manual-sweep" and answered 200 "CAE sweep completed",
+// giving an operator responding to a security incident the illusion that
+// stolen sessions had been re-evaluated (real revocation then waited for
+// the next cron tick).
 func (h *Handler) caeRun(w http.ResponseWriter, r *http.Request) {
 	tc, err := tenant.FromContext(r.Context())
 	if err != nil {
@@ -246,24 +263,29 @@ func (h *Handler) caeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For nil pool (test/dev), record a synthetic evaluation.
-	eval := &repository.CAEEvaluation{
-		ID:          uuid.New(),
-		TenantID:    tc.TenantID,
-		SessionID:   "manual-sweep",
-		UserID:      "system",
-		Action:      "allow",
-		EvaluatedAt: time.Now(),
+	// (#949 R55) run the REAL sweep (the cron's runCAESweep): query active
+	// sessions, EvaluateSessionForCAE each, soft-revoke denies + publish
+	// audit events. Manual "sweep now" no longer returns a synthetic success.
+	if h.pool != nil {
+		evaluated, denied := h.runCAESweep(r.Context(), h.pool)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"evaluated": evaluated,
+			"revoked":   denied,
+			"step_up":   0,
+			"run_at":    time.Now(),
+			"message":   "CAE sweep completed",
+		})
+		return
 	}
 
-	_ = h.caeRepo.LogEvaluation(r.Context(), eval)
-
+	// No pool (test/dev): degrade honestly instead of fabricating an allow
+	// evaluation and a "completed" claim (#949).
+	slog.Warn("CAE: manual sweep requested but no DB pool wired - no sessions evaluated",
+		"tenant_id", tc.TenantID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"evaluated": 1,
+		"evaluated": 0,
 		"revoked":   0,
-		"step_up":   0,
-		"run_at":    eval.EvaluatedAt,
-		"message":   "CAE sweep completed",
+		"message":   "CAE sweep unavailable: no database connection",
 	})
 }
 

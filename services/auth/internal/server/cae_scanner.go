@@ -43,7 +43,7 @@ func (h *Handler) StartCAEScanner(ctx context.Context, pool *pgxpool.Pool, inter
 				// scanner goroutine permanently - continuous access
 				// evaluation silently stopped until process restart while
 				// everything else kept running.
-				caeSweepTick(func() { h.runCAESweep(ctx, pool) })
+				caeSweepTick(func() { _, _ = h.runCAESweep(ctx, pool) })
 			}
 		}
 	}()
@@ -66,9 +66,11 @@ func caeSweepTick(sweep func()) {
 }
 
 // runCAESweep queries all active sessions and evaluates each against CAP policies.
-func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
+// (#949 R55) returns (evaluated, denied) so the manual sweep endpoint can
+// report the same real counts the cron logs.
+func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) (int, int) {
 	if pool == nil {
-		return
+		return 0, 0
 	}
 
 	// Query active sessions (not expired, within the last hour of activity).
@@ -84,7 +86,7 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 	`)
 	if err != nil {
 		slog.Error("CAE: failed to query sessions", "error", err)
-		return
+		return 0, 0
 	}
 	defer rows.Close()
 
@@ -105,7 +107,7 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 			// Abort this sweep loudly - the operator sees the schema drift
 			// instead of trusting an incomplete evaluation pass.
 			slog.Error("CAE: session scan error - aborting sweep (sessions NOT fully evaluated)", "error", err)
-			return
+			return evaluated, denied
 		}
 
 		action := h.EvaluateSessionForCAE(ctx, tenantID, sessionID.String(), userID, ipAddress, riskScore)
@@ -147,4 +149,5 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) {
 	if evaluated > 0 {
 		slog.Info("CAE: sweep completed", "evaluated", evaluated, "denied", denied)
 	}
+	return evaluated, denied
 }
