@@ -231,6 +231,23 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusNotFound, "job not found")
 		return
 	}
+	h.serveImportJob(w, tc, job, jobID, wantErrors)
+}
+
+// serveImportJob serves a fetched import job after the repo lookup.
+// Extracted (#962 R60) so the ownership-vs-errors ordering is directly
+// testable without a DB pool.
+func (h *HTTPHandler) serveImportJob(w http.ResponseWriter, tc *ggidtenant.Context, job *ImportJob, jobID string, wantErrors bool) {
+	// SECURITY (#962 R60): ownership comparison FIRST - the /errors branch
+	// (#647 R50) used to serve job.Errors (row usernames = PII) before
+	// this check, leaking failed-import identities cross-tenant to any
+	// admin-scoped caller with a valid job id. Tenant context was already
+	// validated fail-closed in the caller, before the nil-repo early
+	// return.
+	if job.TenantID != tc.TenantID {
+		writeJSONError(w, http.StatusNotFound, "job not found")
+		return
+	}
 	if wantErrors {
 		// (#647 R50) the ImportJob already carries its row errors - serve
 		// them honestly instead of 404-ing the console's error download.
@@ -238,12 +255,6 @@ func (h *HTTPHandler) handleImportAsyncStatus(w http.ResponseWriter, r *http.Req
 			job.Errors = []ImportRowError{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"job_id": jobID, "errors": job.Errors, "count": len(job.Errors)})
-		return
-	}
-	// SECURITY (#235 R94): ownership comparison (tenant context was
-	// validated fail-closed above, before the nil-repo early return).
-	if job.TenantID != tc.TenantID {
-		writeJSONError(w, http.StatusNotFound, "job not found")
 		return
 	}
 
