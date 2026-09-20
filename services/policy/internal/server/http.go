@@ -1003,6 +1003,17 @@ func (s *HTTPServer) createRole(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "role key/name must not contain commas")
 		return
 	}
+	// (#994 R71) scope-token charset gate: a key like "editor
+	// platform:admin" survives the exact-match reserved-word map below but
+	// mints a discrete "platform:admin" scope at the oauth grant layer -
+	// whitespace IS the scope delimiter on the gateway side (strings.Fields).
+	// Mirrors the service-layer validateKeyTokenCharset (REST defense copy,
+	// same shape as the comma gate above).
+	if !service.IsValidRoleKeyToken(req.Key) {
+		writeJSONError(w, http.StatusBadRequest,
+			"role key must contain only letters, digits, '_', ':', '.', '-' (no spaces)")
+		return
+	}
 	reservedKeys := map[string]bool{
 		"platform:admin": true, "tenant:admin": true,
 		"platform_admin": true, "tenant_admin": true,

@@ -770,6 +770,26 @@ func (s *OAuthService) fetchUserRolesAndKeys(ctx context.Context, tenantID, user
 			return nil, nil, fmt.Errorf("scan user role row: %w", err)
 		}
 		names = append(names, name)
+		// (#994 R71) scope-token gate: role keys are joined into the
+		// whitespace-separated scope claim by all three user-token grants
+		// (password/refresh/authorization_code) and the gateway splits that
+		// claim with strings.Fields - so a key like "editor platform:admin"
+		// (which passes the exact-match reserved-word gate and the comma
+		// gate at creation) mints a discrete "platform:admin" scope =
+		// tenant admin -> platform admin escalation. Creation paths now
+		// reject such keys (policy validateKeyTokenCharset); this mint-side
+		// gate is defense-in-depth covering pre-existing rows. NOTE: unlike
+		// FilterSafeScopes there is deliberately NO platform:/tenant:
+		// prefix blocklist here - roles.key rows legitimately carry
+		// "platform:admin"/"tenant:admin" (042 seeds) and must keep
+		// conferring those scopes when actually assigned; only the token
+		// charset (no whitespace/comma/controls) is enforced, and the
+		// literal "admin" mapping stays with normalizeAdminScope downstream.
+		if !isValidScopeToken(key) {
+			slog.Warn("role key rejected from scope claim: unsafe characters (#994)",
+				"role_key", key, "tenant_id", tenantID, "user_id", userID)
+			continue
+		}
 		keys = append(keys, key)
 	}
 	if err := rows.Err(); err != nil {

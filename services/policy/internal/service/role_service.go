@@ -120,11 +120,55 @@ func (s *RoleService) validateCommaFree(key, name string) error {
 	return nil
 }
 
+// IsValidRoleKeyToken reports whether a role key fits the scope-token
+// charset [A-Za-z0-9_:.\-]+ (no whitespace, no commas, no controls). It
+// mirrors the oauth mint-side isValidScopeToken charset (R491 #744 family)
+// and is exported so the REST createRole handler applies the same gate as
+// the service layer.
+func IsValidRoleKeyToken(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, r := range key {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '_' || r == ':' || r == '.' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateKeyTokenCharset (#994 R71) rejects role keys containing characters
+// outside the scope-token charset. Role keys are joined into the
+// whitespace-separated JWT scope claim at mint time
+// (grant_password/grant_refresh/grant_authorization_code), and the gateway
+// splits that claim on arbitrary whitespace (strings.Fields) - so a key like
+// "editor platform:admin" passes the exact-match reserved-word gate above
+// (TrimSpace + whole-string compare, "editor platform:admin" !=
+// "platform:admin") AND the comma gate, yet still mints a discrete
+// "platform:admin" scope = tenant admin -> platform admin escalation.
+// Whitespace in a key is protocol-level injection: space IS the scope
+// delimiter.
+func (s *RoleService) validateKeyTokenCharset(key string) error {
+	if !IsValidRoleKeyToken(key) {
+		return errors.New(errors.ErrInvalidArgument,
+			"role key must contain only letters, digits, '_', ':', '.', '-' (no spaces)")
+	}
+	return nil
+}
+
 func (s *RoleService) CreateRole(ctx context.Context, tenantID uuid.UUID, key, name, description string, parentRoleID *uuid.UUID) (*domain.Role, error) {
 	if err := s.validateReservedKey(key); err != nil {
 		return nil, err
 	}
 	if err := s.validateCommaFree(key, name); err != nil {
+		return nil, err
+	}
+	// (#994 R71) canonical for BOTH REST and gRPC: a whitespace-bearing key
+	// injects discrete scope tokens at mint time (see validateKeyTokenCharset).
+	if err := s.validateKeyTokenCharset(key); err != nil {
 		return nil, err
 	}
 
