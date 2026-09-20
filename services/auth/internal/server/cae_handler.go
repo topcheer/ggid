@@ -318,14 +318,29 @@ func (h *Handler) EvaluateSessionForCAE(ctx context.Context, tenantID uuid.UUID,
 	if h.capRepo == nil {
 		return "allow"
 	}
+	// (R65) fetch-then-evaluate split: the sweep prefetches the policy
+	// list once per tenant and calls evaluateSessionAgainstPolicies
+	// directly; this single-session wrapper keeps the fetch for manual
+	// callers. On a fetch error the session evaluates as allow - the
+	// fail-open semantics Evaluate already had (err -> ActionAllow).
+	policies, err := h.capRepo.ListByTenant(ctx, tenantID)
+	if err != nil {
+		policies = nil
+	}
+	return h.evaluateSessionAgainstPolicies(ctx, tenantID, sessionID, userID, ip, riskScore, policies)
+}
 
+// evaluateSessionAgainstPolicies evaluates one session against an already
+// fetched tenant policy list and logs the evaluation. Shared by the sweep
+// (prefetched policies) and EvaluateSessionForCAE (fresh fetch).
+func (h *Handler) evaluateSessionAgainstPolicies(ctx context.Context, tenantID uuid.UUID, sessionID, userID, ip string, riskScore int, policies []*repository.ConditionalAccessPolicy) string {
 	evalCtx := repository.EvalContext{
 		IPAddress:  ip,
 		RiskScore:  riskScore,
 		AuthMethod: "session",
 	}
 
-	action, policy := h.capRepo.Evaluate(ctx, tenantID, evalCtx)
+	action, policy := repository.EvaluateAgainst(policies, evalCtx)
 
 	// Log evaluation.
 	if h.caeRepo != nil {

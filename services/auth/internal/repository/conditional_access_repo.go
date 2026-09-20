@@ -173,6 +173,15 @@ func (r *ConditionalAccessRepository) Evaluate(ctx context.Context, tenantID uui
 	if err != nil || len(policies) == 0 {
 		return ActionAllow, nil
 	}
+	return EvaluateAgainst(policies, evalCtx)
+}
+
+// EvaluateAgainst runs the in-memory half of Evaluate over a prefetched,
+// priority-ordered policy list (ListByTenant orders priority DESC; the
+// first enabled match wins). (R65) The CAE sweep prefetches the policy
+// list once per tenant instead of once per session - evaluation semantics
+// live here so the sweep path and the single-session path cannot drift.
+func EvaluateAgainst(policies []*ConditionalAccessPolicy, evalCtx EvalContext) (string, *ConditionalAccessPolicy) {
 	for _, p := range policies {
 		if !p.Enabled {
 			continue
