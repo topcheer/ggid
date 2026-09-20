@@ -128,7 +128,16 @@ var RoutePermissions = []RoutePermission{
 
 // CheckRoutePermission finds the required permission for a request
 // and checks if the user's permissions satisfy it.
-// Returns (matched, allowed) — matched=false if no route rule exists (allow by default).
+// Returns (matched, allowed) — unmatched routes DENY (fail-closed), see the
+// return below. (#980 R66) the old "(allow by default)" parenthetical here
+// described the opposite of the implementation.
+//
+// STATUS (#980 R66): this centralized matrix has ZERO production callers —
+// CheckRoutePermission/WithPermissions/ExtractPermissionsFromRequest are
+// never invoked outside this package's own tests. Live gateway enforcement
+// reads verified JWT claims.Permissions via the gateway-private middleware
+// instead. The table is retained as reference data (route-permission entries
+// outlive dead code — churn cost); do not "wire it up" on stale docs.
 func CheckRoutePermission(method, path string, userPerms []string) (matched bool, allowed bool) {
 	for _, rp := range RoutePermissions {
 		if rp.Method == method && matchRoute(rp.Pattern, path) {
@@ -142,8 +151,11 @@ func CheckRoutePermission(method, path string, userPerms []string) (matched bool
 	return false, false
 }
 
-// ExtractPermissionsFromRequest extracts the permissions claim from JWT context.
-// The gateway middleware sets this after JWT verification.
+// ExtractPermissionsFromRequest extracts the permissions claim from request context.
+// (#980 R66) nothing in the tree calls WithPermissions to populate that context —
+// the old comment claimed the gateway sets it after JWT verification; it does
+// not (the gateway uses its own claims plumbing in
+// services/gateway/internal/middleware).
 func ExtractPermissionsFromRequest(r *http.Request) []string {
 	if perms, ok := r.Context().Value(permissionsCtxKey{}).([]string); ok {
 		return perms

@@ -1221,13 +1221,12 @@ func (gw *Gateway) checkRouteScope(w http.ResponseWriter, r *http.Request) bool 
 		if path == "/api/v1/tenants/resolve" {
 			return true
 		}
-		// Permission-key bypass: a non-admin user with a fine-grained
-		// permission (e.g. "users:read") that maps to this route is
-		// allowed through ONLY for non-admin paths. Admin-only paths
-		// require admin scope regardless of permissions.
-		if !middleware.IsAdminEndpoint(path) && middleware.HasPermissionForRoute(path, r.Method, claims.Permissions) {
-			return true
-		}
+		// (#980 R66) removed a dead "permission-key bypass": the condition
+		// required !IsAdminEndpoint(path) inside a block entered only when
+		// IsAdminEndpoint(path) — never satisfiable. The real fine-grained
+		// permission gate lives in RequireAdminScope (middleware rbac.go),
+		// which keeps admin endpoints behind admin scope regardless of
+		// permissions.
 		writeGatewayJSONError(w, r, http.StatusForbidden, "admin access required")
 		return false
 	}
