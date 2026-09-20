@@ -10,6 +10,7 @@ package httpserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
@@ -141,5 +142,50 @@ func TestJITReject_GarbageActorUUID400_R948(t *testing.T) {
 	s.jitReject(rr, req, store.req.ID)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("garbage X-User-ID on reject must 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestAssignRole_SelfAssignmentStill403_R948 (sa-92 gap leg): with a VALID
+// actor equal to the target user, the single-assign self-assignment guard in
+// role_service.go must still fire 403 - fail-closed must not break it.
+func TestAssignRole_SelfAssignmentStill403_R948(t *testing.T) {
+	tenant := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	roleID, userID := uuid.New(), uuid.New()
+	role := &domain.Role{ID: roleID, Key: "custom:plain", TenantID: tenant}
+	s, ur := new575Server(role, true)
+
+	rr := httptest.NewRecorder()
+	s.handleAssignRole(rr, r948AssignReq(tenant, roleID, userID, userID.String()))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("self-assignment must stay 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if ur.assigns != 0 {
+		t.Fatalf("self-assignment must not write, got %d", ur.assigns)
+	}
+}
+
+// TestBulkAssign_GarbageActorUUID400_R948 (sa-92 gap): handleBulkAssign had
+// the same swallowed-parse pattern; garbage X-User-ID must 400 with zero
+// writes instead of voiding the per-item self-assignment guard with uuid.Nil.
+func TestBulkAssign_GarbageActorUUID400_R948(t *testing.T) {
+	tenant := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	roleID, userID := uuid.New(), uuid.New()
+	role := &domain.Role{ID: roleID, Key: "custom:plain", TenantID: tenant}
+	s, ur := new575Server(role, true)
+
+	body := `{"user_ids":["` + userID.String() + `"]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/roles/"+roleID.String()+"/assign/bulk", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req.Header.Set("X-Tenant-ID", tenant.String())
+	req.Header.Set("X-User-ID", "auth0|123456")
+
+	rr := httptest.NewRecorder()
+	s.handleBulkAssign(rr, req, roleID)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("garbage X-User-ID on bulk assign must 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if ur.assigns != 0 {
+		t.Fatalf("no bulk write may happen on bad actor, got %d", ur.assigns)
 	}
 }

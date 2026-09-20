@@ -814,7 +814,16 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 	skipped := 0
 	errs := []map[string]any{}
 
-	grantedBy, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+	// (#948 R55, sa-92 gap) same fail-closed canon as handleAssignRole:
+	// an unparseable X-User-ID used to degrade silently to uuid.Nil here
+	// too, voiding the self-assignment guard inside the per-item
+	// roleSvc.AssignRole calls below and wiping the audit attribution for
+	// the whole batch.
+	grantedBy, err := uuid.Parse(r.Header.Get("X-User-ID"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "authenticated caller (X-User-ID) required")
+		return
+	}
 	for _, uidStr := range req.UserIDs {
 		uid, err := uuid.Parse(uidStr)
 		if err != nil {
