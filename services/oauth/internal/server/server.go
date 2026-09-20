@@ -499,6 +499,9 @@ func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
 }
 
 func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *service.RotatingKeyProvider, auditPub *audit.Publisher, trustValidator *TrustChainValidator, pool *pgxpool.Pool) http.Handler {
+	// (#953 R57) resolve the SAML IdP signing material once per handler
+	// (process), not per request.
+	samlIdP := cachedSAMLIdP(cfg, pool)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 
@@ -1821,7 +1824,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	// --- SAML 2.0 IdP endpoints (GGID as Identity Provider) ---
 
 	mux.HandleFunc("/saml/idp/metadata", func(w http.ResponseWriter, r *http.Request) {
-		idp := buildIdP(cfg, pool)
+		idp := samlIdP()
 		meta, err := idp.GenerateIdPMetadata()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "internal", "message": "failed to generate IdP metadata"}})
@@ -1938,7 +1941,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		}
 
 		// Build IdP and create signed SAML Response
-		idp := buildIdP(cfg, pool)
+		idp := samlIdP()
 		respXML, err := idp.BuildSAMLResponse(&saml.SAMLResponseRequest{
 			Destination:  spACSURL,
 			Audience:     spEntityID,
@@ -3621,6 +3624,21 @@ func validateSPRegistration(ctx context.Context, pool *pgxpool.Pool, entityID, a
 		return false, fmt.Errorf("registry lookup: %w", err)
 	}
 	return n > 0, nil
+}
+
+// cachedSAMLIdP (#953 R57) returns an IdP provider that resolves the signing
+// key exactly once per process. Previously every /saml/idp/* request ran
+// buildIdP -> loadSAMLSigningKey: file reads + one sys_config DB round trip
+// per request, and on the degraded pool==nil path an RSA-2048 keygen under
+// samlKeyMu per request — a cold-start lock on an unauthenticated surface
+// that wedged all SAML traffic (sa-94).
+func cachedSAMLIdP(cfg *conf.Config, pool *pgxpool.Pool) func() *saml.IdentityProvider {
+	var once sync.Once
+	var idp *saml.IdentityProvider
+	return func() *saml.IdentityProvider {
+		once.Do(func() { idp = buildIdP(cfg, pool) })
+		return idp
+	}
 }
 
 func buildIdP(cfg *conf.Config, pool *pgxpool.Pool) *saml.IdentityProvider {
