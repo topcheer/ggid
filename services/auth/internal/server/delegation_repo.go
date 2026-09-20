@@ -126,10 +126,16 @@ func (r *delegationRepo) ListByUser(ctx context.Context, tenantID, userID uuid.U
 		d := &UserDelegation{}
 		if err := rows.Scan(&d.ID, &d.TenantID, &d.DelegatorID, &d.DelegateeID,
 			&d.Scopes, &d.ResourceID, &d.ExpiresAt, &d.RevokedAt, &d.CreatedAt); err != nil {
+			// (#965 R61) align with #863 canon: a bad row must fail the list,
+			// not silently vanish from a "complete" result.
 			slog.Warn("delegation scan error", "error", err)
-			continue
+			return nil, fmt.Errorf("scan delegation row: %w", err)
 		}
 		result = append(result, d)
+	}
+	// (#965 R61) mid-iteration disconnect returned a partial list as success.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate delegations: %w", err)
 	}
 	return result, nil
 }
@@ -175,6 +181,10 @@ func (r *delegationRepo) CheckDelegation(ctx context.Context, tenantID, delegato
 		   AND revoked_at IS NULL AND expires_at > now()`,
 		tenantID, delegatorID, delegateeID)
 	if err != nil {
+		// (#965 R61) DB fault was indistinguishable from "no delegation":
+		// the fail-closed deny stayed, but with zero signal. Log so the
+		// silent deny is diagnosable (signature kept: caller drops 2nd value).
+		slog.Error("CheckDelegation query error (denying)", "error", err)
 		return false, nil
 	}
 	defer rows.Close()
@@ -183,6 +193,7 @@ func (r *delegationRepo) CheckDelegation(ctx context.Context, tenantID, delegato
 		d := &UserDelegation{}
 		if err := rows.Scan(&d.ID, &d.TenantID, &d.DelegatorID, &d.DelegateeID,
 			&d.Scopes, &d.ResourceID, &d.ExpiresAt, &d.RevokedAt, &d.CreatedAt); err != nil {
+			slog.Error("CheckDelegation scan error (row skipped)", "error", err)
 			continue
 		}
 		// Check if the required scope is in the delegated scopes.
@@ -191,6 +202,11 @@ func (r *delegationRepo) CheckDelegation(ctx context.Context, tenantID, delegato
 				return true, d
 			}
 		}
+	}
+	// (#965 R61) truncated iteration could silently miss a valid delegation.
+	if err := rows.Err(); err != nil {
+		slog.Error("CheckDelegation iteration error (denying)", "error", err)
+		return false, nil
 	}
 	return false, nil
 }

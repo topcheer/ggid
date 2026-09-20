@@ -22,15 +22,15 @@ type CAETrigger struct {
 
 // CAEEvaluation represents a single continuous access evaluation result.
 type CAEEvaluation struct {
-	ID          uuid.UUID  `json:"id"`
-	TenantID    uuid.UUID  `json:"tenant_id"`
-	SessionID   string     `json:"session_id"`
-	UserID      string     `json:"user_id"`
-	Action      string     `json:"action"`
-	PolicyName  string     `json:"policy_name,omitempty"`
-	IPAddress   string     `json:"ip_address,omitempty"`
-	RiskScore   int        `json:"risk_score"`
-	EvaluatedAt time.Time  `json:"evaluated_at"`
+	ID          uuid.UUID `json:"id"`
+	TenantID    uuid.UUID `json:"tenant_id"`
+	SessionID   string    `json:"session_id"`
+	UserID      string    `json:"user_id"`
+	Action      string    `json:"action"`
+	PolicyName  string    `json:"policy_name,omitempty"`
+	IPAddress   string    `json:"ip_address,omitempty"`
+	RiskScore   int       `json:"risk_score"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
 }
 
 // CAERepository manages CAE evaluation logs and provides the scan engine.
@@ -114,9 +114,15 @@ func (r *CAERepository) ListByTenant(ctx context.Context, tenantID uuid.UUID, li
 		var e CAEEvaluation
 		if err := rows.Scan(&e.ID, &e.TenantID, &e.SessionID, &e.UserID, &e.Action,
 			&e.PolicyName, &e.IPAddress, &e.RiskScore, &e.EvaluatedAt); err != nil {
-			continue
+			// (#965 R61) align with #863 canon: bad row aborts loudly instead
+			// of shrinking the list silently.
+			return nil, err
 		}
 		evals = append(evals, &e)
+	}
+	// (#965 R61) mid-iteration disconnect returned a partial list as success.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return evals, nil
 }
@@ -156,9 +162,14 @@ func (r *CAERepository) CountByAction(ctx context.Context, tenantID uuid.UUID, m
 		var action string
 		var count int
 		if err := rows.Scan(&action, &count); err != nil {
-			continue
+			// (#965 R61) align with #863 canon: loud abort over silent skip.
+			return nil, err
 		}
 		result[action] = count
+	}
+	// (#965 R61) truncated iteration returned partial counts as success.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -183,9 +194,16 @@ func (r *CAERepository) ListTriggers(ctx context.Context, tenantID uuid.UUID) ([
 	for rows.Next() {
 		t := &CAETrigger{TenantID: tenantID}
 		if err := rows.Scan(&t.ID, &t.Event, &t.Condition, &t.Action, &t.Enabled, &t.CreatedAt); err != nil {
-			continue
+			// (#965 R61) align with #863 canon: a skipped row hid a configured
+			// trigger from the admin console.
+			return nil, err
 		}
 		triggers = append(triggers, t)
+	}
+	// (#965 R61) truncated iteration returned a partial trigger list as
+	// success - operators misjudged their CAE posture config.
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return triggers, nil
 }

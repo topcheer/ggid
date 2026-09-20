@@ -145,6 +145,13 @@ func (h *Handler) runCAESweep(ctx context.Context, pool *pgxpool.Pool) (int, int
 			}
 		}
 	}
+	// (#965 R61) #863 made scan errors abort the sweep loudly, but a
+	// mid-iteration disconnect still exited the loop "normally" - remaining
+	// sessions escaped evaluation while the sweep reported completion.
+	if err := rows.Err(); err != nil {
+		slog.Error("CAE: session rows error - aborting sweep (sessions NOT fully evaluated)", "error", err)
+		return evaluated, denied
+	}
 
 	if evaluated > 0 {
 		slog.Info("CAE: sweep completed", "evaluated", evaluated, "denied", denied)

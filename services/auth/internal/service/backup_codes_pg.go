@@ -80,6 +80,11 @@ func (r *PgBackupCodeRepo) ListUnused(ctx context.Context, tenantID, userID uuid
 		}
 		result = append(result, bc)
 	}
+	// (#965 R61) truncated iteration returned a partial unused-code list as
+	// success - a valid backup code could then be rejected as unknown.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list backup codes: iterate: %w", err)
+	}
 	return result, nil
 }
 

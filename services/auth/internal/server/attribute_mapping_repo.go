@@ -81,6 +81,11 @@ func (r *attributeMappingRepo) List(ctx context.Context, tenantID uuid.UUID) ([]
 		}
 		result = append(result, m)
 	}
+	// (#965 R61) #863 fixed the scan leg only: a mid-iteration disconnect
+	// still returned a partial mapping list as a complete one.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate attribute mappings: %w", err)
+	}
 	return result, nil
 }
 
