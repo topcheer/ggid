@@ -42,6 +42,17 @@ func (w *responseWriter) Flush() {
 	}
 }
 
+// Unwrap exposes the wrapped writer so Hijack can traverse this wrapper
+// (#991 R70): coder/websocket's hijacker() walks the Unwrap chain
+// (hijack.go: case http.Hijacker / case rwUnwrapper), and every service
+// mounts PanicRecovery over its mux - websocket.Accept under the
+// production chain (e.g. audit /api/v1/audit/ws) returned "does not
+// implement http.Hijacker" until this. panicWriter inherits Unwrap via
+// the embedded *responseWriter.
+func (w *responseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // panicWriter tracks whether any bytes or headers were already sent so
 // PanicRecovery can decide if writing a 500 is still possible (#144).
 type panicWriter struct {

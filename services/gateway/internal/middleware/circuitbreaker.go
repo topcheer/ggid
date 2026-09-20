@@ -268,3 +268,15 @@ func (w *circuitResponseWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
 }
+
+// Unwrap exposes the wrapped writer so http.ResponseController (and any
+// manual Unwrap walk) can reach Hijack/Flush through this recorder (#991
+// R70): httputil.ReverseProxy's protocol switch calls rc.Hijack() on the
+// writer it proxies into, and this wrapper sits on every canonical
+// /api/v1/* proxied request — pre-fix, every proxied WebSocket upgrade
+// (incl. /api/v1/audit/ws) died here with 502 "can't switch protocols",
+// and proxied SSE lost explicit flushing. Same chain family as metricsRecorder
+// (#988) and the R192 hardening (#386).
+func (w *circuitResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
