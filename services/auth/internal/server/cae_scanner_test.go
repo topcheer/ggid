@@ -25,3 +25,14 @@ func TestCAESweepTick_PanicDoesNotKillLoop(t *testing.T) {
 		t.Fatal("clean sweep must not increment the panic counter")
 	}
 }
+
+// (#949 R55) runCAESweep now returns (evaluated, denied) so the manual sweep
+// endpoint can report the same real counts the cron logs; a nil pool is the
+// documented zero-count early return.
+func TestRunCAESweep_NilPoolReturnsZeroCounts_R949(t *testing.T) {
+	h := &Handler{}
+	evaluated, denied := h.runCAESweep(nil, nil)
+	if evaluated != 0 || denied != 0 {
+		t.Fatalf("nil pool sweep must return (0,0), got (%d,%d)", evaluated, denied)
+	}
+}
