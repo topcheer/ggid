@@ -32,6 +32,16 @@ func (h *Handler) handleAuthMethodPolicies(w http.ResponseWriter, r *http.Reques
 		errors.WriteSimpleAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "tenant context required")
 		return
 	}
+	// (#943 R53) SECURITY: mutation gate per the family canon
+	// (conditional_access_handler.go:42 / admin_config.go:23 / cae_handler.go:47)
+	// - the only gate used to be tenant context, so ANY tenant member could
+	// POST/PUT/DELETE tenant-wide auth-hardening policy (e.g. forbid
+	// webauthn/totp for an arbitrary group_id, degrading the auth surface).
+	// GET stays tenant-scoped read.
+	if r.Method != http.MethodGet && !hasAdminScope(r) {
+		errors.WriteSimpleAPIError(w, http.StatusForbidden, "FORBIDDEN", "admin scope required")
+		return
+	}
 
 	// Route by method + path suffix.
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/auth/method-policies")

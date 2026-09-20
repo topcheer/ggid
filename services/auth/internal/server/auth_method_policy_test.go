@@ -55,6 +55,7 @@ func TestAuthMethodPolicies_Create(t *testing.T) {
 	body := `{"group_id":"admins","required_methods":["webauthn"],"forbidden_methods":["password"],"priority":10}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewBufferString(body))
 	req = reqWithTenantContext(req, tid)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#943 R53) mutation gate
 	w := httptest.NewRecorder()
 
 	h.handleAuthMethodPolicies(w, req)
@@ -82,6 +83,7 @@ func TestAuthMethodPolicies_CreateValidation(t *testing.T) {
 	body := `{"required_methods":["webauthn"]}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewBufferString(body))
 	req = reqWithTenantContext(req, tid)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#943 R53) mutation gate
 	w := httptest.NewRecorder()
 
 	h.handleAuthMethodPolicies(w, req)
@@ -110,6 +112,7 @@ func TestAuthMethodPolicies_DeleteInvalidID(t *testing.T) {
 
 	req := httptest.NewRequest("DELETE", "/api/v1/auth/method-policies/not-a-uuid", nil)
 	req = reqWithTenantContext(req, tid)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#943 R53) mutation gate
 	w := httptest.NewRecorder()
 
 	h.handleAuthMethodPolicies(w, req)
@@ -147,6 +150,7 @@ func TestAuthMethodPolicy_CreateRejectsUnknownMethod(t *testing.T) {
 	})
 	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewReader(body))
 	req = reqWithTenantContext(req, tid)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#943 R53) mutation gate
 	w := httptest.NewRecorder()
 	h.handleAuthMethodPolicies(w, req)
 
@@ -171,6 +175,7 @@ func TestAuthMethodPolicy_CreateRejectsBadPriority(t *testing.T) {
 	})
 	req := httptest.NewRequest("POST", "/api/v1/auth/method-policies", bytes.NewReader(body))
 	req = reqWithTenantContext(req, tid)
+	req.Header.Set("X-Scopes", "tenant:admin") // (#943 R53) mutation gate
 	w := httptest.NewRecorder()
 	h.handleAuthMethodPolicies(w, req)
 
