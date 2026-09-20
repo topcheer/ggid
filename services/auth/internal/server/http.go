@@ -3424,6 +3424,17 @@ func (h *Handler) logoutAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// (#952 R56) self-or-admin guard, mirroring session_invalidation_handler.go
+	// (the sibling with the SAME revocation capability): logout-all used to
+	// have zero gate - any tenant user could revoke every session and
+	// refresh token of any tenant peer (incl. admins) by posting their
+	// user_id, a repeatable targeted session-DoS primitive.
+	callerUserID := r.Header.Get("X-User-ID")
+	if callerUserID != body.UserID && !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "can only log out your own sessions (admin scope required for others)")
+		return
+	}
+
 	if err := h.authSvc.LogoutAll(r.Context(), tc.TenantID, userID, uuid.Nil); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to logout all devices")
 		return

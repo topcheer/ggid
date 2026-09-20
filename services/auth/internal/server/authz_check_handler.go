@@ -51,15 +51,16 @@ func (h *Handler) handleAuthzCheck(w http.ResponseWriter, r *http.Request) {
 	if h.policyCheckFn != nil {
 		allowed, reason = h.policyCheckFn(req.UserID, req.Resource, req.Action)
 	} else {
-		// Basic resource pattern matching as fallback.
-		// Allow reads for authenticated users on their own resources.
-		if req.Action == "read" || req.Action == "list" || req.Action == "view" {
-			allowed = true
-			reason = "read access allowed by default policy"
-		} else {
-			allowed = false
-			reason = "write/admin access requires explicit policy grant"
-		}
+		// (#951 R56) fail-closed: policyCheckFn has ZERO assignment sites
+		// in this repo, so this branch was the only live branch - and it
+		// allowed read/list/view for ANY user_id with no policy
+		// evaluation, no tenant check and no caller-vs-target check, while
+		// the endpoint is advertised in the gateway OpenAPI spec as the
+		// Authz PDP (openapi_spec.go). An unwired decision endpoint's
+		// honest answer is deny (mirrors the #949 fake-success canon);
+		// wiring the real policy-service PDP is a tracked follow-up.
+		allowed = false
+		reason = "no policy engine configured (fail-closed)"
 	}
 
 	// Audit the decision.
