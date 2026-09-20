@@ -111,6 +111,17 @@ func (h *Handler) delegationCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "X-User-ID header required")
 		return
 	}
+	// (#963 R60) both ID columns are UUID NOT NULL - a garbage string
+	// used to pass ValidateDelegation (which never parsed UUIDs) and
+	// surface as a 22P02 500 from the INSERT. Fail closed as 400.
+	if _, err := uuid.Parse(delegatorID); err != nil {
+		writeError(w, http.StatusBadRequest, "X-User-ID header must be a valid UUID")
+		return
+	}
+	if _, err := uuid.Parse(req.DelegateeID); err != nil {
+		writeError(w, http.StatusBadRequest, "delegatee_id must be a valid UUID")
+		return
+	}
 
 	// Parse expiry.
 	var expiresAt time.Time
