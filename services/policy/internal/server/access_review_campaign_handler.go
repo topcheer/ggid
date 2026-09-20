@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/ggid/ggid/services/policy/internal/domain"
 )
 
 // ReviewCampaign represents an access review campaign.
@@ -236,7 +238,7 @@ func (s *HTTPServer) executeCampaignRevoke(ctx context.Context, c *ReviewCampaig
 			continue
 		}
 
-		if err := s.roleSvc.RevokeRole(ctx, userID, roleID, "tenant", tenantScopeID); err != nil {
+		if err := s.roleSvc.RevokeRole(ctx, userID, roleID, domain.ScopeOrganization, tenantScopeID); err != nil {
 			log.Printf("campaign revoke: failed to revoke role %s for user %s: %v",
 				item.RoleID, item.UserID, err)
 			// Audit: revoke failure.

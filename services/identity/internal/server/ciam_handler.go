@@ -340,8 +340,10 @@ func assignAdminRole(ctx context.Context, pool *pgxpool.Pool, tenantID, userID u
 	}
 	roleID, _ := uuid.Parse(roleIDStr)
 	if _, err := pool.Exec(ctx,
+		// (#961 family, R60) 'organization' is the ENUM member; 'tenant'
+		// made every CIAM admin grant fail with 22P01.
 		`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
-		 VALUES ($1, $2, 'tenant', $3, $1)
+		 VALUES ($1, $2, 'organization', $3, $1)
 		 ON CONFLICT DO NOTHING`,
 		userID, roleID, tenantID); err != nil {
 		return fmt.Errorf("assign admin role: %w", err)

@@ -564,8 +564,11 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		}
 		for _, roleKey := range []string{"platform:admin", "tenant:admin"} {
 			if _, gerr := tx.Exec(r.Context(),
+				// (#961 family, R60) 'organization' is the ENUM member; the
+				// 'tenant' literal made every bootstrap admin grant fail
+				// with 22P01 and the whole bootstrap compensate+500.
 				`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
-				 SELECT $1, r.id, 'tenant', $2, $1 FROM roles r
+				 SELECT $1, r.id, 'organization', $2, $1 FROM roles r
 				 WHERE r.tenant_id = $2 AND r.key = $3
 				 ON CONFLICT DO NOTHING`,
 				adminUserUUID, tenantID, roleKey); gerr != nil {

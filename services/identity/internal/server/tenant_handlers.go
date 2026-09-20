@@ -337,8 +337,12 @@ func (h *HTTPHandler) handleSystemBootstrap(w http.ResponseWriter, r *http.Reque
 
 	roleID, _ := uuid.Parse(roleIDStr)
 	if _, err = h.svc.Pool().Exec(ctx,
+		// (#961 family, R60) 'tenant' is not in the user_roles.scope_type
+		// PG ENUM - the grant always failed with 22P01 (admin bootstrap
+		// ended in compensated 500). 'organization' + tenantID matches the
+		// policy-side canon (scope_id carries the tenant UUID).
 		`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
-		 VALUES ($1, $2, 'tenant', $3, $4)
+		 VALUES ($1, $2, 'organization', $3, $4)
 		 ON CONFLICT DO NOTHING`,
 		user.ID, roleID, tenantID, user.ID); err != nil {
 		compensate("admin role grant", err)

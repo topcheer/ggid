@@ -272,8 +272,15 @@ func (h *HTTPHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_, execErr := h.svc.Pool().Exec(ctx,
-				`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-				createdUser.ID, roleUUID)
+				// (#961 family, R60) the INSERT omitted scope_type/scope_id/
+				// granted_by - all NOT NULL without defaults - so every
+				// bulk-import role grant died with 23502 ("role assignment
+				// failed" per item). Mirror the sibling grants: organization
+				// scope carrying the tenant UUID, self-granted.
+				`INSERT INTO user_roles (user_id, role_id, scope_type, scope_id, granted_by)
+				 VALUES ($1, $2, 'organization', $3, $1)
+				 ON CONFLICT DO NOTHING`,
+				createdUser.ID, roleUUID, tc.TenantID)
 			if execErr != nil {
 				// (#366) surface it in the per-item report instead of counting
 				// the user as Imported (NoRole + unrepairable via 409 retry).
