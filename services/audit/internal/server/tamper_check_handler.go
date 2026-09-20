@@ -462,6 +462,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 			total++
 		}
 		if len(pending) > 0 {
+			batchRepaired := 0
 			tx, err := s.pool.Begin(r.Context())
 			if err == nil {
 				_, err = tx.Exec(r.Context(), `SET LOCAL app.allow_audit_mutation = 'on'`)
@@ -476,7 +477,7 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 					slog.Error("repair-chain update failed", "id", e.ID, "error", err)
 					break
 				}
-				repaired++
+				batchRepaired++
 			}
 			if err != nil {
 				// (#49 R21) pool.Begin returns a nil Tx on error; Rollback on
@@ -489,11 +490,30 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 					slog.Error("repair-chain tx failed - rolled back", "error", err)
 					_ = tx.Rollback(r.Context())
 				}
-			} else {
-				if cerr := tx.Commit(r.Context()); cerr != nil {
-					slog.Error("repair-chain commit failed", "error", cerr)
-				}
+				// (R65) The failed batch was rolled back. Two failure modes
+				// must NOT be papered over with a 200:
+				//  1. "repaired" would count rows that were never committed;
+				//  2. prevHash has already advanced in memory as if this
+				//     batch had landed, so continuing to later batches would
+				//     re-hash them against a prev_hash that does not exist in
+				//     the DB - the repair itself would forge a new broken
+				//     link. Abort the whole repair instead (earlier committed
+				//     batches stay repaired; rerunning repairs idempotently
+				//     from the head fixes the rest).
+				writeJSONError(w, http.StatusInternalServerError,
+					"repair-chain aborted: batch transaction failed; earlier committed batches remain repaired")
+				return
 			}
+			if cerr := tx.Commit(r.Context()); cerr != nil {
+				slog.Error("repair-chain commit failed", "error", cerr)
+				// Same as above: this batch never landed; do not let later
+				// batches re-hash against a phantom prevHash and do not
+				// report a padded "repaired" count.
+				writeJSONError(w, http.StatusInternalServerError,
+					"repair-chain aborted: batch commit failed; earlier committed batches remain repaired")
+				return
+			}
+			repaired += batchRepaired
 		}
 		if batch < repairBatch {
 			break // last batch reached - chain fully processed
