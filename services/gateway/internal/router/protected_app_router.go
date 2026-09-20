@@ -61,10 +61,15 @@ type ProtectedAppRouter struct {
 }
 
 func NewProtectedAppRouter() *ProtectedAppRouter {
-	return &ProtectedAppRouter{
+	r := &ProtectedAppRouter{
 		apps:    make(map[string]*ProtectedApp),
 		proxies: make(map[string]*httputil.ReverseProxy),
 	}
+	// (#960 R59) bound the posture cache: re-registered devices mint new
+	// deviceIDs whose entries would otherwise accumulate forever. One
+	// sweep goroutine per process (the router is a process singleton).
+	startPostureCacheJanitor(r)
+	return r
 }
 
 // SetAuditPublisher injects a NATS publisher for persisting access logs.
@@ -422,13 +427,25 @@ type DevicePosture struct {
 }
 
 // resolveDevicePosture queries identity service with 5min cache.
+// (#960 R59) failures are negative-cached with a short TTL: without it,
+// an identity outage turned every protected-app request into a fresh
+// +10s serial dial (N requests = N x 10s amplification).
+const (
+	postureCacheTTL         = 5 * time.Minute
+	postureCacheNegativeTTL = 15 * time.Second
+)
+
 func (r *ProtectedAppRouter) resolveDevicePosture(tenantID, deviceID string) *DevicePosture {
 	cacheKey := tenantID + ":" + deviceID
 
 	// Check cache.
 	if cached, ok := r.postureCache.Load(cacheKey); ok {
 		if entry, ok := cached.(postureCacheEntry); ok {
-			if time.Since(entry.fetchedAt) < 5*time.Minute {
+			ttl := postureCacheTTL
+			if entry.posture == nil {
+				ttl = postureCacheNegativeTTL // bounded retry backoff
+			}
+			if time.Since(entry.fetchedAt) < ttl {
 				return entry.posture
 			}
 		}
@@ -440,12 +457,16 @@ func (r *ProtectedAppRouter) resolveDevicePosture(tenantID, deviceID string) *De
 	httpReq.Header.Set("X-Tenant-ID", tenantID)
 	resp, err := postureHTTPClient.Do(httpReq)
 	if err != nil || resp == nil {
+		// (#960 R59) negative entry: storms stop re-dialing a down
+		// identity service for the backoff window.
+		r.postureCache.Store(cacheKey, postureCacheEntry{posture: nil, fetchedAt: time.Now()})
 		return nil
 	}
 	defer resp.Body.Close()
 
 	var dp DevicePosture
 	if json.NewDecoder(resp.Body).Decode(&dp) != nil {
+		r.postureCache.Store(cacheKey, postureCacheEntry{posture: nil, fetchedAt: time.Now()})
 		return nil
 	}
 
@@ -457,6 +478,43 @@ func (r *ProtectedAppRouter) resolveDevicePosture(tenantID, deviceID string) *De
 type postureCacheEntry struct {
 	posture   *DevicePosture
 	fetchedAt time.Time
+}
+
+// sweepPostureCache deletes entries past twice their TTL: stale positive
+// entries older than 2x postureCacheTTL and negative entries older than
+// 2x postureCacheNegativeTTL (#960 R59). Extracted as a method so tests
+// can drive it deterministically.
+func (r *ProtectedAppRouter) sweepPostureCache(now time.Time) {
+	r.postureCache.Range(func(k, v any) bool {
+		entry, ok := v.(postureCacheEntry)
+		if !ok {
+			r.postureCache.Delete(k)
+			return true
+		}
+		maxAge := 2 * postureCacheTTL
+		if entry.posture == nil {
+			maxAge = 2 * postureCacheNegativeTTL
+		}
+		if now.Sub(entry.fetchedAt) > maxAge {
+			r.postureCache.Delete(k)
+		}
+		return true
+	})
+}
+
+var postureJanitorOnce sync.Once
+
+// startPostureCacheJanitor runs the single per-process sweep loop.
+func startPostureCacheJanitor(r *ProtectedAppRouter) {
+	postureJanitorOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for now := range ticker.C {
+				r.sweepPostureCache(now)
+			}
+		}()
+	})
 }
 
 // toInt safely converts any to int.
