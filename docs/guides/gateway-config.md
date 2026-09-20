@@ -246,6 +246,15 @@ HostValidation:
 
 Requests with a `Host` header not in the allowlist receive a `403 Forbidden`.
 
+Deployment wiring (#966 R61): the allowlist can also be set via the
+`GATEWAY_ALLOWED_HOSTS` env var (comma-separated; `allowed_hosts` in the YAML
+config takes precedence when non-empty). It is now plumbed through as an
+opt-in passthrough in `deploy/docker-compose.yml`, `deploy/docker-compose.prod.yaml`
+(`${GATEWAY_ALLOWED_HOSTS:-}`), and the Helm chart (`gateway.env.GATEWAY_ALLOWED_HOSTS`).
+An unset or empty value keeps the historical allow-all default - set real
+hostnames per environment to turn the defense on. Verify with a one-time
+warning log at gateway startup when it is left empty in production.
+
 ### How DNS Rebinding Works
 
 1. Attacker controls DNS for `evil.com`

@@ -23,6 +23,10 @@ services:
       # Gateway
       - GATEWAY_ADDR=:8080
       - GATEWAY_URL=http://localhost:8080
+      # (#966 R61) Host header validation (DNS-rebinding defense). Empty keeps
+      # the historical allow-all default; opt in per environment, e.g.
+      # GATEWAY_ALLOWED_HOSTS=localhost:8080,127.0.0.1:8080
+      - GATEWAY_ALLOWED_HOSTS=${GATEWAY_ALLOWED_HOSTS:-}
       # Service addresses (all localhost in all-in-one)
       - AUTH_HTTP_ADDR=:9001
       - POLICY_HTTP_ADDR=:8070

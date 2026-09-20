@@ -78,6 +78,10 @@ gateway:
     JWKS_REFRESH_INTERVAL: "15m"
     LOG_LEVEL: info
     GATEWAY_JWT_AUDIENCE: gcid-console
+    # (#966 R61) Host header validation allowlist (comma-separated). Empty
+    # keeps the historical allow-all default; set the public gateway hostnames
+    # in production to enable the DNS-rebinding defense (host_validation.go).
+    GATEWAY_ALLOWED_HOSTS: ""
   # Horizontal Pod Autoscaler
   autoscaling:
     enabled: true

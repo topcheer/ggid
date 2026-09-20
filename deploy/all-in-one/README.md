@@ -70,6 +70,7 @@ Key variables you can override at runtime:
 | `DB_PASSWORD` | `ggid` | PostgreSQL password |
 | `DB_DATABASE` | `ggid` | PostgreSQL database |
 | `GATEWAY_ADDR` | `:8080` | Gateway bind address |
+| `GATEWAY_ALLOWED_HOSTS` | _(unset)_ | Comma-separated Host header allowlist. Unset/empty keeps allow-all (historical default); set to enable DNS-rebinding defense (see docs/guides/gateway-config.md). |
 | `NEXT_PUBLIC_TENANT_ID` | `00000000-0000-0000-0000-000000000001` | Default tenant ID |
 | `GRPC_TLS_ALLOW_PLAINTEXT_FALLBACK` | `true` | Allow plaintext gRPC fallback (dev only) |
 | `PASSWORD_PEPPER` | _(unset)_ | HMAC-SHA256 pre-hash pepper. Set for production to add server-side password secret. |
