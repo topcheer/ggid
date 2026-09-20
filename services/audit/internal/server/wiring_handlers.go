@@ -68,6 +68,20 @@ func (s *HTTPServer) handleAccessReviews(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusBadRequest, "user_id required")
 			return
 		}
+		// (#946 R54) bound the roles payload (mirror the compliance-schedule
+		// recipients canon :112-121): unbounded text[] bloats the table and
+		// every ListPending row carries the full array back (response
+		// amplification).
+		if len(req.Roles) > 100 {
+			writeJSONError(w, http.StatusBadRequest, "roles exceeds 100 entries")
+			return
+		}
+		for _, role := range req.Roles {
+			if len(role) > 254 {
+				writeJSONError(w, http.StatusBadRequest, "role exceeds 254 characters")
+				return
+			}
+		}
 		// Default manager_id to the JWT subject if not provided.
 		managerID := parseUUID(req.ManagerID)
 		if managerID == uuid.Nil {
@@ -118,6 +132,15 @@ func (s *HTTPServer) handleAccessReviewDecision(w http.ResponseWriter, r *http.R
 	}
 	if req.ReviewID == "" {
 		writeJSONError(w, http.StatusBadRequest, "review_id required")
+		return
+	}
+	// (#946 R54) decision whitelist: SubmitDecision's SQL folds ANY string
+	// into the ELSE branch ('revoked') and persists it verbatim - a typo'd
+	// "Approve" silently revoked access and polluted the audit trail.
+	switch req.Decision {
+	case "approve", "revoke":
+	default:
+		writeJSONError(w, http.StatusBadRequest, "decision must be approve|revoke")
 		return
 	}
 
