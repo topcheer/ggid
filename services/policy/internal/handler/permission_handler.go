@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 
 	pb "github.com/ggid/ggid/api/gen/policy/v1"
@@ -88,8 +89,17 @@ func (h *PermissionHandler) GrantPermissions(ctx context.Context, req *pb.GrantP
 		}
 		permIDs[i] = pid
 	}
-	if err := h.roleSvc.GrantPermissionsToRole(ctx, roleID, permIDs); err != nil {
+	granted, err := h.roleSvc.GrantPermissionsToRole(ctx, roleID, permIDs)
+	if err != nil {
 		return nil, toGRPCError(err)
+	}
+	// (#987 R68) honest accounting: the tenant-boundary filter can drop
+	// every requested permission. The proto response has no count fields,
+	// so record a server-side trace for the discrepancy (the HTTP path
+	// surfaces granted/requested counts in its JSON response).
+	if granted < len(permIDs) {
+		slog.Warn("grpc grant permissions: not all requested permissions were granted",
+			"role_id", roleID, "requested", len(permIDs), "granted", granted)
 	}
 	return &pb.GrantPermissionsResponse{}, nil
 }

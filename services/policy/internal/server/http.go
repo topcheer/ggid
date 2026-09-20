@@ -805,9 +805,36 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 
 	// Verify the role exists (tenant-scoped via injected context)
 	r = r.WithContext(ggidtenant.WithContext(r.Context(), &ggidtenant.Context{TenantID: tenantID}))
-	if _, err := s.roleSvc.GetRole(r.Context(), roleID); err != nil {
+	role, err := s.roleSvc.GetRole(r.Context(), roleID)
+	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	roleKey := ""
+	if role != nil {
+		roleKey = role.Key
+	}
+	// (#985 R68) Hierarchy gate, mirroring handleAssignRole (#620 R41 /
+	// #575 F1 R28): tenant admins must not assign instance-level roles. The
+	// single path has enforced this since R28; the bulk sibling missed every
+	// gate. Today the JWT scope minting filters the platform reserved
+	// strings, but this row-level pollution is exactly what a future
+	// roles-claim consumer would inherit (role_service.go canon comment).
+	assignerRoles := r.Header.Get("X-User-Role")
+	isPlatformAdmin := hasRole(assignerRoles, "platform:admin") || hasRole(assignerRoles, "Platform Administrator")
+	if !isPlatformAdmin {
+		instanceRoleKeys := map[string]bool{
+			"platform:admin": true, "tenant:admin": true,
+			"system:admin": true, "administrator": true,
+		}
+		if instanceRoleKeys[roleKey] {
+			writeJSONError(w, http.StatusForbidden, "cannot assign instance-level role without platform admin privileges")
+			return
+		}
+		if role != nil && role.TenantID == uuid.Nil && role.SystemRole {
+			writeJSONError(w, http.StatusForbidden, "cannot assign instance-level role without platform admin privileges")
+			return
+		}
 	}
 
 	assigned := 0
@@ -832,6 +859,45 @@ func (s *HTTPServer) handleBulkAssign(w http.ResponseWriter, r *http.Request, ro
 				"error":   "invalid UUID",
 			})
 			continue
+		}
+		// (#985 R68) SoD mirror (#65 R31 / #586 R29 fail-closed): the single
+		// path rejects conflicting assignments; the bulk loop previously
+		// bypassed the control entirely. A lookup failure fails the WHOLE
+		// batch closed (503) so no unchecked assignment slips through.
+		sodReason, sodBlocked, sodErr := s.checkSODForAssignment(r.Context(), tenantID, uid, roleKey)
+		if sodErr != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "SoD check unavailable; batch rejected")
+			return
+		}
+		if sodBlocked {
+			errs = append(errs, map[string]any{
+				"user_id": uidStr,
+				"error":   "SoD violation: " + sodReason,
+			})
+			skipped++
+			continue
+		}
+		// (#985 R68) target-user tenant validation mirror (#575 F2 R28):
+		// bulk previously wrote user_roles rows for users outside the caller
+		// tenant (cross-tenant dirty rows invisible to the victim tenant).
+		if s.policySvc != nil {
+			ok, verr := s.policySvc.UserExistsInTenant(r.Context(), tenantID, uid)
+			if verr != nil {
+				errs = append(errs, map[string]any{
+					"user_id": uidStr,
+					"error":   "user validation failed",
+				})
+				skipped++
+				continue
+			}
+			if !ok {
+				errs = append(errs, map[string]any{
+					"user_id": uidStr,
+					"error":   "user not found in caller tenant",
+				})
+				skipped++
+				continue
+			}
 		}
 		// (#793 R35) the loop previously wrote ONLY the in-process
 		// bulkAssignments map (zero consumers, wiped on restart) and
@@ -1670,11 +1736,15 @@ func (s *HTTPServer) handleRolePermissions(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "no permissions specified")
 			return
 		}
-		if err := s.roleSvc.GrantPermissionsToRole(r.Context(), roleID, permIDs); err != nil {
+		granted, err := s.roleSvc.GrantPermissionsToRole(r.Context(), roleID, permIDs)
+		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "granted"})
+		// (#987 R68) honest accounting: the tenant-boundary EXISTS filter can
+		// drop every requested permission; a bare "granted" hid a zero-row
+		// outcome from the admin console.
+		writeJSON(w, http.StatusOK, map[string]any{"status": "granted", "granted": granted, "requested": len(permIDs)})
 	case http.MethodDelete:
 		var req struct {
 			PermissionIDs []string `json:"permission_ids"`

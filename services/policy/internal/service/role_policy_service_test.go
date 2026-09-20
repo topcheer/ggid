@@ -97,8 +97,11 @@ func (m *mockRoleRepo) Delete(_ context.Context, id uuid.UUID, tenantID uuid.UUI
 	}
 	return errors.NotFound("role", id.String())
 }
-func (m *mockRoleRepo) GrantPermissions(_ context.Context, _ uuid.UUID, _ []uuid.UUID, _ map[string]any) error {
-	return m.grantErr
+func (m *mockRoleRepo) GrantPermissions(_ context.Context, _ uuid.UUID, ids []uuid.UUID, _ map[string]any) (int, error) {
+	if m.grantErr != nil {
+		return 0, m.grantErr
+	}
+	return len(ids), nil // (#987 R68) honest fake: grants everything requested
 }
 func (m *mockRoleRepo) RevokePermissions(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
 	return m.revokeErr
@@ -516,10 +519,10 @@ func TestRoleService_GrantPermissions(t *testing.T) {
 	}}
 	svc := NewRoleService(repo, &mockPermRepo{}, &mockUserRoleRepo{})
 	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
-	if err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()}); err != nil {
+	if _, err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantPermissionsToRole(context.Background(), roleID, []uuid.UUID{uuid.New()}); err == nil {
+	if _, err := svc.GrantPermissionsToRole(context.Background(), roleID, []uuid.UUID{uuid.New()}); err == nil {
 		t.Fatal("expected permission denied without tenant context")
 	}
 }
@@ -796,9 +799,12 @@ func TestGrantPermissionsToRole_Success(t *testing.T) {
 	}}
 	svc := NewRoleService(repo, &mockPermRepo{}, nil)
 	ctx := tenant.WithContext(context.Background(), &tenant.Context{TenantID: tenantID})
-	err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()})
+	granted, err := svc.GrantPermissionsToRole(ctx, roleID, []uuid.UUID{uuid.New()})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
+	}
+	if granted != 1 {
+		t.Fatalf("expected 1 granted, got %d", granted)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	"github.com/ggid/ggid/services/policy/internal/domain"
 	"github.com/google/uuid"
@@ -208,9 +209,9 @@ func (r *RoleRepository) GetAncestorChain(ctx context.Context, roleIDs []uuid.UU
 // GrantPermissions assigns permissions to a role.
 // SECURITY: Only grants permissions that belong to the same tenant as the role
 // or are system permissions. Prevents cross-tenant permission escalation.
-func (r *RoleRepository) GrantPermissions(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID, conditions map[string]any) error {
+func (r *RoleRepository) GrantPermissions(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID, conditions map[string]any) (int, error) {
 	if len(permissionIDs) == 0 {
-		return nil
+		return 0, nil
 	}
 	condJSON, _ := json.Marshal(conditions)
 	// Batch insert using UNNEST - single round-trip instead of N loops.
@@ -231,10 +232,18 @@ func (r *RoleRepository) GrantPermissions(ctx context.Context, roleID uuid.UUID,
 		ON CONFLICT (role_id, permission_id) DO NOTHING
 	`, roleID, permissionIDs, condJSON)
 	if err != nil {
-		return fmt.Errorf("grant permission: %w", err)
+		return 0, fmt.Errorf("grant permission: %w", err)
 	}
-	_ = tag
-	return nil
+	// (#987 R68) the EXISTS filter drops permissions outside the tenant
+	// boundary silently and ON CONFLICT skips duplicates; report the real
+	// count so callers can distinguish "granted" from "granted nothing"
+	// (the old contract answered 200 granted on a zero-row outcome).
+	granted := int(tag.RowsAffected())
+	if granted < len(permissionIDs) {
+		slog.Warn("grant permissions: not all requested permissions were granted (tenant boundary or duplicates)",
+			"role_id", roleID, "requested", len(permissionIDs), "granted", granted)
+	}
+	return granted, nil
 }
 
 // RevokePermissions removes permissions from a role.

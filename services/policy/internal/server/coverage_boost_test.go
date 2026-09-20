@@ -124,11 +124,12 @@ func (m *testRoleRepo) Delete(_ context.Context, id uuid.UUID, tenantID uuid.UUI
 	return pkgerrors.NotFound("role", id.String())
 }
 
-func (m *testRoleRepo) GrantPermissions(_ context.Context, _ uuid.UUID, _ []uuid.UUID, _ map[string]any) error {
+func (m *testRoleRepo) GrantPermissions(_ context.Context, _ uuid.UUID, ids []uuid.UUID, _ map[string]any) (int, error) {
+	// (#987 R68) new contract: honest granted count.
 	if m.grantErr != nil {
-		return m.grantErr
+		return 0, m.grantErr
 	}
-	return nil
+	return len(ids), nil
 }
 
 func (m *testRoleRepo) RevokePermissions(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {

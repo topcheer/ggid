@@ -41,7 +41,7 @@ type RoleRepo interface {
 	CountChildren(ctx context.Context, parentID uuid.UUID, tenantID uuid.UUID) (int, error) // (#632 R45)
 	Update(ctx context.Context, role *domain.Role, tenantID uuid.UUID) error
 	Delete(ctx context.Context, id uuid.UUID, tenantID uuid.UUID) error
-	GrantPermissions(ctx context.Context, roleID uuid.UUID, addIDs []uuid.UUID, conditions map[string]any) error
+	GrantPermissions(ctx context.Context, roleID uuid.UUID, addIDs []uuid.UUID, conditions map[string]any) (int, error) // (#987 R68) returns rows actually granted (tenant-boundary filter can drop some or all)
 	RevokePermissions(ctx context.Context, roleID uuid.UUID, permIDs []uuid.UUID) error
 	GetRolePermissions(ctx context.Context, roleIDs []uuid.UUID, tenantID uuid.UUID) ([]*domain.Permission, error)
 	// (#191 R75) per-role bucketed batch - one roundtrip per tenant instead
@@ -515,8 +515,11 @@ func (s *RoleService) ListPermissions(ctx context.Context, tenantID uuid.UUID, p
 	return s.permRepo.ListByTenant(ctx, tenantID, pageSize, offset)
 }
 
-// GrantPermissionsToRole assigns permissions to a role.
-func (s *RoleService) GrantPermissionsToRole(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID) error {
+// GrantPermissionsToRole assigns permissions to a role. (#987 R68) It
+// returns the number of permissions actually granted: the repo's
+// tenant-boundary filter can drop some or all requested IDs, which used to
+// surface as a bare 200 "granted" with zero rows landed.
+func (s *RoleService) GrantPermissionsToRole(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID) (int, error) {
 	// SECURITY: Validate the role belongs to the caller's tenant before modifying.
 	tenantID := tenantIDFromHTTPRequest(ctx)
 	// (#891 R30) a missing tenant context must fail closed: it used to
@@ -524,11 +527,11 @@ func (s *RoleService) GrantPermissionsToRole(ctx context.Context, roleID uuid.UU
 	// roles - the fallback uniquely unlocked the most sensitive role set
 	// (LevelInstance permissions via the repo's tenant-derived subquery).
 	if tenantID == uuid.Nil {
-		return errors.New(errors.ErrPermissionDenied, "tenant context required")
+		return 0, errors.New(errors.ErrPermissionDenied, "tenant context required")
 	}
 	_, err := s.roleRepo.GetByID(ctx, roleID, tenantID)
 	if err != nil {
-		return errors.Wrap(errors.ErrNotFound, "role not found", err)
+		return 0, errors.Wrap(errors.ErrNotFound, "role not found", err)
 	}
 	return s.roleRepo.GrantPermissions(ctx, roleID, permissionIDs, nil)
 }
