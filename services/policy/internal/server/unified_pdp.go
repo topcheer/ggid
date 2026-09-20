@@ -417,7 +417,14 @@ func (s *HTTPServer) handlePDPDecisions(w http.ResponseWriter, r *http.Request) 
 	}
 	var decisions []map[string]any
 	if s.pdpRepo != nil {
-		decisions, _ = s.pdpRepo.ListDecisions(r.Context(), tid, limit, 0)
+		dl, derr := s.pdpRepo.ListDecisions(r.Context(), tid, limit, 0)
+		if derr != nil {
+			// (#956 family, R59) error was dropped: a DB fault fabricated
+			// an empty 200 decision log (canon: honest 500).
+			writeJSONError(w, http.StatusInternalServerError, "failed to load decisions")
+			return
+		}
+		decisions = dl
 	}
 	if decisions == nil {
 		decisions = []map[string]any{}
