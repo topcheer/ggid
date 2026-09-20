@@ -878,6 +878,7 @@ func (s *HTTPServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 
 	var lastCheck = time.Now().UTC()
+	var lastPollWarn time.Time
 
 	for {
 		select {
@@ -891,6 +892,13 @@ func (s *HTTPServer) handleStream(w http.ResponseWriter, r *http.Request) {
 				Descending: true,
 			}, 1, 50)
 			if err != nil {
+				// (#983 R67) a bare continue kept the stream "connected" while
+				// silently delivering nothing for the whole outage. Throttled
+				// log keeps the outage observable without flooding per tick.
+				if time.Since(lastPollWarn) > time.Minute {
+					slog.Warn("audit stream: event poll failed", "tenant_id", tenantID, "error", err)
+					lastPollWarn = time.Now()
+				}
 				continue
 			}
 

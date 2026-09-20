@@ -124,6 +124,11 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 
 	issues := []TamperIssue{}
 	totalVerified, unhashed, redacted := 0, 0, 0
+	// (#983 R67) coverage accounting: checked = tenants actually verified,
+	// skipped = load failures + budget-capped tenants never attempted. The
+	// response previously reported tenants_checked = len(tenantIDs) even when
+	// tenants were skipped, and is_clean was vacuously true over survivors.
+	checked, skipped := 0, 0
 	// (#590 R30) cumulative row budget: per-tenant limit x up to 50 tenants
 	// previously allowed one synchronous request to load and HMAC-recompute
 	// up to 2.5M rows. The budget caps TOTAL rows across tenants.
@@ -131,13 +136,16 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 
 	for _, tenantID := range tenantIDs {
 		if budget <= 0 {
-			break
+			skipped++
+			continue
 		}
 		evs, err := s.loadChainEvents(r, tenantID, limit)
 		if err != nil {
 			slog.Error("tamper-check: load events failed", "tenant", tenantID, "error", err)
+			skipped++
 			continue
 		}
+		checked++
 		budget -= len(evs)
 		v, u, rd, tenantIssues := verifyEventChain(evs)
 		totalVerified += v
@@ -152,12 +160,17 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 			critical++
 		}
 	}
-	isClean := critical == 0
+	// (#983 R67) fail-closed verdict: an integrity attestation must not
+	// claim clean for tenants it could not verify (load failure or budget cap).
+	degraded := skipped > 0
+	isClean := critical == 0 && !degraded
 	alertTriggered := false
-	incidentRecorded := isClean // vacuously true: nothing to record when clean
+	incidentRecorded := critical == 0 && !degraded // vacuously true: nothing to record when clean
 
 	// Tamper detection alerting: record an incident on critical findings.
-	if !isClean {
+	// (#983 R67) gated on critical>0, not !isClean: a degraded (skipped-tenant)
+	// run is NOT tamper evidence and must not raise a tamper incident.
+	if critical > 0 {
 		alertTriggered = true
 		slog.Error("AUDIT TAMPER DETECTED",
 			"critical_issues", critical,
@@ -174,6 +187,10 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if degraded && critical == 0 {
+		slog.Error("tamper-check: coverage incomplete — reporting not-clean", "tenants_skipped", skipped, "tenants_total", len(tenantIDs))
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"is_clean":           isClean,
 		"issues":             issues,
@@ -182,17 +199,21 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 		"events_verified":    totalVerified,
 		"unhashed_events":    unhashed,
 		"redacted_events":    redacted,
-		"tenants_checked":    len(tenantIDs),
+		"tenants_checked":    checked,
+		"tenants_skipped":    skipped,
 		"hash_chain_enabled": domain.IsHashChainEnabled(),
 		"alert_triggered":    alertTriggered,
 		"incident_recorded":  incidentRecorded,
 		"checks_run":         []string{"hash_chain_verification", "chain_linkage", "gap_detection", "timestamp_anomaly"},
 		"verified_at":        time.Now().UTC().Format(time.RFC3339),
 		"recommendation": func() string {
-			if isClean {
-				return "audit log integrity verified — no tampering detected"
+			if critical > 0 {
+				return "integrity issues detected — investigate immediately"
 			}
-			return "integrity issues detected — investigate immediately"
+			if degraded {
+				return fmt.Sprintf("coverage incomplete — %d of %d tenant(s) could not be verified", skipped, len(tenantIDs))
+			}
+			return "audit log integrity verified — no tampering detected"
 		}(),
 	})
 }

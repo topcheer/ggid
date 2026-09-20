@@ -182,6 +182,8 @@ func (r *ITDRRepository) ListDetections(ctx context.Context, f domain.DetectionF
 	for rows.Next() {
 		d, err := scanDetection(rows)
 		if err != nil {
+			// (#983 R67) silent row drop - log so truncation is observable.
+			slog.Warn("itdr list detections: row dropped", "error", err)
 			continue
 		}
 		detections = append(detections, d)

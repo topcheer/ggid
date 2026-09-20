@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,6 +130,8 @@ func (r *CCMRepository) ListLatest(ctx context.Context, tenantID uuid.UUID) ([]*
 	for rows.Next() {
 		rec, err := scanCCMRow(rows)
 		if err != nil {
+			// (#983 R67) silent row drop - log so truncation is observable.
+			slog.Warn("ccm list latest: row dropped", "error", err)
 			continue
 		}
 		records = append(records, rec)
@@ -178,6 +181,8 @@ func (r *CCMRepository) ListHistory(ctx context.Context, tenantID uuid.UUID, con
 	for rows.Next() {
 		rec, err := scanCCMRow(rows)
 		if err != nil {
+			// (#983 R67) silent row drop - log so truncation is observable.
+			slog.Warn("ccm list history: row dropped", "error", err)
 			continue
 		}
 		records = append(records, rec)
