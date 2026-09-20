@@ -430,7 +430,17 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 		if row.Prefix == "" || !strings.HasPrefix(row.Prefix, "/api/") {
 			continue
 		}
-		if !strings.HasPrefix(path, row.Prefix) {
+		// (#969 R62) segment-boundary anchor - same canon as #131
+		// (IsAdminEndpoint) and HasPermissionForRoute below. A bare prefix
+		// match would let sibling families (/api/v1/users-v2) silently
+		// inherit the /api/v1/users admin rows. Prefixes may carry a
+		// trailing slash (e.g. /api/v1/erp/) - the slash is already the
+		// boundary, do not double it.
+		anchored := row.Prefix
+		if !strings.HasSuffix(anchored, "/") {
+			anchored = anchored + "/"
+		}
+		if path != row.Prefix && !strings.HasPrefix(path, anchored) {
 			continue
 		}
 		if len(row.Prefix) < bestLen {
