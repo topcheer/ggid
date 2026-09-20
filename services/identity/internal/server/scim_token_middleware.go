@@ -9,10 +9,41 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
+
+// (#936 R51) Positive short-TTL cache + last_used write debounce for the
+// SCIM token hot path. Previously EVERY authenticated /scim/v2 request did
+// one FindByHash SELECT plus one spawned UpdateLastUsed UPDATE on the same
+// token row: Azure AD/Okta sync loops (parallel batches of 20-50) drove a
+// write-QPS equal to request-QPS onto one row (row-lock serialization capped
+// token throughput at ~1/UPDATE-latency, independent of pool size) and parked
+// goroutines for up to 5s each under pool saturation. Mirrors the gateway
+// apikey_db.go canon: positive results cached 5s keyed by token hash,
+// negative results never cached (revocation takes effect within <=5s;
+// brute-force garbage never enters the map), entries bounded by the number
+// of distinct VALID tokens (admin-created, few), expired entries evicted
+// lazily on the next Load. Expiry is still evaluated fresh on every request
+// against the cached snapshot, so an expiring token is rejected immediately.
+const (
+	scimTokenCacheTTL       = 5 * time.Second
+	scimLastUsedMinWriteGap = time.Minute
+)
+
+type scimTokenCacheEntry struct {
+	token    *SCIMToken
+	cachedAt time.Time
+	// lastUsedWrite is the unix-nano timestamp of the last UpdateLastUsed
+	// spawn for this token; CAS on it collapses concurrent bursts to one
+	// writer per window (best-effort telemetry, not security state).
+	lastUsedWrite atomic.Int64
+}
+
+var scimTokenCache sync.Map // tokenHash → *scimTokenCacheEntry
 
 // scimTokenAuth is middleware that authenticates /scim/v2/ requests using
 // SCIM bearer tokens (ggid_scim_*). The token's tenant_id overrides any
@@ -76,14 +107,28 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 		}
 
 		tokenHash := hashSCIMToken(token)
-		scimToken, err := h.scimRepo.FindByHash(r.Context(), tokenHash)
-		if err != nil || scimToken == nil {
-			slog.Warn("SCIM auth: invalid or revoked token", "remote_addr", r.RemoteAddr)
-			// (#505 R292) RFC 7644 envelope - was ad-hoc {"error":...}.
-			w.Header().Set("Content-Type", "application/scim+json")
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"invalid SCIM token","status":"401"}`))
-			return
+		var scimToken *SCIMToken
+		var entry *scimTokenCacheEntry
+		if v, ok := scimTokenCache.Load(tokenHash); ok {
+			if e := v.(*scimTokenCacheEntry); time.Since(e.cachedAt) < scimTokenCacheTTL {
+				entry, scimToken = e, e.token
+			} else {
+				scimTokenCache.Delete(tokenHash) // lazy eviction of expired entries
+			}
+		}
+		if scimToken == nil {
+			fetched, err := h.scimRepo.FindByHash(r.Context(), tokenHash)
+			if err != nil || fetched == nil {
+				slog.Warn("SCIM auth: invalid or revoked token", "remote_addr", r.RemoteAddr)
+				// (#505 R292) RFC 7644 envelope - was ad-hoc {"error":...}.
+				w.Header().Set("Content-Type", "application/scim+json")
+				w.WriteHeader(http.StatusUnauthorized)
+				w.Write([]byte(`{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"invalid SCIM token","status":"401"}`))
+				return
+			}
+			scimToken = fetched
+			entry = &scimTokenCacheEntry{token: fetched, cachedAt: time.Now()}
+			scimTokenCache.Store(tokenHash, entry)
 		}
 
 		// Check expiry.
@@ -103,17 +148,24 @@ func (h *HTTPHandler) scimTokenAuth(next http.Handler) http.Handler {
 		}
 		ctx = ggidtenant.WithContext(ctx, tc)
 
-		// Update last_used_at (async, best-effort).
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("scim UpdateLastUsed panic", "error", r)
-				}
-			}()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			h.scimRepo.UpdateLastUsed(ctx, scimToken.ID)
-		}()
+		// (#936 R51) Debounced last_used_at: one write per token per minute.
+		// CAS on lastUsedWrite collapses concurrent bursts to a single
+		// UPDATE per window; previously every request spawned one.
+		nowNano := time.Now().UnixNano()
+		if last := entry.lastUsedWrite.Load(); nowNano-last >= int64(scimLastUsedMinWriteGap) {
+			if entry.lastUsedWrite.CompareAndSwap(last, nowNano) {
+				go func() {
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Error("scim UpdateLastUsed panic", "error", r)
+						}
+					}()
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					h.scimRepo.UpdateLastUsed(ctx, scimToken.ID)
+				}()
+			}
+		}
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
