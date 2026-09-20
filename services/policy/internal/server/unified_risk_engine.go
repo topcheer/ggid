@@ -287,10 +287,33 @@ func (s *HTTPServer) handleRiskEvaluate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// SECURITY: Force tenant_id from caller context, ignore body value.
-	req.TenantID = tenantIDFromHeader(r).String()
-	if req.UserID == "" {
-		writeJSONError(w, http.StatusBadRequest, "user_id required")
+	// (#954 R57) fail-closed: a missing/garbage X-Tenant-ID used to become
+	// uuid.Nil and LogScore INSERTed Nil-tenant rows into risk_scores --
+	// orphan data no tenant-scoped read can ever see back.
+	tenantID := tenantIDFromHeader(r)
+	if tenantID == uuid.Nil {
+		writeJSONError(w, http.StatusBadRequest, "valid X-Tenant-ID header required")
 		return
+	}
+	req.TenantID = tenantID.String()
+	// (#954 R57) user_id previously reached the risk_scores INSERT as an
+	// arbitrary ~1MB string (TEXT column, no bound). user ids are UUIDs
+	// repo-wide; garbage now gets an honest 400 instead of a DB row.
+	userID, err := uuid.Parse(req.UserID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "user_id must be a UUID")
+		return
+	}
+	req.UserID = userID.String()
+	// (#954 R57) session_id had zero validation (not even non-empty).
+	// Empty stays allowed (column default ''); non-UUID garbage is rejected.
+	if req.SessionID != "" {
+		sid, serr := uuid.Parse(req.SessionID)
+		if serr != nil {
+			writeJSONError(w, http.StatusBadRequest, "session_id must be a UUID")
+			return
+		}
+		req.SessionID = sid.String()
 	}
 	resp := s.EvaluateRisk(r.Context(), &req)
 	writeJSON(w, http.StatusOK, resp)

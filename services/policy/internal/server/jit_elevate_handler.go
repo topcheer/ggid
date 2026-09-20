@@ -22,7 +22,14 @@ func (s *HTTPServer) handleJITElevate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tenantID := uuid.MustParse(tid)
+	// (#955 R57) #948 canon: request-header strings parse fail-closed.
+	// MustParse turned any non-UUID X-Tenant-ID into a panic (stable 500
+	// per request on the direct-connect surface).
+	tenantID, err := uuid.Parse(tid)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid X-Tenant-ID header")
+		return
+	}
 
 	// SECURITY: require authenticated user.
 	userIDStr := r.Header.Get("X-User-ID")
@@ -30,7 +37,11 @@ func (s *HTTPServer) handleJITElevate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "authentication required")
 		return
 	}
-	userID := uuid.MustParse(userIDStr)
+	userID, uerr := uuid.Parse(userIDStr)
+	if uerr != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid X-User-ID header")
+		return
+	}
 
 	var req struct {
 		UserID           string `json:"user_id"`
