@@ -12,17 +12,20 @@ import (
 
 func TestComplianceScheduleCRUD_TenantGated(t *testing.T) {
 	s := &HTTPServer{}
-	// no tenant header -> 403 on every method (fail-closed, mirror #84 R38)
+	// no admin scope AND no tenant -> 403 on every method (fail-closed;
+	// #941 R52 admin gate fires first, mirror #84 R38/#938 canon)
 	for _, m := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
 		w := httptest.NewRecorder()
 		s.handleComplianceScheduleCRUD(w, httptest.NewRequest(m, "/api/v1/audit/compliance-schedules", nil))
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("%s without tenant must 403, got %d", m, w.Code)
+			t.Fatalf("%s without admin scope must 403, got %d", m, w.Code)
 		}
 	}
-	// malformed tenant -> 403, not a fallthrough
+	// malformed tenant -> 403, not a fallthrough (admin scope present so
+	// the 403 comes from the tenant leg - proves the gate is no skip)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance-schedules", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	req.Header.Set("X-Tenant-ID", "not-a-uuid")
 	s.handleComplianceScheduleCRUD(w, req)
 	if w.Code != http.StatusForbidden {
@@ -31,6 +34,7 @@ func TestComplianceScheduleCRUD_TenantGated(t *testing.T) {
 	// valid tenant, no pool -> in-memory boot mode still serves
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/audit/compliance-schedules", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
 	req.Header.Set("X-Tenant-ID", "11111111-1111-1111-1111-111111111111")
 	s.handleComplianceScheduleCRUD(w, req)
 	if w.Code != http.StatusOK {

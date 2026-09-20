@@ -23,6 +23,17 @@ type complianceSchedule struct {
 // POST/GET/DELETE /api/v1/audit/compliance-schedules
 // DB-backed: uses compliance_schedules table. Falls back to in-memory when pool is nil.
 func (s *HTTPServer) handleComplianceScheduleCRUD(w http.ResponseWriter, r *http.Request) {
+	// (#941 R52) SECURITY: admin gate. The twin routes /api/v1/audit/compliance[-/]schedules
+	// sit behind the gateway "/api/v1/audit/" admin prefix, but the bare alias
+	// /api/v1/compliance/schedules (http.go:367) escaped it - the only gate
+	// was tenant context, so ANY authenticated tenant member could create
+	// schedules with arbitrary recipients (an outbound-exfil channel once
+	// report delivery is wired) and DELETE the tenant's compliance controls.
+	// Mirror the #938 canon: compliance-schedule triage is tenant-admin data.
+	if !tenantAdminScopeAny(r.Header.Get("X-Scopes")) {
+		writeJSONError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	// (#766 R499) fail-closed tenant from the gateway-injected X-Tenant-ID
 	// header (mirror aggregation_handler #84 R38): the table previously had
 	// no tenant column at all - the list returned the GLOBAL table and

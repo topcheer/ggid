@@ -36,6 +36,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/policy/",               // Policy service mounts singular paths (P1 gap)
 	"/api/v1/sod",                   // (#181 R72) SoD bare alias - authoritative gate (AdminOnlyPaths copy landed in 5c5267678; this edit was lost to an atomic multi-edit rollback then)
 	"/api/v1/soar/",                 // (#761 R497) SOAR bare alias (playbook CRUD delegating to ITDR handlers) - the original mount /api/v1/audit/itdr/playbooks is gated via "/api/v1/audit/", but the alias wired in #757 escaped; whole family is admin CRUD with no any-auth exception, mirror the SoD precedent above
+	"/api/v1/compliance",            // (#941 R52) compliance-schedules bare alias - the twin /api/v1/audit/compliance[-/]schedules mounts are gated via "/api/v1/audit/", this alias (http.go:367) escaped; whole family is compliance-management CRUD (in-service tenantAdminScopeAny gate mirrors)
 	"/api/v1/webhooks",              // Webhook CRUD
 	"/api/v1/oauth/clients",         // OAuth client management
 	"/api/v1/oauth/token-families/", // (#862 R62) rotation-chain telemetry (token_id/rotated_to/theft_detected per refresh family, no tenant filter in store) - same data class as token-events (#190 R75), was the only ungated member of the oauth telemetry family
