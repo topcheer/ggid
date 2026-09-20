@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -204,6 +205,15 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 			parseUUIDSafe(req.TargetUserID), parseUUIDSafe(req.TenantID), cfg.RestrictToRoles)
 		if err == nil {
 			targetHasAllowed = trRows.Next()
+			if !targetHasAllowed {
+				if rerr := trRows.Err(); rerr != nil {
+					// (#965 R62 family) Next()==false is either "no matching role"
+					// or an iteration error - the deny below is fail-closed either
+					// way, but the error case deserves a signal instead of a silent
+					// impersonation rejection.
+					slog.Error("impersonation role probe rows error (denying)", "error", rerr)
+				}
+			}
 			trRows.Close()
 		}
 		if !targetHasAllowed {
