@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -44,6 +45,7 @@ type Handler struct {
 	socialReg               *social.Registry
 	hooks                   *service.HookManager
 	idpConfigs              map[string]*service.IdPConfig
+	idpMu                   sync.RWMutex // (#947 R55) guards idpConfigs: bare map = concurrent POST/GET/DELETE is a runtime fatal (process crash)
 	translator              *i18n.Translator
 	tsHandler               *TrustStoreHandler
 	sysconfigStore          sysconfig.Store
@@ -97,6 +99,7 @@ func New(authSvc *service.AuthService) *Handler {
 		socialReg:  social.NewRegistry(),
 		hooks:      service.NewHookManager(),
 		idpConfigs: make(map[string]*service.IdPConfig),
+		idpMu:      sync.RWMutex{},
 		translator: i18n.NewTranslator("en"),
 		tsHandler:  NewTrustStoreHandler(),
 	}
@@ -3329,12 +3332,25 @@ func (h *Handler) mfaWebAuthnFinish(w http.ResponseWriter, r *http.Request) {
 // --- IdP Federation ---
 
 func (h *Handler) idpConfig(w http.ResponseWriter, r *http.Request) {
+	// (#947 R55) SECURITY: every method requires admin scope, mirroring
+	// getSAMLConfig (#387 R193). The registry is platform-global (no tenant
+	// filter) and each entry carries the federated IdP's SSO URL and trust
+	// certificate; IdPConfig is the login-federation contract
+	// (service/idp_federation.go), so AutoProvision entries mint accounts on
+	// the day a login-flow consumer wires in. Also previously: bare map +
+	// concurrent requests = runtime "concurrent map read and map write" fatal.
+	if !hasAdminScope(r) {
+		writeError(w, http.StatusForbidden, "admin scope required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		var configs []*service.IdPConfig
+		h.idpMu.RLock()
+		configs := make([]*service.IdPConfig, 0, len(h.idpConfigs))
 		for _, c := range h.idpConfigs {
 			configs = append(configs, c)
 		}
+		h.idpMu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"configs": configs})
 
 	case http.MethodPost:
@@ -3347,11 +3363,17 @@ func (h *Handler) idpConfig(w http.ResponseWriter, r *http.Request) {
 		if cfg.ID == "" {
 			cfg.ID = uuid.New().String()
 		}
-		if cfg.Enabled {
-			// no-op, just mark as enabled
-		}
 		cfg.Enabled = true
+		h.idpMu.Lock()
+		// (#947 R55) bound the registry: unbounded entries x 1MB bodies is a
+		// memory-exhaustion vector on a platform-global namespace.
+		if _, exists := h.idpConfigs[cfg.ID]; !exists && len(h.idpConfigs) >= maxIdPConfigs {
+			h.idpMu.Unlock()
+			writeError(w, http.StatusConflict, "idp config registry full")
+			return
+		}
 		h.idpConfigs[cfg.ID] = &cfg
+		h.idpMu.Unlock()
 		writeJSON(w, http.StatusCreated, cfg)
 
 	case http.MethodDelete:
@@ -3360,13 +3382,18 @@ func (h *Handler) idpConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "id is required")
 			return
 		}
+		h.idpMu.Lock()
 		delete(h.idpConfigs, id)
+		h.idpMu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
+
+// maxIdPConfigs caps the in-memory IdP federation registry (#947 R55).
+const maxIdPConfigs = 100
 
 // --- Logout All Devices ---
 

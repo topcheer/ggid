@@ -47,6 +47,7 @@ var defaultAdminPrefixes = []string{
 	"/api/v1/tenants",               // Tenant management (except resolve which is public)
 	"/api/v1/impersonate",           // Impersonation (platform admin only)
 	"/api/v1/auth/impersonate",      // Auth service impersonation endpoint
+	"/api/v1/idp",                   // (#947 R55) IdP federation config CRUD+read is admin-only (in-service hasAdminScope mirror)
 	// Admin-level management endpoints (self-service variants are in publicPaths)
 	"/api/v1/auth/enrollment/campaigns", // (#397 R205) campaign CRUD is admin config
 	"/api/v1/auth/mfa/factors",          // MFA factor configuration
