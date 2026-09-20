@@ -137,6 +137,18 @@ func (sr *metricsRecorder) Flush() {
 	}
 }
 
+// Unwrap (#988 R69 follow-up) lets http.ResponseController walk past this
+// wrapper to the real Hijacker: httputil.ReverseProxy's protocol switch
+// (WebSocket upgrades, incl. the ZTNA /app/{slug}/* proxy routes) does
+// rc := http.NewResponseController(rw); rc.Hijack(), and without Unwrap the
+// walk died HERE: every proxied WS upgrade returned 502 "can't switch
+// protocols". Same Hijack-chain hardening as the sibling recorders
+// (#386 R192: statusRecorder, loggingResponseWriter, recoverWriter,
+// usageStatusWriter all implement Unwrap).
+func (sr *metricsRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
 // normalizePath strips IDs from paths for metrics labels.
 // /api/v1/users/123 → /api/v1/users/{id}
 func normalizePath(path string) string {
