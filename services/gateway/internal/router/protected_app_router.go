@@ -464,6 +464,15 @@ func (r *ProtectedAppRouter) resolveDevicePosture(tenantID, deviceID string) *De
 	}
 	defer resp.Body.Close()
 
+	// (#960 residual, sa-109) identity "alive but DB down" answers 500
+	// with a JSON error body that decodes into a zero-value posture -
+	// without this check that fail-denies devices for a full 5min
+	// positive TTL instead of the 15s negative backoff.
+	if resp.StatusCode != http.StatusOK {
+		r.postureCache.Store(cacheKey, postureCacheEntry{posture: nil, fetchedAt: time.Now()})
+		return nil
+	}
+
 	var dp DevicePosture
 	if json.NewDecoder(resp.Body).Decode(&dp) != nil {
 		r.postureCache.Store(cacheKey, postureCacheEntry{posture: nil, fetchedAt: time.Now()})

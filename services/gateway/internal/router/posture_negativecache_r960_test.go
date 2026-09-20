@@ -108,6 +108,33 @@ func TestResolveDevicePosture_BadDecodeIsNegativeCached(t *testing.T) {
 	}
 }
 
+func TestResolveDevicePosture_Non200IsNegativeCached(t *testing.T) {
+	// (#960 residual, sa-109) identity "alive but DB down" answers 500
+	// with a decodable JSON error body - must not enter the 5min positive
+	// cache as a zero-value (fail-deny) posture.
+	dials := 0
+	r960WithClient(t, func(*http.Request) (*http.Response, error) {
+		dials++
+		return r960JSON(http.StatusInternalServerError, `{"error":"posture lookup failed"}`), nil
+	})
+	r := &ProtectedAppRouter{}
+
+	if p := r.resolveDevicePosture("t4", "d4"); p != nil {
+		t.Fatalf("non-200 must yield nil, got %+v", p)
+	}
+	if p := r.resolveDevicePosture("t4", "d4"); p != nil {
+		t.Fatalf("non-200 must be negative-cached, got %+v", p)
+	}
+	if dials != 1 {
+		t.Fatalf("non-200 storm not bounded: dials=%d, want 1", dials)
+	}
+	if cached, ok := r.postureCache.Load("t4:d4"); ok {
+		if entry := cached.(postureCacheEntry); entry.posture != nil {
+			t.Fatal("non-200 must not be positive-cached")
+		}
+	}
+}
+
 func TestSweepPostureCache_DeletesStaleEntries(t *testing.T) {
 	r := &ProtectedAppRouter{}
 	now := time.Now()
