@@ -86,6 +86,15 @@ func (h *HTTPHandler) handleTenantSuspendActivate(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// (#959 R59) in-service platform-admin gate: the org twin
+	// (tenant_action_handler.go) carries an explicit SECURITY (P0) gate;
+	// this leg relied on the gateway platform-only prefix alone, so a
+	// direct connect (or a relay-authenticated peer while the relay
+	// secret is unset) could suspend/activate any tenant.
+	if !hasPlatformAdminScope(r) {
+		writeJSONError(w, http.StatusForbidden, "platform admin scope required")
+		return
+	}
 
 	newStatus := "suspended"
 	if action == "activate" {

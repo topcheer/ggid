@@ -604,6 +604,13 @@ func (h *HTTPHandler) tenantList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) tenantCreate(w http.ResponseWriter, r *http.Request) {
+	// (#959 R59) tenantDelete carries the R227 platform gate; create was
+	// the ungated twin - any direct-connect caller could mint tenants and
+	// self-assign the enterprise plan (entitlement bypass).
+	if !hasPlatformAdminScope(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "platform admin scope required"})
+		return
+	}
 	var req struct {
 		Name        string `json:"name"`
 		Slug        string `json:"slug"`
