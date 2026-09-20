@@ -39,6 +39,11 @@ func TestConfig_DefaultHasAllServiceRoutes(t *testing.T) {
 		// missing from Routes - guard against reintroduction.
 		"/api/v1/risk",
 		"/api/v1/soar",
+		// (#950 R56) the protocol-advertised MCP resource path must stay
+		// routed - without it MCP clients are forced back onto the direct
+		// mcp:9060 exposure, bypassing the gateway chain.
+		"/api/v1/mcp",
+		"/mcp",
 	}
 	for _, route := range expectedRoutes {
 		if _, ok := cfg.Routes[route]; !ok {
