@@ -199,6 +199,9 @@ func (r *JITRequestRepository) ListExpired(ctx context.Context) ([]*JITRequest, 
 	for rows.Next() {
 		req, err := scanJITRequest(rows)
 		if err != nil {
+			// (#982 R67) a silent row drop here made the expiry janitor a no-op
+			// without a trace; log like List does (#824).
+			slog.Warn("jit list-expired: row dropped", "error", err)
 			continue
 		}
 		result = append(result, req)
@@ -228,11 +231,21 @@ func scanJITRequest(s jitScanner) (*JITRequest, error) {
 	var req JITRequest
 	var scopeID, approverID *uuid.UUID
 	var approvedAt, activatedAt, expiresAt, revokedAt *time.Time
+	// (#982 R67) revoked_reason is nullable: Create omits the column and only
+	// Revoke writes it, after flipping status away from 'active'. Scanning
+	// NULL into the plain string field made pgx fail EVERY pending/active row
+	// ("cannot scan NULL into *string"), silently killing ListExpired
+	// (time-bound privileges never revoked), GetByID (approve 404) and List.
+	// Scan through a *string like the other nullable columns.
+	var revokedReason *string
 	err := s.Scan(&req.ID, &req.TenantID, &req.UserID, &req.RoleID, &req.ScopeType, &scopeID,
 		&req.Reason, &req.DurationMin, &req.Status, &approverID, &approvedAt, &activatedAt, &expiresAt,
-		&revokedAt, &req.RevokedReason, &req.CreatedAt, &req.UpdatedAt)
+		&revokedAt, &revokedReason, &req.CreatedAt, &req.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if revokedReason != nil {
+		req.RevokedReason = *revokedReason
 	}
 	req.ScopeID = scopeID
 	req.ApproverID = approverID
