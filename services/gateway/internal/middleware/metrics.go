@@ -128,6 +128,15 @@ func (sr *metricsRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
+// (#988 R69) Flush passes through so SSE/streaming handlers keep working
+// when wrapped by this middleware (same pattern as statusRecorder,
+// loggingResponseWriter, usageStatusWriter, recoverWriter in this package).
+func (sr *metricsRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // normalizePath strips IDs from paths for metrics labels.
 // /api/v1/users/123 → /api/v1/users/{id}
 func normalizePath(path string) string {

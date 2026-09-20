@@ -104,15 +104,15 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(ggid_http_request_duration_seconds_bucket{route=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
+          "expr": "histogram_quantile(0.50, sum(rate(ggid_http_duration_seconds_bucket{path=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
           "legendFormat": "p50"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(ggid_http_request_duration_seconds_bucket{route=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
+          "expr": "histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket{path=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
           "legendFormat": "p95"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(ggid_http_request_duration_seconds_bucket{route=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
+          "expr": "histogram_quantile(0.99, sum(rate(ggid_http_duration_seconds_bucket{path=~\".*login.*|.*token.*|.*mfa.*\"}[5m])) by (le)) * 1000",
           "legendFormat": "p99"
         }
       ],

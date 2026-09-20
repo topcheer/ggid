@@ -94,18 +94,18 @@ func TestThreatFeedStream_NoTenantID_DoesNotCrash(t *testing.T) {
 func TestPollThreatEvents_NilService_ReturnsNil(t *testing.T) {
 	srv := &HTTPServer{svc: nil}
 	req := httptest.NewRequest("GET", "/", nil)
-	events := srv.pollThreatEvents(req, testTenantID, time.Now())
-	if events != nil {
-		t.Errorf("expected nil for nil service, got %d events", len(events))
+	events, err := srv.pollThreatEvents(req, testTenantID, time.Now())
+	if events != nil || err != nil {
+		t.Errorf("expected nil,nil for nil service, got %d events, err %v", len(events), err)
 	}
 }
 
 func TestPollThreatEvents_NilTenantID_ReturnsNil(t *testing.T) {
 	srv := newTestServer(nil, nil)
 	req := httptest.NewRequest("GET", "/", nil)
-	events := srv.pollThreatEvents(req, uuid.Nil, time.Now())
-	if events != nil {
-		t.Errorf("expected nil for nil tenant, got %d events", len(events))
+	events, err := srv.pollThreatEvents(req, uuid.Nil, time.Now())
+	if events != nil || err != nil {
+		t.Errorf("expected nil,nil for nil tenant, got %d events, err %v", len(events), err)
 	}
 }
 

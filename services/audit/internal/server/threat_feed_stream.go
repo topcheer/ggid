@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -86,6 +87,10 @@ func (s *HTTPServer) handleThreatFeedStream(w http.ResponseWriter, r *http.Reque
 
 	// Track the last poll time so we only push new events.
 	lastCheck := time.Now().UTC()
+	// (#989 R69) throttled outage visibility, mirroring the #983 R67 fix on
+	// the sibling event stream in http.go: a silent nil return kept the
+	// stream "connected" while delivering nothing for the whole outage.
+	var lastPollWarn time.Time
 
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -94,23 +99,35 @@ func (s *HTTPServer) handleThreatFeedStream(w http.ResponseWriter, r *http.Reque
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
-			events := s.pollThreatEvents(r, tenantID, lastCheck)
-			lastCheck = time.Now().UTC()
+		case t := <-ticker.C:
+			events, err := s.pollThreatEvents(r, tenantID, lastCheck)
+			if err != nil {
+				// (#989 R69) Throttled log keeps the outage observable without
+				// flooding per tick. lastCheck is NOT advanced on failure, so
+				// events produced during the outage are still delivered after
+				// recovery (the old code advanced it unconditionally, opening a
+				// permanent loss window).
+				if time.Since(lastPollWarn) > time.Minute {
+					slog.Warn("threat feed stream: event poll failed", "tenant_id", tenantID, "error", err)
+					lastPollWarn = time.Now()
+				}
+				continue
+			}
 			for _, evt := range events {
 				data, _ := json.Marshal(evt)
 				fmt.Fprintf(w, "data: %s\n\n", data)
 			}
 			flusher.Flush()
+			lastCheck = t.UTC()
 		}
 	}
 }
 
 // pollThreatEvents queries recent suspicious audit events since the last check.
 // Returns SSE-formatted threat events derived from failed/denied audit events.
-func (s *HTTPServer) pollThreatEvents(r *http.Request, tenantID uuid.UUID, since time.Time) []SSEThreatEvent {
+func (s *HTTPServer) pollThreatEvents(r *http.Request, tenantID uuid.UUID, since time.Time) ([]SSEThreatEvent, error) {
 	if s.svc == nil || tenantID == uuid.Nil {
-		return nil
+		return nil, nil
 	}
 
 	// Query failed/denied events from the audit trail as threat indicators.
@@ -121,8 +138,13 @@ func (s *HTTPServer) pollThreatEvents(r *http.Request, tenantID uuid.UUID, since
 	}
 
 	auditEvents, _, err := s.svc.ListEvents(r.Context(), filter, 1, 20)
-	if err != nil || len(auditEvents) == 0 {
-		return nil
+	if err != nil {
+		// (#989 R69) propagate to the caller loop: it logs throttled and
+		// keeps the stream alive instead of silently delivering nothing.
+		return nil, err
+	}
+	if len(auditEvents) == 0 {
+		return nil, nil
 	}
 
 	var events []SSEThreatEvent
@@ -155,5 +177,5 @@ func (s *HTTPServer) pollThreatEvents(r *http.Request, tenantID uuid.UUID, since
 		})
 	}
 
-	return events
+	return events, nil
 }

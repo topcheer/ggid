@@ -45,39 +45,43 @@ groups:
           runbook: "https://wiki.ggid.dev/runbooks/disk-space"
 
   # === API Gateway Alerts ===
+  # (#988 R69) series renamed to the real gateway metrics (ggid_http_*),
+  # job scoped to gateway — upstream services export only go_* runtime
+  # metrics. Old ghost names (http_requests_total, http_request_duration_ms)
+  # had no collector and never fired.
   - name: ggid-gateway
     interval: 30s
     rules:
       - alert: HighErrorRate
         expr: |
-          sum(rate(http_requests_total{job=~"gateway|auth|identity|oauth|audit",status=~"5.."}[5m]))
-          / sum(rate(http_requests_total{job=~"gateway|auth|identity|oauth|audit"}[5m])) > 0.05
+          sum(rate(ggid_http_requests_total{job="gateway",status=~"5.."}[5m]))
+          / sum(rate(ggid_http_requests_total{job="gateway"}[5m])) > 0.05
         for: 5m
         labels:
           severity: critical
           category: error
         annotations:
           summary: "High error rate ({{ $value | humanizePercentage }})"
-          description: "Error rate across GGID services exceeds 5% for 5 minutes."
+          description: "Error rate on the gateway edge exceeds 5% for 5 minutes."
           runbook: "https://wiki.ggid.dev/runbooks/high-error-rate"
 
       - alert: HighLatency
         expr: |
           histogram_quantile(0.95,
-            sum(rate(http_request_duration_ms_bucket{job=~"gateway|auth|identity|oauth|audit"}[5m])) by (le, job)
-          ) > 500
+            sum(rate(ggid_http_duration_seconds_bucket{job="gateway"}[5m])) by (le)
+          ) > 0.5
         for: 5m
         labels:
           severity: warning
           category: performance
         annotations:
-          summary: "High p95 latency on {{ $labels.job }}"
-          description: "p95 latency for {{ $labels.job }} exceeds 500ms for 5 minutes."
+          summary: "High p95 latency on gateway"
+          description: "Gateway p95 latency exceeds 500ms for 5 minutes (series is in seconds; threshold 0.5s)."
           runbook: "https://wiki.ggid.dev/runbooks/high-latency"
 
       - alert: RateLimitTriggered
         expr: |
-          sum(rate(http_requests_total{job="gateway",status="429"}[1m])) > 100
+          sum(rate(ggid_http_requests_total{job="gateway",status="429"}[1m])) > 100
         for: 2m
         labels:
           severity: warning
@@ -87,56 +91,15 @@ groups:
           description: "Gateway is returning 429 responses at {{ $value }} per minute, indicating potential abuse or misconfigured limits."
           runbook: "https://wiki.ggid.dev/runbooks/rate-limit"
 
-  # === Security Alerts ===
-  - name: ggid-security
-    interval: 30s
-    rules:
-      - alert: ITDRHighSeverityDetections
-        expr: |
-          sum(rate(itdr_detections_total{severity=~"high|critical"}[5m])) > 0
-        for: 1m
-        labels:
-          severity: critical
-          category: security
-        annotations:
-          summary: "ITDR high/critical detection fired"
-          description: "ITDR engine detected a high or critical severity threat. Immediate investigation required."
-          runbook: "https://wiki.ggid.dev/runbooks/itdr-detection"
-
-      - alert: BruteForceDetected
-        expr: |
-          sum(rate(itdr_detections_total{rule_id="brute_force"}[10m])) > 0
-        for: 30s
-        labels:
-          severity: critical
-          category: security
-        annotations:
-          summary: "Brute force attack detected"
-          description: "ITDR brute force rule has triggered. Check affected users and consider account lockout."
-          runbook: "https://wiki.ggid.dev/runbooks/brute-force"
-
-      - alert: SessionRevocationSpike
-        expr: |
-          sum(rate(session_revocations_total[5m])) > 10
-        for: 2m
-        labels:
-          severity: warning
-          category: security
-        annotations:
-          summary: "Session revocation spike ({{ $value }}/5min)"
-          description: "Unusual number of session revocations may indicate active threat response or compromise."
-
-      - alert: CertExpiringSoon
-        expr: |
-          (x509_cert_expiry_timestamp - time()) / 86400 < 7
-        for: 1h
-        labels:
-          severity: warning
-          category: security
-        annotations:
-          summary: "Certificate expiring in < 7 days"
-          description: "TLS certificate for {{ $labels.cn }} expires in {{ $value }} days."
-          runbook: "https://wiki.ggid.dev/runbooks/cert-renewal"
+  # (#988 R69) the old ggid-security group (ITDRHighSeverityDetections,
+  # BruteForceDetected, SessionRevocationSpike, CertExpiringSoon) queried
+  # itdr_detections_total / session_revocations_total /
+  # x509_cert_expiry_timestamp — none of these series has a collector in
+  # this repo, so every rule evaluated on an empty set and could never
+  # fire: fake coverage. Removed until the corresponding exporters/counter
+  # call sites exist (audit ITDR counter, session-revocation counter, cert
+  # exporter). ggid_auth_failures_total{reason="unauthorized"} is live via
+  # the gateway MetricsMiddleware for credential-attack signal.
 
   # === Database Alerts ===
   - name: ggid-database

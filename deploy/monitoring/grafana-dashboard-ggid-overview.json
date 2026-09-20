@@ -44,7 +44,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total{job=~\"gateway|auth|identity|oauth|audit\"}[1m])) by (job)",
+          "expr": "sum(rate(ggid_http_requests_total{job=\"gateway\"}[1m])) by (job)",
           "legendFormat": "{{job}}"
         }
       ],
@@ -57,7 +57,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total{job=~\"gateway|auth|identity|oauth|audit\",status=~\"5..\"}[5m])) by (job) / sum(rate(http_requests_total{job=~\"gateway|auth|identity|oauth|audit\"}[5m])) by (job) * 100",
+          "expr": "sum(rate(ggid_http_requests_total{job=\"gateway\",status=~\"5..\"}[5m])) by (job) / sum(rate(ggid_http_requests_total{job=\"gateway\"}[5m])) by (job) * 100",
           "legendFormat": "{{job}}"
         }
       ],
@@ -71,8 +71,8 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_ms_bucket{job=~\"gateway|auth|identity|oauth|audit\"}[5m])) by (le, job))",
-          "legendFormat": "{{job}} p95"
+          "expr": "histogram_quantile(0.95, sum(rate(ggid_http_duration_seconds_bucket{job=\"gateway\"}[5m])) by (le)) * 1000",
+          "legendFormat": "gateway p95"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "ms" } },
@@ -85,7 +85,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total{job=\"gateway\",status=\"429\"}[1m])) * 60",
+          "expr": "sum(rate(ggid_http_requests_total{status=\"429\"}[1m])) * 60",
           "legendFormat": "429 responses"
         }
       ],
@@ -98,7 +98,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 20 },
       "targets": [
         {
-          "expr": "sum(increase(itdr_detections_total[1h]))",
+          "expr": "sum(increase(ggid_auth_failures_total{reason=\"unauthorized\"}[1h]))",
           "legendFormat": "Total"
         }
       ],
@@ -111,7 +111,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 20 },
       "targets": [
         {
-          "expr": "active_sessions_total",
+          "expr": "ggid_active_sessions",
           "legendFormat": "Active"
         }
       ]

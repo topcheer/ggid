@@ -1038,6 +1038,15 @@ func (gw *Gateway) Handler() http.Handler {
 	// SECURITY: RequestID must be outermost so PanicRecovery has request_id
 	// available when logging panics. Execution order: RequestID → PanicRecovery → ...
 	handler = middleware.PanicRecovery(logger)(handler)
+	// (#988 R69) RED metrics were dead-wired: MetricsMiddleware is the sole
+	// writer of ggid_http_requests_total/ggid_http_duration_seconds and had
+	// ZERO production references — /metrics only ever exposed go_* runtime
+	// gauges while every ggid_* business series stayed empty and every
+	// business alert rule evaluated on an empty set. Mounted between RequestID
+	// and PanicRecovery in execution order (built here after PanicRecovery,
+	// before RequestID) so 429/403/503-drain AND recovered 500s are all
+	// counted; it self-excludes /metrics (middleware/metrics.go).
+	handler = middleware.MetricsMiddleware(handler)
 	handler = middleware.RequestID(handler)
 
 	return handler

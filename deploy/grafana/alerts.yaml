@@ -3,8 +3,8 @@ groups:
     rules:
       - alert: HighErrorRate
         expr: |
-          sum(rate(http_requests_total{job="gateway",status=~"5.."}[5m]))
-          / sum(rate(http_requests_total{job="gateway"}[5m])) > 0.05
+          sum(rate(ggid_http_requests_total{job="gateway",status=~"5.."}[5m]))
+          / sum(rate(ggid_http_requests_total{job="gateway"}[5m])) > 0.05
         for: 5m
         labels:
           severity: critical
@@ -13,11 +13,14 @@ groups:
           summary: "Gateway error rate > 5%"
           description: "{{ $value | humanizePercentage }} of gateway requests are returning 5xx errors."
 
+      # (#988 R69) real gateway series (seconds); old ghost name
+      # http_request_duration_ms_bucket had no collector. Threshold
+      # converted 500ms -> 0.5s — naive rename would inflate it 1000x.
       - alert: HighLatency
         expr: |
           histogram_quantile(0.95,
-            sum(rate(http_request_duration_ms_bucket{job="gateway"}[5m])) by (le)
-          ) > 500
+            sum(rate(ggid_http_duration_seconds_bucket{job="gateway"}[5m])) by (le)
+          ) > 0.5
         for: 5m
         labels:
           severity: warning
@@ -36,16 +39,20 @@ groups:
 
   - name: ggid-auth
     rules:
+      # (#988 R69) old ghost auth_login_attempts_total has no collector;
+      # ggid_auth_failures_total{reason="unauthorized"} is the live series
+      # (gateway MetricsMiddleware writes it on every 401). No tenant_id
+      # label exists on it — aggregate is fleet-wide.
       - alert: HighLoginFailures
         expr: |
-          sum(rate(auth_login_attempts_total{result="failure"}[5m])) by (tenant_id) > 10
+          sum(rate(ggid_auth_failures_total{reason="unauthorized"}[5m])) > 10
         for: 2m
         labels:
           severity: warning
-          service: auth
+          service: gateway
         annotations:
-          summary: "High login failure rate for tenant {{ $labels.tenant_id }}"
-          description: "Possible brute-force attack — >10 failures/min."
+          summary: "High 401 failure rate at gateway edge"
+          description: "Possible credential attack — >10 unauthorized responses/min."
 
       - alert: AuthDown
         expr: up{job="auth"} == 0
