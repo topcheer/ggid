@@ -44,6 +44,13 @@ func (c *casLoserStore) MarkExpired(_ context.Context, _, _ uuid.UUID) (bool, er
 	return false, nil
 }
 
+// ListExpired surfaces the fixture request so the janitor actually enters
+// the loop and reaches the (losing) MarkExpired leg - without this the
+// embedded fake returns (nil, nil) and the janitor pin is vacuous.
+func (c *casLoserStore) ListExpired(_ context.Context) ([]*repository.JITRequest, error) {
+	return []*repository.JITRequest{c.req}, nil
+}
+
 func r1003Server(t *testing.T, store *casLoserStore, assignRepo *r847AssignRepo) *HTTPServer {
 	t.Helper()
 	tenant := uuid.MustParse("22222222-2222-2222-2222-222222222222")
@@ -124,7 +131,8 @@ func TestJITRevoke_CASLoser_409_R1003(t *testing.T) {
 }
 
 // Janitor MarkExpired loser (manual revoke won the race): the sweep path
-// completes without panicking and without mutating the fixture.
+// completes without panicking, drives the loser leg for real (ListExpired
+// returns the fixture), and leaves the fixture untouched.
 func TestJITJanitor_CASLoser_SkipsCleanly_R1003(t *testing.T) {
 	store := &casLoserStore{fakeJITStore: &fakeJITStore{status: "active"}}
 	s := r1003Server(t, store, &r847AssignRepo{})
@@ -134,5 +142,8 @@ func TestJITJanitor_CASLoser_SkipsCleanly_R1003(t *testing.T) {
 	cleanupExpiredJIT(s, context.Background())
 	if store.status != "active" {
 		t.Fatalf("loser must not mutate status, got %q", store.status)
+	}
+	if store.req == nil {
+		t.Fatal("fixture request must remain readable after the sweep")
 	}
 }
