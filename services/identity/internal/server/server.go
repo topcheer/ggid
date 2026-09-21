@@ -58,6 +58,23 @@ func newGRPCServer() *grpc.Server {
 }
 
 // New constructs a new Server with all dependencies wired up.
+// httpServerTimeouts (#1013 R84) is the fleet-canon HTTP server timeout
+// four-tuple (the org/policy shape from #507/#427): header deadline against
+// slowloris, whole-body budget that accommodates legitimate slow SCIM bulk /
+// CSV uploads, write budget for long bulk responses (identity has no SSE
+// face, so the org/policy 60s fits), and a keepalive idle budget so pooled
+// connections do not churn at the read deadline. Package-level so tests can
+// pin the canon without constructing the DB-backed server.
+var httpServerTimeouts = struct {
+	ReadHeader, Read, Write, Idle time.Duration
+}{
+	ReadHeader: 10 * time.Second,
+	Read:       30 * time.Second,
+	Write:      60 * time.Second,
+	Idle:       120 * time.Second,
+}
+
+// New creates a new identity Server (gRPC + HTTP).
 func New(cfg *conf.Config) (*Server, error) {
 	ctx := context.Background()
 
@@ -302,8 +319,15 @@ func New(cfg *conf.Config) (*Server, error) {
 			r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB max body
 			internalMW.ServeHTTP(w, r)
 		})))),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		// (#1013 R84) fleet canon (#507/#427): identity was the last holdout -
+		// ReadTimeout 10s covered the WHOLE body (slow legitimate SCIM bulk /
+		// 10MB CSV uploads got cut mid-body on WAN links), headers had no
+		// deadline (slowloris), and idle keepalives churned at the 10s read
+		// budget. Same four-tuple as org/policy: identity has no SSE face.
+		ReadHeaderTimeout: httpServerTimeouts.ReadHeader,
+		ReadTimeout:       httpServerTimeouts.Read,
+		WriteTimeout:      httpServerTimeouts.Write,
+		IdleTimeout:       httpServerTimeouts.Idle,
 	}
 
 	return &Server{
