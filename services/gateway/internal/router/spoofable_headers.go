@@ -41,6 +41,18 @@ var spoofableIdentityHeaders = []string{
 	// X-Internal-Signature instead); strip client-supplied values so a
 	// dead header cannot masquerade as gateway attestation downstream.
 	"X-Internal-Secret",
+	// (R85 whitelist-sync) X-User-Email / X-Role are also never injected
+	// by this gateway (zero consumers repo-wide today), but identity's
+	// own relay-whitelist strip list (identity server.go
+	// identityStripClientHeaders, #706 R71 canon) already treats both as
+	// identity-semantics headers and strips them. The gateway list had
+	// drifted out of sync: a client-forged X-User-Email/X-Role rides
+	// through the director and ZTNA leg untouched. No live consumer
+	// reads them yet (latent), so this is defense-in-depth - the moment
+	// any handler starts trusting either header it would have inherited
+	// a passthrough forgery channel. (#898 dead-header canon.)
+	"X-User-Email",
+	"X-Role",
 }
 
 // stripSpoofableIdentityHeaders removes every client-supplied identity
@@ -60,4 +72,6 @@ func stripSpoofableIdentityHeaders(h http.Header) {
 	h.Del("X-Tier")
 	h.Del("X-API-Key")
 	h.Del("X-Internal-Secret") // (#898 R33) dead credential header
+	h.Del("X-User-Email")      // (R85) identity whitelist-sync, dead header
+	h.Del("X-Role")            // (R85) identity whitelist-sync, dead header
 }
