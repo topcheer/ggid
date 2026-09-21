@@ -373,6 +373,22 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 			writeJSONError(w, http.StatusInternalServerError, "failed to bind role; approval reverted to pending")
 			return
 		}
+		// (#1009 R82) approve∥revoke interleaving: a concurrent revoke/reject/
+		// expiry that flips the request off 'active' between our CAS commit
+		// and this binding already ran its RevokeRoleTemporaryOnly BEFORE the
+		// binding existed (0-row no-op) - the orphan would keep the granted
+		// role alive until expires_at while the request reads revoked. Re-read
+		// the status and reclaim the binding if we lost that race (a read
+		// error does NOT undo the binding we just wrote: log and stand on our
+		// own CAS result).
+		if cur, gerr := s.jitRepo.GetByID(r.Context(), reqID); gerr == nil && cur != nil && cur.Status != "active" {
+			if rerr := s.roleSvc.RevokeRoleTemporaryOnly(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID); rerr != nil {
+				log.Printf("JIT approve: request flipped to %q mid-approval but binding reclaim failed: %v (request %s - revoke the role binding manually)", cur.Status, rerr, reqID)
+			}
+			s.publishAuditEvent("jit.approve", "failure", "jit_request", reqID, tc.TenantID)
+			writeJSONError(w, http.StatusConflict, "JIT request was revoked during approval; role binding reclaimed")
+			return
+		}
 	}
 
 	s.publishAuditEvent("jit.approve", "success", "jit_request", reqID, tc.TenantID)

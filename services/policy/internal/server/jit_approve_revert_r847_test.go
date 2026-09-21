@@ -35,7 +35,16 @@ func (f *fakeJITStore) List(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UU
 	return nil, nil
 }
 func (f *fakeJITStore) GetByID(_ context.Context, _ uuid.UUID) (*repository.JITRequest, error) {
-	return f.req, nil
+	if f.req == nil {
+		return nil, nil
+	}
+	// (#1009 R82) reflect transitions: Approve flips f.status to 'active'
+	// and RevertToPending back to 'pending' - a re-read after those calls
+	// (e.g. the approve∥revoke interleave check) must see the new state,
+	// not the constructor snapshot.
+	cp := *f.req
+	cp.Status = f.status
+	return &cp, nil
 }
 func (f *fakeJITStore) Approve(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ time.Time) (bool, error) {
 	if f.approveErr == nil {
