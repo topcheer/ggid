@@ -16,22 +16,51 @@ import (
 
 // TokenBucket implements a classic token-bucket rate limiter.
 type TokenBucket struct {
-	mu         sync.Mutex
-	tokens     float64
-	maxTokens  float64
-	refillRate float64 // tokens per second
-	lastRefill time.Time
+	mu           sync.Mutex
+	tokens       float64
+	maxTokens    float64
+	refillRate   float64 // tokens per second
+	lastRefill   time.Time
+	cfgCheckedAt time.Time
 }
 
 // NewTokenBucket creates a new token bucket.
 // maxTokens is the burst capacity; refillPerSec is the sustained rate.
 func NewTokenBucket(maxTokens, refillPerSec float64) *TokenBucket {
 	return &TokenBucket{
-		tokens:     maxTokens,
-		maxTokens:  maxTokens,
-		refillRate: refillPerSec,
-		lastRefill: time.Now(),
+		tokens:       maxTokens,
+		maxTokens:    maxTokens,
+		refillRate:   refillPerSec,
+		lastRefill:   time.Now(),
+		cfgCheckedAt: time.Now(),
 	}
+}
+
+// cfgCheckedDue reports whether the sysconfig values this bucket was built
+// from are stale enough to warrant a re-read (#1002 R77).
+func (tb *TokenBucket) cfgCheckedDue(ttl time.Duration) bool {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return time.Since(tb.cfgCheckedAt) >= ttl
+}
+
+// UpdateParams applies new sysconfig limits in place (#1002 R77): the
+// token ledger is preserved and clamped to the new burst capacity. Only
+// positive values are applied, so a missing/partial store entry cannot
+// zero out a working bucket.
+func (tb *TokenBucket) UpdateParams(maxTokens, refillPerSec float64) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	if maxTokens > 0 {
+		tb.maxTokens = maxTokens
+		if tb.tokens > tb.maxTokens {
+			tb.tokens = tb.maxTokens
+		}
+	}
+	if refillPerSec > 0 {
+		tb.refillRate = refillPerSec
+	}
+	tb.cfgCheckedAt = time.Now()
 }
 
 // lastActivity (#352 R165) snapshots lastRefill under the bucket's own
@@ -182,11 +211,19 @@ func (tbl *TenantBucketLimiter) SetTenantPlanResolver(pr TenantPlanResolver) {
 }
 
 // getBucket returns (or creates) the token bucket for the given key.
-// When a sysconfig store is wired, new buckets use the current store values.
+// When a sysconfig store is wired, new buckets use the current store values;
+// existing buckets re-read them at most once per bucketCfgRecheckInterval
+// (#1002 R77 - previously a bucket read sysconfig only at creation, so
+// runtime limit changes never reached continuously-active keys: Allow()
+// refreshes lastRefill on every call including 429-rejected retries, so
+// throttled clients kept their stale bucket alive forever).
+const bucketCfgRecheckInterval = 60 * time.Second
+
 func (tbl *TenantBucketLimiter) getBucket(key string, tier string, r *http.Request) *TokenBucket {
 	tbl.mu.RLock()
 	if b, ok := tbl.buckets[key]; ok {
 		tbl.mu.RUnlock()
+		tbl.maybeRefreshBucketConfig(b, r)
 		return b
 	}
 	tbl.mu.RUnlock()
@@ -230,6 +267,32 @@ func (tbl *TenantBucketLimiter) getBucket(key string, tier string, r *http.Reque
 	b := NewTokenBucket(maxTokens, refill)
 	tbl.buckets[key] = b
 	return b
+}
+
+// maybeRefreshBucketConfig re-reads the tenant's sysconfig limits when the
+// bucket's cached configuration is stale (#1002 R77). Store reads are
+// cache-backed (sync.Map in the store impl), so the amortized cost is one
+// map hit per interval per key. Same verified-tenant gating as creation.
+func (tbl *TenantBucketLimiter) maybeRefreshBucketConfig(b *TokenBucket, r *http.Request) {
+	if tbl.store == nil || r == nil || b == nil {
+		return
+	}
+	if !b.cfgCheckedDue(bucketCfgRecheckInterval) {
+		return
+	}
+	// (#123 R51 / #789 M2-residual R33) only verified tenants may borrow
+	// tenant-scoped sysconfig limits - same gate as the creation path.
+	if !TenantVerifiedFromRequest(r) {
+		b.UpdateParams(0, 0) // stamps cfgCheckedAt so anonymous keys do not spin
+		return
+	}
+	tenantID, _ := TenantIDFromRequest(r)
+	if tenantID == "" {
+		b.UpdateParams(0, 0)
+		return
+	}
+	sc := tbl.store.Get(tenantID)
+	b.UpdateParams(sc.GatewayRateLimitTokens, sc.GatewayRateLimitRefillPerSec)
 }
 
 // bucketKey builds the composite key from tenant ID and client IP.
