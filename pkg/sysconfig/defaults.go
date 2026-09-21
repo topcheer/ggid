@@ -15,9 +15,9 @@ import (
 // Every field has a sensible default — see DefaultSystemConfig().
 type SystemConfig struct {
 	// Auth — account lockout
-	AuthMaxAttempts          int           `json:"auth.max_attempts"`
-	AuthLockDuration         time.Duration `json:"auth.lock_duration"`
-	AuthRateLimitPerMinute   int           `json:"auth.rate_limit_per_minute"`
+	AuthMaxAttempts        int           `json:"auth.max_attempts"`
+	AuthLockDuration       time.Duration `json:"auth.lock_duration"`
+	AuthRateLimitPerMinute int           `json:"auth.rate_limit_per_minute"`
 
 	// Auth — session policy
 	AuthSessionIdleTimeout     time.Duration `json:"auth.session_idle_timeout"`
@@ -25,13 +25,13 @@ type SystemConfig struct {
 	AuthSessionMaxConcurrent   int           `json:"auth.session_max_concurrent"`
 
 	// Auth — password policy
-	AuthPasswordMinLength       int    `json:"auth.password_min_length"`
-	AuthPasswordRequireUpper    bool   `json:"auth.password_require_upper"`
-	AuthPasswordRequireLower    bool   `json:"auth.password_require_lower"`
-	AuthPasswordRequireDigit    bool   `json:"auth.password_require_digit"`
-	AuthPasswordRequireSpecial  bool   `json:"auth.password_require_special"`
-	AuthPasswordMaxAgeDays      int    `json:"auth.password_max_age_days"`
-	AuthPasswordHistoryCount    int    `json:"auth.password_history_count"`
+	AuthPasswordMinLength      int  `json:"auth.password_min_length"`
+	AuthPasswordRequireUpper   bool `json:"auth.password_require_upper"`
+	AuthPasswordRequireLower   bool `json:"auth.password_require_lower"`
+	AuthPasswordRequireDigit   bool `json:"auth.password_require_digit"`
+	AuthPasswordRequireSpecial bool `json:"auth.password_require_special"`
+	AuthPasswordMaxAgeDays     int  `json:"auth.password_max_age_days"`
+	AuthPasswordHistoryCount   int  `json:"auth.password_history_count"`
 
 	// Gateway — rate limiting
 	GatewayRateLimitTokens       float64 `json:"gateway.rate_limit_tokens"`
@@ -39,7 +39,7 @@ type SystemConfig struct {
 
 	// Gateway — request limits (global)
 	GatewayUpstreamTimeout time.Duration `json:"gateway.upstream_timeout"`
-	GatewayBodySizeLimit   int64          `json:"gateway.body_size_limit"`
+	GatewayBodySizeLimit   int64         `json:"gateway.body_size_limit"`
 }
 
 // DefaultSystemConfig returns production-safe defaults.
@@ -77,12 +77,12 @@ func DefaultSystemConfig() SystemConfig {
 
 // ConfigKey describes a single configuration key for the API.
 type ConfigKey struct {
-	Key          string      `json:"key"`
-	Value        interface{} `json:"value"`
-	Default      interface{} `json:"default"`
-	Type         string      `json:"type"` // int, bool, duration, float, string
-	Description  string      `json:"description"`
-	IsDefault    bool        `json:"is_default"` // true if value == default
+	Key         string      `json:"key"`
+	Value       interface{} `json:"value"`
+	Default     interface{} `json:"default"`
+	Type        string      `json:"type"` // int, bool, duration, float, string
+	Description string      `json:"description"`
+	IsDefault   bool        `json:"is_default"` // true if value == default
 }
 
 // AllKeys returns metadata for every config key, useful for API responses.
@@ -92,8 +92,8 @@ func AllKeys(cfg SystemConfig) []ConfigKey {
 		{Key: "auth.max_attempts", Value: cfg.AuthMaxAttempts, Default: def.AuthMaxAttempts, Type: "int", Description: "Max failed login attempts before account lockout", IsDefault: cfg.AuthMaxAttempts == def.AuthMaxAttempts},
 		{Key: "auth.lock_duration", Value: cfg.AuthLockDuration.String(), Default: def.AuthLockDuration.String(), Type: "duration", Description: "How long to lock an account after max attempts", IsDefault: cfg.AuthLockDuration == def.AuthLockDuration},
 		{Key: "auth.rate_limit_per_minute", Value: cfg.AuthRateLimitPerMinute, Default: def.AuthRateLimitPerMinute, Type: "int", Description: "Max login attempts per minute per IP", IsDefault: cfg.AuthRateLimitPerMinute == def.AuthRateLimitPerMinute},
-		{Key: "auth.session_idle_timeout", Value: cfg.AuthSessionIdleTimeout.String(), Default: def.AuthSessionIdleTimeout.String(), Type: "duration", Description: "Inactivity session timeout", IsDefault: cfg.AuthSessionIdleTimeout == def.AuthSessionIdleTimeout},
-		{Key: "auth.session_absolute_timeout", Value: cfg.AuthSessionAbsoluteTimeout.String(), Default: def.AuthSessionAbsoluteTimeout.String(), Type: "duration", Description: "Maximum session lifetime", IsDefault: cfg.AuthSessionAbsoluteTimeout == def.AuthSessionAbsoluteTimeout},
+		{Key: "auth.session_idle_timeout", Value: cfg.AuthSessionIdleTimeout.String(), Default: def.AuthSessionIdleTimeout.String(), Type: "duration", Description: "Inactivity session timeout (reserved - not yet enforced; enforcement chain unwired, see gateway session middleware)", IsDefault: cfg.AuthSessionIdleTimeout == def.AuthSessionIdleTimeout},
+		{Key: "auth.session_absolute_timeout", Value: cfg.AuthSessionAbsoluteTimeout.String(), Default: def.AuthSessionAbsoluteTimeout.String(), Type: "duration", Description: "Maximum session lifetime (reserved - not yet enforced; enforcement chain unwired, see gateway session middleware)", IsDefault: cfg.AuthSessionAbsoluteTimeout == def.AuthSessionAbsoluteTimeout},
 		{Key: "auth.session_max_concurrent", Value: cfg.AuthSessionMaxConcurrent, Default: def.AuthSessionMaxConcurrent, Type: "int", Description: "Max concurrent sessions per user (0 = unlimited)", IsDefault: cfg.AuthSessionMaxConcurrent == def.AuthSessionMaxConcurrent},
 		{Key: "auth.password_min_length", Value: cfg.AuthPasswordMinLength, Default: def.AuthPasswordMinLength, Type: "int", Description: "Minimum password length", IsDefault: cfg.AuthPasswordMinLength == def.AuthPasswordMinLength},
 		{Key: "auth.password_require_upper", Value: cfg.AuthPasswordRequireUpper, Default: def.AuthPasswordRequireUpper, Type: "bool", Description: "Require uppercase letters in password", IsDefault: cfg.AuthPasswordRequireUpper == def.AuthPasswordRequireUpper},

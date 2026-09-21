@@ -1080,13 +1080,18 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 	if gw.cfg.DatabaseURL != "" {
 		h = middleware.APIMetering(gw.cfg.DatabaseURL, middleware.DefaultMeteringConfig())(h)
 	}
-	// (#670 R58) session mount lives INSIDE the JWT boundary: the producer
-	// (SessionManager.Middleware, session.go:35) seeds SessionIDKey from the
-	// VERIFIED JWT claims (falling back to X-Session-ID); the timeout
-	// enforcer runs after it. The previous outer wrap ordered timeout BEFORE
-	// jwtMW and never mounted the producer at all - SessionIDKey was always
-	// absent so idle/absolute enforcement was dead (config faces advertised
-	// live enforcement).
+	// (#670 R58/#1007 R80) HONEST STATE: session timeout enforcement is NOT
+	// wired. SetSessionManager has zero production callers (main.go never
+	// constructs a SessionManager), so gw.sessionMgr is always nil and the
+	// branch below never runs - the R58 comment previously claimed a live
+	// mount that did not exist. Wiring requires the data foundation first:
+	// (1) login must persist ggid:session:{sid}/activity/created keys (all
+	// three key families currently have zero writers - the only writes live
+	// in dead code), (2) JWTAuth must seed SessionIDKey from verified claims
+	// (zero seeders today). Mounting SessionManager.Middleware before that
+	// would 401 every client presenting an X-Session-ID header (redis.Nil on
+	// a key nobody writes), and SessionTimeoutMiddleware only reads the
+	// always-empty context key, so it would idle-pass forever.
 	authNext := h
 	if gw.sessionMgr != nil {
 		authNext = gw.sessionMgr.Middleware(

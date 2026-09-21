@@ -139,8 +139,13 @@ func writeSessionTimeoutError(w http.ResponseWriter, r *http.Request, msg string
 
 // CheckSessionTimeoutRedis is the standalone check function that mirrors
 // AuthService.CheckSessionTimeout but operates at the middleware level
-// using Redis directly. This wires the previously dead code into the
-// gateway middleware chain.
+// using Redis directly.
+//
+// (#1007 R80) HONEST STATE: UNWIRED - zero production callers (as is
+// AuthService.CheckSessionTimeout on the auth side). The old comment
+// claimed this "wires the previously dead code into the gateway middleware
+// chain"; it did not. Do not call it before the session data foundation
+// exists (see router.go buildAuthChain comment).
 func CheckSessionTimeoutRedis(ctx context.Context, rdb *redis.Client, sessionID string, cfg SessionTimeoutConfig) error {
 	if rdb == nil {
 		return nil // fail open
