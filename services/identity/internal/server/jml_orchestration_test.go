@@ -2,11 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
@@ -166,12 +168,96 @@ func TestJMLOrchestrate_Leaver_FallbackSuccess(t *testing.T) {
 
 func TestJMLOrchestrate_GetStatus_NotFound(t *testing.T) {
 	h := &HTTPHandler{}
+	tenantID := uuid.New()
+	tc := &ggidtenant.Context{TenantID: tenantID}
 
+	// (#1001 R77) the GET leg is now admin-gated and tenant-scoped like the
+	// POST leg; unknown ids still answer 404.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/lifecycle/orchestrate/nonexistent", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
 	rr := httptest.NewRecorder()
 	h.handleJMLOrchestrate(rr, req)
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestJMLOrchestrate_GetStatus_GateAndTenant(t *testing.T) {
+	h := &HTTPHandler{}
+
+	// (#1001 R77) no admin scope -> 403 (the GET leg used to run before
+	// the #260 gate and leak any tenant's run to any authenticated caller).
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/lifecycle/orchestrate/whatever", nil)
+	rr := httptest.NewRecorder()
+	h.handleJMLOrchestrate(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("GET without admin scope: expected 403, got %d", rr.Code)
+	}
+
+	// Admin scope but no tenant context -> 400.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/identity/lifecycle/orchestrate/whatever", nil)
+	req2.Header.Set("X-Scopes", "tenant:admin")
+	rr2 := httptest.NewRecorder()
+	h.handleJMLOrchestrate(rr2, req2)
+	if rr2.Code != http.StatusBadRequest {
+		t.Errorf("GET without tenant context: expected 400, got %d", rr2.Code)
+	}
+}
+
+func TestJMLOrchestrate_GetStatus_CrossTenant404(t *testing.T) {
+	h := &HTTPHandler{}
+	otherTenant := uuid.New()
+
+	// Seed a run owned by a different tenant.
+	jmlOrchMu.Lock()
+	jmlOrchStore["jml-crosstenant"] = &JMLOrchestration{
+		ID:        "jml-crosstenant",
+		TenantID:  otherTenant.String(),
+		Status:    "completed",
+		CreatedAt: time.Now().UTC(),
+	}
+	pruneJMLStoreLocked()
+	jmlOrchMu.Unlock()
+	t.Cleanup(func() {
+		jmlOrchMu.Lock()
+		delete(jmlOrchStore, "jml-crosstenant")
+		jmlOrchMu.Unlock()
+	})
+
+	tc := &ggidtenant.Context{TenantID: uuid.New()}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/identity/lifecycle/orchestrate/jml-crosstenant", nil)
+	req.Header.Set("X-Scopes", "tenant:admin")
+	req = req.WithContext(ggidtenant.WithContext(req.Context(), tc))
+	rr := httptest.NewRecorder()
+	h.handleJMLOrchestrate(rr, req)
+
+	// (#1001 R77) cross-tenant ids answer 404: existence is not leaked.
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("cross-tenant GET: expected 404, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestJMLStore_PruneBounds(t *testing.T) {
+	// (#1001 R77) the store is bounded at maxJMLRuns.
+	jmlOrchMu.Lock()
+	saved := jmlOrchStore
+	jmlOrchStore = make(map[string]*JMLOrchestration)
+	base := time.Now().UTC().Add(-time.Hour)
+	for i := 0; i < maxJMLRuns+50; i++ {
+		jmlOrchStore[fmt.Sprintf("run-%d", i)] = &JMLOrchestration{
+			ID:        fmt.Sprintf("run-%d", i),
+			Status:    "completed",
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	pruneJMLStoreLocked()
+	size := len(jmlOrchStore)
+	jmlOrchStore = saved
+	jmlOrchMu.Unlock()
+
+	if size != maxJMLRuns {
+		t.Errorf("expected store bounded at %d, got %d", maxJMLRuns, size)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,43 @@ var (
 	jmlOrchStore = make(map[string]*JMLOrchestration)
 )
 
+// maxJMLRuns bounds jmlOrchestrationStore (#1001 R77): entries carry the
+// full run including user_attrs (up to the 1MB body cap), and the store
+// previously had no delete/TTL/cap at all.
+const maxJMLRuns = 1024
+
+// pruneJMLStoreLocked drops the oldest runs beyond maxJMLRuns. Completed
+// runs are evicted first (their phases stopped mutating), then the oldest
+// still-running ones. Caller must hold jmlOrchMu for writing.
+func pruneJMLStoreLocked() {
+	if len(jmlOrchStore) <= maxJMLRuns {
+		return
+	}
+	type cand struct {
+		id        string
+		createdAt time.Time
+		completed bool
+	}
+	cands := make([]cand, 0, len(jmlOrchStore))
+	for id, run := range jmlOrchStore {
+		cands = append(cands, cand{id: id, createdAt: run.CreatedAt, completed: run.Status != "running"})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].completed != cands[j].completed {
+			return cands[i].completed // completed evicts first
+		}
+		return cands[i].createdAt.Before(cands[j].createdAt)
+	})
+	drop := len(jmlOrchStore) - maxJMLRuns
+	for _, c := range cands {
+		if drop <= 0 {
+			return
+		}
+		delete(jmlOrchStore, c.id)
+		drop--
+	}
+}
+
 // JMLOrchestrateRequest is the body for POST /api/v1/identity/lifecycle/orchestrate.
 type JMLOrchestrateRequest struct {
 	UserID    string         `json:"user_id"`
@@ -66,10 +104,26 @@ func (h *HTTPHandler) handleJMLOrchestrate(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "orchestration id is required")
 			return
 		}
+		// (#1001 R77) the GET leg used to run BEFORE the #260 R105 admin
+		// gate below and with no tenant match: any authenticated caller
+		// holding any id could read any tenant's run - user_attrs carry
+		// department/title/source_idp/manager_email PII. The gate and the
+		// tenant filter now mirror the POST leg's own checks.
+		if !sbHasAdminScope(r.Header.Get("X-Scopes")) {
+			writeJSONError(w, http.StatusForbidden, "admin scope required")
+			return
+		}
+		tc, err := ggidtenant.FromContext(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "tenant context required")
+			return
+		}
 		jmlOrchMu.RLock()
 		run, ok := jmlOrchStore[id]
 		jmlOrchMu.RUnlock()
-		if !ok {
+		// Cross-tenant ids answer 404, same as unknown ids: existence is
+		// not leaked across the tenant boundary.
+		if !ok || run.TenantID != tc.TenantID.String() {
 			writeJSONError(w, http.StatusNotFound, "orchestration not found")
 			return
 		}
@@ -130,9 +184,14 @@ func (h *HTTPHandler) handleJMLOrchestrate(w http.ResponseWriter, r *http.Reques
 		Phases:    buildPhases(req.Trigger),
 	}
 
-	// Store immediately for status lookup.
+	// Store immediately for status lookup. (#1001 R77) the store is now
+	// bounded: beyond maxJMLRuns entries the oldest runs (completed first,
+	// then oldest running) are pruned, so the map cannot grow one
+	// full-run (user_attrs included, up to the 1MB body cap) per POST
+	// forever.
 	jmlOrchMu.Lock()
 	jmlOrchStore[run.ID] = run
+	pruneJMLStoreLocked()
 	jmlOrchMu.Unlock()
 
 	// Execute phases synchronously.
