@@ -208,8 +208,22 @@ func (s *OrgService) GetSubTree(ctx context.Context, tenantID, rootID uuid.UUID)
 // valid page cap (up to 10 serial OFFSET round trips per request, O(n^2)
 // scan cost as pages grow). Bypasses the paged List() clamp on purpose:
 // this is the internal full-tree loader, not a user-facing list API.
-func (s *OrgService) ListAllForTree(ctx context.Context, tenantID uuid.UUID) ([]*domain.Organization, error) {
-	return s.repo.ListByTenant(ctx, tenantID, 2000, 0)
+//
+// (#1005 R79) the bound used to truncate silently: a tenant with more than
+// 2000 orgs got a tree that was missing whole subtrees with no signal. The
+// probe now fetches LIMIT maxTreeOrgs+1 and reports truncated=true when the
+// 2001st row exists, so the handler can surface it instead of hiding it.
+const maxTreeOrgs = 2000
+
+func (s *OrgService) ListAllForTree(ctx context.Context, tenantID uuid.UUID) ([]*domain.Organization, bool, error) {
+	orgs, err := s.repo.ListByTenant(ctx, tenantID, maxTreeOrgs+1, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(orgs) > maxTreeOrgs {
+		return orgs[:maxTreeOrgs], true, nil
+	}
+	return orgs, false, nil
 }
 
 func (s *OrgService) Update(ctx context.Context, org *domain.Organization) (*domain.Organization, error) {

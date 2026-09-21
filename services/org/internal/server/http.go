@@ -114,7 +114,9 @@ func (s *HTTPServer) handleFullTree(w http.ResponseWriter, r *http.Request) {
 	// serial OFFSET paging loop (up to 10 round trips/request, O(n^2) scan
 	// cost); the #694 R67 correctness bound is preserved inside
 	// ListAllForTree.
-	orgs, err := s.orgSvc.ListAllForTree(r.Context(), tenantID)
+	// (#1005 R79) truncated=true tells the caller the 2000-org bound was
+	// hit and the tree is incomplete - previously the cut was silent.
+	orgs, truncated, err := s.orgSvc.ListAllForTree(r.Context(), tenantID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to load organizations")
 		return
@@ -123,9 +125,10 @@ func (s *HTTPServer) handleFullTree(w http.ResponseWriter, r *http.Request) {
 	// Build nested tree structure
 	tree := buildOrgTree(orgs, depth)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tree":  tree,
-		"count": len(orgs),
-		"depth": depth,
+		"tree":      tree,
+		"count":     len(orgs),
+		"depth":     depth,
+		"truncated": truncated,
 	})
 }
 
