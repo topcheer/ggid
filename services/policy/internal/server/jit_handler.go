@@ -381,12 +381,21 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 		// the status and reclaim the binding if we lost that race (a read
 		// error does NOT undo the binding we just wrote: log and stand on our
 		// own CAS result).
-		if cur, gerr := s.jitRepo.GetByID(r.Context(), reqID); gerr == nil && cur != nil && cur.Status != "active" {
+		// (#1011 R83) the read-error branch now actually logs (the R82 comment
+		// promised it) and the 409 wording no longer claims "reclaimed" when
+		// the reclaim itself failed - the old fixed message told the client no
+		// manual action was needed while the log demanded it.
+		cur, gerr := s.jitRepo.GetByID(r.Context(), reqID)
+		if gerr != nil {
+			log.Printf("JIT approve: post-bind status re-read failed (%v) - request %s may have been revoked concurrently; standing on our own CAS result (binding persists until expires_at or manual revoke)", gerr, reqID)
+		} else if cur != nil && cur.Status != "active" {
+			reclaimMsg := "role binding reclaimed"
 			if rerr := s.roleSvc.RevokeRoleTemporaryOnly(r.Context(), jitReq.UserID, jitReq.RoleID, domain.ScopeGlobal, tc.TenantID); rerr != nil {
 				log.Printf("JIT approve: request flipped to %q mid-approval but binding reclaim failed: %v (request %s - revoke the role binding manually)", cur.Status, rerr, reqID)
+				reclaimMsg = "role binding may need manual revocation"
 			}
 			s.publishAuditEvent("jit.approve", "failure", "jit_request", reqID, tc.TenantID)
-			writeJSONError(w, http.StatusConflict, "JIT request was revoked during approval; role binding reclaimed")
+			writeJSONError(w, http.StatusConflict, "JIT request was revoked during approval; "+reclaimMsg)
 			return
 		}
 	}
@@ -517,9 +526,26 @@ func StartJITExpiryJanitor(s *HTTPServer, ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cleanupExpiredJIT(s, ctx)
+			// (#464 family, R83) per-tick recover, NOT an entry-level defer
+			// recover(): that shape still exits the goroutine on the first
+			// panic - expired JIT requests would never be marked and bindings
+			// never reclaimed until process restart. Policy-side sibling of
+			// the audit nats_consumer fix; the janitorTick seam keeps the
+			// panic path injectable for tests.
+			janitorTick(s, ctx)
 		}
 	}
+}
+
+// janitorTick runs one JIT expiry sweep behind a per-tick recover (#464
+// family canon): a panicking tick is logged and skipped; the loop survives.
+func janitorTick(s *HTTPServer, ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("JIT expiry janitor: panic during cleanup tick: %v", rec)
+		}
+	}()
+	cleanupExpiredJIT(s, ctx)
 }
 
 // cleanupExpiredJIT finds active JIT requests past their expiry, marks them expired,
