@@ -41,6 +41,7 @@ import (
 // Handler is the HTTP handler for the Auth Service.
 type Handler struct {
 	authSvc                 *service.AuthService
+	apiKeysStore            apiKeysStore // (#1006 R80) test seam: nil -> pool-backed apiKeyRepo
 	mux                     *http.ServeMux
 	socialReg               *social.Registry
 	hooks                   *service.HookManager

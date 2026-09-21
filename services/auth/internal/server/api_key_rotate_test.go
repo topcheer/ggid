@@ -27,10 +27,11 @@ func TestAPIKeys_RotateRequiresManagementScope(t *testing.T) {
 	}
 }
 
-func TestAPIKeys_RotateRepoFailureIsNotFound(t *testing.T) {
-	// The repo's Rotate now maps zero rows / store failure to a not-rotatable
-	// error and the handler to 404 (previously a dead store surfaced as a
-	// generic 500 after generating a secret for nothing).
+func TestAPIKeys_RotateRepoFailureIsInternal(t *testing.T) {
+	// (#1006 R80) semantics flip from #68 R32: the repo's Rotate now
+	// separates zero rows (not-found/not-rotatable -> 404) from store
+	// failure (infra -> 500). A dead store answering 404 told the client
+	// the key was GONE while it was still active.
 	h := &Handler{pool: apiKeyDeadPool(t)}
 	id := uuid.New().String()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/api-keys/"+id+"/rotate", nil)
@@ -42,8 +43,8 @@ func TestAPIKeys_RotateRepoFailureIsNotFound(t *testing.T) {
 	if w.Code == http.StatusForbidden {
 		t.Fatalf("api-keys scope must pass the gate: %s", w.Body.String())
 	}
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unrotatable key on dead store, got %d", w.Code)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for infra failure on dead store, got %d: %s", w.Code, w.Body.String())
 	}
 	_ = strings.TrimSpace("")
 }

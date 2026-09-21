@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -39,13 +40,30 @@ func (r *APIKeyRecord) toAPIKey() APIKey {
 	}
 }
 
+// (#1006 R80) store seam for handleAPIKeys: the pool-backed *apiKeyRepo
+// satisfies it; tests inject fakes to drive the rotate error taxonomy
+// (not-found vs infra vs committed-but-undeliverable) without a live pool.
+type apiKeysStore interface {
+	CreateWithID(ctx context.Context, tenantID, keyID uuid.UUID, name, plaintextSecret string, scopes []string, expiresAt *time.Time) (*APIKeyRecord, error)
+	ListByTenant(ctx context.Context, tenantID uuid.UUID) ([]APIKeyRecord, error)
+	GetByID(ctx context.Context, tenantID, id uuid.UUID) (*APIKeyRecord, error)
+	UpdateStatus(ctx context.Context, tenantID, id uuid.UUID, status string) error
+	Rotate(ctx context.Context, tenantID, id uuid.UUID, plaintextSecret string) (bool, error)
+}
+
 // handleAPIKeys handles GET/POST /api/v1/auth/api-keys and sub-paths.
-func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) { // All API key operations require a DB pool.
-	if h.pool == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not available")
-		return
+func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
+	var repo apiKeysStore
+	if h.apiKeysStore != nil {
+		repo = h.apiKeysStore
+	} else {
+		// All API key operations require a DB pool.
+		if h.pool == nil {
+			writeError(w, http.StatusServiceUnavailable, "database not available")
+			return
+		}
+		repo = newAPIKeyRepo(h.pool)
 	}
-	repo := newAPIKeyRepo(h.pool)
 
 	tc, err := ggidtenant.FromContext(r.Context())
 	if err != nil {
@@ -236,11 +254,18 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) { // All
 			}
 			secret := "ggid_sk_" + keyID.String() + "_" + plain
 
-			if err := repo.Rotate(r.Context(), tc.TenantID, keyID, secret); err != nil {
+			rotated, err := repo.Rotate(r.Context(), tc.TenantID, keyID, secret)
+			if err != nil {
 				slog.Error("api_keys: rotate failed", "error", err)
-				// (#68 R32) Not-found (unknown/tenant-mismatch/revoked) must
-				// not read as a generic 500 - and the secret was generated
-				// for nothing; report 404.
+				// (#1006 R80) infra failure is NOT "not found": a dead store
+				// answering 404 told the client the key was gone while it was
+				// still active.
+				writeError(w, http.StatusInternalServerError, "failed to rotate api key")
+				return
+			}
+			if !rotated {
+				// (#68 R32) unknown/tenant-mismatch/revoked must read as 404,
+				// and the secret was generated for nothing.
 				writeError(w, http.StatusNotFound, "API key not found or not rotatable")
 				return
 			}
@@ -252,7 +277,15 @@ func (h *Handler) handleAPIKeys(w http.ResponseWriter, r *http.Request) { // All
 			// Fetch the updated record for the response.
 			rec, err := repo.GetByID(r.Context(), tc.TenantID, keyID)
 			if err != nil || rec == nil {
-				writeError(w, http.StatusNotFound, "API key not found")
+				// (#1006 R80) the rotation is COMMITTED and audited; the old
+				// secret is already dead and the new plaintext secret is
+				// delivered ONLY through this response. Answering 404 here
+				// permanently lost the secret (key fully locked out) while
+				// contradicting the success audit. Answer 500 with an explicit
+				// recovery path instead - the key stays active, so an immediate
+				// re-rotate re-issues a fresh deliverable secret.
+				slog.Error("api_keys: rotate committed but post-rotate read-back failed", "key_id", keyID, "error", err)
+				writeError(w, http.StatusInternalServerError, "rotation committed but secret delivery failed - rotate again to obtain a new secret")
 				return
 			}
 			resp := rec.toAPIKey()

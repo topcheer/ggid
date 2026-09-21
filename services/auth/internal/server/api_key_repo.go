@@ -166,11 +166,15 @@ func (r *apiKeyRepo) UpdateStatus(ctx context.Context, tenantID, id uuid.UUID, s
 // Returns the new plaintext secret (returned exactly once).
 // (#68 R32) Only ACTIVE keys can rotate: a revoked key must not be revived
 // (revocation is a security decision; rotating it back to active silently
-// undoes it). Zero rows affected (unknown/tenant-mismatch/revoked) → NotFound.
-func (r *apiKeyRepo) Rotate(ctx context.Context, tenantID, id uuid.UUID, plaintextSecret string) error {
+// undoes it).
+// (#1006 R80) the zero-rows case (unknown/tenant-mismatch/revoked) and the
+// infra case (pool failure) used to share one error channel, so the handler
+// answered 404 for a dead DB too. Now: (false, nil) = not-found/not-rotatable,
+// (false, err) = store failure - the caller maps them to 404 vs 500.
+func (r *apiKeyRepo) Rotate(ctx context.Context, tenantID, id uuid.UUID, plaintextSecret string) (bool, error) {
 	keyHash, err := ggidcrypto.HashPassword(plaintextSecret)
 	if err != nil {
-		return fmt.Errorf("hash rotated api key: %w", err)
+		return false, fmt.Errorf("hash rotated api key: %w", err)
 	}
 	cmd, err := r.pool.Exec(ctx, `
 		UPDATE api_keys SET key_hash = $3, status = 'active', last_used_at = NULL
@@ -178,12 +182,12 @@ func (r *apiKeyRepo) Rotate(ctx context.Context, tenantID, id uuid.UUID, plainte
 		id, tenantID, keyHash,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if cmd.RowsAffected() == 0 {
-		return fmt.Errorf("api key %s: not found or not rotatable", id)
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 // TouchLastUsed updates last_used_at for a key (best-effort, non-fatal on error).
