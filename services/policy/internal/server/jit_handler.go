@@ -21,11 +21,11 @@ type jitRequestStore interface {
 	Create(ctx context.Context, req *repository.JITRequest) error
 	List(ctx context.Context, tenantID uuid.UUID, status string, userID *uuid.UUID) ([]*repository.JITRequest, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*repository.JITRequest, error)
-	Approve(ctx context.Context, id, approverID uuid.UUID, expiresAt time.Time) error
-	Reject(ctx context.Context, id, approverID uuid.UUID) error
-	Revoke(ctx context.Context, id uuid.UUID, reason string) error
+	Approve(ctx context.Context, id, approverID uuid.UUID, expiresAt time.Time) (bool, error)
+	Reject(ctx context.Context, id, approverID uuid.UUID) (bool, error)
+	Revoke(ctx context.Context, id uuid.UUID, reason string) (bool, error)
 	ListExpired(ctx context.Context) ([]*repository.JITRequest, error)
-	MarkExpired(ctx context.Context, id, tenantID uuid.UUID) error
+	MarkExpired(ctx context.Context, id, tenantID uuid.UUID) (bool, error)
 	RevertToPending(ctx context.Context, id uuid.UUID) error
 }
 
@@ -342,9 +342,18 @@ func (s *HTTPServer) jitApprove(w http.ResponseWriter, r *http.Request, reqID uu
 		}
 	}
 
-	if err := s.jitRepo.Approve(r.Context(), reqID, approverID, expiresAt); err != nil {
+	// (#1003 R79) the SQL CAS guard decides the race: a 0-row update means a
+	// concurrent approve/reject won between our GetByID read and this UPDATE.
+	// The loser must NOT AssignRole a second time nor fake success.
+	approved, err := s.jitRepo.Approve(r.Context(), reqID, approverID, expiresAt)
+	if err != nil {
 		log.Printf("JIT approve error: %v", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to approve JIT request")
+		return
+	}
+	if !approved {
+		s.publishAuditEvent("jit.approve", "failure", "jit_request", reqID, tc.TenantID)
+		writeJSONError(w, http.StatusConflict, "JIT request is no longer pending")
 		return
 	}
 
@@ -401,8 +410,16 @@ func (s *HTTPServer) jitReject(w http.ResponseWriter, r *http.Request, reqID uui
 		return
 	}
 
-	if err := s.jitRepo.Reject(r.Context(), reqID, approverID); err != nil {
+	// (#1003 R79) CAS visibility: a 0-row loser would answer 200
+	// "rejected" for a request a concurrent approve already activated.
+	rejected, err := s.jitRepo.Reject(r.Context(), reqID, approverID)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to reject JIT request")
+		return
+	}
+	if !rejected {
+		s.publishAuditEvent("jit.reject", "failure", "jit_request", reqID, tc.TenantID)
+		writeJSONError(w, http.StatusConflict, "JIT request is no longer pending")
 		return
 	}
 
@@ -445,8 +462,16 @@ func (s *HTTPServer) jitRevoke(w http.ResponseWriter, r *http.Request, reqID uui
 		return
 	}
 
-	if err := s.jitRepo.Revoke(r.Context(), reqID, body.Reason); err != nil {
+	// (#1003 R79) CAS visibility: a 0-row loser must not revoke the role
+	// binding (a concurrent expiry already did) nor fake success.
+	revoked, err := s.jitRepo.Revoke(r.Context(), reqID, body.Reason)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to revoke JIT request")
+		return
+	}
+	if !revoked {
+		s.publishAuditEvent("jit.revoke", "failure", "jit_request", reqID, tc.TenantID)
+		writeJSONError(w, http.StatusConflict, "JIT request is no longer active")
 		return
 	}
 
@@ -504,8 +529,15 @@ func cleanupExpiredJIT(s *HTTPServer, ctx context.Context) {
 				continue // still status='active' -> retried next tick
 			}
 		}
-		if err := s.jitRepo.MarkExpired(ctx, jitReq.ID, jitReq.TenantID); err != nil {
+		// (#1003 R79) CAS visibility: a manual revoke that won the race
+		// leaves 0 rows here - skip the fake jit.expired success audit.
+		marked, err := s.jitRepo.MarkExpired(ctx, jitReq.ID, jitReq.TenantID)
+		if err != nil {
 			log.Printf("JIT expiry cleanup: MarkExpired %s error: %v", jitReq.ID, err)
+			continue
+		}
+		if !marked {
+			log.Printf("JIT expiry cleanup: %s no longer active (handled concurrently), skipping expiry audit", jitReq.ID)
 			continue
 		}
 		s.publishAuditEvent("jit.expired", "success", "jit_request", jitReq.ID, jitReq.TenantID)

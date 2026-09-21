@@ -37,19 +37,25 @@ func (f *fakeJITStore) List(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UU
 func (f *fakeJITStore) GetByID(_ context.Context, _ uuid.UUID) (*repository.JITRequest, error) {
 	return f.req, nil
 }
-func (f *fakeJITStore) Approve(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ time.Time) error {
+func (f *fakeJITStore) Approve(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ time.Time) (bool, error) {
 	if f.approveErr == nil {
 		f.status = "active"
 		f.approves++
 	}
-	return f.approveErr
+	return true, f.approveErr // (#1003 R79) CAS seam: winner reports affected
 }
-func (f *fakeJITStore) Reject(_ context.Context, _ uuid.UUID, _ uuid.UUID) error { return nil }
-func (f *fakeJITStore) Revoke(_ context.Context, _ uuid.UUID, _ string) error    { return nil }
+func (f *fakeJITStore) Reject(_ context.Context, _ uuid.UUID, _ uuid.UUID) (bool, error) {
+	return true, nil // (#1003 R79)
+}
+func (f *fakeJITStore) Revoke(_ context.Context, _ uuid.UUID, _ string) (bool, error) {
+	return true, nil // (#1003 R79)
+}
 func (f *fakeJITStore) ListExpired(_ context.Context) ([]*repository.JITRequest, error) {
 	return nil, nil
 }
-func (f *fakeJITStore) MarkExpired(_ context.Context, _, _ uuid.UUID) error { return nil }
+func (f *fakeJITStore) MarkExpired(_ context.Context, _, _ uuid.UUID) (bool, error) {
+	return true, nil // (#1003 R79)
+}
 func (f *fakeJITStore) RevertToPending(_ context.Context, _ uuid.UUID) error {
 	if f.revertErr == nil {
 		f.status = "pending"

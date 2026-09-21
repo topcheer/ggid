@@ -140,24 +140,37 @@ func (r *JITRequestRepository) GetByID(ctx context.Context, id uuid.UUID) (*JITR
 	return scanJITRequest(row)
 }
 
-func (r *JITRequestRepository) Approve(ctx context.Context, id, approverID uuid.UUID, expiresAt time.Time) error {
+func (r *JITRequestRepository) Approve(ctx context.Context, id, approverID uuid.UUID, expiresAt time.Time) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
-	_, err := r.pool.Exec(ctx, `
+	// (#1003 R79) the CAS guard (AND status='pending') was already in the
+	// SQL, but the discarded CommandTag made a 0-row loser (a concurrent
+	// approve/reject won the race) indistinguishable from success - the
+	// handler then granted the role a SECOND time and faked success.
+	ct, err := r.pool.Exec(ctx, `
 		UPDATE jit_requests SET status = 'active', approver_id = $2, approved_at = now(), activated_at = now(), expires_at = $3, updated_at = now()
 		WHERE id = $1 AND status = 'pending'`, id, approverID, expiresAt)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
 }
 
-func (r *JITRequestRepository) Reject(ctx context.Context, id, approverID uuid.UUID) error {
+func (r *JITRequestRepository) Reject(ctx context.Context, id, approverID uuid.UUID) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
-	_, err := r.pool.Exec(ctx, `
+	// (#1003 R79) same CAS-visibility fix as Approve: a 0-row loser must
+	// surface, or the handler answers 200 "rejected" for a request that a
+	// concurrent approve already made active.
+	ct, err := r.pool.Exec(ctx, `
 		UPDATE jit_requests SET status = 'rejected', approver_id = $2, updated_at = now()
 		WHERE id = $1 AND status = 'pending'`, id, approverID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
 }
 
 // RevertToPending undoes an Approve whose role binding failed (#847 R56):
@@ -173,14 +186,19 @@ func (r *JITRequestRepository) RevertToPending(ctx context.Context, id uuid.UUID
 	return err
 }
 
-func (r *JITRequestRepository) Revoke(ctx context.Context, id uuid.UUID, reason string) error {
+func (r *JITRequestRepository) Revoke(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
-	_, err := r.pool.Exec(ctx, `
+	// (#1003 R79) CAS-visibility fix: revoking an already-revoked/expired
+	// request is a 0-row loser, not a success to audit.
+	ct, err := r.pool.Exec(ctx, `
 		UPDATE jit_requests SET status = 'revoked', revoked_at = now(), revoked_reason = $2, updated_at = now()
 		WHERE id = $1 AND status = 'active'`, id, reason)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
 }
 
 func (r *JITRequestRepository) ListExpired(ctx context.Context) ([]*JITRequest, error) {
@@ -215,12 +233,18 @@ func (r *JITRequestRepository) ListExpired(ctx context.Context) ([]*JITRequest, 
 // (#573 E1 R328) the old tenant subquery compared the row to itself
 // (tautology, #56 family); the caller holds the verified request and passes
 // its tenant explicitly.
-func (r *JITRequestRepository) MarkExpired(ctx context.Context, id, tenantID uuid.UUID) error {
+func (r *JITRequestRepository) MarkExpired(ctx context.Context, id, tenantID uuid.UUID) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE jit_requests SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'active' AND tenant_id = $2`, id, tenantID)
-	return err
+	// (#1003 R79) CAS-visibility fix: a manual revoke/expiry that won the
+	// race leaves 0 rows here - the janitor must not publish a fake
+	// jit.expired success for a request it did not transition.
+	ct, err := r.pool.Exec(ctx, `UPDATE jit_requests SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'active' AND tenant_id = $2`, id, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return ct.RowsAffected() > 0, nil
 }
 
 type jitScanner interface {
