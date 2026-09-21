@@ -76,7 +76,17 @@ func WriteErrorNoRequest(w http.ResponseWriter, status int, code, message string
 // the request: it reuses the RequestID middleware's X-Request-ID instead of
 // minting an ID that exists nowhere else, so clients and logs correlate.
 func WriteErrorWithRequest(w http.ResponseWriter, r *http.Request, status int, code, message string) {
-	requestID := r.Header.Get("X-Request-ID")
+	// (#1012 R83) ctx first - the #640 R48 canon: the mounted RequestID
+	// middleware stores the chain id under RequestIDKey and only echoes it
+	// on the response header; it never rewrites r.Header. Reading the raw
+	// request header first (the old shape) minted a fresh UUID for every
+	// client that sent no X-Request-ID (curl default), and the Set below
+	// then OVERWROTE the chain id the middleware had already placed on the
+	// response header - log/header/body carried three different ids.
+	requestID := GetRequestID(r.Context())
+	if requestID == "" {
+		requestID = r.Header.Get("X-Request-ID")
+	}
 	if requestID == "" {
 		requestID = uuid.New().String()
 	}
