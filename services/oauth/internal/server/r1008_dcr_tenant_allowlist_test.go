@@ -94,6 +94,10 @@ func TestDCRConfigPut_EnabledRequiresAllowlist_R1008(t *testing.T) {
 		{"enabled valid list", `{"allow_open_registration":true,"max_redirect_uris":5,"allowed_tenant_ids":["11111111-1111-1111-1111-111111111111"]}`, true},
 		{"disabled no list ok", `{"allow_open_registration":false,"max_redirect_uris":5}`, true},
 	}
+	// (sa-184 P3-B) snapshot the real pre-test state FIRST: the successful
+	// PUTs swap the global mid-test, so a post-loop capture would restore
+	// the last PUT body instead of the pre-test config.
+	r1008SetDCRConfig(t, *globalDynamicRegistrationConfig)
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/oauth/dynamic-registration/config", strings.NewReader(tc.body))
 		req.Header.Set("X-Scopes", "platform:admin")
@@ -106,6 +110,4 @@ func TestDCRConfigPut_EnabledRequiresAllowlist_R1008(t *testing.T) {
 			t.Errorf("%s: expected 400, got %d %s", tc.name, w.Code, w.Body.String())
 		}
 	}
-	// restore the global the successful PUTs swapped
-	r1008SetDCRConfig(t, DynamicRegistrationConfig{AllowOpenRegistration: false, MaxRedirectURIs: 5})
 }
