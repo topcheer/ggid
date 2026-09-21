@@ -101,6 +101,16 @@ func (tb *TokenBucket) Tokens() float64 {
 	return tb.tokens
 }
 
+// MaxTokens returns the configured burst size under the bucket lock
+// (#1002 follow-up, R79): since UpdateParams can retune maxTokens in place,
+// an unlocked read of the field in the X-RateLimit-Limit header path is a
+// Go memory-model data race (stale header value at best).
+func (tb *TokenBucket) MaxTokens() float64 {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return tb.maxTokens
+}
+
 // RetryAfter returns how many seconds until the next token is available.
 func (tb *TokenBucket) RetryAfter() int {
 	tb.mu.Lock()
@@ -358,7 +368,7 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 		if !bucket.Allow() {
 			retryAfter := bucket.RetryAfter()
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.maxTokens))
+			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.MaxTokens()))
 			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%.0f", bucket.Tokens()))
 			w.Header().Set("X-RateLimit-Tier", tier)
 			// (#460 R256 sa-161) -> WriteError family: same nested shape plus
@@ -367,7 +377,7 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.maxTokens))
+		w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.MaxTokens()))
 		w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%.0f", bucket.Tokens()))
 		next.ServeHTTP(w, r)
 	})
