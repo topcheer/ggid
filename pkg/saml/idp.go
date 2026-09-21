@@ -14,40 +14,40 @@ import (
 // IdentityProvider describes a SAML 2.0 IdP configuration that can issue
 // signed SAML Responses to downstream Service Providers.
 type IdentityProvider struct {
-	EntityID    string           // IdP EntityID (e.g. https://ggid.iot2.win/saml/idp/metadata)
-	SSOURL      string           // IdP SingleSignOnService URL
-	SLOURL      string           // IdP SingleLogoutService URL
-	PrivateKey  *rsa.PrivateKey  // RSA private key for signing assertions
-	Certificate []byte           // DER-encoded X.509 certificate (for metadata + signature verification)
-	KeyID       string           // Key descriptor ID for XMLDSig references
+	EntityID    string          // IdP EntityID (e.g. https://ggid.iot2.win/saml/idp/metadata)
+	SSOURL      string          // IdP SingleSignOnService URL
+	SLOURL      string          // IdP SingleLogoutService URL
+	PrivateKey  *rsa.PrivateKey // RSA private key for signing assertions
+	Certificate []byte          // DER-encoded X.509 certificate (for metadata + signature verification)
+	KeyID       string          // Key descriptor ID for XMLDSig references
 }
 
 // SAMLResponseRequest contains the parameters needed to build a SAML Response.
 type SAMLResponseRequest struct {
-	Destination  string                // SP ACS URL (where to send the response)
-	Audience     string                // SP EntityID (audience restriction)
-	NameID       string                // User identifier (e.g. email or username)
-	NameIDFormat string                // NameID format (default: emailAddress)
-	Attributes   map[string][]string   // User attributes to include in the assertion
-	InResponseTo string                // ID of the original AuthnRequest (empty for IdP-initiated)
-	RelayState   string                // Relay state to pass back to SP
-	SessionIndex string                // Session index for SLO
-	NotBefore    time.Time             // Assertion validity start (default: now - 1min)
-	NotOnOrAfter time.Time             // Assertion validity end (default: now + 5min)
+	Destination  string              // SP ACS URL (where to send the response)
+	Audience     string              // SP EntityID (audience restriction)
+	NameID       string              // User identifier (e.g. email or username)
+	NameIDFormat string              // NameID format (default: emailAddress)
+	Attributes   map[string][]string // User attributes to include in the assertion
+	InResponseTo string              // ID of the original AuthnRequest (empty for IdP-initiated)
+	RelayState   string              // Relay state to pass back to SP
+	SessionIndex string              // Session index for SLO
+	NotBefore    time.Time           // Assertion validity start (default: now - 1min)
+	NotOnOrAfter time.Time           // Assertion validity end (default: now + 5min)
 }
 
 // --- SAML Response XML structures ---
 
 // samlResponseXML represents a SAML 2.0 Response element.
 type samlResponseXML struct {
-	XMLName      xml.Name        `xml:"samlp:Response"`
-	ID           string          `xml:"ID,attr"`
-	InResponseTo string          `xml:"InResponseTo,attr,omitempty"`
-	Version      string          `xml:"Version,attr"`
-	IssueInstant string          `xml:"IssueInstant,attr"`
-	Destination  string          `xml:"Destination,attr"`
-	Issuer       samlIssuer      `xml:"saml:Issuer"`
-	Status       samlStatus      `xml:"samlp:Status"`
+	XMLName      xml.Name          `xml:"samlp:Response"`
+	ID           string            `xml:"ID,attr"`
+	InResponseTo string            `xml:"InResponseTo,attr,omitempty"`
+	Version      string            `xml:"Version,attr"`
+	IssueInstant string            `xml:"IssueInstant,attr"`
+	Destination  string            `xml:"Destination,attr"`
+	Issuer       samlIssuer        `xml:"saml:Issuer"`
+	Status       samlStatus        `xml:"samlp:Status"`
 	Assertion    *samlAssertionXML `xml:"saml:Assertion,omitempty"`
 }
 
@@ -86,7 +86,7 @@ type samlNameIDXML struct {
 }
 
 type samlSubjectConfirmationXML struct {
-	Method               string                       `xml:"Method,attr"`
+	Method                  string                         `xml:"Method,attr"`
 	SubjectConfirmationData samlSubjectConfirmationDataXML `xml:"saml:SubjectConfirmationData"`
 }
 
@@ -97,8 +97,8 @@ type samlSubjectConfirmationDataXML struct {
 }
 
 type samlConditionsXML struct {
-	NotBefore    string           `xml:"NotBefore,attr"`
-	NotOnOrAfter string           `xml:"NotOnOrAfter,attr"`
+	NotBefore           string                     `xml:"NotBefore,attr"`
+	NotOnOrAfter        string                     `xml:"NotOnOrAfter,attr"`
 	AudienceRestriction samlAudienceRestrictionXML `xml:"saml:AudienceRestriction"`
 }
 
@@ -107,9 +107,9 @@ type samlAudienceRestrictionXML struct {
 }
 
 type samlAuthnStatementXML struct {
-	AuthnInstant        string             `xml:"AuthnInstant,attr"`
-	SessionIndex        string             `xml:"SessionIndex,attr,omitempty"`
-	AuthnContext        samlAuthnContextXML `xml:"saml:AuthnContext"`
+	AuthnInstant string              `xml:"AuthnInstant,attr"`
+	SessionIndex string              `xml:"SessionIndex,attr,omitempty"`
+	AuthnContext samlAuthnContextXML `xml:"saml:AuthnContext"`
 }
 
 type samlAuthnContextXML struct {
@@ -304,18 +304,26 @@ func (idp *IdentityProvider) GenerateIdPMetadata() ([]byte, error) {
     <NameIDFormat>urn:oasis:names:tc:SAML:2.0:nameid-format:transient</NameIDFormat>
     <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s"/>
     <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s"/>
-    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s"/>
-    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s"/>
+%s
   </IDPSSODescriptor>
 </EntityDescriptor>`
+
+	// (#1000 R77) SingleLogoutService is only rendered when SLOURL is set:
+	// advertising a logout endpoint whose handler only fabricated a success
+	// confirmation gave federated SPs a false logout contract. Callers
+	// without an SLO implementation leave SLOURL empty.
+	slo := ""
+	if idp.SLOURL != "" {
+		slo = fmt.Sprintf(`    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s"/>
+    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s"/>`, idp.SLOURL, idp.SLOURL)
+	}
 
 	return []byte(fmt.Sprintf(template,
 		idp.EntityID,
 		certB64,
 		idp.SSOURL,
 		idp.SSOURL,
-		idp.SLOURL,
-		idp.SLOURL,
+		slo,
 	)), nil
 }
 

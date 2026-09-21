@@ -1797,28 +1797,26 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	mux.HandleFunc("/saml/slo", func(w http.ResponseWriter, r *http.Request) {
-		// SLO: process LogoutRequest or LogoutResponse
-		_ = r.ParseForm()
+		// (#1000 R77) fabricated-output family round 4: this endpoint used
+		// to answer 200 {"status":"success","message":"logout processed"}
+		// without verifying the LogoutRequest signature, terminating any
+		// session, or returning a LogoutResponse - a federated SP recorded
+		// "IdP logout processed" while every session/token stayed alive.
+		// SLO needs an IdP session-index registry that does not exist yet,
+		// so the endpoint answers honestly instead of fabricating success;
+		// the metadata no longer advertises SingleLogoutService, so new SP
+		// integrations will not send SLO traffic here at all.
+		if err := r.ParseForm(); err != nil {
+			writeJSONError(w, r, http.StatusBadRequest, "invalid form data")
+			return
+		}
 		samlRequest := r.FormValue("SAMLRequest")
 		samlResponse := r.FormValue("SAMLResponse")
-
-		if samlRequest != "" {
-			// This is a LogoutRequest from an SP -- return LogoutResponse
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "success",
-				"message": "logout processed",
-			})
+		if samlRequest == "" && samlResponse == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "missing SAMLRequest or SAMLResponse"}})
 			return
 		}
-		if samlResponse != "" {
-			// This is a LogoutResponse from an SP
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "success",
-				"message": "logout confirmed",
-			})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "missing SAMLRequest or SAMLResponse"}})
+		writeJSONError(w, r, http.StatusNotImplemented, "SAML single logout is not implemented: no IdP session-index registry exists; sessions remain active (see issue #1000)")
 	})
 
 	// --- SAML 2.0 IdP endpoints (GGID as Identity Provider) ---
@@ -1971,27 +1969,22 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	mux.HandleFunc("/saml/idp/slo", func(w http.ResponseWriter, r *http.Request) {
-		// IdP SLO: process LogoutRequest/LogoutResponse from SPs
-		_ = r.ParseForm()
+		// (#1000 R77) twin of /saml/slo: this endpoint claimed "IdP logout
+		// processed" with no signature verification, no session termination,
+		// and no LogoutResponse. Honest 501; GenerateIdPMetadata no longer
+		// renders SingleLogoutService when SLOURL is empty, and buildIdP
+		// now leaves it empty.
+		if err := r.ParseForm(); err != nil {
+			writeJSONError(w, r, http.StatusBadRequest, "invalid form data")
+			return
+		}
 		samlRequest := r.FormValue("SAMLRequest")
 		samlResponse := r.FormValue("SAMLResponse")
-
-		if samlRequest != "" {
-			// LogoutRequest from SP -- invalidate session, return LogoutResponse
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "success",
-				"message": "IdP logout processed",
-			})
+		if samlRequest == "" && samlResponse == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "missing SAMLRequest or SAMLResponse"}})
 			return
 		}
-		if samlResponse != "" {
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "success",
-				"message": "IdP logout confirmed",
-			})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "missing SAMLRequest or SAMLResponse"}})
+		writeJSONError(w, r, http.StatusNotImplemented, "SAML single logout is not implemented: no IdP session-index registry exists; sessions remain active (see issue #1000)")
 	})
 
 	// --- OAuth Client Management REST API ---
@@ -3162,9 +3155,11 @@ func samlMetadata(entityID, issuer string) string {
     <NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</NameIDFormat>
     <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s/saml/sso"/>
     <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s/saml/sso"/>
-    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s/saml/slo"/>
   </IDPSSODescriptor>
-</EntityDescriptor>`, entityID, issuer, issuer, issuer, issuer)
+</EntityDescriptor>`, entityID, issuer, issuer, issuer)
+	// (#1000 R77) SingleLogoutService removed: the endpoint behind it only
+	// fabricated a success confirmation - advertising a capability that
+	// does not exist fed federated SPs a false logout contract.
 }
 
 // injectTenantContext extracts the tenant ID from the X-Tenant-ID header
@@ -3645,9 +3640,13 @@ func buildIdP(cfg *conf.Config, pool *pgxpool.Pool) *saml.IdentityProvider {
 	privKey, certDER := loadSAMLSigningKey(cfg, pool)
 
 	return &saml.IdentityProvider{
-		EntityID:    cfg.Issuer + "/saml/idp/metadata",
-		SSOURL:      cfg.Issuer + "/saml/idp/sso",
-		SLOURL:      cfg.Issuer + "/saml/idp/slo",
+		EntityID: cfg.Issuer + "/saml/idp/metadata",
+		SSOURL:   cfg.Issuer + "/saml/idp/sso",
+		// (#1000 R77) SLOURL left empty: no SLO implementation exists (the
+		// /saml/idp/slo endpoint answers an honest 501 and the session-index
+		// registry it would need is future work), so GenerateIdPMetadata
+		// omits the SingleLogoutService element instead of advertising a
+		// fabricated logout capability to federated SPs.
 		PrivateKey:  privKey,
 		Certificate: certDER,
 	}

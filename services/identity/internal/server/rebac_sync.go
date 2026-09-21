@@ -1,26 +1,10 @@
 package server
 
 import (
-	"encoding/json"
-	"log/slog"
 	"net/http"
 
 	ggidtenant "github.com/ggid/ggid/pkg/tenant"
 )
-
-// ReBACSyncRequest controls RBAC→ReBAC tuple sync.
-type ReBACSyncRequest struct {
-	DryRun bool `json:"dry_run"`
-}
-
-// ReBACSyncResult reports sync outcome.
-type ReBACSyncResult struct {
-	SyncedCount  int             `json:"synced_count"`
-	SkippedCount int             `json:"skipped_count"`
-	Errors       []string        `json:"errors,omitempty"`
-	DryRun       bool            `json:"dry_run"`
-	SampleTuples []RelationTuple `json:"sample_tuples,omitempty"`
-}
 
 // handleReBACSyncRBAC syncs existing RBAC role assignments into ReBAC tuples.
 // For each (user, role): tuple(role, role_id, member, user:{user_id})
@@ -41,32 +25,21 @@ func (h *HTTPHandler) handleReBACSyncRBAC(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	tc, err := ggidtenant.FromContext(r.Context())
-	if err != nil {
+	// Tenant gate stays ahead of the 501 so the tenant-less leg keeps its
+	// 400 contract (same shape as the #999 auto-tag precedent).
+	if _, err := ggidtenant.FromContext(r.Context()); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "tenant context required")
 		return
 	}
 
-	var req ReBACSyncRequest
-	if r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-		_ = json.NewDecoder(r.Body).Decode(&req)
-	}
-
-	if h.rebacRepo == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"relations": []any{}, "count": 0})
-		return
-	}
-
-	// Framework ready — actual role sync requires policy service DB access.
-	// Future: call policy service internal API to get all user-role assignments,
-	// then write tuples. For now returns structured empty result.
-	slog.Info("ReBAC sync: framework ready, needs policy service integration", "tenant", tc.TenantID, "dry_run", req.DryRun)
-
-	writeJSON(w, http.StatusOK, ReBACSyncResult{
-		SyncedCount:  0,
-		SkippedCount: 0,
-		Errors:       []string{},
-		DryRun:       req.DryRun,
-	})
+	// (#1000 R77) fabricated-output family round 4: this stub used to
+	// answer 200 with a success-shaped zero result ({synced_count:0}) and a
+	// nil-repo leg answering a DIFFERENT envelope ({relations:[],count:0}),
+	// both implying a healthy sync that never ran - no role-sync engine
+	// exists (only the tuple CRUD primitives in rebac_handler.go). The
+	// KB-321 graceful-degradation call is superseded by the #999
+	// honest-501 canon for fabricated success semantics. The #908 R40
+	// admin gate above stays ahead of the 501 so the gate lands before
+	// the future policy-service integration does.
+	writeJSONError(w, http.StatusNotImplemented, "ReBAC RBAC sync is not implemented: requires policy-service integration (see issue #1000); tuple CRUD primitives are live under /api/v1/identity/rebac")
 }
