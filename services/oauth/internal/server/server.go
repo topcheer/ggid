@@ -1467,6 +1467,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation_not_allowed", "error_description": "dynamic client registration is disabled on this server"})
 			return
 		}
+		// (#1008 R81) tenant allowlist: the caller is unauthenticated and the
+		// tenant came from ?tenant_id= (client-chosen). Without this gate an
+		// open-registration deployment minted Enabled:true confidential
+		// clients into ANY existing tenant.
+		if !dcrTenantAllowed(cfg, tcTenantID(ctx)) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid_tenant", "error_description": "tenant is not permitted for dynamic client registration"})
+			return
+		}
 		if cfg.MaxRedirectURIs > 0 && len(req.RedirectURIs) > cfg.MaxRedirectURIs {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "too many redirect_uris"})
 			return
@@ -3180,6 +3188,17 @@ func injectTenantContext(r *http.Request) (context.Context, error) {
 	return tenant.WithContext(r.Context(), &tenant.Context{TenantID: tenantID}), nil
 }
 
+// tcTenantID extracts the tenant UUID from a context injected by
+// injectTenantContext (#1008 R81); unparseable/absent contexts yield
+// uuid.Nil, which never matches the DCR allowlist (fail-closed).
+func tcTenantID(ctx context.Context) uuid.UUID {
+	tc, err := tenant.FromContext(ctx)
+	if err != nil || tc == nil {
+		return uuid.Nil
+	}
+	return tc.TenantID
+}
+
 // introspectRequestAuthenticated verifies RFC 7662 §2.1 client authentication
 // for the introspection endpoint:
 //  1. HTTP Basic auth (client_id:client_secret) -- verified against the registry
@@ -4035,6 +4054,11 @@ func handleDCRRegister(svc *service.OAuthService, w http.ResponseWriter, r *http
 	cfg := getDynamicRegistrationConfig()
 	if !cfg.AllowOpenRegistration {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "operation_not_allowed", "error_description": "dynamic client registration is disabled on this server"})
+		return
+	}
+	// (#1008 R81) tenant allowlist - see the /api/v1/oauth/register alias.
+	if !dcrTenantAllowed(cfg, tcTenantID(ctx)) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid_tenant", "error_description": "tenant is not permitted for dynamic client registration"})
 		return
 	}
 	if cfg.MaxRedirectURIs > 0 && len(req.RedirectURIs) > cfg.MaxRedirectURIs {
