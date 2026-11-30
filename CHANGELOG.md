@@ -3,6 +3,12 @@
 All notable changes to GGID are documented here.
 The format is based on [Conventional Commits](https://conventionalcommits.org).
 
+## [Unreleased]
+
+### Security & Compliance
+- fix(identity): `POST /api/v1/tenants` requires `platform:admin` scope, closing ungated enterprise-plan self-assignment (#959)
+- fix(gateway): fresh-install bootstrap (`POST /api/v1/system/bootstrap`) carries `platform:admin` on its first-tenant hop to identity - the hop is signed by the loopback/token-gated, fail-closed bootstrap handler, which is the only caller that can mint the first tenant before any admin exists. Without it a fresh install 403s end to end with `platform admin scope required` (#959 R59). The register hop to auth is now relay-signed too (helm deployments with a shared `GGID_INTERNAL_SECRET` 403ed it as the last unsigned bootstrap call). Identity headers are set BEFORE relay signing - `X-Scopes` is part of the signed HMAC payload, so signing first yields `invalid relay signature`. Regression: `TestBootstrap_TenantCreateCarriesPlatformAdminScope`.
+
 ## [v1.0-stable] - 2026-07-19
 
 ### Performance

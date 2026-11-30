@@ -152,6 +152,62 @@ type BootstrapRequest struct {
 	ConsoleRedirectURI string `json:"console_redirect_uri"`
 }
 
+// newBootstrapJSONRequest builds a JSON bootstrap hop that bypasses the
+// gateway's proxy Director and signs it with the relay HMAC (see signRelay).
+//
+// (#339 R151) identity/auth mount RelayAuthPathOnly (#233): any request that
+// bypasses the Director (which signs every relayed request) hits the relay
+// gate and dies 403 on secret-bearing (helm) deployments - fresh-install
+// bootstrap was broken end to end.
+func (gw *Gateway) newBootstrapJSONRequest(ctx context.Context, method, url string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	gw.signRelay(req)
+	return req, nil
+}
+
+// signRelay signs an outbound bootstrap hop with the relay HMAC when a shared
+// secret is configured. The gate ALWAYS enforces (LoadInternalSecret falls
+// back to "dev-internal-secret" under GGID_ENV=test/dev, so there is no
+// secret-less relay gate in practice); a gateway with no secret simply has
+// its unsigned hops refused.
+//
+// ORDER MATTERS: relayPayloadFromReq binds X-User-ID / X-Tenant-ID / X-Scopes /
+// X-User-Role / X-Is-Admin / X-User-Scopes into the HMAC, so every identity
+// header must be set on req BEFORE this call - a header added afterwards
+// makes the receiver recompute a different payload and 403 with "invalid
+// relay signature" (caught by TestBootstrap_TenantCreateCarriesPlatformAdminScope).
+func (gw *Gateway) signRelay(req *http.Request) {
+	if len(gw.internalSecret) > 0 {
+		pkgmiddleware.SignRelayRequest(req, gw.internalSecret)
+	}
+}
+
+// newBootstrapTenantRequest builds the first-tenant hop to identity.
+//
+// (#959 R59) identity's tenantCreate demands platform:admin in X-Scopes
+// (closing the ungated enterprise-plan self-assignment). Before any admin
+// exists the ONLY caller that can mint the first tenant is handleSystemBootstrap,
+// which is itself gated (loopback / bootstrap token) and runs solely while the
+// system has zero granted admins (fail-closed DB guard) - so the gateway
+// vouches for the scope here, exactly as its proxy Director does for
+// authenticated platform admins. Fresh-install bootstrap was 403ing end to
+// end on the tenant step without it.
+func (gw *Gateway) newBootstrapTenantRequest(ctx context.Context, identityURL string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, identityURL+"/api/v1/tenants", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// Must precede signRelay: X-Scopes is part of the signed payload.
+	req.Header.Set("X-Scopes", "platform:admin")
+	gw.signRelay(req)
+	return req, nil
+}
+
 // serviceURL returns the backend URL for a given service prefix.
 func (gw *Gateway) serviceURL(prefix string) string {
 	if gw.cfg != nil && gw.cfg.Routes != nil {
@@ -339,14 +395,10 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		"name": req.TenantName,
 		"slug": "default",
 	})
-	tenantReq, _ := http.NewRequestWithContext(r.Context(), "POST", identityURL+"/api/v1/tenants", bytes.NewReader(tenantBody))
-	tenantReq.Header.Set("Content-Type", "application/json")
-	// (#339 R151) identity mounts RelayAuthPathOnly (#233): any request that
-	// bypasses the gateway's own proxy Director (which signs every relayed
-	// request) hits the relay gate and dies 403 on secret-bearing (helm)
-	// deployments - fresh-install bootstrap was broken end to end.
-	if len(gw.internalSecret) > 0 {
-		pkgmiddleware.SignRelayRequest(tenantReq, gw.internalSecret)
+	tenantReq, err := gw.newBootstrapTenantRequest(r.Context(), identityURL, tenantBody)
+	if err != nil {
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to build tenant request")
+		return
 	}
 	tenantResp, err := client.Do(tenantReq)
 	if err != nil {
@@ -414,7 +466,16 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 		"name":      req.AdminUsername,
 		"tenant_id": tenantID.String(),
 	})
-	regResp, err := client.Post(authURL+"/api/v1/auth/register", "application/json", bytes.NewReader(regBody))
+	// (#339 R151, follow-up) the register call was the one bootstrap hop still
+	// unsigned: client.Post bypasses the Director, so on secret-bearing (helm)
+	// deployments auth's relay gate rejects it with the same 403 that broke
+	// the tenant step. Build it like its siblings.
+	regReq, err := gw.newBootstrapJSONRequest(r.Context(), http.MethodPost, authURL+"/api/v1/auth/register", regBody)
+	if err != nil {
+		writeGatewayJSONError(w, r, http.StatusInternalServerError, "failed to build register request")
+		return
+	}
+	regResp, err := client.Do(regReq)
 	if err != nil {
 		slog.Error("bootstrap: register call failed", "error", err)
 		writeGatewayJSONError(w, r, http.StatusBadGateway, "auth service unavailable")
