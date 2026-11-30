@@ -71,6 +71,13 @@ spec:
                   key: password
             - name: DB_NAME
               value: {{ $.Values.postgresql.auth.database | quote }}
+            {{- /* identity and auth build their pgx pool from DATABASE_URL (not DB_HOST);
+                 without it they fall back to localhost:5432 and CrashLoop. */}}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ggid.fullname" $ }}-db-url
+                  key: database-url
             - name: REDIS_HOST
               value: {{ include "ggid.redisHost" $ | quote }}
             - name: REDIS_PORT
@@ -108,7 +115,7 @@ spec:
             - name: JWT_PUBLIC_KEY_PATH
               value: /configs/rsa_public.pem
             - name: IDENTITY_SERVICE_URL
-              value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-identity:%v" (include "ggid.fullname" $) (index $.Values.identity.service "httpPort") | quote }}
             {{- /* (#876 R72) gateway routes these families via env keys the
                helm chart never set, so multi-pod deploys fell back to
                localhost defaults and connection-refused: USERS (users/
@@ -117,21 +124,21 @@ spec:
                :9060), PROVISIONING (provisioning-webhooks lives on the
                identity HTTP mux). */}}
             - name: USERS_SERVICE_URL
-              value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-identity:%v" (include "ggid.fullname" $) (index $.Values.identity.service "httpPort") | quote }}
             - name: MCP_SERVICE_URL
               value: {{ printf "http://%s-mcp:9060" (include "ggid.fullname" $) | quote }}
             - name: PROVISIONING_SERVICE_URL
-              value: {{ printf "http://%s-identity:8081" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-identity:%v" (include "ggid.fullname" $) (index $.Values.identity.service "httpPort") | quote }}
             - name: AUTH_SERVICE_URL
               value: {{ printf "http://%s-auth:%v" (include "ggid.fullname" $) (index $.Values.auth.service "httpPort") | quote }}
             - name: OAUTH_SERVICE_URL
               value: {{ printf "http://%s-oauth:9005" (include "ggid.fullname" $) | quote }}
             - name: POLICY_SERVICE_URL
-              value: {{ printf "http://%s-policy:8083" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-policy:%v" (include "ggid.fullname" $) (index $.Values.policy.service "httpPort") | quote }}
             - name: ORG_SERVICE_URL
-              value: {{ printf "http://%s-org:8084" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-org:%v" (include "ggid.fullname" $) (index $.Values.org.service "httpPort") | quote }}
             - name: AUDIT_SERVICE_URL
-              value: {{ printf "http://%s-audit:8085" (include "ggid.fullname" $) | quote }}
+              value: {{ printf "http://%s-audit:%v" (include "ggid.fullname" $) (index $.Values.audit.service "httpPort") | quote }}
             {{- end }}
             {{- range $key, $val := $svc.env }}
             - name: {{ $key }}
@@ -141,12 +148,23 @@ spec:
             httpGet:
               path: /healthz
               port: http
+              {{ if and (eq $name "gateway") (($svc.env).GATEWAY_ALLOWED_HOSTS) }}
+              {{- /* Host allowlist rejects the kubelet's pod-IP Host header; httpHeaders overrides only the header, httpGet.host would be resolved as the dial target */}}
+              httpHeaders:
+                - name: Host
+                  value: {{ ($svc.env).GATEWAY_ALLOWED_HOSTS | splitList "," | first | trim | quote }}
+              {{- end }}
             initialDelaySeconds: 10
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
+              {{ if and (eq $name "gateway") (($svc.env).GATEWAY_ALLOWED_HOSTS) }}
+              httpHeaders:
+                - name: Host
+                  value: {{ ($svc.env).GATEWAY_ALLOWED_HOSTS | splitList "," | first | trim | quote }}
+              {{- end }}
             initialDelaySeconds: 5
             periodSeconds: 5
           resources:

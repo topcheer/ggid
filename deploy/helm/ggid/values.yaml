@@ -106,8 +106,9 @@ identity:
   replicaCount: 2
   service:
     type: ClusterIP
-    httpPort: 8081
-    grpcPort: 50051
+    # Must match the image defaults (identity cmd flags -http-addr :8080 / -grpc-addr :9090)
+    httpPort: 8080
+    grpcPort: 9090
   resources:
     limits:
       cpu: 500m
@@ -125,7 +126,9 @@ auth:
   replicaCount: 2
   service:
     type: ClusterIP
-    httpPort: 8082
+    # Must match the binary's AUTH_HTTP_ADDR default (:9001) - the chart does
+    # not set the addr env, and probes/gateway routing use this port.
+    httpPort: 9001
     grpcPort: 50052
   resources:
     limits:
@@ -148,7 +151,9 @@ oauth:
   replicaCount: 2
   service:
     type: ClusterIP
-    httpPort: 8084
+    # OAUTH_HTTP default :9005 (see services/oauth Dockerfile EXPOSE)
+    httpPort: 9005
+    grpcPort: 50055
   resources:
     limits:
       cpu: 500m
@@ -166,8 +171,9 @@ policy:
   replicaCount: 2
   service:
     type: ClusterIP
-    httpPort: 8083
-    grpcPort: 50053
+    # POLICY_HTTP_ADDR default :8070, POLICY_GRPC_ADDR default :9070
+    httpPort: 8070
+    grpcPort: 9070
   resources:
     limits:
       cpu: 500m
@@ -185,8 +191,9 @@ org:
   replicaCount: 2
   service:
     type: ClusterIP
-    httpPort: 8084
-    grpcPort: 50054
+    # ORG_HTTP_ADDR default :8071, ORG_GRPC_ADDR default :9071
+    httpPort: 8071
+    grpcPort: 9071
   resources:
     limits:
       cpu: 500m
@@ -204,8 +211,9 @@ audit:
   replicaCount: 1
   service:
     type: ClusterIP
-    httpPort: 8085
-    grpcPort: 50055
+    # AUDIT_HTTP_ADDR default :8072, AUDIT_GRPC_ADDR default :9072
+    httpPort: 8072
+    grpcPort: 9072
   resources:
     limits:
       cpu: 500m

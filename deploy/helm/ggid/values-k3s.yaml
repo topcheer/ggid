@@ -45,7 +45,7 @@ identity:
   enabled: true
   image: {repository: ggid/identity, tag: "latest", pullPolicy: Always}
   replicaCount: 1
-  service: {type: ClusterIP, httpPort: 8080, grpcPort: 50051}
+  service: {type: ClusterIP, httpPort: 8080, grpcPort: 9090}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 auth:

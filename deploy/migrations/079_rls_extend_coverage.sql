@@ -1,4 +1,5 @@
--- 047_rls_extend_coverage.sql
+-- 079_rls_extend_coverage.sql
+-- (renumbered from 047: 047_api_keys.sql already owns version 47)
 -- Extend Row-Level Security to remaining tenant-scoped tables.
 -- These tables were missing RLS policies in migrations 01 and 036.
 
@@ -34,4 +35,4 @@ BEGIN
     END LOOP;
 END $$;
 
-COMMENT ON SCHEMA public IS 'RLS extended to credentials, teams, departments, etc. via migration 047';
+COMMENT ON SCHEMA public IS 'RLS extended to credentials, teams, departments, etc. via migration 079';

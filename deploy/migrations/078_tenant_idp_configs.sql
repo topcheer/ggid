@@ -1,4 +1,6 @@
--- Migration 046: tenant_idp_configs
+-- Migration 078: tenant_idp_configs
+-- (renumbered from 046: 046_alert_rules_db.sql already owns version 46 and
+--  version-keyed runners skipped this file)
 -- Table for per-tenant IdP (Identity Provider) configurations.
 -- Used by social login (R1-02) to store Google/GitHub/etc OAuth client configs.
 -- Schema matches social_handler.go query: SELECT config_json FROM tenant_idp_configs
@@ -20,5 +22,5 @@ CREATE TABLE IF NOT EXISTS tenant_idp_configs (
     UNIQUE(tenant_id, name)
 );
 
-CREATE INDEX idx_idp_configs_tenant ON tenant_idp_configs(tenant_id);
-CREATE INDEX idx_idp_configs_lookup ON tenant_idp_configs(tenant_id, idp_type, name, enabled);
+CREATE INDEX IF NOT EXISTS idx_idp_configs_tenant ON tenant_idp_configs(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_idp_configs_lookup ON tenant_idp_configs(tenant_id, idp_type, name, enabled);

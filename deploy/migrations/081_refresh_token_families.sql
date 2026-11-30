@@ -1,4 +1,4 @@
--- 044: Task-E — refresh token rotation families (RFC 6749 §10.4)
+-- 081: Task-E — refresh token rotation families (RFC 6749 §10.4)
 -- Adds family_id to oidc_refresh_tokens so reuse detection can revoke
 -- exactly one token family instead of the client's entire token set.
 

@@ -12,6 +12,11 @@ generatorOptions:
 configMapGenerator:
   - name: ggid-migrations
     files:
+      - migrations/001_all_up.sql
+      - migrations/002_add_webauthn_backup_flags.sql
+      - migrations/003_audit_hash_chain.sql
+      - migrations/004_trust_store.sql
+      - migrations/005_webauthn_credentials.sql
       - migrations/010_itdr.sql
       - migrations/011_iga_campaigns.sql
       - migrations/012_iga_campaign_items.sql
@@ -22,7 +27,6 @@ configMapGenerator:
       - migrations/017_jml_rules.sql
       - migrations/018_data_governance.sql
       - migrations/019_protected_apps.sql
-      - migrations/001_all_up.sql
       - migrations/020_device_posture.sql
       - migrations/022_federation_entities.sql
       - migrations/023_dlp_policies.sql
@@ -32,7 +36,6 @@ configMapGenerator:
       - migrations/027_wasm_plugins.sql
       - migrations/028_memory_map_batch4.sql
       - migrations/029_consent_management.sql
-      - migrations/002_add_webauthn_backup_flags.sql
       - migrations/030_batch5_policy_identity_maps.sql
       - migrations/031_batch5c_oauth_maps.sql
       - migrations/032_unified_pdp.sql
@@ -43,22 +46,16 @@ configMapGenerator:
       - migrations/037_verification_tokens.sql
       - migrations/038_compliance_mappings.sql
       - migrations/039_role_route_permissions.sql
-      - migrations/003_audit_hash_chain.sql
       - migrations/040_impersonation_consent.sql
       - migrations/041_sys_config.sql
       - migrations/042_dynamic_rbac_seeds.sql
       - migrations/043_audit_worm.sql
       - migrations/044_encrypt_totp_secrets.sql
-      - migrations/044_refresh_token_families.sql
       - migrations/045_audit_hash_versioning.sql
       - migrations/046_alert_rules_db.sql
-      - migrations/046_tenant_idp_configs.sql
       - migrations/047_api_keys.sql
-      - migrations/047_rls_extend_coverage.sql
-      - migrations/047_zt_posture_history.sql
       - migrations/048_api_usage_metering.sql
       - migrations/049_geofence_tenant_rules.sql
-      - migrations/004_trust_store.sql
       - migrations/050_missing_feature_tables.sql
       - migrations/051_oidc_refresh_tokens_index.sql
       - migrations/052_fix_oidc_refresh_tokens_index.sql
@@ -66,4 +63,29 @@ configMapGenerator:
       - migrations/054_saml_sp_registry.sql
       - migrations/055_saml_sp_constraints.sql
       - migrations/056_refresh_session_link.sql
-      - migrations/005_webauthn_credentials.sql
+      - migrations/057_verify_rls_coverage.sql
+      - migrations/058_oauth_native_revocation.sql
+      - migrations/059_mfa_last_used_code.sql
+      - migrations/060_rls_integrity.sql
+      - migrations/061_rls_policy_native.sql
+      - migrations/062_lower_expr_indexes.sql
+      - migrations/063_totp_last_used_step.sql
+      - migrations/064_users_tenant_created_idx.sql
+      - migrations/065_webhook_endpoints_tenant.sql
+      - migrations/066_device_trusts_json_columns.sql
+      - migrations/067_list_sort_composites.sql
+      - migrations/068_dept_team_tenant.sql
+      - migrations/069_org_role_bindings.sql
+      - migrations/070_nhi_tenant_created_idx.sql
+      - migrations/071_compliance_schedules_tenant.sql
+      - migrations/072_webhook_deliveries_shape_completion.sql
+      - migrations/073_memberships_scope_unique.sql
+      - migrations/074_key_rotation_unique_active.sql
+      - migrations/075_tenant_branding_columns.sql
+      - migrations/076_audit_events_created_at_idx.sql
+      - migrations/077_permissions_level.sql
+      - migrations/078_tenant_idp_configs.sql
+      - migrations/079_rls_extend_coverage.sql
+      - migrations/080_zt_posture_history.sql
+      - migrations/081_refresh_token_families.sql
+      - migrations/082_users_search_trgm_completion.sql
