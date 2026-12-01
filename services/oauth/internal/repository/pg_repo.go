@@ -304,7 +304,7 @@ func (r *pgClientRepo) DeleteClient(ctx context.Context, tenantID uuid.UUID, cli
 	// Use the resolved UUID id, not the gcid_xxx string.
 	cleanupTables := []struct{ name, sql string }{
 		{"refresh_tokens", `UPDATE refresh_tokens SET revoked_at = now() WHERE tenant_id = $1 AND client_id = $2 AND revoked_at IS NULL`},
-		{"oidc_refresh_tokens", `UPDATE oidc_refresh_tokens SET revoked_at = now() WHERE tenant_id = $1 AND client_id = $2 AND revoked_at IS NULL`},
+		{"oidc_refresh_tokens", `UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND client_id = $2 AND revoked = false`},
 		{"oauth_authorization_codes", `DELETE FROM oauth_authorization_codes WHERE tenant_id = $1 AND client_id = $2`},
 		{"oidc_id_tokens", `DELETE FROM oidc_id_tokens WHERE tenant_id = $1 AND client_id = $2`},
 	}

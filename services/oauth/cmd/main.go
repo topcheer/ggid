@@ -184,9 +184,12 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 			return
 		case <-ticker.C:
 			// Delete expired/revoked refresh tokens (keep 7 days for audit).
+			// auth.refresh_tokens (001_all_up.sql) records revocation as revoked_at
+			// TIMESTAMPTZ (NULL = live); it has no "revoked" boolean.
 			if tag, err := pool.Exec(ctx, `
 				DELETE FROM refresh_tokens
-				WHERE (expires_at < NOW() OR (revoked = true AND revoked_at < NOW() - INTERVAL '7 days'))
+				WHERE expires_at < NOW()
+				   OR (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired/revoked refresh tokens", tag.RowsAffected())
 			} else {
@@ -208,12 +211,16 @@ func startTokenCleanup(ctx context.Context, dbURL string) {
 			} else {
 				log.Printf("cleanup: exec failed (will retry next tick): %v", err)
 			}
-			// Delete revoked OIDC refresh tokens after 7-day retention window,
-			// and expired tokens after 30 days. Keeps revoked_at for forensics.
+			// Delete revoked OIDC refresh tokens 7 days after they stop being
+			// valid, and every other token 30 days after expiry (forensics window).
+			// 058 schema: oidc_refresh_tokens has revoked BOOLEAN and no revoked_at,
+			// so retention is anchored on expires_at. created_at is deliberately not
+			// used: some live rows carry the Go zero time (0001-01-01) and would
+			// otherwise be purged while still valid.
 			if tag, err := pool.Exec(ctx, `
 				DELETE FROM oidc_refresh_tokens
-				WHERE (revoked = true AND revoked_at < NOW() - INTERVAL '7 days')
-				OR created_at < NOW() - INTERVAL '30 days'
+				WHERE expires_at < NOW() - INTERVAL '30 days'
+				   OR (revoked = true AND expires_at < NOW() - INTERVAL '7 days')
 			`); err == nil {
 				log.Printf("cleanup: deleted %d expired/revoked oidc_refresh_tokens", tag.RowsAffected())
 			} else {
