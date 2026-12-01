@@ -91,6 +91,36 @@ func UserOwnedTableNames() []string {
 	return out
 }
 
+// WipeTable is one ordered statement of the tenant-wipe tail.
+type WipeTable struct {
+	Name string
+	SQL  string
+}
+
+// TenantWipeTables is the ordered tail of the tenant wipe (tenant_handlers.go
+// deleteTenant): everything that is not a user-owned table. It lives here,
+// next to UserOwnedTables, so TestTenantWipeTables_SchemaGuard can check every
+// predicate column against the migration DDL.
+//
+// (#HIGH-1 retest 2026-12-01) the hand-written copy in the handler claimed
+// user_external_identities has a tenant_id column; it has none
+// (001_all_up.sql:318), so every live DELETE /tenants/{id} failed with 42703
+// after the user cascade was already fixed. Same bug class, second copy.
+//
+// ORDER MATTERS: entries that resolve through users / roles
+// (user_external_identities, role_permissions) must run before the users and
+// roles rows they select from are deleted; `users` is deliberately after both.
+var TenantWipeTables = []WipeTable{
+	{Name: "oauth_clients", SQL: "DELETE FROM oauth_clients WHERE tenant_id = $1::uuid"},
+	{Name: "role_permissions", SQL: "DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE tenant_id = $1::uuid)"}, // no tenant_id (001:149)
+	{Name: "audit_events", SQL: "DELETE FROM audit_events WHERE tenant_id = $1::uuid"},
+	{Name: "roles", SQL: "DELETE FROM roles WHERE tenant_id = $1::uuid"},
+	{Name: "user_external_identities", SQL: "DELETE FROM user_external_identities WHERE user_id IN (SELECT id FROM users WHERE tenant_id = $1::uuid)"}, // no tenant_id (001:318)
+	{Name: "users", SQL: "DELETE FROM users WHERE tenant_id = $1::uuid"},
+	{Name: "conditional_access_store", SQL: "DELETE FROM conditional_access_store WHERE tenant_id = $1::uuid"},
+	{Name: "tenant_branding", SQL: "DELETE FROM tenant_branding WHERE tenant_id = $1::uuid"},
+}
+
 // ownedTableByName is a test/diagnostic helper.
 func ownedTableByName(name string) (OwnedTable, bool) {
 	for _, t := range UserOwnedTables {

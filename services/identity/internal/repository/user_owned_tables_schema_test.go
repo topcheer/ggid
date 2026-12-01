@@ -47,6 +47,10 @@ func ddlSources(t *testing.T) []string {
 
 var sqlIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
 
+// subSelectRe matches `IN (SELECT <col> FROM <table> WHERE <col>` in a wipe
+// statement: group 1 = base table, group 2 = the column it filters on.
+var subSelectRe = regexp.MustCompile(`(?i)\(\s*SELECT\s+[A-Za-z_][A-Za-z0-9_]*\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)\s+WHERE\s+([A-Za-z_][A-Za-z0-9_]*)`)
+
 // stripSQLComments removes `-- ...` line comments (they can carry unbalanced
 // parentheses or column-like words).
 func stripSQLComments(src string) string {
@@ -76,12 +80,8 @@ func tableColumns(srcs []string, table string) (map[string]bool, bool) {
 			found = true
 			// m[1] is just past the opening '(' - start there so depth accounting
 			// begins at 1 and nested calls like gen_random_uuid() do not close it.
-			for _, line := range strings.Split(parenBody(src[m[1]-1:]), "\n") {
-				line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ","))
-				if line == "" {
-					continue
-				}
-				name := sqlIdentRe.FindString(line)
+			for _, item := range splitTopLevel(parenBody(src[m[1]-1:])) {
+				name := sqlIdentRe.FindString(strings.TrimSpace(item))
 				switch strings.ToUpper(name) {
 				case "", "PRIMARY", "UNIQUE", "FOREIGN", "CONSTRAINT", "CHECK", "EXCLUDE", "LIKE":
 					continue
@@ -97,6 +97,33 @@ func tableColumns(srcs []string, table string) (map[string]bool, bool) {
 		}
 	}
 	return cols, found
+}
+
+// splitTopLevel splits a CREATE TABLE body on commas that are not inside
+// parentheses or single quotes, so `id TEXT PRIMARY KEY, tenant_id UUID,` on
+// one line yields two column definitions (026_policy_memory_maps.sql style).
+func splitTopLevel(s string) []string {
+	out := []string{}
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			for i+1 < len(s) && s[i+1] != '\'' {
+				i++
+			}
+			i++
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
 }
 
 // parenBody returns the text between the opening '(' at s[0] and its match.
@@ -136,6 +163,71 @@ func TestUserOwnedTables_SchemaGuard(t *testing.T) {
 				t.Fatalf("%s: HasTenantID=%v but schema tenant_id present=%v - update the OwnedTable entry (columns: %v)", tbl.Name, tbl.HasTenantID, has, keys(cols))
 			}
 		})
+	}
+}
+
+// TestTenantWipeTables_SchemaGuard covers the tenant-wipe tail with the same
+// DDL check as TestUserOwnedTables_SchemaGuard. The first column named after
+// WHERE is the one the predicate filters on; a statement whose column the
+// schema lacks is exactly the 42703 that broke every DELETE /tenants/{id}
+// (user_external_identities has no tenant_id).
+func TestTenantWipeTables_SchemaGuard(t *testing.T) {
+	srcs := ddlSources(t)
+	whereCol := regexp.MustCompile(`(?i)\bWHERE\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	seen := map[string]bool{}
+	for _, wt := range TenantWipeTables {
+		t.Run(wt.Name, func(t *testing.T) {
+			if seen[wt.Name] {
+				t.Fatalf("TenantWipeTables lists %q twice", wt.Name)
+			}
+			seen[wt.Name] = true
+			cols, found := tableColumns(srcs, wt.Name)
+			if !found {
+				t.Fatalf("TenantWipeTables entry %q has no CREATE TABLE in deploy/migrations: the wipe would 42703 and abort", wt.Name)
+			}
+			if !strings.HasPrefix(wt.SQL, "DELETE FROM "+wt.Name+" WHERE ") {
+				t.Fatalf("%s: SQL %q must be `DELETE FROM <name> WHERE ...` so Name and the statement cannot drift apart", wt.Name, wt.SQL)
+			}
+			m := whereCol.FindStringSubmatch(wt.SQL)
+			if m == nil {
+				t.Fatalf("%s: no `WHERE <column>` in %q", wt.Name, wt.SQL)
+			}
+			if !cols[strings.ToLower(m[1])] {
+				t.Fatalf("%s: predicate filters on %s but the schema has no such column (columns: %v)", wt.Name, m[1], keys(cols))
+			}
+			// `IN (SELECT id FROM <base> WHERE <col> ...)`: the subselect's own
+			// table and column must exist too (user_external_identities resolves
+			// through users.tenant_id, role_permissions through roles.tenant_id).
+			for _, sub := range subSelectRe.FindAllStringSubmatch(wt.SQL, -1) {
+				bcols, bfound := tableColumns(srcs, sub[1])
+				if !bfound {
+					t.Fatalf("%s: subselect FROM %s but no CREATE TABLE for it in the DDL sources", wt.Name, sub[1])
+				}
+				if !bcols[strings.ToLower(sub[2])] {
+					t.Fatalf("%s: subselect filters %s on %s but that table has no such column (columns: %v)", wt.Name, sub[1], sub[2], keys(bcols))
+				}
+			}
+		})
+	}
+	// `users` and `roles` must come after every entry that selects through them.
+	pos := map[string]int{}
+	for i, wt := range TenantWipeTables {
+		pos[wt.Name] = i
+	}
+	for _, dep := range []struct{ dependent, base string }{
+		{"user_external_identities", "users"},
+		{"role_permissions", "roles"},
+	} {
+		if pos[dep.dependent] > pos[dep.base] {
+			t.Errorf("TenantWipeTables order: %s (idx %d) must run before %s (idx %d) is deleted", dep.dependent, pos[dep.dependent], dep.base, pos[dep.base])
+		}
+	}
+	// Every user-owned table is wiped ahead of the tail, so the whole prefix is
+	// ahead of `users` - nothing in the tail may be user-scoped-only.
+	for _, ot := range UserOwnedTables {
+		if seen[ot.Name] {
+			t.Errorf("%s is in both UserOwnedTables and TenantWipeTables", ot.Name)
+		}
 	}
 }
 

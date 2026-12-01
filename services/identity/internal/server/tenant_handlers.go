@@ -795,28 +795,25 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 	// user_emails have no tenant_id column: they are wiped through the
 	// tenant's users instead, so this prefix MUST run before `users` is
 	// deleted below (it does - the list order is preserved).
-	tenantTables := make([]struct{ name, sql string }, 0, len(repository.UserOwnedTables)+8)
+	tenantTables := make([]repository.WipeTable, 0, len(repository.UserOwnedTables)+len(repository.TenantWipeTables))
 	for _, t := range repository.UserOwnedTables {
-		tenantTables = append(tenantTables, struct{ name, sql string }{t.Name, t.DeleteByTenantSQL()})
+		tenantTables = append(tenantTables, repository.WipeTable{Name: t.Name, SQL: t.DeleteByTenantSQL()})
 	}
-	tenantTables = append(tenantTables, []struct{ name, sql string }{
-		{"oauth_clients", `DELETE FROM oauth_clients WHERE tenant_id = $1::uuid`},
-		{"role_permissions", `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE tenant_id = $1::uuid)`},
-		{"audit_events", `DELETE FROM audit_events WHERE tenant_id = $1::uuid`},
-		{"roles", `DELETE FROM roles WHERE tenant_id = $1::uuid`},
-		{"user_external_identities", `DELETE FROM user_external_identities WHERE tenant_id = $1::uuid`},
-		{"users", `DELETE FROM users WHERE tenant_id = $1::uuid`},
-		{"conditional_access_store", `DELETE FROM conditional_access_store WHERE tenant_id = $1::uuid`},
-		{"tenant_branding", `DELETE FROM tenant_branding WHERE tenant_id = $1::uuid`},
-	}...)
+	// (#HIGH-1 retest 2026-12-01) the tail used to be a hand-written copy here
+	// whose user_external_identities entry claimed a tenant_id column. It has
+	// none (001_all_up.sql:318), so the live wipe died on 42703 AFTER the
+	// UserOwnedTables fix and every DELETE /tenants/{id} still returned 500.
+	// The tail now lives next to UserOwnedTables and is covered by the same
+	// DDL guard (TestTenantWipeTables_SchemaGuard).
+	tenantTables = append(tenantTables, repository.TenantWipeTables...)
 	for _, t := range tenantTables {
-		if _, err := tx.Exec(r.Context(), t.sql, tenantUUID); err != nil {
+		if _, err := tx.Exec(r.Context(), t.SQL, tenantUUID); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
 				// table genuinely absent in this deployment - safe to skip
 				continue
 			}
-			slog.Error("tenant delete: cleanup failed", "table", t.name, "tenant", tenantUUID, "error", err)
+			slog.Error("tenant delete: cleanup failed", "table", t.Name, "tenant", tenantUUID, "error", err)
 			tx.Rollback(r.Context())
 			// (#HIGH-1) generic body - the table name is in the server log only
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed"})
