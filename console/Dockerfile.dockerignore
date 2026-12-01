@@ -1,0 +1,13 @@
+# BuildKit per-Dockerfile ignore (context = repo root, -f console/Dockerfile).
+# Keeps host-installed (darwin/arm64) node_modules and local build output out of
+# the image build so the linux/amd64 stage stays clean and the context stays small.
+console/node_modules
+console/.next
+console/out
+console/test-results
+console/playwright-report
+console/.env.local
+console/tsconfig.tsbuildinfo
+sdk/react/node_modules
+sdk/react/dist
+**/.git
