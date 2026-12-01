@@ -774,6 +774,16 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 		return
 	}
 
+	// (#HIGH-1) users, user_emails, oauth_clients, mfa_devices, ... carry
+	// FORCE ROW LEVEL SECURITY (001/036). Without the tenant GUC every policy
+	// evaluates to NULL and the wipe would delete zero rows silently. Scope
+	// the transaction to the tenant being wiped (set_config local = tx-only).
+	if _, err := tx.Exec(r.Context(), "SELECT set_config('app.tenant_id', $1, true)", tenantUUID); err != nil {
+		slog.Error("tenant delete: failed to set tenant RLS context", "tenant", tenantUUID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed"})
+		return
+	}
+
 	// Delete all tenant-scoped data
 	// (#379 R187 sa-128/sa-130) the user-owned prefix derives from
 	// repository.UserOwnedTables - this copy previously missed
@@ -781,9 +791,13 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 	// token rows) and swallowed EVERY per-table error with `continue`,
 	// so lock/RLS denials silently skipped cleanup. Now only a genuinely
 	// missing table (42P01) is skippable; everything else fails the wipe.
+	// (#HIGH-1) user_roles / password_history / email_verification_tokens /
+	// user_emails have no tenant_id column: they are wiped through the
+	// tenant's users instead, so this prefix MUST run before `users` is
+	// deleted below (it does - the list order is preserved).
 	tenantTables := make([]struct{ name, sql string }, 0, len(repository.UserOwnedTables)+8)
-	for _, name := range repository.UserOwnedTables {
-		tenantTables = append(tenantTables, struct{ name, sql string }{name, "DELETE FROM " + name + " WHERE tenant_id = $1::uuid"})
+	for _, t := range repository.UserOwnedTables {
+		tenantTables = append(tenantTables, struct{ name, sql string }{t.Name, t.DeleteByTenantSQL()})
 	}
 	tenantTables = append(tenantTables, []struct{ name, sql string }{
 		{"oauth_clients", `DELETE FROM oauth_clients WHERE tenant_id = $1::uuid`},
@@ -802,9 +816,10 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 				// table genuinely absent in this deployment - safe to skip
 				continue
 			}
-			slog.Error("tenant delete: cleanup failed", "table", t.name, "error", err)
+			slog.Error("tenant delete: cleanup failed", "table", t.name, "tenant", tenantUUID, "error", err)
 			tx.Rollback(r.Context())
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed for " + t.name})
+			// (#HIGH-1) generic body - the table name is in the server log only
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed"})
 			return
 		}
 	}

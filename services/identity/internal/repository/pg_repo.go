@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -284,9 +285,14 @@ func (r *pgRepo) DeleteUser(ctx context.Context, tenantID, id uuid.UUID) error {
 	// These tables lack ON DELETE CASCADE FK constraints, so we clean them
 	// explicitly within the same transaction to prevent security-relevant
 	// orphan data (password hashes, permission bindings) from persisting.
-	for _, name := range UserOwnedTables {
-		if _, err := tx.Exec(ctx, "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", id, tenantID); err != nil {
-			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cascade cleanup "+name, err)
+	// (#HIGH-1) The predicate shape comes from OwnedTable: four members have
+	// no tenant_id column and the old blanket `AND tenant_id = $2` aborted
+	// the tx with 42703. The table name and driver error stay in the server
+	// log; the client gets a generic message (no schema leak).
+	for _, t := range UserOwnedTables {
+		if _, err := tx.Exec(ctx, t.DeleteByUserSQL(), t.UserArgs(id, tenantID)...); err != nil {
+			slog.Error("DeleteUser: cascade cleanup failed", "table", t.Name, "user_id", id, "tenant_id", tenantID, "error", err)
+			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cleanup failed", err)
 		}
 	}
 
