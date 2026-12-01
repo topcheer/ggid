@@ -3,9 +3,9 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -134,14 +134,19 @@ func (gw *Gateway) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Determine initialization state: check if any tenant exists in DB.
+	// Determine initialization state from the (#323 R136) criterion: a
+	// tenant exists AND an admin holds a granted admin role. The flag is
+	// only a positive cache of that criterion (set here or when a bootstrap
+	// completes). It previously also cached "a tenant exists" via
+	// firstTenantID, which reported a tenant with zero granted admins as
+	// initialized - and the same flag then 409-locked bootstrap. A probe
+	// error keeps the cached value (never upgrades false -> true).
 	quickstartMu.RLock()
 	initialized := quickstartInitialized
 	quickstartMu.RUnlock()
 	if !initialized {
-		// Direct DB check: if tenants table is empty, system is not initialized.
-		tenantID := gw.firstTenantID()
-		if tenantID != "" {
+		tenantCount, grantedAdmins, err := gw.bootstrapDBState(r.Context())
+		if err == nil && tenantCount > 0 && grantedAdmins > 0 {
 			initialized = true
 			quickstartMu.Lock()
 			quickstartInitialized = true
@@ -191,43 +196,41 @@ func (gw *Gateway) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // ensure strings import is used.
-var _ = strings.Contains
+var (
+	errBootstrapDBUnreachable = errors.New("bootstrap state: database unreachable")
+	errBootstrapDBUnreadable  = errors.New("bootstrap state: database unreadable")
+)
 
-// firstTenantID returns the first tenant UUID from the DB (for init probing).
-// Returns empty string if no tenant exists or DB is unavailable.
-func (gw *Gateway) firstTenantID() string {
-	if gw.cfg == nil {
-		return ""
+// bootstrapDBState probes the (#323 R136) initialization criterion from the
+// database: initialized = a tenant exists AND an admin holds a granted admin
+// role. A tenant with ZERO granted admins is an INCOMPLETE bootstrap (e.g.
+// register succeeded then the provisioning tx failed/rolled back) and must
+// not be reported as initialized. An empty DSN counts as unreachable.
+// Callers treat any error as "unknown" and fail closed; the sentinels let
+// the bootstrap handler keep its distinct unreachable/unreadable diagnostics.
+func (gw *Gateway) bootstrapDBState(ctx context.Context) (tenantCount, grantedAdmins int, err error) {
+	var dbURL string
+	if gw.cfg != nil {
+		dbURL = gw.cfg.DatabaseURL
 	}
-	dbURL := gw.cfg.DatabaseURL
 	if dbURL == "" {
-		return ""
+		return 0, 0, errBootstrapDBUnreachable
 	}
-	// Cache the tenant ID to avoid connecting on every request.
-	gw.mu.RLock()
-	cached := gw.cachedTenantID
-	gw.mu.RUnlock()
-	if cached != "" {
-		return cached
-	}
-
-	// Use a short timeout to avoid connection exhaustion under load.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// Short timeout so an unauthenticated /system/status probe cannot pin
+	// connections on a slow DB (same bound the old tenant probe used).
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	conn, err := pgx.Connect(ctx, dbURL)
 	if err != nil {
-		return ""
+		return 0, 0, fmt.Errorf("%w: %v", errBootstrapDBUnreachable, err)
 	}
 	defer conn.Close(ctx)
-	var id string
-	_ = conn.QueryRow(ctx,
-		`SELECT id::text FROM tenants ORDER BY created_at LIMIT 1`).Scan(&id)
-
-	if id != "" {
-		gw.mu.Lock()
-		gw.cachedTenantID = id
-		gw.mu.Unlock()
+	if err := conn.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM tenants),
+		        (SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		          WHERE r.key IN ('platform:admin','tenant:admin'))`).Scan(&tenantCount, &grantedAdmins); err != nil {
+		return 0, 0, fmt.Errorf("%w: %v", errBootstrapDBUnreadable, err)
 	}
-	return id
+	return tenantCount, grantedAdmins, nil
 }

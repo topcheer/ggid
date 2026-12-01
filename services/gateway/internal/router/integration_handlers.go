@@ -257,7 +257,9 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Security: block bootstrap if system is already initialized.
-	// Check both in-memory flag (fast path) and DB (survives restart).
+	// The DB check below is the single authoritative test (#323 R136: a
+	// tenant AND a granted admin); the in-memory flag is not consulted for
+	// the 409 (see the note after the mutex).
 	// (#111 R47) serialize the WHOLE flow: the flag was read without the
 	// mutex (data race) and two concurrent POSTs both passed the DB
 	// check, creating duplicate tenants/admins. Holding quickstartMu
@@ -286,10 +288,14 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 
 	quickstartMu.Lock()
 	defer quickstartMu.Unlock()
-	if quickstartInitialized {
-		writeGatewayJSONError(w, r, http.StatusConflict, "System is already initialized. Use admin login to create new tenants via /api/v1/tenants.")
-		return
-	}
+	// (#323 R136 follow-up) no in-memory fast path. quickstartInitialized is
+	// only a positive cache (set when the DB criterion held once, or when a
+	// bootstrap completes) and is never invalidated when the last granted
+	// admin is later deleted, so it kept 409-locking this resume path until
+	// the process restarted - the unrecoverable lockout R136 closes,
+	// observed on the cluster (tenant=1, users=0, every bootstrap 409).
+	// The DB check below runs on every call; it is fail-closed and the
+	// endpoint is loopback/token gated, so the cost is bounded.
 
 	// Validate request body fields BEFORE DB check (so missing fields return 400, not 503)
 	var req BootstrapRequest
@@ -345,21 +351,16 @@ func (gw *Gateway) handleSystemBootstrap(w http.ResponseWriter, r *http.Request)
 	// unauthenticated caller could then resolve an existing tenant and
 	// register an attacker user with platform:admin while the DB was
 	// flapping. An unreachable or unreadable DB now refuses bootstrap.
-	conn, err := pgx.Connect(r.Context(), dbURL)
-	if err != nil {
-		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database unreachable; bootstrap refused")
+	tenantCount, grantedAdmins, stateErr := gw.bootstrapDBState(r.Context())
+	if stateErr != nil {
+		slog.Warn("bootstrap: DB state probe failed; refusing (fail-closed)", "error", stateErr)
+		msg := "database unreachable; bootstrap refused"
+		if errors.Is(stateErr, errBootstrapDBUnreadable) {
+			msg = "database unreadable; bootstrap refused"
+		}
+		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, msg)
 		return
 	}
-	var tenantCount, grantedAdmins int
-	if err := conn.QueryRow(r.Context(),
-		`SELECT (SELECT count(*) FROM tenants),
-		        (SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-		          WHERE r.key IN ('platform:admin','tenant:admin'))`).Scan(&tenantCount, &grantedAdmins); err != nil {
-		conn.Close(r.Context())
-		writeGatewayJSONError(w, r, http.StatusServiceUnavailable, "database unreadable; bootstrap refused")
-		return
-	}
-	conn.Close(r.Context())
 	// (#323 R136) initialized = a tenant exists AND an admin holds a granted
 	// role. A tenant with ZERO granted admins is an INCOMPLETE bootstrap
 	// (e.g. register succeeded then the provisioning tx failed/rolled back) -
