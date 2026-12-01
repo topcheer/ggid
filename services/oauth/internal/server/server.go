@@ -1014,12 +1014,15 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		switch grantType {
 		case "authorization_code":
-			// SECURITY (RFC 6749 §10.12): Validate state parameter for CSRF protection.
-			// State is MANDATORY when sent with /authorize -- empty state in token
-			// request means the client didn't send one, which we allow only if the
-			// original /authorize request also didn't include state.
-			stateParam := r.FormValue("state")
-			if !oauthSvc.ValidateState(clientID, stateParam) {
+			// SECURITY (RFC 6749 §10.12): CSRF protection via `state` is the CLIENT's
+			// responsibility -- the server echoes state back in the authorize redirect
+			// and the client compares it before exchanging the code. RFC 6749 §4.1.3
+			// defines NO `state` parameter on the token endpoint, so standard clients
+			// (the console's /auth/callback page, OIDC libraries, MCP clients) never
+			// send it here and MUST NOT be rejected for omitting it. A missing state
+			// here is therefore the normal case. If a client does echo state, it must
+			// match the one-time value stored at /authorize (replay hardening).
+			if stateParam := r.FormValue("state"); stateParam != "" && !oauthSvc.ValidateState(clientID, stateParam) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error":             "invalid_state",
 					"error_description": "state parameter validation failed",
