@@ -336,6 +336,16 @@ func (c *HTTPIdentityClient) CreateUserFromSocial(ctx context.Context, tenantID 
 	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", tenantID.String())
+	// (#448 R236) identity gates POST /api/v1/users behind
+	// sbHasAdminScope(X-Scopes) - the hardening closed the open-registration
+	// hole but also rejected THIS caller: the auth service is the owner of
+	// the registration policy (domain allowlist, captcha, password policy,
+	// LDAP/social JIT) and provisions on the caller's behalf after its own
+	// checks, so it asserts tenant-admin authority over the target tenant.
+	// The header is covered by the R163 HMAC payload (internalSignedTransport
+	// signs after it is set), so only a holder of the internal secret can
+	// mint it - the same trust model the gateway uses for admin relays.
+	req.Header.Set("X-Scopes", "tenant:admin")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("identity service unreachable: %w", err)
