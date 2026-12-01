@@ -471,7 +471,7 @@ func (r *pgIDTokenRepo) RevokeAllRefreshTokens(ctx context.Context, tenantID, cl
 func (r *pgIDTokenRepo) StoreRefreshToken(ctx context.Context, record *domain.RefreshTokenRecord) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO oidc_refresh_tokens (id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, created_at, family_id, session_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, false, false, $8, NULLIF($9, ''), NULLIF($10, '00000000-0000-0000-0000-000000000000'))`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, false, false, $8, NULLIF($9, ''), NULLIF($10::uuid, '00000000-0000-0000-0000-000000000000'::uuid))`,
 		record.ID, record.TenantID, record.UserID, record.ClientID, record.TokenHash,
 		strings.Join(record.Scope, " "), record.ExpiresAt, record.CreatedAt, record.FamilyID, record.SessionID)
 	if err != nil {
