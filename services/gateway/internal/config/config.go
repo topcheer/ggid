@@ -42,14 +42,20 @@ type Config struct {
 	// pentest 2026-12 S2-5 retest): a public ingress that SNATs the client
 	// before the gateway makes forwarded public requests look like in-cluster
 	// callers, so exposure must be an explicit operator decision.
-	MetricsExpose   bool                   `yaml:"metrics_expose"`
-	RouteConfigs    map[string]RouteConfig `yaml:"route_configs"` // per-route advanced config
-	ReadTimeout     time.Duration          `yaml:"read_timeout"`
-	WriteTimeout    time.Duration          `yaml:"write_timeout"`
-	IdleTimeout     time.Duration          `yaml:"idle_timeout"`
-	UpstreamTimeout time.Duration          `yaml:"upstream_timeout"`
-	MaxBodySize     int64                  `yaml:"max_body_size"`
-	AllowedHosts    []string               `yaml:"allowed_hosts"`
+	MetricsExpose bool `yaml:"metrics_expose"`
+	// DeepHealthExpose switches the detailed health bodies (/healthz/deep, and
+	// the per-service detail of /healthz/ready) on. Off by default (external
+	// pentest 2026-12 S2-6): they enumerate every backend route the gateway
+	// proxies to. With the flag off the status codes are unchanged and the
+	// bodies are aggregate-only / 404.
+	DeepHealthExpose bool                   `yaml:"deep_health_expose"`
+	RouteConfigs     map[string]RouteConfig `yaml:"route_configs"` // per-route advanced config
+	ReadTimeout      time.Duration          `yaml:"read_timeout"`
+	WriteTimeout     time.Duration          `yaml:"write_timeout"`
+	IdleTimeout      time.Duration          `yaml:"idle_timeout"`
+	UpstreamTimeout  time.Duration          `yaml:"upstream_timeout"`
+	MaxBodySize      int64                  `yaml:"max_body_size"`
+	AllowedHosts     []string               `yaml:"allowed_hosts"`
 }
 
 // Default returns the default gateway configuration.
@@ -83,15 +89,16 @@ func Default() *Config {
 	}
 
 	return &Config{
-		Addr:           ":8080",
-		TrustedProxies: trustedProxies,
-		MetricsExpose:  envBoolDefault("GGID_METRICS_EXPOSE", false),
-		DomainSuffix:   "",
-		JWKSURL:        "", // empty = use local public key
-		JWTIssuer:      "", // empty = accept any issuer (set via env)
-		JWTAudience:    "", // empty = skip audience validation (gateway is the resource server for all clients)
-		PublicKeyPath:  "configs/rsa_public.pem",
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		Addr:             ":8080",
+		TrustedProxies:   trustedProxies,
+		MetricsExpose:    envBoolDefault("GGID_METRICS_EXPOSE", false),
+		DeepHealthExpose: envBoolDefault("GGID_DEEP_HEALTH_EXPOSE", false),
+		DomainSuffix:     "",
+		JWKSURL:          "", // empty = use local public key
+		JWTIssuer:        "", // empty = accept any issuer (set via env)
+		JWTAudience:      "", // empty = skip audience validation (gateway is the resource server for all clients)
+		PublicKeyPath:    "configs/rsa_public.pem",
+		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		Routes: map[string]string{
 			"/api/v1/auth":            envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),
 			"/api/v1/providers":       envOrDefault("AUTH_SERVICE_URL", "http://localhost:9001"),

@@ -200,14 +200,18 @@ func isPrivateNetworkIP(ip net.IP) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
-// metricsCallerIsInCluster decides whether a /metrics request may be served
-// (pentest 2026-12 S2-5). It is satisfied only by a caller that looks like the
-// in-cluster ServiceMonitor: the trusted-proxy-resolved client IP is private
+// callerIsInCluster decides whether an operator-only endpoint (/metrics, the
+// detailed health bodies) may be served (pentest 2026-12 S2-5, S2-6). It is
+// satisfied only by a caller that looks like an in-cluster client (the
+// ServiceMonitor, kubelet): the trusted-proxy-resolved client IP is private
 // AND, when the peer is not a configured trusted proxy, the request carries no
 // forwarding headers (a pod-direct scrape never does; a request relayed by an
 // unrecognised proxy does - covering a misconfigured trusted_proxies list
 // without re-opening the public scrape surface).
-func (gw *Gateway) metricsCallerIsInCluster(r *http.Request) bool {
+// NOTE: a public ingress that SNATs the client before the gateway defeats this
+// heuristic (S2-5 retest), so every endpoint using it is ALSO opt-in and the
+// default (off) is the safe production posture.
+func (gw *Gateway) callerIsInCluster(r *http.Request) bool {
 	if ip := net.ParseIP(rederiveClientIP(r, gw.loadTrustedProxies())); !isPrivateNetworkIP(ip) {
 		return false
 	}
@@ -231,6 +235,27 @@ func (gw *Gateway) metricsExposeEnabled() bool {
 	gw.mu.RLock()
 	defer gw.mu.RUnlock()
 	return gw.cfg.MetricsExpose
+}
+
+// deepHealthExposeEnabled reports whether the detailed health bodies
+// (/healthz/deep, and the per-service detail of /healthz/ready) are switched on
+// at all (GGID_DEEP_HEALTH_EXPOSE=true). Default off (external pentest 2026-12
+// S2-6): the bodies enumerate every backend the gateway proxies to, which is
+// an internal inventory leak when served to the public internet.
+func (gw *Gateway) deepHealthExposeEnabled() bool {
+	if gw.cfg == nil {
+		return false
+	}
+	gw.mu.RLock()
+	defer gw.mu.RUnlock()
+	return gw.cfg.DeepHealthExpose
+}
+
+// detailedHealthAllowed reports whether the caller may see per-service health
+// detail. The aggregated status code is always served (kubelet and external
+// load balancers only need it); only the body is withheld otherwise.
+func (gw *Gateway) detailedHealthAllowed(r *http.Request) bool {
+	return gw.deepHealthExposeEnabled() && gw.callerIsInCluster(r)
 }
 
 // isTrustedProxyPeer reports whether the raw peer address is covered by the
@@ -536,9 +561,18 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Readiness probe (Kubernetes: checks all backends) ---
+	// SECURITY (external pentest 2026-12 S2-6): the readiness body carries the
+	// full per-service map (every backend route + its URL/latency/error). That
+	// is an internal inventory when served to the public internet, so callers
+	// that are not demonstrably in-cluster (and without the operator opt-in)
+	// get the SAME status code with an aggregate-only body; probes keep working.
 	if r.URL.Path == "/healthz/ready" || r.URL.Path == "/readyz" {
 		if gw.healthChecker != nil {
-			gw.healthChecker.ReadyHandler().ServeHTTP(w, r)
+			if gw.detailedHealthAllowed(r) {
+				gw.healthChecker.ReadyHandler().ServeHTTP(w, r)
+			} else {
+				gw.healthChecker.SummaryHandler().ServeHTTP(w, r)
+			}
 		} else {
 			// SECURITY: Fail-closed when healthChecker not configured.
 			// Don't report Ready without backend checks.
@@ -550,7 +584,15 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Deep health check (aggregated from all backends with latency) ---
+	// SECURITY (external pentest 2026-12 S2-6): /healthz/deep is NOT a probe -
+	// it is an operator diagnostic that enumerates every backend route. It is
+	// served only to in-cluster callers with the operator opt-in, and is a
+	// plain 404 for everyone else (same posture as /metrics).
 	if r.URL.Path == "/healthz/deep" {
+		if !gw.detailedHealthAllowed(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if gw.healthChecker != nil {
 			gw.healthChecker.DeepHandler().ServeHTTP(w, r)
 		} else {
@@ -583,7 +625,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// private XFF and passed the caller heuristic. The handler is therefore
 		// opt-in (GGID_METRICS_EXPOSE=true); off by default it is a plain 404
 		// for everyone, and the heuristic still applies once enabled.
-		if !gw.metricsExposeEnabled() || !gw.metricsCallerIsInCluster(r) {
+		if !gw.metricsExposeEnabled() || !gw.callerIsInCluster(r) {
 			http.NotFound(w, r)
 			return
 		}
