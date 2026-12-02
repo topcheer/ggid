@@ -168,20 +168,38 @@ func clientIPFromRequest(r *http.Request) string {
 // trustedProxyCIDRs holds IPs/CIDRs allowed to set X-Forwarded-For.
 // Configured via GGID_TRUSTED_PROXIES (comma-separated). Defaults to
 // loopback and private ranges (common single-proxy deployment).
-var trustedProxies = func() map[string]bool {
-	m := map[string]bool{
-		"127.0.0.1": true, "::1": true,
-	}
-	if extra := os.Getenv("GGID_TRUSTED_PROXIES"); extra != "" {
-		for _, ip := range strings.Split(extra, ",") {
-			ip = strings.TrimSpace(ip)
-			if ip != "" {
-				m[ip] = true
-			}
+var (
+	trustedProxies = map[string]bool{"127.0.0.1": true, "::1": true}
+	// (pentest 2026-12 S2-4) CIDR entries from GGID_TRUSTED_PROXIES. The
+	// exact-IP-only map made the k3s ingress (Traefik, pod IP rotating on
+	// every restart, 10.42.x.x) untrustable by configuration, so the limiter
+	// keyed every public client on the ingress pod's RemoteAddr - one shared
+	// bucket per route for the whole internet (trivial login/register lockout
+	// DoS) and no real per-IP enforcement. Same env var / CIDR semantics as
+	// the router's parseTrustedProxies; bare IPs still use the exact map.
+	trustedProxyNets = parseTrustedProxyNets(os.Getenv("GGID_TRUSTED_PROXIES"))
+)
+
+// parseTrustedProxyNets returns the configured trusted-proxy entries as
+// networks. Bare IPs are promoted to /32 (identical semantics to the
+// router's parseTrustedProxies); invalid entries are skipped, never
+// widening trust.
+func parseTrustedProxyNets(list string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, e := range strings.Split(list, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !strings.Contains(e, "/") {
+			e += "/32"
+		}
+		if _, n, err := net.ParseCIDR(e); err == nil {
+			out = append(out, n)
 		}
 	}
-	return m
-}()
+	return out
+}
 
 func isTrustedProxy(host string) bool {
 	// (#675 R60) the hardcoded private-range blanket trust diverged from the
@@ -190,8 +208,21 @@ func isTrustedProxy(host string) bool {
 	// pod (RemoteAddr always private) could rotate spoofed XFF keys and make
 	// the mounted tenant bucket limiter a no-op while the Director on the
 	// SAME request correctly deemed XFF untrusted. Exact configured entries
-	// (+loopback default) only - untrusted peers key by RemoteAddr (#123 R51).
-	return trustedProxies[host]
+	// (+loopback default) and explicitly configured CIDRs only - untrusted
+	// peers key by RemoteAddr (#123 R51).
+	if trustedProxies[host] {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	for _, n := range trustedProxyNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // isTrustedProxyHost checks if a RemoteAddr (host:port) is from a trusted proxy.
