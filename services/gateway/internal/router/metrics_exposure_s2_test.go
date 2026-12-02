@@ -17,6 +17,7 @@ func newMetricsTestGateway(t *testing.T) *Gateway {
 	cfg := config.Default()
 	cfg.Routes = map[string]string{}
 	cfg.TrustedProxies = []string{"10.42.0.0/16"}
+	cfg.MetricsExpose = true // operator opt-in; see TestMetrics_DisabledByDefault
 	jwks, err := middleware.NewJWKSClient("", testAdminPubPath)
 	if err != nil {
 		t.Fatalf("failed to create JWKS client: %v", err)
@@ -101,6 +102,57 @@ func TestMetrics_OnlyInClusterCallers(t *testing.T) {
 				}
 			} else if strings.Contains(body, "ggid_http") || strings.Contains(body, "path=") {
 				t.Fatalf("refused response must not leak metrics, got %q", body)
+			}
+		})
+	}
+}
+
+// (S2-5 retest, 2026-12) The ggid.dev ingress SNATs the client to a node IP
+// before the gateway, so the live public request arrived as peer=10.42.0.9
+// with a PRIVATE XFF - indistinguishable from the in-cluster-via-ingress
+// case above - and the caller heuristic served it. Exposure must therefore
+// be opt-in: with the default config nobody gets metrics, whichever way the
+// request was forwarded.
+func TestMetrics_DisabledByDefault(t *testing.T) {
+	jwks, err := middleware.NewJWKSClient("", testAdminPubPath)
+	if err != nil {
+		t.Fatalf("failed to create JWKS client: %v", err)
+	}
+	cfg := config.Default()
+	if cfg.MetricsExpose {
+		t.Fatalf("config.Default() must not expose metrics")
+	}
+	cfg.Routes = map[string]string{}
+	cfg.TrustedProxies = []string{"10.42.0.0/16"} // same list as the live deployment
+	gw := New(cfg, jwks)
+	handler := gw.Handler()
+
+	cases := []struct {
+		name       string
+		remoteAddr string
+		headers    map[string]string
+	}{
+		{name: "pod-direct scrape", remoteAddr: "10.42.3.9:54321"},
+		{name: "loopback", remoteAddr: "127.0.0.1:40000"},
+		// Exact shape of the live public request after ingress SNAT.
+		{name: "public client SNATed by ingress (live shape)", remoteAddr: "10.42.0.9:33518", headers: map[string]string{"X-Forwarded-For": "10.42.0.1", "X-Real-Ip": "10.42.0.1"}},
+		{name: "public client with public XFF", remoteAddr: "10.42.0.9:33518", headers: map[string]string{"X-Forwarded-For": "203.0.113.9"}},
+		{name: "public peer, no headers", remoteAddr: "198.51.100.4:40000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("status: got %d want 404 (body: %q)", rr.Code, rr.Body.String())
+			}
+			if body := rr.Body.String(); strings.TrimSpace(body) != "404 page not found" {
+				t.Fatalf("expected stock 404 body, got %q", body)
 			}
 		})
 	}

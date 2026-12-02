@@ -221,6 +221,18 @@ func (gw *Gateway) metricsCallerIsInCluster(r *http.Request) bool {
 	return true
 }
 
+// metricsExposeEnabled reports whether /metrics is switched on at all
+// (GGID_METRICS_EXPOSE=true). Default off: exposure is an explicit operator
+// decision taken only once an in-cluster ServiceMonitor exists.
+func (gw *Gateway) metricsExposeEnabled() bool {
+	if gw.cfg == nil {
+		return false
+	}
+	gw.mu.RLock()
+	defer gw.mu.RUnlock()
+	return gw.cfg.MetricsExpose
+}
+
 // isTrustedProxyPeer reports whether the raw peer address is covered by the
 // configured trusted_proxies list.
 func isTrustedProxyPeer(peer string, trusted []*net.IPNet) bool {
@@ -566,7 +578,12 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Anything that resolved to a public client IP, or that arrived through
 		// an untrusted proxy carrying forwarding headers (misconfigured
 		// trusted_proxies), is refused with a plain 404.
-		if !gw.metricsCallerIsInCluster(r) {
+		// S2-5 retest (2026-12): the ggid.dev ingress SNATs the client to a
+		// node IP before the gateway, so a forwarded PUBLIC request carried a
+		// private XFF and passed the caller heuristic. The handler is therefore
+		// opt-in (GGID_METRICS_EXPOSE=true); off by default it is a plain 404
+		// for everyone, and the heuristic still applies once enabled.
+		if !gw.metricsExposeEnabled() || !gw.metricsCallerIsInCluster(r) {
 			http.NotFound(w, r)
 			return
 		}

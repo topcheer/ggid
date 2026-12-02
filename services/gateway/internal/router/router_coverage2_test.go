@@ -212,6 +212,7 @@ func newTestGateway(t *testing.T) *Gateway {
 	t.Cleanup(mockBackend.Close)
 
 	cfg := config.Default()
+	cfg.MetricsExpose = true // /metrics is opt-in (S2-5 retest); these tests model an in-cluster scrape
 	cfg.Routes = map[string]string{
 		"/api/v1/users": mockBackend.URL,
 		"/api/v1/roles": mockBackend.URL,

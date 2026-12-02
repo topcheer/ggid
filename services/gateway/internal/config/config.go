@@ -4,6 +4,7 @@ package config
 import (
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,7 +37,12 @@ type Config struct {
 	// (#394 R202) reverse-proxy peers (nginx/envoy CIDRs) whose
 	// X-Real-IP we may trust after stripping client-supplied copies.
 	// Empty = trust nobody: the gateway re-injects only the honest peer IP.
-	TrustedProxies  []string               `yaml:"trusted_proxies"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// MetricsExpose switches the /metrics handler on. Off by default (external
+	// pentest 2026-12 S2-5 retest): a public ingress that SNATs the client
+	// before the gateway makes forwarded public requests look like in-cluster
+	// callers, so exposure must be an explicit operator decision.
+	MetricsExpose   bool                   `yaml:"metrics_expose"`
 	RouteConfigs    map[string]RouteConfig `yaml:"route_configs"` // per-route advanced config
 	ReadTimeout     time.Duration          `yaml:"read_timeout"`
 	WriteTimeout    time.Duration          `yaml:"write_timeout"`
@@ -79,6 +85,7 @@ func Default() *Config {
 	return &Config{
 		Addr:           ":8080",
 		TrustedProxies: trustedProxies,
+		MetricsExpose:  envBoolDefault("GGID_METRICS_EXPOSE", false),
 		DomainSuffix:   "",
 		JWKSURL:        "", // empty = use local public key
 		JWTIssuer:      "", // empty = accept any issuer (set via env)
@@ -227,6 +234,22 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envBoolDefault parses a boolean env var (strconv.ParseBool syntax:
+// 1/t/T/true/TRUE/True and 0/f/F/false/FALSE/False); unset or unparsable
+// values yield the fallback.
+func envBoolDefault(key string, fallback bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Printf("[config] %s=%q is not a valid boolean (true/false); using %v", key, v, fallback)
+		return fallback
+	}
+	return b
 }
 
 // LoadFromEnv overrides config from environment variables.
