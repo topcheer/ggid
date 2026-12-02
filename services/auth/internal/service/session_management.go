@@ -167,6 +167,13 @@ func (s *AuthService) ForceLogout(ctx context.Context, tenantID, userID uuid.UUI
 	now := time.Now()
 	count := 0
 	failed := 0
+	// (#s2 F2c / pentest 2026-12-01) sessions whose DB rows + refresh tokens
+	// were actually revoked in this call. The gateway honors ONLY the Redis
+	// JTI blocklist + revoked-before watermark (it never queries the
+	// sessions table), so without step 3 below every access token of a
+	// force-logged-out user stayed valid until natural exp - verified live:
+	// a force-logged-out token still answered /me with 200.
+	var revoked []*domain.Session
 	for _, sess := range sessions {
 		if exceptSessionID != uuid.Nil && sess.ID == exceptSessionID {
 			continue
@@ -196,6 +203,52 @@ func (s *AuthService) ForceLogout(ctx context.Context, tenantID, userID uuid.UUI
 			continue
 		}
 		count++
+		revoked = append(revoked, sess)
+	}
+
+	// 3. (#s2 F2c) Kill the ALREADY-ISSUED access tokens of the revoked
+	// sessions at the gateway. Two modes:
+	//   - no exemption: a per-user revoked-before watermark (same mechanism
+	//     as LogoutAll #957 R58 / SessionRevocationManager #120 R50) - any
+	//     token with iat <= now is rejected, including jtis that never
+	//     persisted (grant_password.go fail-open INSERT).
+	//   - except_session_id ("log out my other devices"): the watermark would
+	//     also kill the kept session's token, so revoke the other sessions'
+	//     jtis individually (score = token exp).
+	if len(revoked) > 0 && s.jtiBlocklist != nil {
+		if exceptSessionID == uuid.Nil {
+			wmTTL := 24 * time.Hour
+			if err := s.jtiBlocklist.SetRevokedBefore(ctx, tenantID.String(), userID.String(), now.UTC(), wmTTL); err != nil {
+				slog.Error("force_logout: revoked-before watermark write failed - access token(s) SURVIVE until exp",
+					"tenant_id", tenantID, "user_id", userID, "error", err)
+				failed++
+			}
+		} else {
+			var pending []string
+			for _, sess := range revoked {
+				if sess.JTI == "" || !sess.TokenExp.After(now) {
+					if sess.JTI == "" {
+						slog.Warn("force_logout: revoked session has no persisted jti - its access token survives until exp",
+							"session_id", sess.ID, "token_exp", sess.TokenExp)
+					}
+					continue
+				}
+				pending = append(pending, sess.JTI)
+			}
+			// All listed sessions share the same access-token TTL; use the
+			// furthest exp so no jti falls out of the ZSET early.
+			latest := now
+			for _, sess := range revoked {
+				if sess.TokenExp.After(latest) {
+					latest = sess.TokenExp
+				}
+			}
+			if err := s.jtiBlocklist.RevokeAll(ctx, pending, latest); err != nil {
+				slog.Error("force_logout: jti blocklist write failed - access token(s) SURVIVE until exp",
+					"tenant_id", tenantID, "user_id", userID, "count", len(pending), "error", err)
+				failed++
+			}
+		}
 	}
 
 	if failed > 0 {
