@@ -31,7 +31,7 @@ func AdminOnly(next http.Handler) http.Handler {
 // fallback when the dynamic RBAC resolver has no data (ADR-dynamic-rbac).
 var defaultAdminPrefixes = []string{
 	"/api/v1/users",                 // User CRUD (except /me which is public-ish)
-	"/api/v1/audit/",                // Audit events
+	"/api/v1/audit",                 // Audit events. No trailing slash: the audit service also mounts handleEvents at the BARE /api/v1/audit (audit http.go), which a "/api/v1/audit/" prefix never matches - any authenticated member could stream tenant-wide audit events (pentest 2026-12-02 S2-1-A). Same anchored match covers /api/v1/audit/* and the bare alias; mirrors the #941 R52 / #761 R497 bare-alias escapes.
 	"/api/v1/policies",              // Policy management
 	"/api/v1/policy/",               // Policy service mounts singular paths (P1 gap)
 	"/api/v1/sod",                   // (#181 R72) SoD bare alias - authoritative gate (AdminOnlyPaths copy landed in 5c5267678; this edit was lost to an atomic multi-edit rollback then)

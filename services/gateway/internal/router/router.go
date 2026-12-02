@@ -1197,7 +1197,7 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 // AdminOnlyPaths are paths that require tenant:admin or platform:admin scope.
 // Exported so middleware package can check if a path is admin-only.
 var AdminOnlyPaths = []string{
-	"/api/v1/users", "/api/v1/roles", "/api/v1/audit/",
+	"/api/v1/users", "/api/v1/roles", "/api/v1/audit",
 	"/api/v1/policies", "/api/v1/policy/", "/api/v1/sod", "/api/v1/webhooks", "/api/v1/oauth/clients",
 	"/api/v1/settings/", "/api/v1/admin/", "/api/v1/identity/dashboard",
 	// (#9) "/api/v1/tenants" removed from AdminOnlyPaths: the wired fallback
