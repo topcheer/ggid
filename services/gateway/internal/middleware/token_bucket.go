@@ -144,6 +144,32 @@ type BucketRateLimitConfig struct {
 // SelfRegisterPath is the anonymous B2B self-registration endpoint.
 const SelfRegisterPath = "/api/v1/identity/tenants/self-register"
 
+// OAuthTokenPath is the OAuth2 token endpoint (password / refresh_token /
+// client_credentials grants). The password grant is the credential-stuffing
+// target: without a dedicated bucket it fell into the shared anonymous
+// "free" tier bucket (20 burst, 2 tokens/s = ~120/min per IP), far above the
+// 10/min the legacy RateLimitConfig.TokenLimit documented (#s2-3).
+const OAuthTokenPath = "/oauth/token"
+
+// oauthTokenRouteLimit returns the per-IP budget for OAuthTokenPath: 30 per
+// minute by default (30 burst, refill 0.5/s), tunable with
+// GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE (0 disables the override). The budget
+// is deliberately generous enough for a NATed office login burst while
+// capping sustained guessing at a quarter of the previous effective rate.
+// Per-account lockout (5 failures, auth service) remains the primary control.
+func oauthTokenRouteLimit() (BucketTierConfig, bool) {
+	n := 30.0
+	if v := os.Getenv("GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			n = f
+		}
+	}
+	if n <= 0 {
+		return BucketTierConfig{}, false
+	}
+	return BucketTierConfig{MaxTokens: n, RefillPerSec: n / 60}, true
+}
+
 // selfRegisterRouteLimit returns the strict per-IP budget for
 // SelfRegisterPath: 5 per hour by default, tunable with
 // GATEWAY_SELF_REGISTER_RATE_PER_HOUR (0 disables the override).
@@ -207,6 +233,11 @@ func DefaultBucketRateLimitConfig() *BucketRateLimitConfig {
 	cfg.RouteOverrides = map[string]BucketTierConfig{}
 	if ov, ok := selfRegisterRouteLimit(); ok {
 		cfg.RouteOverrides[SelfRegisterPath] = ov
+	}
+	// (#s2-3) password-grant brute force: same mechanism, per-IP budget for
+	// the token endpoint.
+	if ov, ok := oauthTokenRouteLimit(); ok {
+		cfg.RouteOverrides[OAuthTokenPath] = ov
 	}
 
 	return cfg

@@ -64,10 +64,75 @@ func TestTenantBucketLimiter_RouteOverride_PerIPBudget(t *testing.T) {
 		t.Fatalf("sub-path must not consume the route bucket, got %d", rr.Code)
 	}
 
-	// Sanity: the default config ships an override for the real route
+	// Sanity: the default config ships overrides for both real anonymous routes
 	def := DefaultBucketRateLimitConfig()
 	if _, ok := def.RouteOverrides[SelfRegisterPath]; !ok {
 		t.Fatalf("DefaultBucketRateLimitConfig has no override for %s", SelfRegisterPath)
+	}
+	if _, ok := def.RouteOverrides[OAuthTokenPath]; !ok {
+		t.Fatalf("DefaultBucketRateLimitConfig has no override for %s", OAuthTokenPath)
+	}
+}
+
+// (#s2-3) The token endpoint must NOT share the anonymous free-tier bucket:
+// sustained password-grant attempts from one IP are capped by the dedicated
+// route bucket, and other anonymous routes keep their own (larger) budget.
+func TestTenantBucketLimiter_OAuthTokenRouteOverride(t *testing.T) {
+	limiter := NewTenantBucketLimiter(&BucketRateLimitConfig{
+		DefaultMaxTokens:    20, // the old effective budget for /oauth/token
+		DefaultRefillPerSec: 1000,
+		RouteOverrides: map[string]BucketTierConfig{
+			OAuthTokenPath: {MaxTokens: 10, RefillPerSec: 0.0001}, // ~1 token / 2.8h
+		},
+	})
+
+	handler := limiter.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	call := func(path, ip string) int {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.RemoteAddr = ip + ":1234"
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	const ip = "203.0.113.20"
+	limited := 0
+	for i := 0; i < 12; i++ {
+		if call(OAuthTokenPath, ip) == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited != 2 {
+		t.Fatalf("want exactly 2 of 12 token requests limited (10-token bucket), got %d", limited)
+	}
+	// The 11th password-grant attempt must not have leaked into the generic
+	// bucket: an unrelated anonymous route from the same IP still passes.
+	if rr := call("/api/v1/auth/login", ip); rr != http.StatusCreated {
+		t.Fatalf("generic path after token burst: want 201, got %d", rr)
+	}
+	// Path is an exact match.
+	if rr := call(OAuthTokenPath+"/revoke", ip); rr != http.StatusCreated {
+		t.Fatalf("sub-path must not consume the route bucket, got %d", rr)
+	}
+}
+
+// The env knob can tighten/loosen the token-endpoint budget; 0 disables it.
+func TestTenantBucketLimiter_OAuthTokenRouteOverride_EnvTunable(t *testing.T) {
+	t.Setenv("GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE", "0")
+	if ov, ok := oauthTokenRouteLimit(); ok {
+		t.Fatalf("rate 0 must disable the override, got %+v", ov)
+	}
+	t.Setenv("GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE", "60")
+	ov, ok := oauthTokenRouteLimit()
+	if !ok || ov.MaxTokens != 60 || ov.RefillPerSec != 1 {
+		t.Fatalf("want 60/min bucket (1/s refill), got %+v enabled=%v", ov, ok)
+	}
+	t.Setenv("GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE", "not-a-number")
+	ov, ok = oauthTokenRouteLimit()
+	if !ok || ov.MaxTokens != 30 {
+		t.Fatalf("invalid env must fall back to 30/min default, got %+v enabled=%v", ov, ok)
 	}
 }
 
