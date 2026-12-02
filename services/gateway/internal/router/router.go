@@ -172,9 +172,68 @@ func rederiveClientIP(req *http.Request, trusted []*net.IPNet) string {
 			if xri := req.Header.Get("X-Real-IP"); xri != "" && net.ParseIP(xri) != nil {
 				return xri
 			}
+			// (pentest 2026-12 S2-4) Traefik-style ingress (the ggid.dev k3s
+			// deployment) never sets X-Real-IP - it only appends X-Forwarded-
+			// For, and it REPLACES any client-supplied X-Forwarded-* by default
+			// (forwardedHeaders.insecure=false). With only the X-Real-IP branch
+			// every public client collapsed onto the ingress pod IP: one shared
+			// limiter bucket per route for the whole internet (trivial login/
+			// register lockout DoS) and pod-IP attribution in auth sessions.
+			// Rightmost entry = appended by the trusted peer itself.
+			if xff := req.Header.Get("X-Forwarded-For"); xff != "" {
+				parts := strings.Split(xff, ",")
+				for i := len(parts) - 1; i >= 0; i-- {
+					if e := strings.TrimSpace(parts[i]); e != "" && net.ParseIP(e) != nil {
+						return e
+					}
+				}
+			}
 		}
 	}
 	return peer
+}
+
+// isPrivateNetworkIP reports whether ip belongs to the cluster-internal
+// address space (loopback, RFC1918/ULA, link-local). Pod-direct scrapers and
+// in-cluster callers always fall in here; public clients never do.
+func isPrivateNetworkIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+// metricsCallerIsInCluster decides whether a /metrics request may be served
+// (pentest 2026-12 S2-5). It is satisfied only by a caller that looks like the
+// in-cluster ServiceMonitor: the trusted-proxy-resolved client IP is private
+// AND, when the peer is not a configured trusted proxy, the request carries no
+// forwarding headers (a pod-direct scrape never does; a request relayed by an
+// unrecognised proxy does - covering a misconfigured trusted_proxies list
+// without re-opening the public scrape surface).
+func (gw *Gateway) metricsCallerIsInCluster(r *http.Request) bool {
+	if ip := net.ParseIP(rederiveClientIP(r, gw.loadTrustedProxies())); !isPrivateNetworkIP(ip) {
+		return false
+	}
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	if !isTrustedProxyPeer(peer, gw.loadTrustedProxies()) {
+		return r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
+	}
+	return true
+}
+
+// isTrustedProxyPeer reports whether the raw peer address is covered by the
+// configured trusted_proxies list.
+func isTrustedProxyPeer(peer string, trusted []*net.IPNet) bool {
+	ip := net.ParseIP(peer)
+	if ip == nil {
+		return false
+	}
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 type Gateway struct {
@@ -499,6 +558,18 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Prometheus metrics
 	if r.URL.Path == "/metrics" {
+		// SECURITY (external pentest 2026-12 S2-5): the public ingress forwarded
+		// /metrics to anonymous callers, exposing the full route inventory
+		// (admin/internal paths included), business counters and raw object IDs
+		// in un-normalised path labels. Scrapes come from the in-cluster
+		// ServiceMonitor (pod-direct, private peer, no forwarding headers).
+		// Anything that resolved to a public client IP, or that arrived through
+		// an untrusted proxy carrying forwarding headers (misconfigured
+		// trusted_proxies), is refused with a plain 404.
+		if !gw.metricsCallerIsInCluster(r) {
+			http.NotFound(w, r)
+			return
+		}
 		middleware.MetricsHandler().ServeHTTP(w, r)
 		return
 	}

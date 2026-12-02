@@ -27,11 +27,13 @@ func TestProxyErrorHandler_502(t *testing.T) {
 	}
 }
 
-// Test metrics endpoint
+// Test metrics endpoint (in-cluster scraper; public callers must get 404,
+// see TestMetrics_OnlyInClusterCallers)
 func TestGateway_MetricsEndpoint(t *testing.T) {
 	gw := newTestGateway(t)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/metrics", nil)
+	r.RemoteAddr = "10.42.0.5:54321"
 	gw.ServeHTTP(w, r)
 
 	if w.Code != http.StatusOK {

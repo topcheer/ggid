@@ -44,12 +44,15 @@ func TestFullChain_ProtectedPathReturns401(t *testing.T) {
 	}
 }
 
-// TestFullChain_MetricsAccessible verifies /metrics is exposed.
+// TestFullChain_MetricsAccessible verifies /metrics is exposed to in-cluster
+// scrapers (pod-direct private peer; public callers are covered by
+// TestMetrics_OnlyInClusterCallers and must get 404).
 func TestFullChain_MetricsAccessible(t *testing.T) {
 	gw := newTestGateway(t)
 	handler := gw.Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.RemoteAddr = "10.42.0.5:54321" // ServiceMonitor-style pod-direct scrape
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 
