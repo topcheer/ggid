@@ -1045,27 +1045,95 @@ type logoutRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// logout terminates the caller's session. (#175 R71) Two accepted forms:
+//   - Bearer access token in the Authorization header (preferred): the jti is
+//     resolved to its session, the session is revoked ONLY if it is owned by
+//     the token's verified (tenant, user) claims, the refresh-token family is
+//     revoked, and the jti is blocklisted for the gateway CAE check.
+//   - refresh_token in the JSON body (legacy clients): revokes that family.
+//
+// Without either, the request is rejected: an anonymous body-less POST must
+// never be able to revoke anything.
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
+	// Identity from the verified JWT only (r215/r245/r246 convention).
+	var bearerJTI, bearerSub, bearerTenant string
+	var bearerExp time.Time
+	if raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); raw != "" && raw != r.Header.Get("Authorization") {
+		claims := jwt.MapClaims{}
+		if _, perr := jwt.ParseWithClaims(raw, claims, func(tok *jwt.Token) (any, error) {
+			if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+			}
+			return h.authSvc.PublicKey(), nil
+		}); perr == nil {
+			bearerJTI, _ = claims["jti"].(string)
+			bearerSub, _ = claims["sub"].(string)
+			bearerTenant, _ = claims["tenant_id"].(string)
+			if exp, ok := claims["exp"].(float64); ok {
+				bearerExp = time.Unix(int64(exp), 0)
+			}
+		} else {
+			writeError(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+	}
+
 	var req logoutRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if r.Body != nil && r.ContentLength != 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+		// Body is optional; a decode error on a present body is a client error.
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+
+	if bearerJTI == "" && req.RefreshToken == "" {
+		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
-	if err := h.authSvc.Logout(r.Context(), req.RefreshToken); err != nil {
-		writeError(w, http.StatusInternalServerError, "logout failed")
-		return
+	tenantID := uuid.Nil
+	userID := uuid.Nil
+	if bearerJTI != "" {
+		var err error
+		if bearerTenant != "" {
+			tenantID, err = uuid.Parse(bearerTenant)
+		}
+		if tenantID == uuid.Nil {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				tenantID = tc.TenantID
+			}
+		}
+		if bearerSub != "" {
+			userID, err = uuid.Parse(bearerSub)
+		}
+		if err != nil || tenantID == uuid.Nil || userID == uuid.Nil {
+			writeError(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+		if err := h.authSvc.LogoutByJTI(r.Context(), bearerJTI, userID, tenantID, bearerExp); err != nil {
+			writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
+	}
+	if req.RefreshToken != "" {
+		if err := h.authSvc.Logout(r.Context(), req.RefreshToken); err != nil {
+			writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
 	}
 
 	// Audit: logout
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 		h.publishAuditEvent("user.logout", "success", tc.TenantID, uuid.Nil)
+	} else if tenantID != uuid.Nil {
+		h.publishAuditEvent("user.logout", "success", tenantID, userID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"logged_out": true})

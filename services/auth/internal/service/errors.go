@@ -1,13 +1,17 @@
 package service
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/ggid/ggid/services/auth/internal/domain"
+)
 
 // Service-level errors returned to callers.
 var (
 	ErrInvalidCredentials      = errors.New("invalid username or password")
 	ErrAccountLocked           = errors.New("account is temporarily locked due to too many failed attempts")
 	ErrRateLimited             = errors.New("rate limit exceeded")
-	ErrSessionNotFound         = errors.New("session not found")
+	ErrSessionNotFound         = domain.ErrSessionNotFound // aliases the domain sentinel (repository returns it too)
 	ErrSessionExpired          = errors.New("session has expired")
 	ErrCredentialAlreadyExists = errors.New("credential already exists")
 	ErrPhoneOTPFailed          = errors.New("phone OTP verification failed")

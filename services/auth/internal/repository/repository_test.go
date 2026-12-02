@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,92 @@ func assign(dest any, val any) {
 		// Fallback: try direct assignment via type assertion to *any
 		if d, ok := dest.(*any); ok {
 			*d = val
+		}
+	}
+}
+
+// (#HIGH-4 regression) scanSession must hydrate JTI/TokenExp. They were absent
+// from every session SELECT, so AuthService.Logout always saw liveJTI=="" and
+// the #19 access-token blocklist never fired for ANY flow (live retest 2026-12-01:
+// replayed access token still 200 after logout).
+func TestScanSession_PopulatesJTIAndTokenExp(t *testing.T) {
+	exp := time.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond)
+	s, err := scanSession(mockScanner{vals: []any{
+		uuid.New(), uuid.New(), uuid.New(), "hash", []byte(`{}`), "127.0.0.1", "ua",
+		time.Now(), sql.NullTime{}, time.Now(), []byte(`{}`),
+		"jti-abc123", sql.NullTime{Time: exp, Valid: true},
+	}})
+	if err != nil || s == nil {
+		t.Fatalf("scanSession failed: err=%v s=%v", err, s)
+	}
+	if s.JTI != "jti-abc123" {
+		t.Errorf("JTI not hydrated: got %q", s.JTI)
+	}
+	if !s.TokenExp.Equal(exp) {
+		t.Errorf("TokenExp not hydrated: got %v want %v", s.TokenExp, exp)
+	}
+}
+
+// NULL jti / NULL token_exp (schema 013 allows both) must scan to zero values,
+// never error - Logout then takes the watermark fallback instead.
+func TestScanSession_NullJTIAndTokenExp(t *testing.T) {
+	s, err := scanSession(mockScanner{vals: []any{
+		uuid.New(), uuid.New(), uuid.New(), "hash", []byte(`{}`), "127.0.0.1", "ua",
+		time.Now(), sql.NullTime{}, time.Now(), []byte(`{}`),
+		"", sql.NullTime{},
+	}})
+	if err != nil || s == nil {
+		t.Fatalf("scanSession failed: err=%v s=%v", err, s)
+	}
+	if s.JTI != "" || !s.TokenExp.IsZero() {
+		t.Errorf("expected zero JTI/TokenExp, got jti=%q exp=%v", s.JTI, s.TokenExp)
+	}
+}
+
+// sessionColumns is the security invariant: it must contain jti and token_exp
+// and have exactly as many (paren-aware) columns as scanSession reads (13).
+func TestSessionColumns_MatchScanArity(t *testing.T) {
+	for _, must := range []string{"jti", "token_exp"} {
+		if !strings.Contains(sessionColumns, must) {
+			t.Errorf("sessionColumns missing %q", must)
+		}
+	}
+	depth, n := 0, 1
+	for _, r := range sessionColumns {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				n++
+			}
+		}
+	}
+	if n != 13 {
+		t.Errorf("sessionColumns has %d columns, scanSession reads 13", n)
+	}
+}
+
+// No query in session_repo.go may bypass sessionColumns - the old inline
+// SELECT header is exactly how jti/token_exp went missing.
+func TestSessionRepo_NoQueryBypassesSessionColumns(t *testing.T) {
+	src, err := os.ReadFile("session_repo.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), "SELECT id, tenant_id, user_id, token_hash") {
+		t.Error("session_repo.go has an inline session SELECT that bypasses sessionColumns")
+	}
+	// R71 (#175) added FindByJTI (Bearer-token logout). A new caller must be
+	// added here deliberately so the count stays an inventory, not a ceiling.
+	if got := strings.Count(string(src), "`+sessionColumns+`"); got != 4 {
+		t.Errorf("expected exactly 4 session SELECTs (FindByTokenHash/FindByID/FindByJTI/ListByUser) built from sessionColumns, got %d", got)
+	}
+	for _, fn := range []string{"FindByTokenHash", "FindByID", "FindByJTI", "ListByUser"} {
+		if !strings.Contains(string(src), "func (r *SessionRepository) "+fn+"(") {
+			t.Errorf("session_repo.go: expected caller %s of sessionColumns", fn)
 		}
 	}
 }

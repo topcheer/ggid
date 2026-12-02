@@ -289,6 +289,13 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		if sess, err := s.sessionService.FindByID(ctx, sessionID); err == nil && sess != nil {
 			liveJTI = sess.JTI
 			liveExp = sess.TokenExp
+			// HIGH-4: oauth-native sessions (password grant) are invisible to the
+			// auth-store RT lookup above, so wmUserID stayed Nil and the #957 R58
+			// watermark fallback below never fired for them. The session row
+			// carries the identity - seed the fallback from it for every flow.
+			if wmUserID == uuid.Nil {
+				wmTenantID, wmUserID = sess.TenantID, sess.UserID
+			}
 		} else if err != nil {
 			// (#26) Silent fail-open made the whole #19 blocklist no-op on
 			// transient DB errors with zero observability. Sibling precedent:
@@ -325,6 +332,61 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		wmTTL := 24 * time.Hour
 		if err := s.jtiBlocklist.SetRevokedBefore(ctx, wmTenantID.String(), wmUserID.String(), time.Now().UTC(), wmTTL); err != nil {
 			slog.Warn("logout: degraded-tracking watermark fallback failed - access token survives until exp", "error", err)
+		}
+	}
+	return nil
+}
+
+// LogoutByJTI revokes the session that owns a presented access token (identified
+// by its jti) together with the whole refresh-token family, and blocklists the jti
+// so the gateway CAE check rejects the access token immediately.
+//
+// (#175 R71) Bearer-token logout. The legacy /auth/logout body carried only a
+// session_id; with the id a caller could revoke ANY session (no ownership
+// check), and without it nothing was revoked at all. Identity here comes from the
+// VERIFIED JWT only (r215/r245/r246 convention): userID/tenantID are taken from
+// the token claims, and the session is revoked only if it is owned by that
+// (tenant, user) pair. A token whose session cannot be found (degraded-tracking
+// path #957) still gets its jti blocklisted, so the access token dies at the
+// gateway even when no session row exists.
+func (s *AuthService) LogoutByJTI(ctx context.Context, jti string, claimsUserID, claimsTenantID uuid.UUID, exp time.Time) error {
+	jti = strings.TrimSpace(jti)
+	if jti == "" {
+		return fmt.Errorf("jti is required")
+	}
+	if s.sessionService == nil {
+		return fmt.Errorf("session service not configured")
+	}
+
+	// 1. Resolve the owning session by jti; revoke it only if it belongs to the
+	// token's subject. A mismatch is logged and treated as not-found (fail-closed:
+	// the jti is still blocklisted below, which only harms the presenter).
+	if sess, err := s.sessionService.FindByJTI(ctx, jti); err != nil {
+		if !stderrors.Is(err, ErrSessionNotFound) {
+			slog.Warn("logout: jti lookup failed - refresh tokens for this session survive", "error", err)
+		}
+	} else if sess.TenantID != claimsTenantID || sess.UserID != claimsUserID {
+		slog.Warn("logout: jti belongs to another subject - session not revoked",
+			"tenant_id", claimsTenantID, "user_id", claimsUserID)
+	} else {
+		// 2. Revoke the refresh-token family first (same order as Logout).
+		if err := s.tokenService.RevokeAllForSession(ctx, sess.ID); err != nil {
+			slog.Warn("logout: refresh token revocation failed", "error", err)
+		}
+		if err := s.sessionService.Revoke(ctx, sess.ID); err != nil {
+			return fmt.Errorf("revoke session: %w", err)
+		}
+	}
+
+	// 3. Blocklist the jti so the gateway CAE check rejects the access token
+	// even if the session lookup above failed.
+	if s.jtiBlocklist != nil {
+		blockExp := exp
+		if blockExp.IsZero() || blockExp.Before(time.Now()) {
+			blockExp = time.Now().Add(15 * time.Minute)
+		}
+		if err := s.jtiBlocklist.Revoke(ctx, jti, blockExp); err != nil {
+			slog.Warn("logout: JTI blocklist write failed - access token survives until exp", "error", err)
 		}
 	}
 	return nil
