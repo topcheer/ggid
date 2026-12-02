@@ -388,6 +388,26 @@ func hashTokenSHA256(token string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// IsRefreshTokenLive reports whether an opaque refresh-token string is
+// currently live: present in the tenant-less Redis index ("ggid:rt:<sha256>")
+// that the refresh flow consults (lookupAuthRefreshToken) and that
+// RevokeToken deletes. It is a pure read -- unlike lookupAuthRefreshToken it
+// never consumes the entry (no GetDel), so it is safe to use as an
+// authentication probe. JWT-shaped strings are refused here: they are access
+// tokens, whose liveness is IntrospectToken's job.
+//
+// Pentest 2026-12-01 (S2 follow-up): the public-client /oauth/revoke gate
+// only ran IntrospectToken, which is JWT-only, so a valid refresh token was
+// never accepted as proof of possession -> 401 invalid_client -> the refresh
+// token survived logout.
+func (s *OAuthService) IsRefreshTokenLive(tokenStr string) bool {
+	if s == nil || s.rdb == nil || tokenStr == "" || strings.Contains(tokenStr, ".") {
+		return false
+	}
+	v, err := s.rdb.Get(context.Background(), "ggid:rt:"+hashTokenSHA256(tokenStr))
+	return err == nil && v != ""
+}
+
 // maskUser redacts a username for safe logging (PII protection).
 // e.g. "alice.admin" → "al***", "a" → "***"
 func maskUser(username string) string {

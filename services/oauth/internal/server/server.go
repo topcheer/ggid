@@ -1343,8 +1343,16 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
+			// Proof of possession must accept BOTH token kinds the endpoint is
+			// documented to revoke (token_type_hint=access_token|refresh_token).
+			// IntrospectToken is JWT-only, so an opaque refresh token always
+			// failed this gate -> 401 -> the refresh token survived logout
+			// (pentest 2026-12-01, S2 follow-up). IsRefreshTokenLive is a
+			// non-consuming read of the same Redis index the refresh flow uses.
+			// Unknown / already-revoked / expired values of either kind still
+			// fall through to 401, so nothing here becomes an oracle.
 			resp := oauthSvc.IntrospectToken(token)
-			if resp == nil || !resp.Active {
+			if (resp == nil || !resp.Active) && !oauthSvc.IsRefreshTokenLive(token) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
@@ -1382,13 +1390,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		token := r.FormValue("token")
 		tokenTypeHint := r.FormValue("token_type_hint")
 		if !introspectRequestAuthenticated(oauthSvc, r) {
-			// Public client fallback: verify token is active.
+			// Public client fallback: verify token is active. Accept a live
+			// opaque refresh token as proof of possession too (see /oauth/revoke).
 			if token == "" {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
 			resp := oauthSvc.IntrospectToken(token)
-			if resp == nil || !resp.Active {
+			if (resp == nil || !resp.Active) && !oauthSvc.IsRefreshTokenLive(token) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
