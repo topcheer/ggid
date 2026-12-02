@@ -25,6 +25,7 @@ import (
 	"time"
 
 	stderrors "errors"
+	ggidauth "github.com/ggid/ggid/pkg/auth"
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/rls"
@@ -45,11 +46,12 @@ type OAuthService struct {
 	tokenRepo          repository.IDTokenRepository
 	keyProvider        pkgcrypto.KeyProvider
 	issuer             string
-	rdb                RedisCmdable        // optional Redis client for distributed state
-	pool               PoolQuerier         // optional DB pool for user profile queries
-	tokenFamilyStore   TokenFamilyStore    // optional: RFC 6749 §10.4 family registry
-	introspectionCache *IntrospectionCache // (#302 R123) hot-path introspection cache
-	accessTokenTTL     time.Duration       // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
+	rdb                RedisCmdable             // optional Redis client for distributed state
+	pool               PoolQuerier              // optional DB pool for user profile queries
+	tokenFamilyStore   TokenFamilyStore         // optional: RFC 6749 §10.4 family registry
+	introspectionCache *IntrospectionCache      // (#302 R123) hot-path introspection cache
+	accessTokenTTL     time.Duration            // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
+	jtiStore           ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -88,6 +90,26 @@ type RedisCmdable interface {
 // When nil or Redis is unreachable, the in-memory sync.Map fallback is used.
 func (s *OAuthService) SetRedisClient(rdb RedisCmdable) {
 	s.rdb = rdb
+}
+
+// SetJTIRegistry wires the per-session jti registry (pkg/auth). Every access
+// token minted here is tracked under its session so auth-service logout /
+// revoke can blocklist the rotated-away tokens too (pentest 2026-12-01 S2-2).
+func (s *OAuthService) SetJTIRegistry(st ggidauth.SessionJTIStore) {
+	s.jtiStore = st
+}
+
+// trackSessionJTI records the minted jti on the login / refresh path. Failure
+// is logged, never fatal: the token itself is valid, only a later logout's
+// reach over this session's older tokens is degraded.
+func (s *OAuthService) trackSessionJTI(ctx context.Context, sessionID, jti string, exp time.Time) {
+	if s.jtiStore == nil || sessionID == "" || jti == "" {
+		return
+	}
+	if err := ggidauth.TrackSessionJTI(ctx, s.jtiStore, sessionID, jti, exp); err != nil {
+		slog.Warn("oauth: session jti registry write failed - older access tokens of this session survive a logout blocklist until exp",
+			"session_id", sessionID, "error", err)
+	}
 }
 
 // VerifyAuthTicket validates a one-time auth ticket from passwordless authentication

@@ -298,6 +298,8 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 				expiresAt)
 			if sessionErr != nil {
 				slog.Warn("password grant: failed to create session record - session tracking degraded (fail-open per #21 design)", "error", sessionErr, "user_id", userID)
+			} else {
+				s.trackSessionJTI(ctx, sessionID.String(), tokenJTI, expiresAt)
 			}
 		}
 	}

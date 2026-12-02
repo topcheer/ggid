@@ -244,6 +244,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 				"session_id", record.SessionID, "err", jtiErr)
 			return nil, errors.Internal("session jti update failed", jtiErr)
 		}
+		s.trackSessionJTI(ctx, record.SessionID.String(), jti, time.Now().Add(time.Duration(expiresIn)*time.Second))
 	}
 
 	// 9. Issue new refresh token (rotation).

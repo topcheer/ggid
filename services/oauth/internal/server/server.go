@@ -248,7 +248,8 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 			rdb := redis.NewClient(opts)
 			if err := rdb.Ping(ctx).Err(); err == nil {
 				oauthSvc.SetRedisClient(&redisAdapter{rdb: rdb})
-				consentRdb = rdb // package-level for cross-instance consent token replay prevention
+				oauthSvc.SetJTIRegistry(rdb) // raw client: per-session jti registry (S2-2)
+				consentRdb = rdb             // package-level for cross-instance consent token replay prevention
 				log.Printf("OAuth Redis connected for refresh token lookup")
 			} else {
 				log.Printf("warning: Redis ping failed: %v (refresh token fallback disabled)", err)

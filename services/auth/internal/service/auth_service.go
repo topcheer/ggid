@@ -312,6 +312,10 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		if err := s.sessionService.Revoke(ctx, sessionID); err != nil {
 			slog.Warn("logout: session revoke failed - session row survives logout", "session_id", sessionID, "error", err) // (#180 R71) the one #26 sibling line that was missed
 		}
+		// Pentest 2026-12-01 (S2-2): liveJTI is only the token presented here; the
+		// session may have minted others (every refresh rotates the jti). Sweep
+		// the per-session registry so those die with the session too.
+		s.blocklistSessionJTIs(ctx, sessionID.String())
 	}
 	// (#19) Best-effort JTI blocklist write: gateway CAECheck rejects the
 	// access token immediately instead of honoring it until exp.
@@ -376,6 +380,7 @@ func (s *AuthService) LogoutByJTI(ctx context.Context, jti string, claimsUserID,
 		if err := s.sessionService.Revoke(ctx, sess.ID); err != nil {
 			return fmt.Errorf("revoke session: %w", err)
 		}
+		s.blocklistSessionJTIs(ctx, sess.ID.String())
 	}
 
 	// 3. Blocklist the jti so the gateway CAE check rejects the access token

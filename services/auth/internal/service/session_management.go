@@ -248,6 +248,15 @@ func (s *AuthService) ForceLogout(ctx context.Context, tenantID, userID uuid.UUI
 					"tenant_id", tenantID, "user_id", userID, "count", len(pending), "error", err)
 				failed++
 			}
+			// Pentest 2026-12-01 (S2-2): also sweep each revoked session's
+			// registry so rotated-away tokens die (the loop above only covers
+			// the persisted current jti per session).
+			for _, sess := range revoked {
+				if _, err := s.jtiBlocklist.RevokeSessionJTIs(ctx, sess.ID.String()); err != nil {
+					slog.Warn("force_logout: session jti registry sweep failed - rotated access tokens of the session survive until exp",
+						"session_id", sess.ID, "error", err)
+				}
+			}
 		}
 	}
 
