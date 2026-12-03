@@ -52,6 +52,7 @@ const ALL_COMMANDS: CommandItem[] = [
   { id: "rate-limits", label: "Rate Limits", href: "/settings/rate-limits", group: "Applications" },
   { id: "api-explorer", label: "API Explorer", href: "/api-explorer", group: "Applications" },
   { id: "saml", label: "SAML Configuration", href: "/settings/saml-config", group: "Applications" },
+  { id: "social-login", label: "Social Login Providers", href: "/settings/social-login", group: "Applications" },
   // Settings
   { id: "settings", label: "All Settings", href: "/settings", group: "Settings" },
   { id: "branding", label: "Branding", href: "/settings/branding", group: "Settings" },
