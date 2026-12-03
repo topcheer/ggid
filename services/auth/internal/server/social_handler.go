@@ -460,13 +460,36 @@ func (h *Handler) loadSocialConfig(ctx context.Context, tenantID uuid.UUID, prov
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
 		return nil, fmt.Errorf("invalid config JSON for %q: %w", provider, err)
 	}
+	// The identity service seals client_secret at rest ("enc:" prefix,
+	// AES-256-GCM under GGID_ENCRYPTION_KEY) when a config is written through
+	// /api/v1/tenants/{id}/idp-config. Unseal before handing it to the
+	// connector; a plain value (legacy row) is used as-is.
+	if err := unsealClientSecret(&cfg); err != nil {
+		return nil, fmt.Errorf("unseal client_secret for %q: %w", provider, err)
+	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return nil, fmt.Errorf("incomplete config for %q: client_id and client_secret required", provider)
 	}
 	return &cfg, nil
 }
 
-// parseSocialPath extracts the provider name from the URL path.
+// sealedSecretPrefix marks a client_secret sealed at rest by the identity
+// service's idp-config store (pkg/crypto encryptedPrefix).
+const sealedSecretPrefix = "enc:"
+
+// unsealClientSecret decrypts cfg.ClientSecret when it carries the sealed
+// prefix. Plain (legacy or manually inserted) values pass through unchanged.
+func unsealClientSecret(cfg *socialLoginConfig) error {
+	if cfg == nil || !strings.HasPrefix(cfg.ClientSecret, sealedSecretPrefix) {
+		return nil
+	}
+	plain, err := ggidcrypto.DecryptTOTPSecret(cfg.ClientSecret)
+	if err != nil {
+		return err
+	}
+	cfg.ClientSecret = plain
+	return nil
+}
 func parseSocialPath(path string) (provider string, callbackURI string, err error) {
 	prefix := "/api/v1/auth/social/"
 	if !strings.HasPrefix(path, prefix) {
