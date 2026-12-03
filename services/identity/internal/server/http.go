@@ -159,7 +159,7 @@ func NewHTTPHandler(svc *service.IdentityService) *HTTPHandler {
 		svc:              svc,
 		brandingStore:    service.NewBrandingStore(pool),
 		accessRequestSvc: service.NewAccessRequestService(service.NewMemoryAccessRequestStore()),
-		idpConfigSvc:     idpconfig.NewService(idpconfig.NewMemoryStore()),
+		idpConfigSvc:     idpconfig.NewService(newIdPConfigStore(pool)),
 	}
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		if pub, err := audit.NewPublisher(context.Background(), natsURL); err == nil {

@@ -6,7 +6,9 @@ package idpconfig
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,20 @@ const (
 	IdPTypeOIDC IdPType = "oidc"
 	IdPTypeLDAP IdPType = "ldap"
 )
+
+// ErrValidation wraps every caller-fixable input error (bad type, missing
+// name, ...). The HTTP layer answers 400 with the wrapped message; anything
+// else is treated as an internal error and is not echoed to the client.
+var ErrValidation = errors.New("invalid IdP config")
+
+// ErrTenantContext is returned when the caller has no tenant context.
+// Mutations and by-id reads fail closed without one (see validateIdPTenant).
+var ErrTenantContext = errors.New("tenant context required for IdP config access")
+
+// validationf builds a wrapped ErrValidation.
+func validationf(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrValidation, fmt.Sprintf(format, args...))
+}
 
 // TenantIdPConfig represents per-tenant IdP configuration.
 type TenantIdPConfig struct {
@@ -57,13 +73,27 @@ func NewService(store Store) *Service {
 // Create adds a new IdP configuration for a tenant.
 func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, idpType IdPType, name, configJSON string) (*TenantIdPConfig, error) {
 	if tenantID == uuid.Nil {
-		return nil, fmt.Errorf("tenant_id is required")
+		return nil, validationf("tenant_id is required")
 	}
 	if idpType != IdPTypeSAML && idpType != IdPTypeOIDC && idpType != IdPTypeLDAP {
-		return nil, fmt.Errorf("invalid idp_type: %s", idpType)
+		return nil, validationf("invalid idp_type: %s", idpType)
 	}
+	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, fmt.Errorf("name is required")
+		return nil, validationf("name is required")
+	}
+	if len(name) > 100 {
+		return nil, validationf("name must be at most 100 characters")
+	}
+	// Mirror UNIQUE(tenant_id, name) for every store implementation.
+	existing, err := s.store.ListByTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create IdP config: %w", err)
+	}
+	for _, c := range existing {
+		if c.Name == name {
+			return nil, ErrDuplicate
+		}
 	}
 
 	now := time.Now()
@@ -112,6 +142,26 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, name, configJSON str
 		return nil, err
 	}
 
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, validationf("name is required")
+	}
+	if len(name) > 100 {
+		return nil, validationf("name must be at most 100 characters")
+	}
+	if name != cfg.Name {
+		// Mirror UNIQUE(tenant_id, name) for every store implementation.
+		siblings, err := s.store.ListByTenant(ctx, cfg.TenantID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to update: %w", err)
+		}
+		for _, c := range siblings {
+			if c.ID != cfg.ID && c.Name == name {
+				return nil, ErrDuplicate
+			}
+		}
+	}
+
 	cfg.Name = name
 	cfg.ConfigJSON = configJSON
 	cfg.Enabled = enabled
@@ -148,10 +198,10 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 func validateIdPTenant(ctx context.Context, cfg *TenantIdPConfig) error {
 	tc, err := ggidtenant.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil {
-		return fmt.Errorf("tenant context required for IdP config access")
+		return ErrTenantContext
 	}
 	if cfg.TenantID != tc.TenantID {
-		return fmt.Errorf("IdP config not found")
+		return ErrForbidden
 	}
 	return nil
 }
@@ -177,7 +227,7 @@ func (m *MemoryStore) GetByID(_ context.Context, id uuid.UUID) (*TenantIdPConfig
 	defer m.mu.RUnlock()
 	c, ok := m.configs[id]
 	if !ok {
-		return nil, fmt.Errorf("not found: %s", id)
+		return nil, ErrNotFound
 	}
 	return c, nil
 }
@@ -204,6 +254,9 @@ func (m *MemoryStore) Update(_ context.Context, c *TenantIdPConfig) error {
 func (m *MemoryStore) Delete(_ context.Context, id uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := m.configs[id]; !ok {
+		return ErrNotFound
+	}
 	delete(m.configs, id)
 	return nil
 }

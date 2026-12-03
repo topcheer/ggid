@@ -355,6 +355,7 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   "/settings/scim": ["identity:read:tenant"],
   "/settings/ldap-config": ["identity:read:tenant"],
   "/settings/ldap-sync-config": ["identity:read:tenant"],
+  "/settings/social-login": ["identity:read:tenant"],
 
   // Group: SETTINGS
   "/settings": ["settings:read:tenant"],
