@@ -163,8 +163,66 @@ func (h *Handler) SetAttrMapRepo(r *attributeMappingRepo) {
 }
 
 // SetPool injects the DB pool for direct queries (account linking, etc).
+//
+// The WebAuthn handler is built in New() before this pool exists, so without
+// re-applying here the admin-managed WebAuthn settings (sys_config.webauthn_config:
+// rp_id / rp_name / rp_origins) never took effect at runtime: the handler kept
+// its built-in default origins and every passkey ceremony originating from a
+// console origin outside that list failed origin validation, surfacing as
+// SECURITY_ERROR "Security verification failed". Must run before serving.
 func (h *Handler) SetPool(pool *pgxpool.Pool) {
 	h.pool = pool
+	if pool == nil || h.waHandler == nil {
+		return
+	}
+	if dbCfg, ok := h.loadWebAuthnDBConfig(context.Background()); ok {
+		h.applyWebAuthnDBConfig(dbCfg)
+	}
+}
+
+// webAuthnDBConfig mirrors the admin-managed sys_config.webauthn_config row.
+type webAuthnDBConfig struct {
+	RPID      string   `json:"rp_id"`
+	RPName    string   `json:"rp_name"`
+	RPOrigins []string `json:"rp_origins"`
+}
+
+// loadWebAuthnDBConfig reads the persisted WebAuthn RP configuration.
+// Returns ok=false when there is no pool, the row is missing or unparsable.
+func (h *Handler) loadWebAuthnDBConfig(ctx context.Context) (webAuthnDBConfig, bool) {
+	if h.pool == nil {
+		return webAuthnDBConfig{}, false
+	}
+	var configJSON []byte
+	err := h.pool.QueryRow(ctx, `SELECT value::text FROM sys_config WHERE key = 'webauthn_config'`).Scan(&configJSON)
+	if err != nil || len(configJSON) == 0 {
+		return webAuthnDBConfig{}, false
+	}
+	return parseWebAuthnDBConfig(configJSON)
+}
+
+// parseWebAuthnDBConfig parses the sys_config.webauthn_config JSON value.
+func parseWebAuthnDBConfig(configJSON []byte) (webAuthnDBConfig, bool) {
+	var cfg webAuthnDBConfig
+	if err := json.Unmarshal(configJSON, &cfg); err != nil {
+		return webAuthnDBConfig{}, false
+	}
+	if cfg.RPID == "" && cfg.RPName == "" && len(cfg.RPOrigins) == 0 {
+		return webAuthnDBConfig{}, false
+	}
+	return cfg, true
+}
+
+// applyWebAuthnDBConfig pushes the DB-backed RP configuration onto the live
+// WebAuthn handler. Empty fields keep the current (env/default) setting.
+func (h *Handler) applyWebAuthnDBConfig(cfg webAuthnDBConfig) {
+	if h.waHandler == nil {
+		return
+	}
+	h.waHandler.ApplyRPConfig(cfg.RPID, cfg.RPName, cfg.RPOrigins)
+	if len(cfg.RPOrigins) > 0 {
+		log.Printf("webauthn: applied admin config rp_id=%q rp_origins=%v", h.waHandler.RPID(), cfg.RPOrigins)
+	}
 }
 
 // SetRedis injects the Redis client for auth tickets.
@@ -376,24 +434,18 @@ func (h *Handler) registerRoutes() {
 	var waOpts []webauthn.HandlerOption
 
 	if h.pool != nil {
-		var configJSON []byte
-		err := h.pool.QueryRow(context.Background(), `SELECT value::text FROM sys_config WHERE key = 'webauthn_config'`).Scan(&configJSON)
-		if err == nil && len(configJSON) > 0 {
-			var dbCfg struct {
-				RPID      string   `json:"rp_id"`
-				RPName    string   `json:"rp_name"`
-				RPOrigins []string `json:"rp_origins"`
+		// Constructions that already own a pool at New() time. In the real
+		// wiring (cmd/auth) the pool is injected afterwards via SetPool, which
+		// re-applies this DB config to the already-built waHandler.
+		if dbCfg, ok := h.loadWebAuthnDBConfig(context.Background()); ok {
+			if dbCfg.RPID != "" {
+				rpID = dbCfg.RPID
 			}
-			if json.Unmarshal(configJSON, &dbCfg) == nil {
-				if dbCfg.RPID != "" {
-					rpID = dbCfg.RPID
-				}
-				if dbCfg.RPName != "" {
-					rpName = dbCfg.RPName
-				}
-				if len(dbCfg.RPOrigins) > 0 {
-					waOpts = append(waOpts, webauthn.WithOrigins(dbCfg.RPOrigins))
-				}
+			if dbCfg.RPName != "" {
+				rpName = dbCfg.RPName
+			}
+			if len(dbCfg.RPOrigins) > 0 {
+				waOpts = append(waOpts, webauthn.WithOrigins(dbCfg.RPOrigins))
 			}
 		}
 	}

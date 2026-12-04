@@ -232,6 +232,30 @@ func (h *Handler) aaguidApproved(ctx context.Context, credential *webauthn.Crede
 	return h.aaguidGate.IsApproved(ctx, credentialAAGUID(credential.Authenticator.AAGUID))
 }
 
+// ApplyRPConfig updates the Relying Party ID, display name and allowed origins
+// on an already-constructed handler. The auth server builds this handler before
+// the DB pool is injected, so the admin-managed `webauthn_config` row is applied
+// once the pool arrives (server.Handler.SetPool). Call before serving traffic;
+// empty values keep the current setting.
+func (h *Handler) ApplyRPConfig(rpID, rpName string, origins []string) {
+	if rpID != "" {
+		h.wbn.Config.RPID = rpID
+	}
+	if rpName != "" {
+		h.wbn.Config.RPDisplayName = rpName
+	}
+	if len(origins) > 0 {
+		h.wbn.Config.RPOrigins = origins
+		h.origins = origins
+	}
+}
+
+// RPID returns the effective Relying Party ID.
+func (h *Handler) RPID() string { return h.wbn.Config.RPID }
+
+// RPOrigins returns the origins accepted for WebAuthn ceremonies.
+func (h *Handler) RPOrigins() []string { return h.wbn.Config.RPOrigins }
+
 // HandlerOption configures a Handler at construction time.
 type HandlerOption func(*handlerConfig)
 
@@ -531,9 +555,12 @@ func classifyError(err error) (code, message string) {
 	}
 }
 
-// writeClassifiedError writes a structured WebAuthn error response.
+// writeClassifiedError writes a structured WebAuthn error response. The raw
+// library error is logged server-side: clients only see the classified code,
+// which hid root causes such as an origin/RP-ID mismatch (SECURITY_ERROR).
 func writeClassifiedError(w http.ResponseWriter, status int, err error) {
 	code, msg := classifyError(err)
+	slog.Warn("webauthn ceremony failed", "code", code, "status", status, "err", err)
 	writeJSON(w, status, map[string]string{
 		"error":      msg,
 		"error_code": code,
