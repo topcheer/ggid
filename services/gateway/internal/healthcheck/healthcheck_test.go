@@ -52,7 +52,7 @@ func TestChecker_OneUnhealthy(t *testing.T) {
 	defer bad.Close()
 
 	checker := NewChecker(map[string]string{
-		"auth": good.URL + "/healthz",
+		"auth":  good.URL + "/healthz",
 		"oauth": bad.URL + "/healthz",
 	})
 
