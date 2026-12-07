@@ -22,6 +22,11 @@ type ConsentMgmtRecord struct {
 }
 
 // ConsentManager manages OAuth consent records with withdrawal and expiry support.
+//
+// In-memory and process-local: nothing wires it into the request path. The
+// consent /oauth/authorize remembers lives in the migration-owned
+// consent_records table via ConsentStore (consent.go) - keep this type for
+// its unit-tested semantics only, do not use it as a source of truth.
 type ConsentManager struct {
 	mu      sync.RWMutex
 	records map[string]*ConsentMgmtRecord

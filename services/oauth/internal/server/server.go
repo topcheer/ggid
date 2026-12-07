@@ -175,6 +175,16 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 				// Initialize map repo for remaining in-memory stores.
 				mapRepoVar = newOAuthMapRepo(pool)
 				consentHistoryPool = pool
+				// Remembered consent: /oauth/authorize consults the migration-owned
+				// consent_records grant (purpose oauth_authorize) before asking
+				// again. EnsureSchema runs no DDL once that table exists (it does
+				// in every migrated environment) and mirrors migration 029 only
+				// on a database without it; a failure just logs and degrades to
+				// "always ask for consent".
+				consentStoreVar = service.NewPGConsentStore(pool)
+				if err := consentStoreVar.EnsureSchema(ctx); err != nil {
+					log.Printf("warning: oauth consent store schema error: %v", err)
+				}
 				if err := mapRepoVar.EnsureSchema(ctx); err != nil {
 					log.Printf("warning: oauth map repo schema error: %v", err)
 				}
@@ -575,6 +585,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		codeChallengeMethod := r.URL.Query().Get("code_challenge_method")
 		acrValues := r.URL.Query().Get("acr_values") // NIST 800-63-3 requested AAL level
 		requestURI := r.URL.Query().Get("request_uri")
+		promptParam := r.URL.Query().Get("prompt") // OIDC Core §3.1.2.1; only "consent" is honoured
 
 		// SECURITY (R228): consume PAR (RFC 9126) before validating required
 		// params -- pushed params (redirect_uri/scope/state/nonce) are stored
@@ -619,6 +630,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				}
 				if v, _ := parClaims["code_challenge_method"].(string); v != "" {
 					codeChallengeMethod = v
+				}
+				// prompt can be pushed too (RFC 9126 §3): honour a pushed
+				// prompt=consent so a forced re-consent cannot be lost on the way.
+				if v, _ := parClaims["prompt"].(string); v != "" {
+					promptParam = v
 				}
 			}
 		}
@@ -784,7 +800,27 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			// Validate signed consent token (HMAC) rather than trusting a bare "true" flag.
 			consentGiven = validateConsentToken(consentParam, clientID, userID.String(), scopeParam)
 		}
-		if hasExtendedScope && !consentGiven {
+		// grantableScopes is what this request can actually end up granting
+		// (client-registered ∩ requested, privileged scopes stripped) - the
+		// same reduction CreateAuthorizationCode applies. It is the only thing
+		// ever remembered, and the yardstick for whether a remembered grant
+		// covers the request.
+		grantableScopes := service.GrantedConsentScopes(scopes, client.Scopes)
+		// Remembered consent: before asking, consult the persisted grant for
+		// the AUTHENTICATED (tenant, user, client) - all three resolved above
+		// from the gateway-verified ticket/header and the client registry, never
+		// from request parameters. prompt=consent always re-asks. A lookup
+		// error fails safe (ask) but is logged, never silently "found".
+		consentRemembered := false
+		if hasExtendedScope && !consentGiven && promptParam != "consent" {
+			covered, cerr := consentGrantCovers(ctx, tenantID, userID, clientID, grantableScopes)
+			if cerr != nil {
+				slog.Warn("remembered consent lookup failed; requiring consent", "error", cerr,
+					"tenant_id", tenantID, "user_id", userID, "client_id", clientID)
+			}
+			consentRemembered = covered
+		}
+		if hasExtendedScope && !consentGiven && !consentRemembered {
 			// Issue a signed one-time consent token for the UI to pass back.
 			consentToken := issueConsentToken(clientID, userID.String(), scopeParam)
 			consentURL := "/oauth/authorize?consent=" + url.QueryEscape(consentToken) + "&client_id=" + url.QueryEscape(clientID) + "&redirect_uri=" + url.QueryEscape(redirectURI) + "&response_type=code&scope=" + url.QueryEscape(scopeParam) + "&state=" + url.QueryEscape(state)
@@ -824,6 +860,16 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				State:       state,
 			})
 			return
+		}
+		if hasExtendedScope && consentGiven {
+			// The user just approved: the signed consent token validated against
+			// exactly this client + user + scope string. This is the single
+			// convergence point of every approval path (hosted consent page,
+			// /oauth/consent POST decision=approve, the consent_required JSON's
+			// consent_url) - they all re-enter authorize with the token. Persist
+			// the union of granted scopes so the next authorize for the same
+			// scopes needs no consent (never scopes the token will not carry).
+			rememberConsentGrant(ctx, tenantID, userID, clientID, grantableScopes)
 		}
 
 		// RAR: read authorization_details parameter (RFC 9396).
@@ -4231,6 +4277,31 @@ func handleConsentRevoke(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 		}
 
 		scope := r.URL.Query().Get("scope")
+
+		// Remembered consent: the map-repo collection above is NOT what
+		// /oauth/authorize consults - that is the migration-owned
+		// consent_records grant (consentStoreVar). Withdraw it here as well,
+		// keyed by the path id (consent_records.id or client_id) and narrowed
+		// by ?scope= exactly like the cascade, otherwise a "revoked" consent
+		// would still skip the consent screen on the next authorize. A failure
+		// is a 500: the grant still stands, so the caller must not be told
+		// it was revoked. authorize only ever records grants for UUID users
+		// and tenants, so a non-UUID identity cannot own one - logged, skipped.
+		if consentStoreVar != nil {
+			tid, terr := uuid.Parse(tenantID)
+			uid, uerr := uuid.Parse(userID)
+			if terr != nil || uerr != nil || tid == uuid.Nil || uid == uuid.Nil {
+				slog.Warn("consent revoke: non-uuid identity, no consent_records grant can exist",
+					"consent_id", consentID, "user_id", userID, "tenant_id", tenantID)
+			} else {
+				wctx := tenant.WithContext(r.Context(), &tenant.Context{TenantID: tid, IsolationLevel: tenant.IsolationShared})
+				if err := consentStoreVar.Withdraw(wctx, tid, uid, consentID, scope); err != nil {
+					slog.Error("consent_records withdrawal failed", "error", err, "consent_id", consentID, "user_id", userID, "scope", scope)
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "error": "consent record withdraw failed"})
+					return
+				}
+			}
+		}
 
 		// (#775 R501) sa-108: with no ?scope= the cascade was skipped
 		// entirely yet the response said {"status":"revoked"} - a full
