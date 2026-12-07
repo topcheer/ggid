@@ -123,7 +123,7 @@ func renderDynamicLoginPage(w http.ResponseWriter, r *http.Request, tenantID uui
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:linear-gradient(135deg,#667eea 0%%,#764ba2 100%%);min-height:100vh;display:flex;align-items:center;justify-content:center}
-.card{background:#fff;border-radius:12px;padding:40px;width:400px;max-width:90vw;box-shadow:0 20px 60px rgba(0,0,0,.15)}
+.card{background:#fff;border-radius:12px;padding:40px;width:400px;max-width:90vw;min-width:0;box-shadow:0 20px 60px rgba(0,0,0,.15)}
 h1{text-align:center;color:#1677ff;margin-bottom:8px;font-size:24px}
 .sub{text-align:center;color:#999;margin-bottom:24px;font-size:14px}
 .err{color:#e74c3c;font-size:13px;margin:8px 0;display:none}
@@ -133,8 +133,11 @@ input:focus{outline:none;border-color:#1677ff}
 button{width:100%%;padding:12px;background:#1677ff;color:#fff;border:none;border-radius:8px;font-size:14px;cursor:pointer}
 button:hover{background:#0958d9}
 button:disabled{opacity:.6;cursor:not-allowed}
-.tabs{display:flex;gap:4px;margin-bottom:20px;border-bottom:2px solid #eee}
-.tab{padding:10px 16px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;color:#999}
+.tabs-wrap{overflow-x:auto;overflow-y:hidden;margin-bottom:20px;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.tabs-wrap::-webkit-scrollbar{height:4px}
+.tabs-wrap::-webkit-scrollbar-thumb{background:#e5e5e5;border-radius:2px}
+.tabs{display:flex;gap:4px;width:max-content;min-width:100%%;border-bottom:2px solid #eee}
+.tab{flex:0 0 auto;padding:10px 8px;font-size:13px;line-height:1.2;white-space:nowrap;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;color:#999}
 .tab.active{color:#1677ff;border-color:#1677ff;font-weight:600}
 .panel{display:none}
 .panel.active{display:block}
@@ -143,13 +146,14 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .otp-btn{width:auto;padding:12px 16px;white-space:nowrap;background:#f0f5ff;color:#1677ff;border:1px solid #91caff}
 .redirect-info{margin-top:16px;text-align:center;font-size:12px;color:#bbb}
 .reg{margin-top:18px;text-align:center;font-size:13px;color:#666}.reg a{color:#1677ff;text-decoration:none;font-weight:600}
+@media (max-width:480px){.card{padding:28px 18px}.tab{padding:10px 6px}}
 </style>
 </head>
 <body>
 <div class="card">
 <h1>🔐 GGID</h1>
 <p class="sub">登录以继续</p>
-<div class="tabs">%s</div>
+<div class="tabs-wrap"><div class="tabs">%s</div></div>
 <div id="err" class="err"></div>
 %s
 %s
