@@ -330,7 +330,7 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		// so the pushed-down disjunction must cover all four - the old
 		// two-column predicate let the server fall back to full-corpus
 		// pulls (see smart_search_handler listUsersCapped history).
-		where = append(where, fmt.Sprintf("(username ILIKE $%d OR email ILIKE $%d OR display_name ILIKE $%d OR phone ILIKE $%d) ESCAPE '\\'", argIdx, argIdx, argIdx, argIdx))
+		where = append(where, userSearchPredicate(argIdx))
 		args = append(args, "%"+escapeLikeWildcards(filter.Search)+"%")
 		argIdx++
 	}
@@ -1074,4 +1074,24 @@ func escapeLikeWildcards(s string) string {
 	s = strings.ReplaceAll(s, "%", "\\%")
 	s = strings.ReplaceAll(s, "_", "\\_")
 	return s
+}
+
+// userSearchPredicate builds the ListUsers search disjunction for the LIKE
+// pattern bound at $argIdx.
+//
+// ESCAPE is part of a single LIKE/ILIKE expression (PostgreSQL grammar:
+// `a_expr ILIKE a_expr ESCAPE a_expr`), so it has to follow each column. The
+// previous form hung one ESCAPE after the closing parenthesis of the OR-group,
+// which PostgreSQL rejects with "syntax error at or near \"ESCAPE\"" - every
+// GET /api/v1/users/search?q=... answered 500 in production while the handler
+// swallowed the error. TestUserSearchPredicate_PostgresParses runs the fragment
+// against a real server.
+func userSearchPredicate(argIdx int) string {
+	col := func(name string) string {
+		return fmt.Sprintf("%s ILIKE $%d ESCAPE '\\'", name, argIdx)
+	}
+	return "(" + strings.Join(
+		[]string{col("username"), col("email"), col("display_name"), col("phone")},
+		" OR ",
+	) + ")"
 }
