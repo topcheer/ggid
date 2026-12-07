@@ -178,6 +178,17 @@ kubectl exec -n ggid sts/ggid-postgresql -- pg_dump -U ggid ggid | gzip > ggid_$
 gunzip -c ggid_20260723_1200.sql.gz | kubectl exec -i -n ggid sts/ggid-postgresql -- psql -U ggid -d ggid
 ```
 
+> **Warning:** let the dump run to the end. Never truncate the pipe (`| head`) and never
+> let the `kubectl exec` side disappear mid-dump: `pg_dump` is then left orphaned inside
+> the postgres pod, blocked on a full stdout pipe, holding an `ACCESS SHARE` lock on every
+> table and an old snapshot for as long as it lives. The identity service runs
+> `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` at startup, so a new identity pod hangs on
+> that lock, never opens :8080 and is killed by the liveness probe (seen 2026-12-08: a
+> 3.5 h old orphan blocked a rollout; no data was affected). Check with
+> `select pid, state, backend_start from pg_stat_activity where application_name='pg_dump';`
+> and end a stuck one with `select pg_terminate_backend(<pid>);`, then `kill` the leftover
+> `pg_dump` process in the pod.
+
 ### Redis Backup
 ```bash
 kubectl exec -n ggid deploy/ggid-redis -- redis-cli SAVE
