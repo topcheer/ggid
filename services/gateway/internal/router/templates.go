@@ -222,6 +222,8 @@ const hostedRegisterHTML = `<!DOCTYPE html>
 <div class="footer">Already have an account? <a href="/login">Sign in</a></div>
 </div><script>
 const T="__TENANT_ID__";
+// NEXT is the same-origin /oauth/authorize request to resume after sign-up (server-validated).
+const NEXT=__NEXT__;
 function showErr(m){const e=document.getElementById("err");e.textContent=m;e.style.display="block";setTimeout(()=>e.style.display="none",5000)}
 function showOk(m){const e=document.getElementById("ok");e.textContent=m;e.style.display="block"}
 async function doRegister(){
@@ -232,8 +234,8 @@ async function doRegister(){
     const r=await fetch("/api/v1/auth/register",{method:"POST",headers:{"Content-Type":"application/json","X-Tenant-ID":T},body:JSON.stringify({username:u,email:e,password:p,name:n})});
     const d=await r.json();
     if(!r.ok){showErr(d.error||"Registration failed");return}
-    showOk("Account created! Redirecting to login...");
-    setTimeout(()=>window.location.href="/login",1500);
+    showOk("Account created! Redirecting...");
+    setTimeout(()=>{window.location.href=NEXT||"/login"},1500);
   }catch(err){showErr("Network error")}
   finally{btn.disabled=false;btn.textContent="Create Account"}
 }

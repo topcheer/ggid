@@ -729,7 +729,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if loginClient != nil {
 				authMethods = loginClient.GetAuthMethods()
 			}
-			renderDynamicLoginPage(w, r, tenantID, authMethods, os.Getenv("GGID_URL"))
+			renderDynamicLoginPage(w, r, tenantID, authMethods, os.Getenv("GGID_URL"), selfRegistrationEnabled(r.Context(), pool, tenantID))
 			return
 		}
 
@@ -2040,6 +2040,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				RedirectURIs            []string `json:"redirect_uris"`
 				Scopes                  []string `json:"scopes"`
 				TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+				AuthMethods             []string `json:"auth_methods"`
 				Description             string   `json:"description"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -2134,6 +2135,12 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many scopes (max 64)"}})
 				return
 			}
+			// auth_methods was previously accepted nowhere on this resource: the
+			// hosted login page reads it, but the admin API could not set it.
+			if msg, ok := validateAuthMethods(body.AuthMethods); !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": msg}})
+				return
+			}
 			for _, s := range body.Scopes {
 				if len(s) > 256 {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "scope too long (max 256): " + s}})
@@ -2150,6 +2157,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				RedirectURIs:            body.RedirectURIs,
 				Scopes:                  body.Scopes,
 				TokenEndpointAuthMethod: body.TokenEndpointAuthMethod,
+				AuthMethods:             body.AuthMethods,
 				Description:             body.Description,
 			})
 			if err != nil {
@@ -2338,6 +2346,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Scopes                  *[]string `json:"scopes"`
 				Enabled                 *bool     `json:"enabled"`
 				TokenEndpointAuthMethod *string   `json:"token_endpoint_auth_method"`
+				AuthMethods             *[]string `json:"auth_methods"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
@@ -2406,6 +2415,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Name:                    update.Name,
 				TokenEndpointAuthMethod: update.TokenEndpointAuthMethod,
 				Enabled:                 update.Enabled,
+			}
+			if update.AuthMethods != nil {
+				if msg, ok := validateAuthMethods(*update.AuthMethods); !ok {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": msg}})
+					return
+				}
+				upd.AuthMethods = *update.AuthMethods
 			}
 			if update.RedirectURIs != nil {
 				upd.RedirectURIs = *update.RedirectURIs

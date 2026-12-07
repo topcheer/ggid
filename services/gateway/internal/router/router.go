@@ -701,6 +701,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Hosted registration page
 	if r.URL.Path == "/register" {
 		html := strings.ReplaceAll(hostedRegisterHTML, "__TENANT_ID__", resolveTenant(r))
+		html = strings.ReplaceAll(html, "__NEXT__", hostedNextURL(r))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(html))
 		return
@@ -2142,4 +2143,23 @@ func (gw *Gateway) handlePostureUpdatePolicy(w http.ResponseWriter, r *http.Requ
 	}
 	gw.postureEngine.SetPolicy(tenantID, policy)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated", "tenant_id": tenantID})
+}
+
+// hostedNextURL returns the URL the hosted registration page continues to after
+// a successful sign-up, as a JSON string literal for the page's <script>. Only a
+// site-relative /oauth/authorize request is accepted (the OAuth hosted login
+// page links here with ?next= so the user lands back in the authorize flow);
+// anything else - foreign origins, protocol-relative URLs, other paths - falls
+// back to "/login" so the page can never become an open redirect.
+func hostedNextURL(r *http.Request) string {
+	next := r.URL.Query().Get("next")
+	if !strings.HasPrefix(next, "/oauth/authorize?") {
+		return `"/login"`
+	}
+	// json.Marshal escapes <, > and & (e.g. a "</script>" payload) and quotes.
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return `"/login"`
+	}
+	return string(encoded)
 }

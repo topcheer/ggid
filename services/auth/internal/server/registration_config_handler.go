@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -25,6 +27,13 @@ type RegistrationConfig struct {
 // registrationConfigRepo manages per-tenant registration settings in PG.
 type registrationConfigRepo struct {
 	pool *pgxpool.Pool
+}
+
+// registrationConfigStore is the storage contract the handlers need (the PG
+// repo satisfies it; unit tests use fakes).
+type registrationConfigStore interface {
+	Get(ctx context.Context, tenantID string) (*RegistrationConfig, error)
+	Upsert(ctx context.Context, cfg *RegistrationConfig) error
 }
 
 // NewRegistrationConfigRepo creates a registration config repo from a pool.
@@ -100,11 +109,26 @@ func (c *RegistrationConfig) IsDomainAllowed(email string) bool {
 	}
 	domain := email[at+1:]
 	for _, allowed := range c.AllowedDomains {
-		if domain == allowed {
+		// DNS names are case-insensitive; admin-entered "Example.com" must match user@example.com.
+		if strings.EqualFold(domain, allowed) {
 			return true
 		}
 	}
 	return false
+}
+
+// selfRegistrationConfig loads the tenant's self-registration policy for the
+// public register endpoint. Nil means "closed": no store, no row, a lookup
+// error, or enabled=false all deny (fail-closed, off by default).
+func (h *Handler) selfRegistrationConfig(ctx context.Context, tenantID string) *RegistrationConfig {
+	if h.registrationConfigRepo == nil {
+		return nil
+	}
+	cfg, err := h.registrationConfigRepo.Get(ctx, tenantID)
+	if err != nil || cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	return cfg
 }
 
 // SetRegistrationConfigRepo wires the registration config repository.
@@ -184,6 +208,13 @@ func (h *Handler) updateRegistrationConfig(w http.ResponseWriter, r *http.Reques
 	if req.DefaultRole == "" {
 		req.DefaultRole = "viewer"
 	}
+	// allowed_domains is NOT NULL text[] in PG. A body that omits the field
+	// (e.g. a GET response round-tripped, where omitempty drops the empty
+	// array) decodes to a nil slice, which pgx sends as NULL -> constraint
+	// violation -> 500. An absent list means "no allowlist".
+	if req.AllowedDomains == nil {
+		req.AllowedDomains = []string{}
+	}
 	// (#782 F4 R32) default_role was any string (dead column today, but
 	// persisted and echoed); enum now. allowed_domains got no format or
 	// count validation.
@@ -210,6 +241,7 @@ func (h *Handler) updateRegistrationConfig(w http.ResponseWriter, r *http.Reques
 
 	if h.registrationConfigRepo != nil {
 		if err := h.registrationConfigRepo.Upsert(r.Context(), &req); err != nil {
+			log.Printf("registration config upsert failed (tenant %s): %v", tenantID, err)
 			writeError(w, http.StatusInternalServerError, "failed to save registration config")
 			return
 		}

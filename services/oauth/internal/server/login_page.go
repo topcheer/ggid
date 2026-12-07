@@ -1,15 +1,66 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
+	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// validateAuthMethods checks the auth_methods array of the admin client create /
+// update bodies. Returns ("", true) for an absent/empty array.
+func validateAuthMethods(methods []string) (string, bool) {
+	// the closed set has exactly 4 members, so anything longer is garbage
+	if len(methods) > 4 {
+		return "too many auth_methods (max 4)", false
+	}
+	seen := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		if !domain.IsValidAuthMethod(m) {
+			return "unsupported auth_method (want password|passkey|sms_otp|email_otp): " + m, false
+		}
+		if seen[m] {
+			return "duplicate auth_method: " + m, false
+		}
+		seen[m] = true
+	}
+	return "", true
+}
+
+// selfRegistrationEnabled reports whether the tenant allows self-signup, i.e.
+// whether the hosted login page should show the "注册" link. The row lives in
+// the auth service's tenant_registration_config table. Fail-closed: no DB, no
+// row or a lookup error all hide the link.
+func selfRegistrationEnabled(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) bool {
+	if pool == nil {
+		return false
+	}
+	var enabled bool
+	err := pool.QueryRow(ctx, `SELECT enabled FROM tenant_registration_config WHERE tenant_id = $1`, tenantID.String()).Scan(&enabled)
+	return err == nil && enabled
+}
+
+// registrationLink builds the "还没有账号？注册" footer pointing at the hosted
+// registration page, carrying the current authorize request as `next` so the
+// user lands back in this OAuth flow after signing up. Consumed credentials from
+// earlier failed attempts (auth_ticket / user_id) are never forwarded.
+func registrationLink(r *http.Request, tenantID uuid.UUID) string {
+	q := r.URL.Query()
+	q.Del("auth_ticket")
+	q.Del("user_id")
+	// QueryEscape, not PathEscape: next is one query parameter value and the
+	// authorize URL itself contains & and =, which must not split it.
+	next := url.QueryEscape(r.URL.Path + "?" + q.Encode())
+	return fmt.Sprintf(`<p class="reg">还没有账号？<a href="/register?tenant_id=%s&amp;next=%s">注册</a></p>`, tenantID.String(), next)
+}
 
 // renderDynamicLoginPage generates an HTML login page based on the client's
 // configured auth methods. Shows only the forms for enabled methods.
-func renderDynamicLoginPage(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, authMethods []string, apiBase string) {
+func renderDynamicLoginPage(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, authMethods []string, apiBase string, registrationEnabled bool) {
 	hasPassword := contains(authMethods, "password")
 	hasPasskey := contains(authMethods, "passkey")
 	hasSMS := contains(authMethods, "sms_otp")
@@ -59,6 +110,11 @@ func renderDynamicLoginPage(w http.ResponseWriter, r *http.Request, tenantID uui
 		panelIdx++
 	}
 
+	regHTML := ""
+	if registrationEnabled {
+		regHTML = registrationLink(r, tenantID)
+	}
+
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -86,6 +142,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .otp-row input{flex:1;margin-bottom:0}
 .otp-btn{width:auto;padding:12px 16px;white-space:nowrap;background:#f0f5ff;color:#1677ff;border:1px solid #91caff}
 .redirect-info{margin-top:16px;text-align:center;font-size:12px;color:#bbb}
+.reg{margin-top:18px;text-align:center;font-size:13px;color:#666}.reg a{color:#1677ff;text-decoration:none;font-weight:600}
 </style>
 </head>
 <body>
@@ -95,6 +152,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
 <div class="tabs">%s</div>
 <div id="err" class="err"></div>
 %s
+%s
 </div>
 <script>
 const API_BASE='%s',TENANT_ID='%s';
@@ -102,8 +160,12 @@ function showTab(i){document.querySelectorAll('.tab').forEach((t,idx)=>t.classLi
 document.querySelectorAll('.tab').forEach((t,idx)=>t.onclick=()=>showTab(idx));
 function redirectWithParam(key,val){const u=new URL(window.location.href),a=u.pathname+u.search,s=a.includes('?')?'&':'?';window.location.href=a+s+key+'='+val;}
 
-// Password login
-document.getElementById('pwForm')&&document.getElementById('pwForm').addEventListener('submit',async(e)=>{e.preventDefault();const b=document.getElementById('pwBtn');const er=document.getElementById('err');b.disabled=true;b.textContent='登录中...';er.style.display='none';try{const r=await fetch(API_BASE+'/api/v1/auth/verify',{method:'POST',headers:{'Content-Type':'application/json','X-Tenant-ID':TENANT_ID},body:JSON.stringify({username:document.getElementById('pwUser').value,password:document.getElementById('pwPass').value,tenant_id:TENANT_ID})});const d=await r.json();if(!r.ok){er.textContent=d.error?.message||d.error||'登录失败';er.style.display='block';b.disabled=false;b.textContent='登录';return;}if(d.auth_ticket){redirectWithParam('auth_ticket',d.auth_ticket);}else{redirectWithParam('user_id',d.user_id);}}catch(err){er.textContent='网络错误';er.style.display='block';b.disabled=false;b.textContent='登录';}});
+// Password login. A 403 carrying "MFA required" means the account has TOTP
+// enrolled: reveal the code field and resubmit with mfa_code. Never fall back
+// to a ?user_id= round-trip - the authorize endpoint ignores it, which used to
+// render the login form again in an endless loop.
+let pwNeedsMfa=false;
+document.getElementById('pwForm')&&document.getElementById('pwForm').addEventListener('submit',async(e)=>{e.preventDefault();const b=document.getElementById('pwBtn');const er=document.getElementById('err');const idle=()=>{b.disabled=false;b.textContent=pwNeedsMfa?'验证并登录':'登录';};b.disabled=true;b.textContent='登录中...';er.style.display='none';try{const body={username:document.getElementById('pwUser').value,password:document.getElementById('pwPass').value,tenant_id:TENANT_ID};if(pwNeedsMfa)body.mfa_code=document.getElementById('pwMfa').value;const r=await fetch(API_BASE+'/api/v1/auth/verify',{method:'POST',headers:{'Content-Type':'application/json','X-Tenant-ID':TENANT_ID},body:JSON.stringify(body)});const d=await r.json();if(r.status===403&&!pwNeedsMfa&&String(d.error?.message||d.error||'').toLowerCase().includes('mfa')){pwNeedsMfa=true;document.getElementById('pwMfaWrap').style.display='block';document.getElementById('pwMfa').focus();idle();er.style.color='#1677ff';er.textContent='该账号已开启两步验证，请输入验证码';er.style.display='block';return;}if(!r.ok){er.style.color='#e74c3c';er.textContent=d.error?.message||d.error||'登录失败';er.style.display='block';idle();return;}if(d.auth_ticket){redirectWithParam('auth_ticket',d.auth_ticket);}else{er.style.color='#e74c3c';er.textContent='登录服务暂不可用，请稍后重试';er.style.display='block';idle();}}catch(err){er.style.color='#e74c3c';er.textContent='网络错误';er.style.display='block';idle();}});
 
 // Passkey login
 async function passkeyLogin(){const btn=document.getElementById('pkBtn');if(!btn)return;btn.disabled=true;btn.textContent='请稍候...';const er=document.getElementById('err');er.style.display='none';try{const br=await fetch(API_BASE+'/api/v1/auth/webauthn/login/begin',{method:'POST',headers:{'Content-Type':'application/json','X-Tenant-ID':TENANT_ID}});if(!br.ok)throw new Error('无法启动Passkey认证');const opts=await br.json();const cred=await navigator.credentials.get({publicKey:opts.response});const body={id:cred.id,rawId:btoa(String.fromCharCode(...new Uint8Array(cred.rawId))),type:cred.type,response:{authenticatorData:btoa(String.fromCharCode(...new Uint8Array(cred.response.authenticatorData))),clientDataJSON:btoa(String.fromCharCode(...new Uint8Array(cred.response.clientDataJSON))),signature:btoa(String.fromCharCode(...new Uint8Array(cred.response.signature))),userHandle:cred.response.userHandle?btoa(String.fromCharCode(...new Uint8Array(cred.response.userHandle))):null}};const fr=await fetch(API_BASE+'/api/v1/auth/webauthn/login/finish',{method:'POST',headers:{'Content-Type':'application/json','X-Tenant-ID':TENANT_ID},body:JSON.stringify(body)});const res=await fr.json();if(!fr.ok)throw new Error(res.error||'Passkey验证失败');if(res.auth_ticket){redirectWithParam('auth_ticket',res.auth_ticket);}else throw new Error('未收到认证票据');}catch(e){if(e.name==='NotAllowedError')er.textContent='Passkey认证被取消';else er.textContent=e.message;er.style.display='block';btn.disabled=false;btn.textContent='使用Passkey登录';}}
@@ -115,7 +177,7 @@ setupOTP('sms','sms');
 setupOTP('email','email');
 </script>
 </body>
-</html>`, tabsHTML, panelsHTML, apiBase, tenantID.String())
+</html>`, tabsHTML, panelsHTML, regHTML, apiBase, tenantID.String())
 }
 func tabBtn(idx int, label string) string {
 	active := ""
@@ -136,6 +198,10 @@ func passwordPanel(apiBase, tenantID string, idx int) string {
 <input id="pwUser" type="text" required autocomplete="username" placeholder="输入用户名">
 <label>密码</label>
 <input id="pwPass" type="password" required autocomplete="current-password" placeholder="输入密码">
+<div id="pwMfaWrap" style="display:none">
+<label>两步验证码</label>
+<input id="pwMfa" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="输入 6 位验证码">
+</div>
 <button type="submit" id="pwBtn">登录</button>
 </form>
 </div>`, active)

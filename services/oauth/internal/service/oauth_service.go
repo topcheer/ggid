@@ -238,6 +238,7 @@ type CreateClientInput struct {
 	PostLogoutRedirectURIs  []string
 	Scopes                  []string
 	TokenEndpointAuthMethod string
+	AuthMethods             []string
 	Metadata                map[string]any
 }
 
@@ -262,6 +263,7 @@ func (s *OAuthService) CreateClient(ctx context.Context, input *CreateClientInpu
 		RedirectURIs:            input.RedirectURIs,
 		Scopes:                  input.Scopes,
 		TokenEndpointAuthMethod: defaultIfEmpty(input.TokenEndpointAuthMethod, "client_secret_basic"),
+		AuthMethods:             input.AuthMethods,
 		Metadata:                input.Metadata,
 		Enabled:                 true,
 	}
@@ -437,6 +439,9 @@ func (s *OAuthService) UpdateClientMetadata(ctx context.Context, clientID string
 	if updates.TokenEndpointAuthMethod != nil {
 		client.TokenEndpointAuthMethod = *updates.TokenEndpointAuthMethod
 	}
+	if updates.AuthMethods != nil {
+		client.AuthMethods = updates.AuthMethods
+	}
 	if updates.Enabled != nil {
 		client.Enabled = *updates.Enabled
 	}
@@ -455,14 +460,16 @@ func (s *OAuthService) UpdateClientMetadata(ctx context.Context, clientID string
 // ClientMetadataUpdate holds optional metadata fields for RFC 7592 PATCH.
 // Nil fields are not updated; non-nil fields replace the existing value.
 type ClientMetadataUpdate struct {
-	Name                    *string        `json:"client_name,omitempty"`
-	RedirectURIs            []string       `json:"redirect_uris,omitempty"`
-	GrantTypes              []string       `json:"grant_types,omitempty"`
-	ResponseTypes           []string       `json:"response_types,omitempty"`
-	Scopes                  []string       `json:"scope,omitempty"`
-	TokenEndpointAuthMethod *string        `json:"token_endpoint_auth_method,omitempty"`
-	Enabled                 *bool          `json:"enabled,omitempty"`
-	Metadata                map[string]any `json:"metadata,omitempty"`
+	Name                    *string  `json:"client_name,omitempty"`
+	RedirectURIs            []string `json:"redirect_uris,omitempty"`
+	GrantTypes              []string `json:"grant_types,omitempty"`
+	ResponseTypes           []string `json:"response_types,omitempty"`
+	Scopes                  []string `json:"scope,omitempty"`
+	TokenEndpointAuthMethod *string  `json:"token_endpoint_auth_method,omitempty"`
+	// AuthMethods replaces the hosted-login auth method set when non-nil.
+	AuthMethods []string       `json:"auth_methods,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 
 // --- Authorization Code Flow ---

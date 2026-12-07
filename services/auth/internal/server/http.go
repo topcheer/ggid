@@ -75,7 +75,7 @@ type Handler struct {
 	verificationRepo        *verificationRepo
 	emailRepo               *emailRepo
 	keyRotationRepo         *keyRotationRepo
-	registrationConfigRepo  *registrationConfigRepo
+	registrationConfigRepo  registrationConfigStore
 	internalSecret          string
 	internalPrevSecret      string
 }
@@ -1009,6 +1009,15 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Per-tenant self-registration switch (KB-270). Until now the admin flag
+	// had NO consumer on this public endpoint - "registration disabled" changed
+	// nothing. Fail closed: no store / no row / lookup error / disabled => 403.
+	regCfg := h.selfRegistrationConfig(r.Context(), tc.TenantID.String())
+	if regCfg == nil {
+		writeError(w, http.StatusForbidden, "registration is disabled for this tenant")
+		return
+	}
+
 	userID := uuid.New()
 
 	// Validate email format before creating any records.
@@ -1027,6 +1036,11 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 			h.writeErrorT(w, r, http.StatusBadRequest, "error.invalid_email")
 			return
 		}
+	}
+	// Tenant email-domain allowlist (empty list = any domain).
+	if !regCfg.IsDomainAllowed(req.Email) {
+		writeError(w, http.StatusForbidden, "email domain is not allowed for self-registration")
+		return
 	}
 
 	// P1: Username validation — consistent with registration_handler.go.

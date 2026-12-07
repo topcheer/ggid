@@ -251,12 +251,20 @@ func (r *pgClientRepo) UpdateClient(ctx context.Context, tenantID uuid.UUID, cli
 	query := fmt.Sprintf(`
 		UPDATE oauth_clients SET
 		    name = $3, redirect_uris = $4, scopes = $5, metadata = $6, enabled = $7,
+		    grant_types = COALESCE($8, grant_types),
+		    response_types = COALESCE($9, response_types),
+		    token_endpoint_auth_method = COALESCE(NULLIF($10, ''), token_endpoint_auth_method),
+		    auth_methods = COALESCE($11, auth_methods),
 		    updated_at = NOW()
 		WHERE client_id = $2 AND tenant_id = $1
 		RETURNING %s`, clientColumns)
 
+	// grant_types / response_types / token_endpoint_auth_method / auth_methods are
+	// persisted too: the admin PUT and RFC 7592 handlers accept them, and before
+	// this fix they were applied in memory and then silently dropped on write.
 	row := tx.QueryRow(ctx, query, tenantID, clientID,
-		client.Name, client.RedirectURIs, client.Scopes, client.MetadataJSON(), client.Enabled)
+		client.Name, client.RedirectURIs, client.Scopes, client.MetadataJSON(), client.Enabled,
+		client.GrantTypes, client.ResponseTypes, client.TokenEndpointAuthMethod, client.AuthMethods)
 
 	updated, err := scanClient(row)
 	if err != nil {
