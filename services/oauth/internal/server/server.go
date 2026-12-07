@@ -805,13 +805,23 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if ticket, terr := oauthSvc.IssueAuthTicket(r.Context(), tenantID, userID, scopes, 5*time.Minute); terr == nil {
 				consentURL += "&auth_ticket=" + url.QueryEscape(ticket)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":           "consent_required",
-				"client_id":        clientID,
-				"requested_scopes": scopes,
-				"state":            state,
-				"message":          "User consent is required for the requested scopes.",
-				"consent_url":      consentURL,
+			// Carry the OIDC nonce forward too: the consent callback issues the
+			// code whose id_token must echo it, otherwise the relying party
+			// rejects the id_token after a consent round-trip.
+			if n := r.URL.Query().Get("nonce"); n != "" {
+				consentURL += "&nonce=" + url.QueryEscape(n)
+			}
+			clientName := client.Name
+			if clientName == "" {
+				clientName = clientID
+			}
+			writeConsentRequired(w, r, consentRequest{
+				ClientName:  clientName,
+				ClientID:    clientID,
+				Scopes:      scopes,
+				ApproveURL:  consentURL,
+				RedirectURI: redirectURI,
+				State:       state,
 			})
 			return
 		}
