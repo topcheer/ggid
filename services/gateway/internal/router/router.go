@@ -1111,7 +1111,13 @@ func (gw *Gateway) Handler() http.Handler {
 		// Build the auth middleware chain. Public paths use JWTAuth(required=false);
 		// protected paths use JWTAuth(required=true). The rest of the chain is identical.
 		jwtRequired := !isPublic
-		gw.buildAuthChain(jwtRequired).ServeHTTP(w, r)
+		// Client-audience access tokens (aud = OAuth client_id) are accepted on
+		// ONE request shape only: the exact userinfo path + GET. Exact match,
+		// never a prefix, so /api/v1/oauth/userinfo/<x> and other methods keep
+		// the stock audience check (JWTAuthForUserInfo re-asserts the same
+		// exact match inside the middleware as a second guard).
+		userinfoAccessToken := r.URL.Path == middleware.UserInfoPath && r.Method == middleware.UserInfoMethod
+		gw.buildAuthChain(jwtRequired, userinfoAccessToken).ServeHTTP(w, r)
 	})
 
 	// Apply outer middleware: PanicRecovery → RequestID → SecurityHeaders → CORS → RateLimit → StructuredLogging → BotDetect → TenantResolver → Timeout → MaxBodySize → RouteBodySize → InputValidation → Metering → inner
@@ -1184,8 +1190,11 @@ func (gw *Gateway) Handler() http.Handler {
 
 // buildAuthChain constructs the authentication middleware chain for a request.
 // jwtRequired controls whether JWTAuth rejects missing tokens (protected paths)
-// or passes through (public paths). All other middleware layers are identical.
-func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
+// or passes through (public paths). acceptClientAudienceAccessToken swaps in
+// the userinfo-only JWTAuthForUserInfo variant (GET /api/v1/oauth/userinfo);
+// every other request keeps the stock JWTAuth. All other middleware layers are
+// identical.
+func (gw *Gateway) buildAuthChain(jwtRequired, acceptClientAudienceAccessToken bool) http.Handler {
 	// (#399 R206 sa-11 follow-up) the 4th per-request jwtMW build: snapshot
 	// issuer/audience under the reload lock like the three in Handler()
 	// (bare gw.cfg field reads race handleReloadRoutes' pointer swap).
@@ -1193,6 +1202,9 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 	issuer, audience := gw.cfg.JWTIssuer, gw.cfg.JWTAudience
 	gw.mu.RUnlock()
 	jwtMW := middleware.JWTAuth(gw.jwks, jwtRequired, issuer, audience)
+	if acceptClientAudienceAccessToken {
+		jwtMW = middleware.JWTAuthForUserInfo(gw.jwks, jwtRequired, issuer, audience)
+	}
 	h := middleware.RequireAdminScope(gw)
 	h = middleware.CheckConsent(gw.cfg.DatabaseURL)(h)
 	if gw.caeCheck != nil {
