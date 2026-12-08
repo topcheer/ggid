@@ -22,16 +22,28 @@ resource-owner flows in the other GGID SDKs (see `../INTERFACE_SPEC.md`).
 
 ## Installation
 
-Add the package to an app target in Xcode (`File > Add Package Dependencies`,
-point it at this repository) or to another `Package.swift`:
+The package lives in `sdk/swift` of this repository (the `Package.swift` is
+there, not at the repository root), so SwiftPM's URL form cannot address it
+directly. Use one of:
 
-```swift
-dependencies: [
-    .package(url: "https://github.com/topcheer/ggid.git", branch: "main")
-]
-```
+- **Xcode, local package**: `File > Add Package Dependencies... > Add Local...`
+  and select the `sdk/swift` folder of a checkout, then add `GGIDClient` to
+  the app target. (Commit the checkout as a submodule or vendored copy so
+  other machines and CI resolve the same path.)
+- **Another `Package.swift`**:
 
-and link `GGIDClient` from the product. The library is in `sdk/swift`.
+  ```swift
+  dependencies: [
+      .package(path: "../ggid/sdk/swift")
+  ]
+  // target dependencies: .product(name: "GGIDClient", package: "swift")
+  ```
+
+- **Vendored copy**: copy the `sdk/swift` folder into your project and add it
+  as a local package - it has no third-party dependencies.
+
+A standalone repository (or a root-level `Package.swift`) is needed before
+`.package(url: "https://github.com/topcheer/ggid.git", ...)` works.
 
 ## Quick start
 
