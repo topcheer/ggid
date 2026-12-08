@@ -1,0 +1,165 @@
+import Foundation
+
+/// Outcome of ``GGIDClient/signOut()``.
+public struct SignOutReport: Sendable, Equatable {
+    /// The server confirmed the access token is no longer accepted.
+    public let accessTokenRevoked: Bool
+    /// The server confirmed the refresh token is no longer accepted (`false`
+    /// also when the session had none).
+    public let refreshTokenRevoked: Bool
+
+    public var allRevoked: Bool {
+        accessTokenRevoked && refreshTokenRevoked
+    }
+}
+
+extension GGIDClient {
+    func loadMatchingSession() -> Session? {
+        guard let session = store.loadSession(),
+              session.clientID == config.clientID,
+              session.tenantID == config.tenantID
+        else { return nil }
+        return session
+    }
+
+    /// A session with a usable access token: the stored one when it is far
+    /// enough from expiry, otherwise the result of a refresh. Refreshes are
+    /// serialized, so concurrent callers share one round trip.
+    public func validSession() async throws -> Session {
+        guard let session = loadMatchingSession() else {
+            throw GGIDError.sessionExpired
+        }
+        if !session.isExpiring() {
+            return session
+        }
+        return try await refresh(force: false)
+    }
+
+    /// Exchange the stored refresh token for a new access token.
+    /// - Throws: ``GGIDError/sessionExpired`` when the server refused the
+    ///   refresh token (revoked, rotated, expired); the stored session is
+    ///   cleared in that case.
+    @discardableResult
+    public func refresh() async throws -> Session {
+        try await refresh(force: true)
+    }
+
+    /// `force == false` (preemptive path): when a refresh that ran while this
+    /// caller waited already replaced the session, return that one instead of
+    /// rotating the token a second time.
+    func refresh(force: Bool) async throws -> Session {
+        try await refreshLock.run { [self] in
+            // Re-read: a refresh that ran while this caller waited may have
+            // replaced the session already.
+            guard let latest = loadMatchingSession() else {
+                throw GGIDError.sessionExpired
+            }
+            if !force && !latest.isExpiring() {
+                return latest
+            }
+            guard let refreshToken = latest.refreshToken?.nonEmpty else {
+                // Without `offline_access` the session cannot be extended.
+                if latest.isExpired {
+                    store.clearSession()
+                    throw GGIDError.sessionExpired
+                }
+                return latest
+            }
+            let response = try await api.postForm(
+                config.endpoints.token,
+                form: [
+                    "grant_type": "refresh_token",
+                    "refresh_token": refreshToken,
+                    "client_id": config.clientID,
+                ]
+            )
+            guard response.status == 200,
+                  let token = try? JSONDecoder().decode(TokenResponse.self, from: response.body),
+                  !token.accessToken.isEmpty
+            else {
+                let info = APIErrorInfo(json: JSONValue.object(response.body))
+                if info.code == "invalid_client" {
+                    throw GGIDError.clientRejected
+                }
+                if response.status == 400 || response.status == 401 {
+                    store.clearSession()
+                    throw GGIDError.sessionExpired
+                }
+                if let error = GGIDError.common(response) {
+                    throw error
+                }
+                throw GGIDError.invalidRequest(description: info.text.isEmpty ? "HTTP \(response.status)" : info.text)
+            }
+            let session = makeSession(token, replacing: latest)
+            try store.saveSession(session)
+            return session
+        }
+    }
+
+    /// Sign out: revoke the refresh token, then the access token (RFC 7009),
+    /// and drop the stored session. The report says what the server confirmed
+    /// - `false` means the token may outlive the sign-out, e.g. offline.
+    @discardableResult
+    public func signOut() async -> SignOutReport {
+        guard let session = loadMatchingSession() else {
+            return SignOutReport(accessTokenRevoked: false, refreshTokenRevoked: false)
+        }
+        var refreshTokenRevoked = false
+        if let refresh = session.refreshToken?.nonEmpty {
+            refreshTokenRevoked = (try? await revoke(refresh, type: "refresh_token")) ?? false
+        }
+        let accessTokenRevoked = (try? await revoke(session.accessToken, type: "access_token")) ?? false
+        store.clearSession()
+        return SignOutReport(accessTokenRevoked: accessTokenRevoked, refreshTokenRevoked: refreshTokenRevoked)
+    }
+
+    /// Revoke one token at `POST /oauth/revoke`. Returns `true` when the
+    /// server accepted the revocation, `false` when the token was already
+    /// ineffective. Transport, rate-limit and server errors propagate.
+    public func revoke(_ token: String, type: String) async throws -> Bool {
+        let response = try await api.postForm(
+            config.endpoints.revoke,
+            form: ["token": token, "token_type_hint": type, "client_id": config.clientID]
+        )
+        switch response.status {
+        case 200:
+            return true
+        case 400:
+            return false
+        default:
+            if let error = GGIDError.common(response) {
+                throw error
+            }
+            throw GGIDError.invalidRequest(description: "HTTP \(response.status)")
+        }
+    }
+}
+
+/// Runs asynchronous jobs one at a time, in arrival order, across tasks.
+///
+/// `GGIDClient` is a struct that apps copy freely; every copy built from one
+/// `init` shares this object, so a hundred simultaneous `validSession()` calls
+/// produce one token refresh instead of a hundred (which would rotate the
+/// refresh token under the other ninety-nine). The waiting callers re-read the
+/// store and find the fresh session.
+final class SingleFlight: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tail: Task<Void, Never>?
+
+    init() {}
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let previous = lock.withLock { tail }
+        let task = Task<T, Error> {
+            _ = await previous?.value
+            return try await work()
+        }
+        lock.withLock {
+            tail = Task<Void, Never> {
+                _ = try? await task.value
+                return
+            }
+        }
+        return try await task.value
+    }
+}
