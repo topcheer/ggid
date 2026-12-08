@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   KeyRound, Plus, Pencil, Trash2, Loader2, CheckCircle2, AlertCircle,
   Shield, ShieldCheck, Eye, EyeOff, Users, Building2, Fingerprint, Globe,
@@ -8,6 +8,7 @@ import { useTranslations } from "@/lib/i18n";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { authHeader } from "@/lib/auth-helpers";
 import { API_BASE_URL } from "@/lib/api-config";
+import SocialQuickSetup, { SOCIAL_SLUGS } from "./quick-setup";
 
 const API_BASE = API_BASE_URL;
 const TENANT_ID = typeof window !== "undefined" ? localStorage.getItem("ggid_tenant_id") || "" : "";
@@ -297,6 +298,14 @@ export default function SocialLoginPage() {
   };
 
   const type = editing ? editing.idp_type : newType;
+
+  // Quick-setup rows (google/github/...) are managed by the SocialQuickSetup
+  // card; the advanced list only shows hand-built OIDC/SAML/LAPE providers.
+  const advancedConfigs = useMemo(
+    () => configs.filter((c) => !(c.idp_type === "oidc" && SOCIAL_SLUGS.has(c.name.toLowerCase()))),
+    [configs]
+  );
+
   const specs = type ? FIELDS[type] : [];
 
   return (
@@ -305,10 +314,10 @@ export default function SocialLoginPage() {
       <div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
           <KeyRound className="w-6 h-6 text-blue-500" />
-          {t("big1.idpConfig.title") === "big1.idpConfig.title" ? "Social Login Providers" : t("big1.idpConfig.title")}
+          Social Login Providers
         </h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Configure OIDC, SAML and LDAP identity providers for federated sign-in in this tenant.
+          Configure social login (Google, GitHub, Microsoft…) with just a Client ID and secret, or add a custom OIDC / SAML / LDAP provider.
           Secrets are encrypted at rest and never displayed after saving.
         </p>
       </div>
@@ -328,9 +337,12 @@ export default function SocialLoginPage() {
 
       {!type && (
         <>
-          {/* Add provider */}
+          <SocialQuickSetup tenantId={TENANT_ID} configs={configs} loading={loading} onChanged={load} />
+
+          {/* Advanced: custom providers */}
           <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
-            <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Add a provider</h2>
+            <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">Advanced - custom provider</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">Only for providers not listed above: any generic OIDC, SAML or LDAP identity provider.</p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {(["oidc", "saml", "ldap"] as IdPType[]).map((tp) => (
                 <button
@@ -351,26 +363,23 @@ export default function SocialLoginPage() {
           {/* List */}
           <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 dark:border-gray-800">
-              <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Configured providers</h2>
-              <span className="text-xs text-gray-500 dark:text-gray-400">{configs.length} total</span>
+              <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Custom providers</h2>
+              <span className="text-xs text-gray-500 dark:text-gray-400">{advancedConfigs.length} total</span>
             </div>
             {loading ? (
               <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 px-5 py-8">
                 <Loader2 className="w-4 h-4 animate-spin" /> Loading…
               </div>
-            ) : configs.length === 0 ? (
+            ) : advancedConfigs.length === 0 ? (
               <div className="px-5 py-10 text-center">
                 <Users className="w-8 h-8 mx-auto text-gray-300 dark:text-gray-600 mb-2" />
                 <p className="text-sm text-gray-500 dark:text-gray-400">
-                  {t("big1.idpConfig.noIdentityProvidersConfiguredAddASAMLOIDCOrLDAPProviderAbove") ===
-                  "big1.idpConfig.noIdentityProvidersConfiguredAddASAMLOIDCOrLDAPProviderAbove"
-                    ? "No identity providers configured. Add an OIDC, SAML or LDAP provider above."
-                    : t("big1.idpConfig.noIdentityProvidersConfiguredAddASAMLOIDCOrLDAPProviderAbove")}
+                  No custom providers. Use quick setup above for Google, GitHub, Microsoft and other common providers.
                 </p>
               </div>
             ) : (
               <ul className="divide-y divide-gray-200 dark:divide-gray-800">
-                {configs.map((cfg) => (
+                {advancedConfigs.map((cfg) => (
                   <li key={cfg.id} className="px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -545,7 +554,6 @@ export default function SocialLoginPage() {
               );
             })}
           </div>
-
           {/* Stored secrets with no visible field (e.g. custom keys) still get the KEEP sentinel on save */}
           {storedSecrets.filter((k) => !specs.some((s) => s.key === k)).length > 0 && (
             <p className="text-xs text-gray-500 dark:text-gray-400">

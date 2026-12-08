@@ -247,18 +247,20 @@ export function useUserRole(): { role: UserRole; scopes: string[]; isPlatformAdm
       (k.includes("admin") && (ls === "administrator" || ls === "platform:admin" || ls === "tenant:admin"))
     );
   });
-  const role: UserRole = hasRole("platform:admin", "platform administrator")
-    ? "platform_admin"
-    : hasRole("tenant:admin", "manager", "administrator")
-    ? "tenant_admin"
-    : "user";
+  // The two flags are evaluated independently: a user who is BOTH platform
+  // and tenant admin (e.g. the default-tenant bootstrap admin) must keep
+  // isTenantAdmin=true, otherwise every "manager"-scoped nav group (Identity,
+  // Security, Audit, Applications incl. Social Login) disappears for them.
+  const isPlatformAdmin = hasRole("platform:admin", "platform administrator");
+  const isTenantAdmin = isPlatformAdmin || hasRole("tenant:admin", "manager", "administrator");
+  const role: UserRole = isPlatformAdmin ? "platform_admin" : isTenantAdmin ? "tenant_admin" : "user";
 
   return {
     role,
     scopes,
-    isPlatformAdmin: role === "platform_admin",
-    isTenantAdmin: role === "tenant_admin",
-    isAdmin: role === "platform_admin" || role === "tenant_admin",
+    isPlatformAdmin,
+    isTenantAdmin,
+    isAdmin: isPlatformAdmin || isTenantAdmin,
   };
 }
 

@@ -3,6 +3,8 @@
  * Reads from environment variables with safe defaults.
  */
 
+import { getTenantSlugFromHost } from "./tenant-domain";
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ||
   "";
@@ -12,37 +14,21 @@ export const DEFAULT_TENANT_ID =
   "00000000-0000-0000-0000-000000000001";
 
 /**
- * Extract tenant slug from subdomain.
- * Pattern: <slug>.ggid-console.iot2.win → slug
- * - default.ggid-console.iot2.win → "default"
- * - acme.ggid-console.iot2.win → "acme"
- * - ggid-console.iot2.win (no subdomain) → "" (use default)
+ * Extract tenant slug from the console subdomain.
+ * Pattern: <slug>.<CONSOLE_BASE_DOMAIN> → slug (see lib/tenant-domain.ts)
+ * - default.console.ggid.dev → "default"
+ * - acme.console.ggid.dev → "acme"
+ * - console.ggid.dev (apex) → "" (use default)
  * - localhost → "" (development)
  */
 export function getTenantSlugFromSubdomain(): string {
   if (typeof window === "undefined") return "";
-  const hostname = window.location.hostname;
-  
-  // localhost or IP — no subdomain
-  if (hostname === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-    return "";
-  }
-  
-  const parts = hostname.split(".");
-  // *.ggid-console.iot2.win → parts = ["slug", "ggid-console", "iot2", "win"]
-  // ggid-console.iot2.win → parts = ["ggid-console", "iot2", "win"]
-  if (parts.length >= 4 && parts[1] === "ggid-console") {
-    const slug = parts[0];
-    // Skip "www" and exact domain match
-    if (slug === "www" || slug === "ggid-console") return "";
-    return slug;
-  }
-  return "";
+  return getTenantSlugFromHost(window.location.hostname) ?? "";
 }
 
 /**
  * Get the effective tenant slug.
- * Priority: URL ?tenant= param > subdomain > "default" (for non-subdomain access)
+ * Priority: URL ?tenant= param > subdomain (lib/tenant-domain.ts) > "default" (for non-subdomain access)
  */
 export function getEffectiveTenantSlug(): string {
   if (typeof window === "undefined") return "default";
