@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ggid/ggid/pkg/audit"
+	"github.com/ggid/ggid/pkg/email"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	ggiderrors "github.com/ggid/ggid/pkg/errors"
@@ -147,6 +149,9 @@ type HTTPHandler struct {
 	reviewSchedRepo         *reviewScheduleRepo
 	nhiPGRepo               *NHIPGRepo
 	nhiRiskPGRepo           *NHIRiskPGRepo
+	// emailSender delivers verification mails (#MEDIUM-2). nil when no
+	// SMTP_HOST is configured - self-registration then refuses (fail-closed).
+	emailSender email.Sender
 }
 
 // NewHTTPHandler creates a new HTTP handler with all routes registered.
@@ -168,6 +173,31 @@ func NewHTTPHandler(svc *service.IdentityService) *HTTPHandler {
 		} else {
 			slog.Info("audit publisher disabled", "error", err)
 		}
+	}
+	// (#MEDIUM-2) optional mailer for email-gated self-registration. Built
+	// from the repo-wide SMTP_* convention; absent -> self-register refuses
+	// with 503 rather than creating a tenant nobody can unlock.
+	if os.Getenv("SMTP_HOST") != "" {
+		port, _ := strconv.Atoi(os.Getenv("SMTP_PORT"))
+		if port == 0 {
+			port = 587
+		}
+		h.emailSender = email.NewSMTPSender(email.Config{
+			Host:     os.Getenv("SMTP_HOST"),
+			Port:     port,
+			Username: os.Getenv("SMTP_USER"),
+			Password: os.Getenv("SMTP_PASS"),
+			From:     os.Getenv("SMTP_FROM"),
+			TLSMode:  os.Getenv("SMTP_TLS_MODE"),
+			Timeout:  10 * time.Second,
+		})
+		slog.Info("Identity: SMTP sender configured")
+	}
+	if selfRegisterEnabled() && h.emailSender == nil {
+		slog.Warn("Identity: IDENTITY_SELF_REGISTER_ENABLED is set but SMTP_HOST is not - self-registration will answer 503")
+	}
+	if selfRegisterEnabled() {
+		slog.Info("Identity: anonymous tenant self-registration is ENABLED (email-gated, credentials disabled until verified)")
 	}
 	h.registerRoutes()
 	// Initialize NHI risk engine (KB-271).

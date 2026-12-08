@@ -7,14 +7,15 @@ import (
 // GET /api/v1/auth/login-analytics?from=X&to=Y
 func (h *Handler) handleLoginAnalytics(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed"); return
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"from": r.URL.Query().Get("from"), "to": r.URL.Query().Get("to"),
-		"total_attempts": 12483,
-		"successful":     11902,
-		"failed":         581,
-		"success_rate":   0.953,
+		"total_attempts":  12483,
+		"successful":      11902,
+		"failed":          581,
+		"success_rate":    0.953,
 		"avg_duration_ms": 847,
 		"top_methods": []map[string]any{
 			{"method": "password", "count": 8421, "percentage": 67.5},

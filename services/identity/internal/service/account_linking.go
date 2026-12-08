@@ -17,11 +17,11 @@ type LinkedAccount struct {
 }
 
 type AccountLinkingService struct {
-	mu      sync.RWMutex
-	links   map[string]*LinkedAccount // linkID -> account
-	byUser  map[string][]string       // userID -> []linkID
-	dedupe  map[string]string         // "userID:provider:externalID" -> linkID
-	seq     int
+	mu     sync.RWMutex
+	links  map[string]*LinkedAccount // linkID -> account
+	byUser map[string][]string       // userID -> []linkID
+	dedupe map[string]string         // "userID:provider:externalID" -> linkID
+	seq    int
 }
 
 func NewAccountLinkingService() *AccountLinkingService {

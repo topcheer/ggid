@@ -65,8 +65,8 @@ func TestOpenAPIAggregator_WithMockFetcher(t *testing.T) {
 				OpenAPI: "3.0.3",
 				Info:    OpenAPIInfo{Title: "Auth Service", Version: "1.0"},
 				Paths: map[string]map[string]any{
-					"/verify":          {"post": map[string]any{"summary": "Verify"}},
-					"/register":       {"post": map[string]any{"summary": "Register"}},
+					"/verify":   {"post": map[string]any{"summary": "Verify"}},
+					"/register": {"post": map[string]any{"summary": "Register"}},
 				},
 			},
 		},
@@ -106,7 +106,7 @@ func TestOpenAPIAggregator_MultipleServices(t *testing.T) {
 	a := &OpenAPIAggregator{
 		ttl: time.Minute,
 		services: map[string]string{
-			"/auth": "http://auth",
+			"/auth":  "http://auth",
 			"/users": "http://users",
 		},
 		fetcher: mock,

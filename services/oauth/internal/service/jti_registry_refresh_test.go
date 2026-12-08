@@ -148,3 +148,69 @@ func TestRefreshToken_NoSession_SkipsRegistrySafely(t *testing.T) {
 		t.Fatalf("no registry keys expected for a session-less refresh token, got %v", keys)
 	}
 }
+
+// Pentest 2026-12-01 (S2-6b): the theft response must also kill the access
+// tokens the session already minted. Before the fix, reuse only revoked the
+// refresh family - the access token issued alongside the stolen refresh
+// token stayed valid until exp (verified live against auth.ggid.dev).
+func TestRefreshToken_Reuse_SweepsSessionAccessTokens(t *testing.T) {
+	svc, clientRepo, tokenRepo, fam := newFamilyTestService()
+	client := addRefreshClient(t, clientRepo, "jti-theft-client")
+	familyID := uuid.New().String()
+
+	mr := miniredis.RunT(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	svc.SetJTIRegistry(rdb)
+
+	sessionID := uuid.New()
+	seed := &domain.RefreshTokenRecord{
+		ID: uuid.New(), TenantID: testTenantID, ClientID: client.ID,
+		UserID: uuid.New(), SessionID: sessionID, FamilyID: familyID,
+		TokenHash: hashTokenSHA256("seed-rt-theft"),
+		Scope:     []string{"openid"},
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	}
+	if err := tokenRepo.StoreRefreshToken(context.Background(), seed); err != nil {
+		t.Fatalf("store refresh token: %v", err)
+	}
+
+	// Legitimate rotation: seed -> (AT_live, RT_live); AT_live is registered
+	// under the session exactly as a real browser session would be.
+	first, err := svc.RefreshToken(context.Background(), &RefreshTokenRequest{
+		TenantID:     testTenantID,
+		RefreshToken: "seed-rt-theft",
+		ClientID:     "jti-theft-client",
+	})
+	if err != nil {
+		t.Fatalf("initial RefreshToken: %v", err)
+	}
+	liveJTI := jtiOf(t, first.AccessToken)
+	bl := ggidauth.NewJTIBlocklist(rdb)
+	if bl.IsRevoked(context.Background(), liveJTI) {
+		t.Fatal("live access token must not be revoked before any reuse")
+	}
+
+	// Replay of the consumed seed is the theft signal (RFC 6749 §10.4).
+	_, err = svc.RefreshToken(context.Background(), &RefreshTokenRequest{
+		TenantID:     testTenantID,
+		RefreshToken: "seed-rt-theft",
+		ClientID:     "jti-theft-client",
+	})
+	if err == nil {
+		t.Fatal("replayed refresh token must be rejected")
+	}
+
+	// Family half of the response (pre-existing behavior, must not regress).
+	if len(fam.theft) != 1 || fam.theft[0] != familyID {
+		t.Errorf("theft = %v, want [%s]", fam.theft, familyID)
+	}
+	// Access-token half (the fix): the live access token minted for the
+	// compromised session must now be blocklisted.
+	if !bl.IsRevoked(context.Background(), liveJTI) {
+		t.Fatal("refresh reuse revoked the family but left the session's minted access token valid")
+	}
+	if mr.Exists("ggid:sess_jti:" + sessionID.String()) {
+		t.Fatal("session jti registry should be swept after the theft response")
+	}
+}

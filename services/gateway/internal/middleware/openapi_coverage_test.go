@@ -195,9 +195,9 @@ func TestOpenAPIAggregator_FetchSpec_Non200Status(t *testing.T) {
 func TestSortedPaths(t *testing.T) {
 	spec := &OpenAPISpec{
 		Paths: map[string]map[string]any{
-			"/users":     {},
-			"/roles":     {},
-			"/orgs":      {},
+			"/users":      {},
+			"/roles":      {},
+			"/orgs":       {},
 			"/auth/login": {},
 		},
 	}

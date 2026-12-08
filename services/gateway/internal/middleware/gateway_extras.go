@@ -75,10 +75,10 @@ func SlowRequestMiddleware(cfg *SlowRequestConfig) func(http.Handler) http.Handl
 // WSConnLimiter enforces per-tenant WebSocket connection limits.
 // When the limit is exceeded, the oldest connection is evicted.
 type WSConnLimiter struct {
-	mu          sync.Mutex
+	mu           sync.Mutex
 	maxPerTenant int
 	connections  map[string][]string // tenantID → ordered list of session IDs
-	sessions    map[string]string   // sessionID → tenantID
+	sessions     map[string]string   // sessionID → tenantID
 }
 
 // NewWSConnLimiter creates a limiter with the given per-tenant max.

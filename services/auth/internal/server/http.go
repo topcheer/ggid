@@ -3753,20 +3753,66 @@ func (h *Handler) dbConnectionsSignup(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSocial routes social login requests: /api/v1/auth/social/{provider} and /api/v1/auth/social/{provider}/callback
-func (h *Handler) listSocialConnectors(w http.ResponseWriter, _ *http.Request) {
-	ids := h.socialReg.List()
-	connectors := make([]map[string]string, 0, len(ids))
-	for _, id := range ids {
+// listSocialConnectors returns the social sign-in buttons the login page
+// should render: the static registry (env-registered connectors) PLUS the
+// providers configured per tenant through the console "Quick setup"
+// (tenant_idp_configs rows of idp_type 'oidc' whose name is a supported
+// provider slug). The tenant is taken from X-Tenant-ID / ?tenant_id= - the
+// same pre-auth resolution the social login flow itself uses - so the list
+// never leaks another tenant's providers. Static connectors win on conflict.
+func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
+	type connectorInfo struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Provider string `json:"provider"`
+		Icon     string `json:"icon,omitempty"`
+	}
+	connectors := make([]connectorInfo, 0, 8)
+	seen := make(map[string]bool)
+	for _, id := range h.socialReg.List() {
 		conn, err := h.socialReg.Get(id)
 		if err != nil {
 			continue
 		}
-		connectors = append(connectors, map[string]string{
-			"id":       conn.ID(),
-			"name":     conn.DisplayName(),
-			"provider": conn.ID(),
+		seen[conn.ID()] = true
+		connectors = append(connectors, connectorInfo{
+			ID: conn.ID(), Name: conn.DisplayName(), Provider: conn.ID(), Icon: conn.ID(),
 		})
 	}
+
+	// Tenant-configured providers (console Quick setup). A missing tenant,
+	// a database-less dev instance or a bad tenant id is not an error: the
+	// static list alone is returned.
+	if h.pool != nil {
+		if tenantID, err := resolveSocialTenant(r); err == nil {
+			rows, err := h.pool.Query(r.Context(),
+				`SELECT DISTINCT ON (lower(name)) id, lower(name)
+				   FROM tenant_idp_configs
+				  WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
+				    AND lower(name) = ANY($2)
+				  ORDER BY lower(name), created_at DESC`,
+				tenantID, socialProviderSlugs)
+			if err == nil {
+				for rows.Next() {
+					var id, slug string
+					if rows.Scan(&id, &slug) != nil {
+						continue
+					}
+					if seen[slug] {
+						continue
+					}
+					seen[slug] = true
+					connectors = append(connectors, connectorInfo{
+						ID: id, Name: socialProviderDisplayName(slug), Provider: slug, Icon: slug,
+					})
+				}
+				rows.Close()
+			} else {
+				slog.Warn("social connectors: tenant provider query failed", "err", err)
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connectors": connectors,
 	})

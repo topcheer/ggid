@@ -10,18 +10,18 @@ import (
 
 // TenantRateLimitConfig holds per-tenant rate limit settings.
 type TenantRateLimitConfig struct {
-	TenantID   string `json:"tenant_id"`
-	RequestsPerMin  int   `json:"requests_per_min"`
-	BurstSize       int   `json:"burst_size"`
-	Enabled         bool  `json:"enabled"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	TenantID       string    `json:"tenant_id"`
+	RequestsPerMin int       `json:"requests_per_min"`
+	BurstSize      int       `json:"burst_size"`
+	Enabled        bool      `json:"enabled"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // TenantRateLimitStore manages per-tenant rate limit configs.
 // In production, this uses Redis. For testing, it uses in-memory map.
 type TenantRateLimitStore struct {
-	mu      sync.RWMutex
-	configs map[string]*TenantRateLimitConfig
+	mu            sync.RWMutex
+	configs       map[string]*TenantRateLimitConfig
 	defaultConfig TenantRateLimitConfig
 }
 

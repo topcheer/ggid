@@ -535,7 +535,7 @@ func TestExtractGeoIPClientIP_C19(t *testing.T) {
 
 func TestShadowMirror_BasicPass_C19(t *testing.T) {
 	cfg := &ShadowMirrorConfig{
-		TargetURL: "",
+		TargetURL:  "",
 		Percentage: 100,
 	}
 	sm := NewShadowMirror(cfg)

@@ -104,6 +104,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			slog.Warn("oauth: refresh rejected - session revoked", // (#26)
 				"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
 			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "session revoked")
 			return nil, errors.Unauthenticated("session has been revoked")
 		} else if err != nil && err != pgx.ErrNoRows {
 			// (#212 R83) sessions is a core table (001): an unreadable
@@ -125,6 +126,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+		s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "refresh token reuse")
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
@@ -173,6 +175,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+		s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "concurrent refresh use")
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 

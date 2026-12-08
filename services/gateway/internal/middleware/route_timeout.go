@@ -23,13 +23,13 @@ func DefaultRouteTimeoutConfig() *RouteTimeoutConfig {
 	return &RouteTimeoutConfig{
 		Default: 30 * time.Second,
 		RouteTimeouts: map[string]time.Duration{
-			"/api/v1/auth/verify":     10 * time.Second,
-			"/api/v1/auth/register":  15 * time.Second,
-			"/api/v1/scim/Bulk":      120 * time.Second,
-			"/api/v1/audit":          60 * time.Second,
-			"/api/v1/scim":           45 * time.Second,
-			"/api/v1/users":          15 * time.Second,
-			"/api/v1/oauth":          10 * time.Second,
+			"/api/v1/auth/verify":   10 * time.Second,
+			"/api/v1/auth/register": 15 * time.Second,
+			"/api/v1/scim/Bulk":     120 * time.Second,
+			"/api/v1/audit":         60 * time.Second,
+			"/api/v1/scim":          45 * time.Second,
+			"/api/v1/users":         15 * time.Second,
+			"/api/v1/oauth":         10 * time.Second,
 		},
 	}
 }

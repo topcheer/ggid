@@ -27,15 +27,15 @@ type RequestStats struct {
 
 // StatsCollector tracks request statistics for the gateway.
 type StatsCollector struct {
-	stats   *RequestStats
+	stats    *RequestStats
 	perRoute map[string]*RequestStats
-	mu      sync.RWMutex
+	mu       sync.RWMutex
 }
 
 // NewStatsCollector creates a new stats collector.
 func NewStatsCollector() *StatsCollector {
 	return &StatsCollector{
-		stats:   &RequestStats{StartTime: time.Now()},
+		stats:    &RequestStats{StartTime: time.Now()},
 		perRoute: make(map[string]*RequestStats),
 	}
 }

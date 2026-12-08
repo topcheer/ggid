@@ -281,8 +281,8 @@ func TestBackchannelLogoutEndpoint_ValidToken(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	logoutToken := signTestToken(svc, jwt.MapClaims{
-		"sub":     "user-123",
-		"events":  map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+		"sub":    "user-123",
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	})
 
 	err := svc.BackchannelLogoutEndpoint(logoutToken)

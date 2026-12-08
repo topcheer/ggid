@@ -162,7 +162,7 @@ func TestCircuitBreaker_FullCycle(t *testing.T) {
 	}
 
 	time.Sleep(40 * time.Millisecond)
-	cb.Allow() // enter half-open
+	cb.Allow()         // enter half-open
 	cb.RecordFailure() // re-open
 	if cb.State() != CircuitOpen {
 		t.Fatalf("cycle 2: expected open after half-open failure, got %s", cb.State())
@@ -309,5 +309,3 @@ func TestCircuitMiddleware_UnknownStateFallback(t *testing.T) {
 		t.Error("Allow() should default to true for unknown state")
 	}
 }
-
-

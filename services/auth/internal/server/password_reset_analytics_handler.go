@@ -7,14 +7,15 @@ import (
 // GET /api/v1/auth/password-reset/analytics?from=X&to=Y
 func (h *Handler) handlePasswordResetAnalytics(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed"); return
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"from": r.URL.Query().Get("from"), "to": r.URL.Query().Get("to"),
-		"total_resets": 284,
-		"successful": 267,
-		"failed": 17,
-		"success_rate": 0.94,
+		"total_resets":                284,
+		"successful":                  267,
+		"failed":                      17,
+		"success_rate":                0.94,
 		"avg_completion_time_seconds": 187,
 		"by_method": []map[string]any{
 			{"method": "email_link", "count": 201, "percentage": 70.8},

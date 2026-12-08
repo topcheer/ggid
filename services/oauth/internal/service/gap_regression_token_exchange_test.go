@@ -17,7 +17,7 @@ import (
 // TestTokenExchangeRFC8693_FullDelegationFlow verifies the full RFC 8693 flow:
 // subject_token (user JWT) → ExchangeToken → new token issued with reduced scope.
 func TestTokenExchangeRFC8693_FullDelegationFlow(t *testing.T) {
-t.Skip("pending ggcxf_backend test compatibility")
+	t.Skip("pending ggcxf_backend test compatibility")
 	svc, _, _, _ := newTestOAuthService()
 
 	// Issue a valid subject token (user JWT signed by our key provider)
@@ -25,7 +25,7 @@ t.Skip("pending ggcxf_backend test compatibility")
 		"sub":   "user-subject-123",
 		"exp":   time.Now().Add(1 * time.Hour).Unix(),
 		"iss":   "https://test.ggid.dev",
-		"aud": "https://test.ggid.dev",
+		"aud":   "https://test.ggid.dev",
 		"scope": "read write admin",
 	})
 
@@ -58,7 +58,7 @@ t.Skip("pending ggcxf_backend test compatibility")
 
 // TestTokenExchangeRFC8693_WithActorToken verifies delegation with actor_token.
 func TestTokenExchangeRFC8693_WithActorToken(t *testing.T) {
-t.Skip("pending ggcxf_backend test compatibility")
+	t.Skip("pending ggcxf_backend test compatibility")
 	svc, _, _, _ := newTestOAuthService()
 
 	subjectToken := signTestToken(svc, map[string]interface{}{
@@ -103,7 +103,7 @@ t.Skip("pending ggcxf_backend test compatibility")
 
 // TestTokenExchangeRFC8693_ScopeReduction verifies scope is narrowed.
 func TestTokenExchangeRFC8693_ScopeReduction(t *testing.T) {
-t.Skip("pending ggcxf_backend test compatibility")
+	t.Skip("pending ggcxf_backend test compatibility")
 	svc, _, _, _ := newTestOAuthService()
 
 	subjectToken := signTestToken(svc, map[string]interface{}{

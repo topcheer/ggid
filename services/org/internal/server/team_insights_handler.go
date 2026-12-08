@@ -17,15 +17,15 @@ type ExpertiseDist struct {
 }
 
 type TeamInsightsResult struct {
-	TeamID                string                `json:"team_id"`
-	TeamName              string                `json:"team_name"`
-	CohesionScore         float64               `json:"cohesion_score"`
+	TeamID                string                 `json:"team_id"`
+	TeamName              string                 `json:"team_name"`
+	CohesionScore         float64                `json:"cohesion_score"`
 	CollaborationPatterns []CollaborationPattern `json:"collaboration_patterns"`
-	SiloDetection         []string              `json:"silo_detection"`
-	CrossTeamDeps         []string              `json:"cross_team_deps"`
-	ExpertiseDistribution []ExpertiseDist       `json:"expertise_distribution"`
-	RiskOfAttrition       float64               `json:"risk_of_attrition"`
-	MemberCount           int                   `json:"member_count"`
+	SiloDetection         []string               `json:"silo_detection"`
+	CrossTeamDeps         []string               `json:"cross_team_deps"`
+	ExpertiseDistribution []ExpertiseDist        `json:"expertise_distribution"`
+	RiskOfAttrition       float64                `json:"risk_of_attrition"`
+	MemberCount           int                    `json:"member_count"`
 }
 
 func (s *HTTPServer) handleTeamInsights(w http.ResponseWriter, r *http.Request) {

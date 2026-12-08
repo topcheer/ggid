@@ -165,13 +165,11 @@ func TestIsAPIKeyRequest_QueryParam(t *testing.T) {
 	}
 }
 
-
-
 // --- DBAPIKeyValidator.Validate parse error Tests (no DB needed) ---
 
 func TestDBAPIKeyValidator_InvalidFormat_ReturnsError(t *testing.T) {
 	v := &DBAPIKeyValidator{
-		pool: nil, // no DB needed — parse fails before query
+		pool: nil,            // no DB needed — parse fails before query
 		ttl:  30_000_000_000, // 30s in nanoseconds
 	}
 	_, _, _, err := v.Validate(context.Background(), "invalid-key-format")

@@ -100,13 +100,13 @@ func TestListUsersResult_NextOffset(t *testing.T) {
 
 func TestUser_StructCreation(t *testing.T) {
 	u := &User{
-		ID:        uuid.New(),
-		TenantID:  uuid.New(),
-		Username:  "newuser",
-		Email:     "new@example.com",
-		Status:    UserStatusActive,
-		Locale:    "en-US",
-		Timezone:  "UTC",
+		ID:       uuid.New(),
+		TenantID: uuid.New(),
+		Username: "newuser",
+		Email:    "new@example.com",
+		Status:   UserStatusActive,
+		Locale:   "en-US",
+		Timezone: "UTC",
 	}
 	if u.Status != UserStatusActive {
 		t.Error("expected active")

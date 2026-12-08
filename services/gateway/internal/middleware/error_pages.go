@@ -175,7 +175,7 @@ func (p *preflightRecorder) Header() http.Header {
 
 // RouteBodySizeConfig holds per-route body size limits.
 type RouteBodySizeConfig struct {
-	Limits map[string]int64 // route prefix → max bytes (0 = unlimited)
+	Limits  map[string]int64 // route prefix → max bytes (0 = unlimited)
 	Default int64            // default limit if route not found
 }
 
@@ -183,9 +183,9 @@ type RouteBodySizeConfig struct {
 func NewRouteBodySizeConfig() *RouteBodySizeConfig {
 	return &RouteBodySizeConfig{
 		Limits: map[string]int64{
-			"/api/v1/auth/verify":    1 * 1024,       // 1KB for login
-			"/api/v1/auth/register": 2 * 1024,       // 2KB for register
-			"/api/v1/audit":         0,              // unlimited for audit queries
+			"/api/v1/auth/verify":   1 * 1024, // 1KB for login
+			"/api/v1/auth/register": 2 * 1024, // 2KB for register
+			"/api/v1/audit":         0,        // unlimited for audit queries
 		},
 		Default: 10 * 1024 * 1024, // 10MB default
 	}

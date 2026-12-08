@@ -7,7 +7,8 @@ import (
 // GET /api/v1/oauth/grant-flows
 func handleGrantFlows(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"}); return
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"flows": []map[string]any{
 		{"flow": "authorization_code", "count": 32145, "success_rate": 0.967, "avg_duration_ms": 245, "error_count": 1063},

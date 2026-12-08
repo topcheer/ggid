@@ -20,12 +20,12 @@ func TestListClients(t *testing.T) {
 
 	// Add a client.
 	clientRepo.CreateClient(ctx, &domain.OAuthClient{
-		ID:        uuid.New(),
-		TenantID:  tenantID,
-		ClientID:  "test-client-1",
-		Name:      "Test Client",
-		Type:      domain.ClientTypeConfidential,
-		Enabled:   true,
+		ID:       uuid.New(),
+		TenantID: tenantID,
+		ClientID: "test-client-1",
+		Name:     "Test Client",
+		Type:     domain.ClientTypeConfidential,
+		Enabled:  true,
 	})
 
 	clients, total, err := svc.ListClients(ctx, 10, 0)
@@ -50,12 +50,12 @@ func TestDeleteClient(t *testing.T) {
 	})
 
 	clientRepo.CreateClient(ctx, &domain.OAuthClient{
-		ID:        uuid.New(),
-		TenantID:  tenantID,
-		ClientID:  "test-client-del",
-		Name:      "Delete Me",
-		Type:      domain.ClientTypeConfidential,
-		Enabled:   true,
+		ID:       uuid.New(),
+		TenantID: tenantID,
+		ClientID: "test-client-del",
+		Name:     "Delete Me",
+		Type:     domain.ClientTypeConfidential,
+		Enabled:  true,
 	})
 
 	err := svc.DeleteClient(ctx, "test-client-del")

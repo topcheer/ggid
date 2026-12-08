@@ -7,33 +7,33 @@ import (
 )
 
 type DelegationLink struct {
-	Delegator    string    `json:"delegator"`
-	Delegatee    string    `json:"delegatee"`
-	Scopes       []string  `json:"scopes"`
-	MaxDepth     int       `json:"max_depth"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	CreatedAt    time.Time `json:"created_at"`
+	Delegator string    `json:"delegator"`
+	Delegatee string    `json:"delegatee"`
+	Scopes    []string  `json:"scopes"`
+	MaxDepth  int       `json:"max_depth"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type DelegationChain struct {
-	ChainID      string           `json:"chain_id"`
-	AgentID      string           `json:"agent_id"`
-	Links        []DelegationLink `json:"links"`
-	TotalDepth   int              `json:"total_depth"`
-	IsValid      bool             `json:"is_valid"`
+	ChainID    string           `json:"chain_id"`
+	AgentID    string           `json:"agent_id"`
+	Links      []DelegationLink `json:"links"`
+	TotalDepth int              `json:"total_depth"`
+	IsValid    bool             `json:"is_valid"`
 }
 
 type DelegationChainManager struct {
-	mu     sync.RWMutex
-	chains map[string]*DelegationChain // chainID -> chain
-	byAgent map[string][]string        // agentID -> []chainID
-	seq    int
+	mu      sync.RWMutex
+	chains  map[string]*DelegationChain // chainID -> chain
+	byAgent map[string][]string         // agentID -> []chainID
+	seq     int
 }
 
 func NewDelegationChainManager() *DelegationChainManager {
 	return &DelegationChainManager{
-		chains:   make(map[string]*DelegationChain),
-		byAgent:  make(map[string][]string),
+		chains:  make(map[string]*DelegationChain),
+		byAgent: make(map[string][]string),
 	}
 }
 
@@ -43,12 +43,12 @@ func (d *DelegationChainManager) CreateDelegation(delegator, delegatee string, s
 	d.seq++
 	chainID := fmt.Sprintf("del_%d", d.seq)
 	link := DelegationLink{
-		Delegator:  delegator,
-		Delegatee:  delegatee,
-		Scopes:     scopes,
-		MaxDepth:   maxDepth,
-		ExpiresAt:  time.Now().Add(24 * time.Hour),
-		CreatedAt:  time.Now(),
+		Delegator: delegator,
+		Delegatee: delegatee,
+		Scopes:    scopes,
+		MaxDepth:  maxDepth,
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		CreatedAt: time.Now(),
 	}
 	chain := &DelegationChain{
 		ChainID:    chainID,

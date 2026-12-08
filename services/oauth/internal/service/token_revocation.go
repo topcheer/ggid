@@ -16,7 +16,36 @@ import (
 	"github.com/google/uuid"
 	"log/slog"
 	"strconv"
+
+	ggidauth "github.com/ggid/ggid/pkg/auth"
 )
+
+// cascadeRevokeSessionAccessTokens blocklists every access-token JTI minted
+// under the session that owns the revoked refresh token (S2-B3). Without this
+// an RFC 7009 /revoke of a refresh token left the already-issued access
+// tokens valid until exp. Session-scoped, i.e. the RFC 7009 §2.1 "MAY revoke
+// related tokens" branch taken fail-closed: a successor AT minted by a later
+// refresh of the same session is covered too. Sibling refresh tokens are NOT
+// touched — only the presented token is revoked. Best-effort: the
+// refresh-token revoke itself already succeeded when this is called.
+func (s *OAuthService) cascadeRevokeSessionAccessTokens(tokenHash string) {
+	// The registry lives behind the raw go-redis client (SetJTIRegistry), NOT
+	// the service-subset RedisCmdable (s.rdb) whose Del/ZAdd signatures differ.
+	if s.tokenRepo == nil || s.jtiStore == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Nil tenant: lookup by token hash alone (same convention as
+	// RevokeRefreshToken; the hash is a SHA-256 of a high-entropy token).
+	rec, err := s.tokenRepo.GetRefreshToken(ctx, uuid.Nil, tokenHash)
+	if err != nil || rec == nil || rec.SessionID == uuid.Nil {
+		return
+	}
+	if n, err := ggidauth.RevokeSessionJTIs(ctx, s.jtiStore, rec.SessionID.String()); err != nil {
+		slog.Warn("oauth: session access-token cascade revoke failed", "session_id", rec.SessionID, "blocklisted", n, "err", err)
+	}
+}
 
 func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) error {
 	if tokenStr == "" {
@@ -69,6 +98,9 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 				slog.Warn("oauth: failed to revoke refresh token in DB", "err", err)
 			} else {
 				durableOK = true
+				// S2-B3: a revoked RT must not leave its session's
+				// already-issued access tokens usable until exp.
+				s.cascadeRevokeSessionAccessTokens(tokenHash)
 			}
 			rcancel()
 		}

@@ -57,7 +57,14 @@ func NewIdentityService(repo repository.UserRepository) *IdentityService {
 }
 
 // Pool returns the underlying connection pool for direct queries.
-func (s *IdentityService) Pool() *pgxpool.Pool { return s.repo.Pool() }
+// Nil-receiver safe: handlers built without a service (tests, degraded
+// startup) must get a nil pool - and answer 503 - rather than panic.
+func (s *IdentityService) Pool() *pgxpool.Pool {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	return s.repo.Pool()
+}
 
 // --- User CRUD ---
 
@@ -538,9 +545,28 @@ func (s *IdentityService) VerifyEmail(ctx context.Context, token string) (*uuid.
 		return nil, err
 	}
 
-	// Mark email as verified via a direct SQL update.
-	// This is handled at the repo level in a real implementation.
-	// For now, we return the user ID so the caller can take action.
+	// (#MEDIUM-2) consumption used to be a no-op beyond the token row: the
+	// email never got verified_at and - with self-registration now creating
+	// DISABLED credentials - the admin could never log in. Mark the email
+	// verified and flip ONLY the credentials that self-registration gated
+	// (tagged in credentials.metadata) back on. A credential an admin
+	// disabled for any other reason must not be revived by this path.
+	pool := s.Pool()
+	if pool == nil {
+		return &vToken.UserID, nil
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE user_emails SET verified_at = NOW() WHERE id = $1 AND verified_at IS NULL`,
+		vToken.EmailID); err != nil {
+		return nil, gerr.Internal("mark email verified", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE credentials SET enabled = TRUE, updated_at = NOW()
+		 WHERE user_id = $1 AND type = 'password' AND enabled = FALSE
+		   AND metadata->>'email_verification_gated' = 'true'`,
+		vToken.UserID); err != nil {
+		return nil, gerr.Internal("enable verified credentials", err)
+	}
 	return &vToken.UserID, nil
 }
 

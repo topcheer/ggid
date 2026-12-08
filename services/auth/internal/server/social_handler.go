@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // socialState holds the OAuth state context for CSRF protection.
@@ -174,10 +177,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	// Load connector config from DB.
 	cfg, err := h.loadSocialConfig(r.Context(), tenantID, provider)
 	if err != nil {
-		slog.Error("social login: load config", "provider", provider, "err", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": fmt.Sprintf("social provider %q is not configured for this tenant", provider),
-		})
+		writeSocialConfigError(w, provider, err)
 		return
 	}
 
@@ -191,17 +191,14 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	// Generate state for CSRF protection.
 	state := uuid.New().String()
 
-	// Build callback URI.
+	// Build callback URI. The IdP must redirect back to the auth service's
+	// own callback endpoint, so only an explicit config override wins; the
+	// browser's redirect_uri is the post-login destination, never the
+	// OAuth callback (passing it here sent Google to the console and broke
+	// the code exchange).
 	callbackURI := cfg.RedirectURI
 	if callbackURI == "" {
-		callbackURI = redirectURI
-	}
-	if callbackURI == "" {
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
-		}
-		callbackURI = fmt.Sprintf("%s://%s/api/v1/auth/social/%s/callback", scheme, r.Host, provider)
+		callbackURI = socialCallbackURL(r, provider)
 	}
 
 	// P2-11 fix: Validate redirect_uri against allowlist to prevent open redirect.
@@ -262,8 +259,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	// Load connector config.
 	cfg, err := h.loadSocialConfig(r.Context(), st.TenantID, provider)
 	if err != nil {
-		slog.Error("social callback: load config", "provider", provider, "err", err)
-		writeError(w, http.StatusServiceUnavailable, "social provider not configured")
+		writeSocialConfigError(w, provider, err)
 		return
 	}
 
@@ -276,11 +272,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	// Build callback URI (same as in handleSocialLogin).
 	callbackURI := cfg.RedirectURI
 	if callbackURI == "" {
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
-		}
-		callbackURI = fmt.Sprintf("%s://%s/api/v1/auth/social/%s/callback", scheme, r.Host, provider)
+		callbackURI = socialCallbackURL(r, provider)
 	}
 
 	// Exchange code for user info.
@@ -441,6 +433,25 @@ func (h *Handler) issueSocialJWT(ctx context.Context, tenantID, userID uuid.UUID
 	return signed, nil
 }
 
+// errSocialProviderNotConfigured is returned by loadSocialConfig when the
+// tenant has no enabled config row for the provider.
+var errSocialProviderNotConfigured = stderrors.New("social provider not configured for tenant")
+
+// writeSocialConfigError maps loadSocialConfig failures to HTTP. An unconfigured
+// provider is a client-side condition and MUST be 4xx: a 5xx here is counted by
+// the gateway circuit breaker as an auth-backend failure, and a few clicks on a
+// not-yet-set-up provider would trip it for every user.
+func writeSocialConfigError(w http.ResponseWriter, provider string, err error) {
+	if stderrors.Is(err, errSocialProviderNotConfigured) {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": fmt.Sprintf("social provider %q is not configured for this tenant", provider),
+		})
+		return
+	}
+	slog.Error("social login: load config", "provider", provider, "err", err)
+	writeError(w, http.StatusServiceUnavailable, "social login temporarily unavailable")
+}
+
 // loadSocialConfig reads the IdP configuration from the database.
 func (h *Handler) loadSocialConfig(ctx context.Context, tenantID uuid.UUID, provider string) (*socialLoginConfig, error) {
 	if h.pool == nil {
@@ -452,8 +463,11 @@ func (h *Handler) loadSocialConfig(ctx context.Context, tenantID uuid.UUID, prov
 		`SELECT config_json FROM tenant_idp_configs
 		 WHERE tenant_id = $1 AND idp_type = 'oidc' AND name = $2 AND enabled = true`,
 		tenantID, provider).Scan(&configJSON)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %q", errSocialProviderNotConfigured, provider)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("no configured social provider %q: %w", provider, err)
+		return nil, fmt.Errorf("load social provider %q: %w", provider, err)
 	}
 
 	var cfg socialLoginConfig
@@ -503,6 +517,38 @@ func parseSocialPath(path string) (provider string, callbackURI string, err erro
 	return parts[0], "", nil
 }
 
+// socialCallbackURL builds the externally-facing OAuth callback URL for a
+// social provider. TLS terminates at the gateway, which strips
+// X-Forwarded-Proto and never re-sets it (router.go R89), so r.TLS is
+// always nil in production and a transport-derived scheme yielded
+// a plain-http URL which the IdP rejects against its registered
+// https:// redirect URI. The callback always targets an external IdP, so
+// https is the default; plain http is only correct for loopback/dev hosts.
+// SOCIAL_CALLBACK_BASE_URL pins the full base (e.g. https://auth.example.com)
+// for non-standard deployments, mirroring OAUTH_ISSUER_URL.
+func socialCallbackURL(r *http.Request, provider string) string {
+	base := os.Getenv("SOCIAL_CALLBACK_BASE_URL")
+	if base == "" {
+		base = socialCallbackScheme(r) + "://" + r.Host
+	}
+	return strings.TrimRight(base, "/") + "/api/v1/auth/social/" + provider + "/callback"
+}
+
+// socialCallbackScheme returns the public scheme for the social callback.
+func socialCallbackScheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".local") {
+		return "http"
+	}
+	return "https"
+}
+
 // resolveSocialTenant extracts tenant ID from header or query param.
 func resolveSocialTenant(r *http.Request) (uuid.UUID, error) {
 	idStr := r.Header.Get("X-Tenant-ID")
@@ -534,9 +580,63 @@ func createSocialConnector(provider string, cfg *socialLoginConfig) (social.Conn
 		return social.NewAppleConnector(cfg.ClientID, cfg.ClientSecret), nil
 	case "slack":
 		return social.NewSlackConnector(cfg.ClientID, cfg.ClientSecret), nil
+	// China providers: fixed endpoints, same two-value credential shape.
+	case "wechat":
+		return social.NewWeChatConnector(cfg.ClientID, cfg.ClientSecret), nil
+	case "qq":
+		return social.NewQQConnector(cfg.ClientID, cfg.ClientSecret), nil
+	case "dingtalk":
+		return social.NewDingTalkConnector(cfg.ClientID, cfg.ClientSecret), nil
+	case "feishu":
+		return social.NewFeishuConnector(cfg.ClientID, cfg.ClientSecret), nil
+	case "douyin":
+		return social.NewDouyinConnector(cfg.ClientID, cfg.ClientSecret), nil
+	case "weibo":
+		return social.NewWeiboConnector(cfg.ClientID, cfg.ClientSecret), nil
 	default:
 		return nil, fmt.Errorf("unsupported social provider: %s", provider)
 	}
+}
+
+// socialProviderSlugs is the closed set of provider names the social login
+// flow (createSocialConnector) and the console Quick setup share. A tenant
+// IdP config is only surfaced as a login button when its name is one of
+// these slugs; other oidc rows are generic OIDC IdPs and never match.
+var socialProviderSlugs = []string{"google", "github", "discord", "microsoft", "gitlab", "linkedin", "apple", "slack", "wechat", "qq", "dingtalk", "feishu", "douyin", "weibo"}
+
+// socialProviderDisplayName humanises a provider slug for the login button.
+func socialProviderDisplayName(slug string) string {
+	switch slug {
+	case "google":
+		return "Google"
+	case "github":
+		return "GitHub"
+	case "discord":
+		return "Discord"
+	case "microsoft":
+		return "Microsoft"
+	case "gitlab":
+		return "GitLab"
+	case "linkedin":
+		return "LinkedIn"
+	case "apple":
+		return "Apple"
+	case "slack":
+		return "Slack"
+	case "wechat":
+		return "WeChat 微信"
+	case "qq":
+		return "QQ"
+	case "dingtalk":
+		return "DingTalk 钉钉"
+	case "feishu":
+		return "Feishu 飞书"
+	case "douyin":
+		return "Douyin 抖音"
+	case "weibo":
+		return "Weibo 微博"
+	}
+	return slug
 }
 
 // Ensure ggidcrypto import is used (referenced in issueSocialJWT via kp.Metadata()).

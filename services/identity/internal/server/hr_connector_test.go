@@ -42,12 +42,20 @@ func TestHREvent_Struct(t *testing.T) {
 		EventType: "hired", EmployeeID: "emp-001",
 		Email: "new@example.com", Department: "Engineering",
 	}
-	if event.EventType != "hired" { t.Error("type mismatch") }
-	if event.Department != "Engineering" { t.Error("dept mismatch") }
+	if event.EventType != "hired" {
+		t.Error("type mismatch")
+	}
+	if event.Department != "Engineering" {
+		t.Error("dept mismatch")
+	}
 }
 
 func TestHRConnectorConfig_Defaults(t *testing.T) {
 	c := HRConnectorConfig{Name: "bamboo", Type: "bamboohr"}
-	if c.Type != "bamboohr" { t.Error("type mismatch") }
-	if c.Enabled != false { t.Error("should default to false before creation") }
+	if c.Type != "bamboohr" {
+		t.Error("type mismatch")
+	}
+	if c.Enabled != false {
+		t.Error("should default to false before creation")
+	}
 }

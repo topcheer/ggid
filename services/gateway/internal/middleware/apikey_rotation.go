@@ -24,9 +24,9 @@ func DefaultRotationConfig() *APIKeyRotationConfig {
 // Keys that have expired but are still within the grace period are accepted
 // and marked with a rotation warning header.
 type RotatableAPIKeyValidator struct {
-	mu       sync.RWMutex
-	keys     map[string]*rotatableKeyEntry
-	gracePd  time.Duration
+	mu      sync.RWMutex
+	keys    map[string]*rotatableKeyEntry
+	gracePd time.Duration
 }
 
 type rotatableKeyEntry struct {

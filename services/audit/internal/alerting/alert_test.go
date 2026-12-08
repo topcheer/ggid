@@ -182,7 +182,9 @@ func TestEvaluate_SlowNotifierDoesNotBlockRules(t *testing.T) {
 	})
 
 	fired := make(chan []*Alert, 1)
-	go func() { fired <- e.Evaluate(context.Background(), &AlertEvent{TenantID: "t1", Fields: map[string]any{"event_type": "login_failed"}}) }()
+	go func() {
+		fired <- e.Evaluate(context.Background(), &AlertEvent{TenantID: "t1", Fields: map[string]any{"event_type": "login_failed"}})
+	}()
 
 	// While the notifier blocks on the fired alert, rule administration
 	// (shared e.mu) must still succeed promptly.

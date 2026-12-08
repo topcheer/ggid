@@ -8,12 +8,12 @@ import (
 
 // scopeDesc holds localized descriptions for a scope.
 type scopeDesc struct {
-	Name        string            `json:"name"`
+	Name         string            `json:"name"`
 	Descriptions map[string]string `json:"descriptions"`
 }
 
 var (
-	scopeDescMu sync.RWMutex
+	scopeDescMu    sync.RWMutex
 	scopeDescStore = map[string]*scopeDesc{
 		"openid": {Name: "openid", Descriptions: map[string]string{
 			"en": "Sign in using OpenID Connect", "zh": "使用 OpenID Connect 登录",
