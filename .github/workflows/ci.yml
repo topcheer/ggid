@@ -38,7 +38,8 @@ jobs:
         with:
           version: v2.12.2
           args: --timeout=5m
-          install-mode: goinstall
+          # Default install-mode (prebuilt release binary). `goinstall` cannot
+          # install golangci-lint v2: it uses the v1 module path.
 
   mod-tidy:
     name: Go Mod Tidy Check
