@@ -14,7 +14,7 @@ SwiftPM, Swift 6 language mode, no third-party dependencies.
 | Swift toolchain | 6.0+ |
 | Platforms | iOS 17+, macOS 15+ (the screens use `Observation`) |
 | Depends on | `sdk/swift` (`GGIDClient`, `GGIDTheme`) |
-| Tests | 23 unit tests, no network (`swift test`) |
+| Tests | 27 unit tests, no network (`swift test`) |
 
 Apps on an older deployment target use the core package alone (iOS 15+ /
 macOS 13+) and draw their own screens.
@@ -115,7 +115,10 @@ issuer and tenant and exposes `options: [GGIDSignInOption]`:
 `GGIDSignInOptions(options:inProgressID:strings:action:)` draws the row: an
 "or continue with" divider, then brand tiles (Apple mark, Google "G", the
 Microsoft / GitHub / GitLab marks, an enterprise glyph for SSO connectors, a
-passkey glyph) that collapse into a horizontal layout when space is tight.
+passkey glyph). The tiles sit on one row when they all fit and otherwise wrap
+into columns - three, two, then one per row - as the card gets narrower; on a
+phone every tile spans the card. A label that does not fit wraps to a second
+line instead of being cut off.
 `GGIDProviderIcon(_:size:)` and `GGIDPasskeyIcon(size:)` are public for use in
 your own rows.
 
@@ -171,5 +174,5 @@ The toolbar switches theme, appearance, language (EN / 中文) and mode.
 ## Tests
 
 ```sh
-swift test        # 23 tests: controller flows, options model, strings, themes
+swift test        # 27 tests: controller flows, options model, strings, themes, layout
 ```

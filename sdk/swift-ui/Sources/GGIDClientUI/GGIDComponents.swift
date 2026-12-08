@@ -40,6 +40,23 @@ extension View {
     }
 }
 
+// MARK: - Platform traits
+
+/// How the kit adapts to the device it runs on.
+enum GGIDPlatformTraits {
+    /// Whether a form focuses its first field as soon as it appears. Yes on
+    /// the Mac, where the keyboard is hardware. No on iPhone and iPad: the
+    /// software keyboard would cover half the screen before the user has read
+    /// the form, and scroll the brand lockup out of view.
+    static let focusesFirstFieldOnAppear: Bool = {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }()
+}
+
 public enum GGIDTextColorRole: Sendable {
     case primary, secondary, tertiary, accent, onAccent, error, success
 }
@@ -483,37 +500,44 @@ struct GGIDMeshBackground: View {
         let palette = theme.palette
         let dark = isDark
         let motion = reduceMotion ? 0 : theme.metrics.backgroundMotion
-        ZStack {
-            Color(palette.background)
-            LinearGradient(colors: [Color(palette.backgroundAlt).opacity(0.9), Color(palette.background).opacity(0)],
-                           startPoint: .top, endPoint: .bottom)
-            Circle()
-                .fill(Color(palette.accentSecondary, dark: dark))
-                .frame(width: 620, height: 620)
-                .blur(radius: 120)
-                .opacity(dark ? 0.28 : 0.22)
-                .offset(x: animate ? -140 : -60, y: animate ? -40 : -120)
-            Circle()
-                .fill(Color(palette.accent, dark: dark))
-                .frame(width: 560, height: 560)
-                .blur(radius: 130)
-                .opacity(dark ? 0.25 : 0.2)
-                .offset(x: animate ? 180 : 120, y: animate ? 160 : 80)
-            Circle()
-                .fill(Color(palette.backgroundAlt, dark: dark))
-                .frame(width: 700, height: 700)
-                .blur(radius: 140)
-                .opacity(0.5)
-                .offset(x: 60, y: animate ? 420 : 360)
-        }
-        .ignoresSafeArea()
-        .clipped()
-        .onAppear {
-            guard motion > 0 else { return }
-            withAnimation(.easeInOut(duration: 16 / motion).repeatForever(autoreverses: true)) {
-                animate = true
+        // Only the base color takes part in layout: it fills whatever the parent
+        // proposes. The glows live in its `background`, because a ZStack takes
+        // the size of its largest child and these are up to 700 pt wide - on a
+        // phone that made the whole flow 700 pt wide, so the card (capped at
+        // its own maximum) hung off both edges of the screen.
+        Color(palette.background)
+            .background {
+                ZStack {
+                    LinearGradient(colors: [Color(palette.backgroundAlt).opacity(0.9), Color(palette.background).opacity(0)],
+                                   startPoint: .top, endPoint: .bottom)
+                    Circle()
+                        .fill(Color(palette.accentSecondary, dark: dark))
+                        .frame(width: 620, height: 620)
+                        .blur(radius: 120)
+                        .opacity(dark ? 0.28 : 0.22)
+                        .offset(x: animate ? -140 : -60, y: animate ? -40 : -120)
+                    Circle()
+                        .fill(Color(palette.accent, dark: dark))
+                        .frame(width: 560, height: 560)
+                        .blur(radius: 130)
+                        .opacity(dark ? 0.25 : 0.2)
+                        .offset(x: animate ? 180 : 120, y: animate ? 160 : 80)
+                    Circle()
+                        .fill(Color(palette.backgroundAlt, dark: dark))
+                        .frame(width: 700, height: 700)
+                        .blur(radius: 140)
+                        .opacity(0.5)
+                        .offset(x: 60, y: animate ? 420 : 360)
+                }
             }
-        }
+            .clipped()
+            .ignoresSafeArea()
+            .onAppear {
+                guard motion > 0 else { return }
+                withAnimation(.easeInOut(duration: 16 / motion).repeatForever(autoreverses: true)) {
+                    animate = true
+                }
+            }
     }
 }
 

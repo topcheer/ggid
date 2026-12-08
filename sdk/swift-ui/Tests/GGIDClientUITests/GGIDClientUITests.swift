@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 import GGIDClient
 import GGIDTheme
@@ -394,6 +395,121 @@ final class GGIDAuthControllerTests: XCTestCase {
         XCTAssertEqual(controller.screen, .signIn)
         XCTAssertFalse(controller.isSignedIn)
         XCTAssertEqual(controller.message?.message, controller.strings.signedOutNotice)
+    }
+
+    // MARK: - Layout
+
+    /// Lays a view out off screen in the given size and returns what it reports.
+    private func measuredSize<V: View>(of view: V, in size: CGSize) -> CGSize {
+        #if canImport(AppKit)
+        _ = NSApplication.shared
+        return NSHostingController(rootView: view).sizeThatFits(in: size)
+        #elseif canImport(UIKit)
+        return UIHostingController(rootView: view).sizeThatFits(in: size)
+        #else
+        fatalError("no hosting platform")
+        #endif
+    }
+
+    private func flow(_ controller: GGIDAuthController) -> some View {
+        GGIDAuthFlowView(controller: controller, strings: .english).ggidTheme(.virtualCourt)
+    }
+
+    /// The sign-in glows used to be direct children of the root stack. Their
+    /// fixed 700 pt size made the flow 700 pt wide on every phone, so the card
+    /// hung off both edges of the screen.
+    func testFlowIsNeverWiderThanTheSpaceItIsGiven() {
+        let controller = makeController(responder: { _ in uiJSON([:]) }).0
+        controller.options.replace(connectors: [appleConnector, googleConnector, oktaConnector])
+        controller.options.passkeyEnabled = true
+        for width in [320.0, 375.0, 393.0, 402.0, 430.0, 440.0, 744.0, 820.0, 1024.0, 1100.0] as [CGFloat] {
+            let size = measuredSize(of: flow(controller), in: CGSize(width: width, height: 880))
+            XCTAssertEqual(size.width, width, accuracy: 0.5, "sign-in at \(width) pt is \(size.width) pt wide")
+            XCTAssertLessThan(size.height, 100_000, "sign-in must not ask for unbounded height")
+
+            controller.showSignUp()
+            let signUp = measuredSize(of: flow(controller), in: CGSize(width: width, height: 880))
+            XCTAssertEqual(signUp.width, width, accuracy: 0.5, "sign-up at \(width) pt is \(signUp.width) pt wide")
+            controller.backToSignIn()
+        }
+    }
+
+    /// On the side-by-side layout the whole card has to fit a 1024 x 768 Mac
+    /// window without scrolling: a page that is a few points taller shows a
+    /// scroller over a card that is otherwise fully visible. Two-line option
+    /// labels made the card taller than the truncated one-line ones, so the
+    /// padding around it is sized to leave room for them.
+    func testWideLayoutFitsTheSmallestMacWindow() {
+        func card(_ strings: GGIDAuthStrings) -> some View {
+            let controller = makeController(responder: { _ in uiJSON([:]) }).0
+            controller.options.replace(connectors: [
+                appleConnector, googleConnector,
+                GGIDSocialConnector(id: "ms", name: "Microsoft", provider: "microsoft"),
+                GGIDSocialConnector(id: "gh", name: "GitHub", provider: "github"),
+                oktaConnector,
+            ])
+            controller.options.passkeyEnabled = true
+            return GGIDCard { GGIDSignInCard(controller: controller, strings: strings) }
+                .padding(.horizontal, 16)
+                .frame(maxWidth: 440)
+                .ggidTheme(.virtualCourt)
+        }
+        for strings in [GGIDAuthStrings.english, GGIDAuthStrings.zhHans] {
+            let size = measuredSize(of: card(strings), in: CGSize(width: 1180, height: 2000))
+            XCTAssertEqual(size.width, 440, accuracy: 0.5, "the side-by-side card is as wide as the theme allows")
+            XCTAssertLessThanOrEqual(
+                size.height + 2 * GGIDAuthLayout.wideVerticalPadding,
+                GGIDAuthLayout.smallestMacWindowContentHeight,
+                "a \(Int(size.height)) pt card plus padding must not need scrolling"
+            )
+        }
+    }
+
+    /// The tiles of the sign-in options stack instead of spilling over a card
+    /// that is too narrow for two of them side by side - and the layout itself
+    /// has to follow the arrangement (a grid used to claim it fit anywhere).
+    func testSignInOptionsFitEveryWidth() {
+        let options: [GGIDSignInOption] = [
+            .passkey, .social(appleConnector), .social(googleConnector),
+            .social(GGIDSocialConnector(id: "ms", name: "Microsoft", provider: "microsoft")),
+            .social(GGIDSocialConnector(id: "gh", name: "GitHub", provider: "github")),
+            .social(oktaConnector),
+        ]
+        let view = GGIDSignInOptions(options: options, strings: .english) { _ in }
+            .ggidTheme(.virtualCourt)
+        var heights: [CGFloat: CGFloat] = [:]
+        for width in [239.0, 295.0, 322.0, 360.0, 392.0, 480.0] as [CGFloat] {
+            let size = measuredSize(of: view, in: CGSize(width: width, height: 2000))
+            XCTAssertLessThanOrEqual(size.width, width + 0.5, "options at \(width) pt are \(size.width) pt wide")
+            XCTAssertGreaterThan(size.height, 40, "options at \(width) pt render nothing")
+            heights[width] = size.height
+        }
+        // Six tiles: one per row on phones (tallest), two columns in a wide card.
+        XCTAssertGreaterThan(heights[295]!, heights[392]!, "two columns must be shorter than a stack of six")
+        XCTAssertEqual(heights[239]!, heights[295]!, accuracy: 24, "both are stacks; a label may wrap on the narrower one")
+        XCTAssertGreaterThan(heights[392]!, 3 * 44 + 2 * 10, "two columns of six tiles are three rows")
+    }
+
+    /// The arrangement is decided from the width the row is given, so it does
+    /// not depend on a grid's own idea of whether it fits.
+    func testSignInOptionsArrangementFollowsTheAvailableWidth() {
+        let six: (CGFloat) -> GGIDSignInOptions.Arrangement = { GGIDSignInOptions.arrangement(for: 6, availableWidth: $0) }
+        XCTAssertEqual(six(320), .stack, "phones: one full-width tile per row")
+        XCTAssertEqual(six(352), .grid(columns: 2), "the widest card of the flow holds two columns")
+        XCTAssertEqual(six(499), .grid(columns: 2))
+        XCTAssertEqual(six(500), .grid(columns: 3))
+        XCTAssertEqual(six(1057), .grid(columns: 3))
+        XCTAssertEqual(six(1058), .row, "everything on one row when it all fits")
+
+        let two: (CGFloat) -> GGIDSignInOptions.Arrangement = { GGIDSignInOptions.arrangement(for: 2, availableWidth: $0) }
+        XCTAssertEqual(two(329), .stack)
+        XCTAssertEqual(two(330), .grid(columns: 2))
+        XCTAssertEqual(two(345), .grid(columns: 2))
+        XCTAssertEqual(two(346), .row, "two tiles on one row need 2 x 168 + 10")
+        XCTAssertEqual(two(1100), .row)
+
+        XCTAssertEqual(GGIDSignInOptions.arrangement(for: 1, availableWidth: 320), .row)
+        XCTAssertEqual(GGIDSignInOptions.arrangement(for: 0, availableWidth: 320), .row)
     }
 
     private final class InlineWebSession: GGIDWebAuthenticationSession, @unchecked Sendable {

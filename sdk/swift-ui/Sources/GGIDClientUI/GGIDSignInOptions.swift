@@ -169,26 +169,50 @@ public struct GGIDSignInOptions: View {
                 if options.count == 1 {
                     tile(options[0])
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            ForEach(options) { option in
-                                tile(option).frame(width: 168)
-                            }
+                    // Arranged by GGIDTileGrid from the width it is proposed,
+                    // during layout: the first frame is already the final one.
+                    GGIDTileGrid(spacing: Self.spacing) {
+                        ForEach(options) { option in
+                            tile(option)
                         }
-                        grid(columns: 3)
-                        grid(columns: 2)
                     }
                 }
             }
         }
     }
 
-    private func grid(columns: Int) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 120), spacing: 10), count: columns), spacing: 10) {
-            ForEach(options) { option in
-                tile(option)
-            }
+    // MARK: - Arrangement
+
+    /// Width of a tile when every tile fits on one row.
+    public nonisolated static let rowTileWidth: CGFloat = 168
+    /// Narrowest grid column that still reads: the mark plus a two-line label.
+    public nonisolated static let columnMinimum: CGFloat = 160
+    /// Gap between tiles, rows and columns.
+    public nonisolated static let spacing: CGFloat = 10
+
+    /// How the tiles are arranged.
+    public nonisolated enum Arrangement: Equatable {
+        /// Every tile on one row, `rowTileWidth` wide each.
+        case row
+        /// A grid of that many equal columns; a long label wraps to two lines.
+        case grid(columns: Int)
+        /// One full-width tile per row (phones: no grid fits there).
+        case stack
+    }
+
+    /// The arrangement for a row `availableWidth` points wide.
+    public nonisolated static func arrangement(for count: Int, availableWidth: CGFloat) -> Arrangement {
+        guard count > 1 else { return .row }
+        if CGFloat(count) * rowTileWidth + CGFloat(count - 1) * spacing <= availableWidth {
+            return .row
         }
+        if count >= 3, 3 * columnMinimum + 2 * spacing <= availableWidth {
+            return .grid(columns: 3)
+        }
+        if 2 * columnMinimum + spacing <= availableWidth {
+            return .grid(columns: 2)
+        }
+        return .stack
     }
 
     private func tile(_ option: GGIDSignInOption) -> some View {
@@ -218,12 +242,15 @@ public struct GGIDSignInOptions: View {
                 }
                 Text(title(option))
                     .font(Font(theme.typography.control).weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .frame(minHeight: 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(GGIDSignInOptionButtonStyle(emphasized: emphasized))
@@ -283,5 +310,70 @@ struct GGIDSignInOptionButtonStyle: ButtonStyle {
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
             .animation(.easeOut(duration: 0.15), value: hovering)
             .onHover { hovering = $0 }
+    }
+}
+
+/// picks is not predictable enough to lay a screen out on.
+struct GGIDTileGrid: Layout {
+    let spacing: CGFloat
+
+    private struct Plan {
+        var rows: [[(index: Int, size: CGSize)]]
+        var tileWidth: CGFloat
+        var size: CGSize
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // An unspecified width (an ideal-size query) means everything on one row.
+        plan(for: proposal.width ?? .greatestFiniteMagnitude, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let plan = plan(for: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in plan.rows {
+            let rowHeight = row.map { $0.size.height }.max() ?? 0
+            for (column, tile) in row.enumerated() {
+                subviews[tile.index].place(
+                    at: CGPoint(
+                        x: bounds.minX + CGFloat(column) * (plan.tileWidth + spacing),
+                        y: y + (rowHeight - tile.size.height) / 2
+                    ),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: plan.tileWidth, height: tile.size.height)
+                )
+            }
+            y += rowHeight + spacing
+        }
+    }
+
+    private func plan(for width: CGFloat, subviews: Subviews) -> Plan {
+        let count = subviews.count
+        let columns: Int
+        let tileWidth: CGFloat
+        switch GGIDSignInOptions.arrangement(for: count, availableWidth: width) {
+        case .row:
+            columns = max(count, 1)
+            tileWidth = GGIDSignInOptions.rowTileWidth
+        case .grid(let n):
+            columns = n
+            tileWidth = ((width - spacing * CGFloat(n - 1)) / CGFloat(n)).rounded(.down)
+        case .stack:
+            columns = 1
+            tileWidth = width.rounded(.down)
+        }
+        // Whole-point tiles: the row is never a fraction wider than its proposal.
+        var rows: [[(index: Int, size: CGSize)]] = []
+        for start in stride(from: 0, to: count, by: columns) {
+            let end = min(start + columns, count)
+            var row: [(index: Int, size: CGSize)] = []
+            for index in start..<end {
+                row.append((index, subviews[index].sizeThatFits(ProposedViewSize(width: tileWidth, height: nil))))
+            }
+            rows.append(row)
+        }
+        let height = rows.map { $0.map { $0.size.height }.max() ?? 0 }.reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        let totalWidth = tileWidth * CGFloat(columns) + spacing * CGFloat(max(columns - 1, 0))
+        return Plan(rows: rows, tileWidth: tileWidth, size: CGSize(width: totalWidth, height: height))
     }
 }

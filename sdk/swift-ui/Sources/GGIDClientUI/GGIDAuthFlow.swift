@@ -7,6 +7,25 @@ import GGIDClient
 // ``GGIDAuthController`` holds the state and talks to ``GGIDClient``; the
 // views only lay it out and restyle from the theme in the environment.
 
+/// Sizes the auth flow promises to hold.
+enum GGIDAuthLayout {
+    /// Breathing room above and below the side-by-side layout. It is small so
+    /// that the card also fits a 1024 x 768 window, the smallest the kit is laid
+    /// out for: 687 pt of card under a 52 pt title bar leave 716 pt there.
+    static let wideVerticalPadding: CGFloat = 12
+    /// Height the flow gets in a 1024 x 768 window once its 52 pt title bar is
+    /// taken off - the smallest window the side-by-side card must fit.
+    static let smallestMacWindowContentHeight: CGFloat = 716
+}
+
+private extension View {
+    /// A page shorter than the viewport is centred instead of pinned to the
+    /// top (a tall iPad or a tall Mac window); a taller page scrolls as before.
+    func fillingViewport(height: CGFloat) -> some View {
+        frame(minHeight: max(0, height))
+    }
+}
+
 /// State and actions behind ``GGIDAuthFlowView``.
 @MainActor
 @Observable
@@ -313,40 +332,49 @@ public struct GGIDAuthFlowView: View {
     }
 
     public var body: some View {
-        ZStack {
-            GGIDMeshBackground()
-            GeometryReader { proxy in
-                let wide = proxy.size.width >= theme.metrics.wideLayoutBreakpoint && proxy.size.height > 520
-                ScrollView {
-                    if wide {
-                        HStack(alignment: .center, spacing: 64) {
-                            GGIDHeroPane(strings: strings)
-                                .frame(maxWidth: theme.metrics.heroMinWidth)
-                                .frame(maxWidth: .infinity)
-                            card
-                                .frame(maxWidth: theme.metrics.cardWidth)
-                        }
-                        .frame(maxWidth: 1180)
-                        .padding(.horizontal, 48)
-                        .padding(.vertical, 40)
-                        .frame(maxWidth: .infinity)
-                    } else {
-                        VStack(spacing: 28) {
-                            GGIDBrandLockup()
-                            card
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 32)
-                        .frame(maxWidth: .infinity)
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= theme.metrics.wideLayoutBreakpoint && proxy.size.height > 520
+            ScrollView {
+                if wide {
+                    HStack(alignment: .center, spacing: 64) {
+                        GGIDHeroPane(strings: strings)
+                            .frame(maxWidth: theme.metrics.heroMinWidth)
+                            .frame(maxWidth: .infinity)
+                        card(horizontalInset: 16)
+                            .frame(maxWidth: theme.metrics.cardWidth)
                     }
+                    .frame(maxWidth: 1180)
+                    .padding(.horizontal, 48)
+                    // 12, not more: with the two-line option labels the card is
+                    // 687 pt tall, and a 1024 x 768 window leaves 716 pt under
+                    // its title bar. Taller padding made the page scroll by a
+                    // few points over a card that was otherwise fully visible.
+                    .padding(.vertical, GGIDAuthLayout.wideVerticalPadding)
+                    .frame(maxWidth: .infinity)
+                    .fillingViewport(height: proxy.size.height)
+                } else {
+                    // Phone: brand lockup over a card that spans the width.
+                    VStack(spacing: 24) {
+                        GGIDBrandLockup()
+                        card(horizontalInset: 0)
+                            .frame(maxWidth: theme.metrics.cardWidth)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity)
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        // Attached with `.background` on purpose: a background never takes part
+        // in the layout of the view it decorates, so the flow is exactly as wide
+        // as the screen it is on.
+        .background { GGIDMeshBackground() }
         .animation(.snappy(duration: 0.28), value: controller.screen)
     }
 
-    private var card: some View {
+    /// The card; `horizontalInset` is the breathing room around it.
+    private func card(horizontalInset: CGFloat) -> some View {
         GGIDCard {
             ZStack {
                 switch controller.screen {
@@ -372,7 +400,7 @@ public struct GGIDAuthFlowView: View {
             }
             .id(screenKey)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalInset)
     }
 
     /// Changes whenever the card content changes, so transitions run per screen.
@@ -513,7 +541,9 @@ struct GGIDSignInCard: View {
             footer
         }
         .onAppear {
-            if focus == nil { focus = .username }
+            if GGIDPlatformTraits.focusesFirstFieldOnAppear, focus == nil {
+                focus = .username
+            }
         }
     }
 
@@ -720,7 +750,9 @@ struct GGIDSignUpCard: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .onAppear { focus = .username }
+        .onAppear {
+            if GGIDPlatformTraits.focusesFirstFieldOnAppear { focus = .username }
+        }
     }
 }
 
