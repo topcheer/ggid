@@ -106,7 +106,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
 			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "session revoked")
 			return nil, errors.Unauthenticated("session has been revoked")
-		} else if err != nil && err != pgx.ErrNoRows {
+		} else if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
 			// (#212 R83) sessions is a core table (001): an unreadable
 			// revocation check must not hand a possibly-revoked session a
 			// fresh 30-day token pair. Fail closed - the users lookup in

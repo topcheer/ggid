@@ -124,13 +124,22 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil && rec != http.ErrAbortHandler {
+			if rec := recover(); rec != nil && !isErrAbortHandler(rec) {
 				log.Printf("panic in MCP handler %s %s: %v", r.Method, r.URL.Path, rec)
 				writeJSONRPCError(w, nil, -32603, "internal error")
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isErrAbortHandler reports whether a recovered panic value is
+// http.ErrAbortHandler (directly or wrapped). net/http aborts the request
+// silently for that sentinel, so it must not be turned into a JSON-RPC
+// envelope; errors.Is is used because recovered values may be wrapped.
+func isErrAbortHandler(rec any) bool {
+	err, ok := rec.(error)
+	return ok && errors.Is(err, http.ErrAbortHandler)
 }
 
 // jwtAuth middleware validates a Bearer JWT token before allowing MCP requests.
