@@ -137,7 +137,7 @@ func (r *emailRepo) SendEmail(ctx context.Context, msg *EmailMessage) error {
 }
 
 func (r *emailRepo) sendSMTP(cfg EmailConfig, to, msg string) error {
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port)) // IPv6-safe host:port (go vet)
 	var auth smtp.Auth
 	if cfg.Username != "" {
 		auth = smtp.PlainAuth("", cfg.Username, cfg.APIKey, cfg.Host)
