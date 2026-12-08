@@ -198,8 +198,8 @@ public struct GGIDClient: Sendable {
     /// `GET /api/v1/auth/me` - `user_id` / `username` / `email` / `tenant_id`.
     func authServiceProfile(bearer: String) async throws -> UserProfile {
         let response = try await api.get(config.authMeURL, bearer: bearer)
+        let json = JSONValue.object(response.body)
         guard response.status == 200,
-              let json = JSONValue.object(response.body) as? [String: Any],
               let userID = (json["user_id"] as? String)?.nonEmpty
         else {
             if let error = GGIDError.common(response) {

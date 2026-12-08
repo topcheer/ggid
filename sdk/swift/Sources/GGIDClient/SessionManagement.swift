@@ -149,16 +149,22 @@ final class SingleFlight: @unchecked Sendable {
     init() {}
 
     func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let previous = lock.ggidWithLock { tail }
-        let task = Task<T, Error> {
-            _ = await previous?.value
-            return try await work()
+        // Read the predecessor, start the job and publish it as the new tail
+        // in ONE critical section. With the read and the write apart, two
+        // callers could both see no predecessor and both run their work - for
+        // a refresh that rotates the token, the second run invalidates the
+        // first caller's new session.
+        let task: Task<T, Error> = lock.ggidWithLock {
+            let previous = tail
+            let started = Task<T, Error> {
+                _ = await previous?.value
+                return try await work()
+            }
+            tail = Task<Void, Never> {
+                _ = try? await started.value
+            }
+            return started
         }
-        let next = Task<Void, Never> {
-            _ = try? await task.value
-            return
-        }
-        lock.ggidWithLock { tail = next }
         return try await task.value
     }
 }
