@@ -265,7 +265,7 @@ one account at a time.
 | Refresh | pass, token rotated | pass, token rotated |
 | Rotated refresh token replayed | pass - `400 invalid_grant` | pass - `400 invalid_grant` |
 | Sign-out: access token revoked | pass | pass |
-| Sign-out: refresh token revoked | **fails on this deployment** - `/oauth/revoke` answers `401 invalid_client` and the token still refreshes afterwards | **same** |
+| Sign-out: refresh token revoked | **fails before r259** - `/oauth/revoke` answers `401 invalid_client` and the token still refreshes afterwards; **passes once r259 is deployed** | **same** |
 
 The refresh-token revocation gap is a **server** defect: the public-client
 gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
@@ -278,8 +278,11 @@ gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
  this device until it expires (30 days)" and say so in the UI. The fix (accept
  the token store's records as proof of possession, cascade by the client
  row's UUID) is in `services/oauth/internal/service/token_revocation.go` in
- the same change as this SDK; the E2E test stays red until that fix is
- deployed, by design.
+ the same change as this SDK. It reached `https://auth.ggid.dev` with the r259
+ rollout on 2026-12-08: re-running `testSignInRefreshProfileSignOut` with the
+ same throwaway account then reports `refresh revoked=true` and the replayed
+ refresh token is refused with `400 invalid_grant`. On a deployment that does
+ not carry the fix the E2E test stays red, by design.
 
 ## Limitations
 

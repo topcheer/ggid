@@ -81,11 +81,17 @@ for entry in "${GO_SERVICES[@]}"; do
   BUILT_IMAGES+=("$svc")
 done
 
-# Console image (separate multi-stage build)
+# Console image (separate multi-stage build). GATEWAY_URL is a BUILD-time value:
+# Next.js inlines process.env.GATEWAY_URL into the server bundle, so the runtime
+# env cannot override it. CONSOLE_GATEWAY_URL must name the in-cluster gateway
+# Service of the target deployment (k3s Helm release: http://ggid-ggid-gateway:8080);
+# the Dockerfile default names a Service that does not exist there and the
+# container then fails its /healthz startup probe.
 if [ "$BUILD_CONSOLE" = true ]; then
   echo -n "  Building console image... "
   docker build --platform "$PLATFORM" \
     -f console/Dockerfile \
+    --build-arg "GATEWAY_URL=${CONSOLE_GATEWAY_URL:-http://ggid-gateway:8080}" \
     -t "$REGISTRY/console:$TAG" \
     "$ROOT_DIR" 2>&1 | tail -1
   BUILT_IMAGES+=("console")
