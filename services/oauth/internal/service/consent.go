@@ -398,4 +398,3 @@ type RevocationStore interface {
 // --- In-memory RevocationStore (wraps sync.Map for interface compat) ---
 // Note: This is acceptable for revocation since revoked tokens are short-lived
 // (they expire when the original token would have expired). PG-backed
-

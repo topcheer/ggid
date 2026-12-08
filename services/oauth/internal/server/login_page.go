@@ -78,16 +78,20 @@ func renderDynamicLoginPage(w http.ResponseWriter, r *http.Request, tenantID uui
 	var tabsHTML string
 	tabIdx := 0
 	if hasPassword {
-		tabsHTML += tabBtn(tabIdx, "密码登录"); tabIdx++
+		tabsHTML += tabBtn(tabIdx, "密码登录")
+		tabIdx++
 	}
 	if hasPasskey {
-		tabsHTML += tabBtn(tabIdx, "Passkey"); tabIdx++
+		tabsHTML += tabBtn(tabIdx, "Passkey")
+		tabIdx++
 	}
 	if hasSMS {
-		tabsHTML += tabBtn(tabIdx, "短信验证码"); tabIdx++
+		tabsHTML += tabBtn(tabIdx, "短信验证码")
+		tabIdx++
 	}
 	if hasEmail {
-		tabsHTML += tabBtn(tabIdx, "邮箱验证码"); tabIdx++
+		tabsHTML += tabBtn(tabIdx, "邮箱验证码")
+		tabIdx++
 	}
 
 	// Build tab panels
