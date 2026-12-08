@@ -1,0 +1,146 @@
+import Foundation
+
+/// An authenticated end-user session: the tokens and when the access token
+/// expires. `Codable` so a ``SessionStoring`` can persist it.
+public struct Session: Codable, Sendable, Equatable {
+    /// Seconds before expiry at which ``GGIDClient/validSession()`` refreshes
+    /// the access token preemptively.
+    public static let refreshSkew: TimeInterval = 60
+
+    public let accessToken: String
+    /// Present when the session was created with the `offline_access` scope.
+    public let refreshToken: String?
+    /// Present in the `authorizationCode` flow (and whenever the server issued one).
+    public let idToken: String?
+    public let expiresAt: Date
+    public let scope: String?
+    public let clientID: String
+    public let tenantID: String
+    /// Provider slug (`"apple"`, `"google"`, ...) when the session was
+    /// created by a social / federated sign-in; `nil` for OAuth sessions.
+    /// Such sessions carry an auth-service token and no refresh token: they
+    /// last until `expiresAt` and the user signs in again afterwards.
+    public let signInProvider: String?
+
+    public init(
+        accessToken: String,
+        refreshToken: String?,
+        idToken: String?,
+        expiresAt: Date,
+        scope: String?,
+        clientID: String,
+        tenantID: String,
+        signInProvider: String? = nil
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.idToken = idToken
+        self.expiresAt = expiresAt
+        self.scope = scope
+        self.clientID = clientID
+        self.tenantID = tenantID
+        self.signInProvider = signInProvider
+    }
+
+    public var isExpired: Bool {
+        isExpired(at: Date())
+    }
+
+    public func isExpired(at now: Date) -> Bool {
+        now >= expiresAt
+    }
+
+    /// True inside the refresh window (within `window` seconds of expiry).
+    public func isExpiring(within window: TimeInterval = Session.refreshSkew, now: Date = Date()) -> Bool {
+        now.addingTimeInterval(window) >= expiresAt
+    }
+
+    /// Claims of the ID token. The signature is NOT verified here: the token
+    /// arrived over TLS straight from the token endpoint, and the caller can
+    /// check `nonce` via ``GGIDClient`` (which binds it to the sign-in).
+    /// Values are used for display only; never for authorization decisions.
+    public var idTokenClaims: IDTokenClaims? {
+        idToken.flatMap(IDTokenClaims.decode)
+    }
+}
+
+/// Claims read from an ID token payload (see ``Session/idTokenClaims``).
+public struct IDTokenClaims: Sendable, Equatable {
+    public let subject: String
+    public let issuer: String?
+    public let audience: [String]
+    public let name: String?
+    public let email: String?
+    public let emailVerified: Bool?
+    public let tenantID: String?
+    public let nonce: String?
+    public let issuedAt: Date?
+    public let expiresAt: Date?
+
+    static func decode(from idToken: String) -> IDTokenClaims? {
+        let parts = idToken.split(separator: ".").map(String.init)
+        guard parts.count >= 2,
+              let payload = PKCE.base64URLDecode(parts[1]),
+              let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any],
+              let subject = json["sub"] as? String
+        else { return nil }
+        let audience: [String]
+        if let list = json["aud"] as? [String] {
+            audience = list
+        } else if let single = json["aud"] as? String {
+            audience = [single]
+        } else {
+            audience = []
+        }
+        return IDTokenClaims(
+            subject: subject,
+            issuer: json["iss"] as? String,
+            audience: audience,
+            name: json["name"] as? String,
+            email: json["email"] as? String,
+            emailVerified: JSONValue.bool(json, "email_verified"),
+            tenantID: (json["tenant_id"] as? String) ?? (json["tid"] as? String),
+            nonce: json["nonce"] as? String,
+            issuedAt: JSONValue.int(json, "iat").map { Date(timeIntervalSince1970: TimeInterval($0)) },
+            expiresAt: JSONValue.int(json, "exp").map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        )
+    }
+}
+
+/// Profile of the signed-in user, as returned by the userinfo endpoint.
+public struct UserProfile: Sendable, Equatable {
+    public let subject: String
+    public let name: String?
+    public let email: String?
+    public let emailVerified: Bool?
+    public let preferredUsername: String?
+    public let tenantID: String?
+
+    public init(
+        subject: String,
+        name: String? = nil,
+        email: String? = nil,
+        emailVerified: Bool? = nil,
+        preferredUsername: String? = nil,
+        tenantID: String? = nil
+    ) {
+        self.subject = subject
+        self.name = name
+        self.email = email
+        self.emailVerified = emailVerified
+        self.preferredUsername = preferredUsername
+        self.tenantID = tenantID
+    }
+
+    init?(json: [String: Any]) {
+        guard let subject = json["sub"] as? String else { return nil }
+        self.init(
+            subject: subject,
+            name: json["name"] as? String,
+            email: json["email"] as? String,
+            emailVerified: JSONValue.bool(json, "email_verified") ?? (json["email_verified"] as? String).flatMap { $0 == "true" ? true : ($0 == "false" ? false : nil) },
+            preferredUsername: json["preferred_username"] as? String,
+            tenantID: (json["tenant_id"] as? String) ?? (json["tid"] as? String)
+        )
+    }
+}

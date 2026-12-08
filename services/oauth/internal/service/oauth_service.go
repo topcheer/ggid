@@ -114,7 +114,7 @@ func (s *OAuthService) trackSessionJTI(ctx context.Context, sessionID, jti strin
 
 // VerifyAuthTicket validates a one-time auth ticket from passwordless authentication
 // (passkey, SMS OTP, email OTP). The ticket was created by the auth service and stored
-// in Redis with 30s TTL. This method reads, validates, and deletes the ticket (single-use).
+// in Redis with a short TTL (60s as of #5727). This method reads, validates, and deletes the ticket (single-use).
 // Returns the verified user UUID and the tenant_id from the ticket.
 func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uuid.UUID, uuid.UUID, error) {
 	if s.rdb == nil {
@@ -160,7 +160,7 @@ func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uui
 // server uses this to re-arm identity on the consent callback: the original
 // login ticket is single-use and already consumed by the first /authorize,
 // so the consent_url must carry a fresh ticket or the callback falls back to
-// the login page. TTL is caller-chosen (consent needs minutes, not 30s).
+// the login page. TTL is caller-chosen (consent needs minutes, not the 60s login ticket).
 func (s *OAuthService) IssueAuthTicket(ctx context.Context, tenantID, userID uuid.UUID, scopes []string, ttl time.Duration) (string, error) {
 	if s.rdb == nil {
 		return "", fmt.Errorf("redis not configured for auth tickets")

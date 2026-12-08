@@ -4064,7 +4064,7 @@ func (h *Handler) issueAuthTicket(ctx context.Context, tenantID, userID uuid.UUI
 	})
 
 	key := "auth_ticket:" + ticket
-	if err := h.rdb.Set(ctx, key, ticketData, 30*time.Second).Err(); err != nil {
+	if err := h.rdb.Set(ctx, key, ticketData, service.AuthTicketTTL).Err(); err != nil {
 		return "", fmt.Errorf("store ticket: %w", err)
 	}
 

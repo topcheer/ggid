@@ -64,7 +64,7 @@ func (u *webAuthnUser) WebAuthnCredentials() []webauthn.Credential { return u.cr
 // The ticket is exchanged at the OAuth token endpoint for a JWT.
 // This is the standard pattern for all passwordless flows (passkey, SMS OTP, email OTP).
 // Ticket format: opaque string stored in Redis with key auth_ticket:{ticket}.
-// Value: {tenant_id, user_id, scopes}. TTL: 30 seconds (single-use).
+// Value: {tenant_id, user_id, scopes}. TTL: service.AuthTicketTTL (single-use).
 type AuthTicketIssuer func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
 
 // SessionBackend abstracts session storage (memory or Redis).

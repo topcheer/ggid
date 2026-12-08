@@ -1,0 +1,295 @@
+# GGIDClient - Swift SDK
+
+Native client authentication for GGID on iOS 15+ / macOS 13+. SwiftPM,
+Swift 6 language mode (strict concurrency), no third-party dependencies.
+
+The SDK signs **end users** in without the hosted login page (credential
+verification, the password grant, or a social connector in the system browser
+sheet), handles MFA and consent, refreshes and revokes tokens, and keeps the
+session in the Keychain. It is the Swift counterpart of the resource-owner
+flows in the other GGID SDKs (see `../INTERFACE_SPEC.md`).
+
+A ready-made SwiftUI screen kit on top of this client - themes, provider
+icons, sign-in options rendered per tenant - lives in `../swift-ui`
+(iOS 17+ / macOS 15+; see its README).
+
+> **Not in this SDK**: resource-server concerns (JWT/JWKS verification,
+> permission checks, HTTP middleware). Only client authentication is covered.
+
+## Requirements
+
+| | |
+|---|---|
+| Swift toolchain | 6.0+ |
+| Platforms | iOS 15+, macOS 13+ |
+| Language mode | Swift 6 (`strict concurrency = complete`) |
+| Dependencies | none (Foundation, Security, CryptoKit; AuthenticationServices for the browser sheet) |
+
+### Server contract
+
+The SDK is a thin client of these endpoints; they are the published contract
+for every native app (Veridica's own iOS/macOS login uses the same ones), so
+changes to paths or fields must be announced before they ship:
+
+| Step | Request | Response |
+|---|---|---|
+| Verify | `POST /api/v1/auth/verify` `{username, password, tenant_id, mfa_code?}` + `X-Tenant-ID` | `200 {user_id, mfa_required, auth_ticket}`; `403` MFA required; `423` locked (`retry_after`); `429`; `401` |
+| Authorize | `GET /oauth/authorize?...PKCE/state/nonce&auth_ticket=...` (redirect not followed) | `302` to the redirect URI with `code`; first authorization of a client: `200 {status: "consent_required", consent_url}` |
+| Token | `POST /oauth/token` (`authorization_code` + `code_verifier`, or `refresh_token`) | access / refresh / ID token |
+| Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
+| Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?redirect_uri=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider |
+
+`auth_ticket` is single-use (the OAuth service deletes it atomically when the
+code is issued) and valid for **60 s** - long enough for one round trip on a
+weak mobile link. When it expires the SDK throws
+`GGIDError.authTicketRejected`; verify again rather than retrying the authorize
+call.
+
+## Installation
+
+The package lives in `sdk/swift` of this repository (the `Package.swift` is
+there, not at the repository root), so SwiftPM's URL form cannot address it
+directly. Use one of:
+
+- **Xcode, local package**: `File > Add Package Dependencies... > Add Local...`
+  and select the `sdk/swift` folder of a checkout, then add `GGIDClient` to
+  the app target. (Commit the checkout as a submodule or vendored copy so
+  other machines and CI resolve the same path.)
+- **Another `Package.swift`**:
+
+  ```swift
+  dependencies: [
+      .package(path: "../ggid/sdk/swift")
+  ]
+  // target dependencies: .product(name: "GGIDClient", package: "swift")
+  ```
+
+- **Vendored copy**: copy the `sdk/swift` folder into your project and add it
+  as a local package - it has no third-party dependencies.
+
+A standalone repository (or a root-level `Package.swift`) is needed before
+`.package(url: "https://github.com/topcheer/ggid.git", ...)` works.
+
+## Quick start
+
+```swift
+import GGIDClient
+
+// The hosted login page's form, without a web view: verify credentials,
+// authorize with a one-time ticket, exchange the code with PKCE.
+let config = GGIDConfig.production(
+    clientID: "gcid_...", tenantID: "...",
+    flow: .authorizationCode(redirectURI: "https://app.example.com/oauth/callback"))
+
+// Or, when the client is allowed the password grant (one round trip,
+// backup codes work, no ID token):
+//   flow: .passwordGrant
+
+let client = try GGIDClient(config: config)   // sessions live in the Keychain
+
+switch try await client.signIn(username: "alice", password: "...") {
+case .signedIn(let session):
+    print(session.accessToken)
+case .mfaRequired(let challenge):            // ask the user for a code
+    let result = try await client.verifyMFA(challenge, code: "123456")
+case .consentRequired(let consent):          // only first-party-less clients
+    let session = try await client.approveConsent(consent)
+case .passwordChangeRequired(let userID):
+    break // send the user to the password-change screen
+}
+
+// Any later call: refreshes the session when it is about to expire.
+let session = try await client.validSession()
+
+// Profile: GET /api/v1/oauth/userinfo with the stored access token.
+let profile = try await client.userProfile()
+
+// Sign out: revokes both tokens and clears the Keychain item.
+let report = await client.signOut()
+```
+
+## API
+
+### Configuration
+
+```swift
+GGIDConfig.production(clientID:tenantID:flow:scopes:)   // issuer https://auth.ggid.dev
+GGIDConfig(issuer:clientID:tenantID:scopes:flow:)       // any deployment
+```
+
+`scopes` defaults to `openid profile email offline_access`. `GGIDClient.init`
+throws `GGIDError.invalidConfiguration` when the issuer, client or tenant is
+missing, or the redirect URI of the code flow is malformed.
+
+### Sign-in flows (`SignInFlow`)
+
+| Flow | What happens | Tokens | Use when |
+|---|---|---|---|
+| `.authorizationCode(redirectURI:)` | `POST /api/v1/auth/verify` -> `auth_ticket`, `GET /oauth/authorize` (ticket + PKCE S256, the 302 is read, not followed), `POST /oauth/token` | access, refresh, **ID token** | the client has `authorization_code` + `refresh_token` grants (default for native apps) |
+| `.passwordGrant` | `POST /oauth/token` with `grant_type=password` | access, refresh | the client is **also** allowed the `password` grant and you want a single round trip or backup codes |
+
+The redirect URI is never opened - only the code is read from the `Location`
+header - so a registered `https://` URI works without a custom URL scheme.
+
+### Social sign-in (Sign in with Apple, Google, enterprise SSO)
+
+Social sign-in needs a browser, so the SDK opens the provider's page in the
+system sheet (`ASWebAuthenticationSession`) and reads the session from the
+callback. The app registers its deep link as a URL type and sets it on the
+configuration:
+
+```swift
+var config = GGIDConfig.production(
+    clientID: "gcid_...", tenantID: "...",
+    flow: .authorizationCode(redirectURI: "https://app.example.com/oauth/callback"))
+config.socialRedirectURI = "com.example.app:/oauth/callback"   // custom scheme
+
+let client = try GGIDClient(config: config)
+
+// Render only what the tenant offers: the hosted login page's connector list.
+for connector in try await client.socialConnectors() {
+    // connector.name "Google", connector.kind .google, connector.provider "google"
+}
+
+// Opens the system browser sheet, waits for the callback, stores the session.
+let session = try await client.signIn(with: connector)
+print(session.signInProvider ?? "")   // "google" - where the session came from
+```
+
+- Options render on demand: `socialConnectors()` returns only the connectors
+  the tenant configured, `GGIDSocialProvider.isAvailable` hides Sign in with
+  Apple off Apple devices, and `socialRedirectURI` left `nil` disables social
+  sign-in entirely (`socialConnectors()` still works; `signIn(with:)` throws
+  `socialSignInUnavailable`).
+- Sign in with Apple needs the tenant's Apple connector in ggid; enterprise
+  connectors (Okta, Entra ID, ...) need the tenant's IdP / SCIM configuration.
+  The SDK does not configure any of that.
+- A social session carries the auth service's own JWT, which `/userinfo`
+  rejects; `userProfile()` reads `GET /api/v1/auth/me` for it instead.
+- Errors: `socialSignInUnavailable`, `socialSignInCancelled`,
+  `socialSignInFailed(code:description:)`.
+- Your own browser: conform to `GGIDWebAuthenticationSession`
+  (`start(_:callbackURLScheme:) async throws -> URL`) and pass it as
+  `session:`. Apps that already run a web session (passkey-capable web views,
+  in-app browsers) use this; the default `AppleWebAuthenticationSession` needs
+  nothing else.
+
+### Methods
+
+| Method | Endpoint | Notes |
+|---|---|---|
+| `signIn(username:password:) -> SignInResult` | see above | `.signedIn`, `.mfaRequired`, `.consentRequired`, `.passwordChangeRequired` |
+| `verifyMFA(_:code:) -> SignInResult` | the sign-in endpoint again, with `mfa_code` | TOTP / email / backup codes |
+| `approveConsent(_:) -> Session` | `GET consent.consentURL` (the server records the approval and redirects with the code), then the token exchange | |
+| `signUp(username:email:password:) -> String` | `POST /api/v1/auth/register` | returns the user id; self-service only |
+| `validSession() -> Session` | refresh when < 60 s left | single-flight across concurrent callers |
+| `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` | always rotates; old token becomes invalid |
+| `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` for a social session | |
+| `signOut() -> SignOutReport` | `POST /oauth/revoke` (refresh, then access) | never throws; the report says what the server revoked - `refreshTokenRevoked == false` on a deployment without the server fix below |
+| `currentSession() -> Session?` / `clearSession()` | local | |
+| `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
+| `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
+| `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet | see below |
+| `socialSignInURL(for:) -> URL` / `session(fromSocialCallback:) -> Session` | same, in two halves | for apps that drive the browser themselves |
+
+Every session the client stores is bound to its client ID and tenant ID, so
+several `GGIDClient`s can share the Keychain without seeing each other's tokens.
+
+### Errors (`GGIDError`)
+
+Typed, `Equatable`, `Sendable`. The server's error codes are mapped, not
+string-matched on HTTP status:
+
+`invalidCredentials(remainingAttempts:)`, `rateLimited(retryAfter:)`,
+`accountLocked(retryAfter:)`, `invalidMFACode`, `authTicketRejected`,
+`alreadyExists`, `weakPassword`, `registrationDisabled`,
+`emailDomainNotAllowed`, `passwordGrant` (client not allowed that grant),
+`clientRejected`, `sessionExpired`, `invalidState`, `network(underlying:)`,
+`storage(underlying:)`, `invalidResponse`, `invalidInput(message:)`,
+`invalidRequest(description:)`, `serverError(status:requestID:)`,
+`featureUnavailable(String)`, `invalidConfiguration(String)`,
+`socialSignInUnavailable`, `socialSignInCancelled`,
+`socialSignInFailed(code:description:)`.
+
+`retryAfter` honours `Retry-After` (delta-seconds or HTTP-date) and the
+body's `retry_after`.
+
+### Session storage
+
+`KeychainSessionStore` (default) stores the session as one JSON item in the
+Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, service
+`dev.ggid.sdk.swift.session`, account `"<clientID>.<tenantID>"`). Pass
+`sessionStore: InMemorySessionStore()` for tests, or your own
+`SessionStoring` type (e.g. an encrypted database).
+
+### Transport
+
+`URLSessionTransport` by default. Implement `HTTPTransport`
+(`send(_:) async throws -> HTTPResponse`) to stub the network in tests or to
+route requests through your own stack.
+
+## Tests
+
+```sh
+swift test --filter GGIDClientTests   # 84 unit tests, no network
+swift test --filter GGIDClientE2E     # live suite, see below
+```
+
+### End-to-end against a deployment
+
+`GGIDClientE2E` is a live suite; it is skipped unless configured:
+
+```sh
+export GGID_E2E_ISSUER=https://auth.ggid.dev
+export GGID_E2E_TENANT_ID=<tenant>
+export GGID_E2E_CLIENT_ID=<client>
+export GGID_E2E_FLOW=authorizationCode          # or passwordGrant
+export GGID_E2E_REDIRECT_URI=<registered redirect URI>   # code flow only
+export GGID_E2E_USERNAME=<user> GGID_E2E_PASSWORD=<password>
+export GGID_E2E_MFA_CODE=<current TOTP>        # only for an MFA account
+export GGID_E2E_ALLOW_SIGNUP=1                 # opt in: creates a throwaway account
+swift test --filter GGIDClientE2E
+```
+
+It covers sign-in (MFA and consent when the account triggers them), profile,
+refresh, refresh-token rotation, sign-out and sign-up. Sign-in and refresh
+are rate limited per source address (5 attempts / 5 min), so run it against
+one account at a time.
+
+#### Results on `https://auth.ggid.dev` (2026-12-08)
+
+| Check | Authorization code + PKCE (`gcid_7UHU…`, "VirtualCourt iOS") | Password grant (`gcid-console`) |
+|---|---|---|
+| Sign-in | pass - access (900 s), refresh, ID token | pass - access (900 s), refresh |
+| Profile | pass - `sub`, `email`, `tenant_id` | pass - `sub`, `tenant_id`; the server returns no `email` for this grant |
+| Refresh | pass, token rotated | pass, token rotated |
+| Rotated refresh token replayed | pass - `400 invalid_grant` | pass - `400 invalid_grant` |
+| Sign-out: access token revoked | pass | pass |
+| Sign-out: refresh token revoked | **fails on this deployment** - `/oauth/revoke` answers `401 invalid_client` and the token still refreshes afterwards | **same** |
+
+The refresh-token revocation gap is a **server** defect: the public-client
+gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
+ live OAuth-issued token gets `401 invalid_client` and still refreshes
+ afterwards. There is no client-side way around it - the SDK also probed
+ `POST /api/v1/auth/logout` (which does revoke OAuth-issued tokens), but the
+ gateway answers `401 unauthenticated` for a client-audience access token on
+ that route - so `signOut()` reports `refreshTokenRevoked == false` and
+ nothing else. Treat that as "signed out locally; the refresh token outlives
+ this device until it expires (30 days)" and say so in the UI. The fix (accept
+ the token store's records as proof of possession, cascade by the client
+ row's UUID) is in `services/oauth/internal/service/token_revocation.go` in
+ the same change as this SDK; the E2E test stays red until that fix is
+ deployed, by design.
+
+## Limitations
+
+- No hosted-login page in a web view: credentials are verified in-app, and only
+  social sign-in opens a browser sheet (no custom-tab or in-app-webview
+  fallback for the hosted page itself).
+- No passkey assertion in the SDK: the UI kit renders a passkey tile and hands
+  the `ASAuthorization` request to the app (`GGIDAuthController.onPasskey`).
+- No ID-token signature validation: the SDK sends a nonce, parses the ID
+  token's claims and refuses a token whose `nonce` differs, but does not
+  verify the signature against the JWKS or check `at_hash`.
+- No device flow, client-credentials or mTLS client auth.
+- Only one tenant per client instance; create one `GGIDClient` per tenant.
