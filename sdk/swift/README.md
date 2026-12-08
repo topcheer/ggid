@@ -1,12 +1,17 @@
 # GGIDClient - Swift SDK
 
-Native client authentication for GGID on iOS 17+ / macOS 15+. SwiftPM,
+Native client authentication for GGID on iOS 15+ / macOS 13+. SwiftPM,
 Swift 6 language mode (strict concurrency), no third-party dependencies.
 
-The SDK signs **end users** in without a browser (hosted-login verification or
-the password grant), handles MFA and consent, refreshes and revokes tokens, and
-keeps the session in the Keychain. It is the Swift counterpart of the
-resource-owner flows in the other GGID SDKs (see `../INTERFACE_SPEC.md`).
+The SDK signs **end users** in without the hosted login page (credential
+verification, the password grant, or a social connector in the system browser
+sheet), handles MFA and consent, refreshes and revokes tokens, and keeps the
+session in the Keychain. It is the Swift counterpart of the resource-owner
+flows in the other GGID SDKs (see `../INTERFACE_SPEC.md`).
+
+A ready-made SwiftUI screen kit on top of this client - themes, provider
+icons, sign-in options rendered per tenant - lives in `../swift-ui`
+(iOS 17+ / macOS 15+; see its README).
 
 > **Not in this SDK**: resource-server concerns (JWT/JWKS verification,
 > permission checks, HTTP middleware). Only client authentication is covered.
@@ -16,9 +21,29 @@ resource-owner flows in the other GGID SDKs (see `../INTERFACE_SPEC.md`).
 | | |
 |---|---|
 | Swift toolchain | 6.0+ |
-| Platforms | iOS 17+, macOS 15+ |
+| Platforms | iOS 15+, macOS 13+ |
 | Language mode | Swift 6 (`strict concurrency = complete`) |
-| Dependencies | none (Foundation, Security, CryptoKit) |
+| Dependencies | none (Foundation, Security, CryptoKit; AuthenticationServices for the browser sheet) |
+
+### Server contract
+
+The SDK is a thin client of these endpoints; they are the published contract
+for every native app (Veridica's own iOS/macOS login uses the same ones), so
+changes to paths or fields must be announced before they ship:
+
+| Step | Request | Response |
+|---|---|---|
+| Verify | `POST /api/v1/auth/verify` `{username, password, tenant_id, mfa_code?}` + `X-Tenant-ID` | `200 {user_id, mfa_required, auth_ticket}`; `403` MFA required; `423` locked (`retry_after`); `429`; `401` |
+| Authorize | `GET /oauth/authorize?...PKCE/state/nonce&auth_ticket=...` (redirect not followed) | `302` to the redirect URI with `code`; first authorization of a client: `200 {status: "consent_required", consent_url}` |
+| Token | `POST /oauth/token` (`authorization_code` + `code_verifier`, or `refresh_token`) | access / refresh / ID token |
+| Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
+| Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?redirect_uri=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider |
+
+`auth_ticket` is single-use (the OAuth service deletes it atomically when the
+code is issued) and valid for **60 s** - long enough for one round trip on a
+weak mobile link. When it expires the SDK throws
+`GGIDError.authTicketRejected`; verify again rather than retrying the authorize
+call.
 
 ## Installation
 
@@ -106,6 +131,49 @@ missing, or the redirect URI of the code flow is malformed.
 The redirect URI is never opened - only the code is read from the `Location`
 header - so a registered `https://` URI works without a custom URL scheme.
 
+### Social sign-in (Sign in with Apple, Google, enterprise SSO)
+
+Social sign-in needs a browser, so the SDK opens the provider's page in the
+system sheet (`ASWebAuthenticationSession`) and reads the session from the
+callback. The app registers its deep link as a URL type and sets it on the
+configuration:
+
+```swift
+var config = GGIDConfig.production(
+    clientID: "gcid_...", tenantID: "...",
+    flow: .authorizationCode(redirectURI: "https://app.example.com/oauth/callback"))
+config.socialRedirectURI = "com.example.app:/oauth/callback"   // custom scheme
+
+let client = try GGIDClient(config: config)
+
+// Render only what the tenant offers: the hosted login page's connector list.
+for connector in try await client.socialConnectors() {
+    // connector.name "Google", connector.kind .google, connector.provider "google"
+}
+
+// Opens the system browser sheet, waits for the callback, stores the session.
+let session = try await client.signIn(with: connector)
+print(session.signInProvider ?? "")   // "google" - where the session came from
+```
+
+- Options render on demand: `socialConnectors()` returns only the connectors
+  the tenant configured, `GGIDSocialProvider.isAvailable` hides Sign in with
+  Apple off Apple devices, and `socialRedirectURI` left `nil` disables social
+  sign-in entirely (`socialConnectors()` still works; `signIn(with:)` throws
+  `socialSignInUnavailable`).
+- Sign in with Apple needs the tenant's Apple connector in ggid; enterprise
+  connectors (Okta, Entra ID, ...) need the tenant's IdP / SCIM configuration.
+  The SDK does not configure any of that.
+- A social session carries the auth service's own JWT, which `/userinfo`
+  rejects; `userProfile()` reads `GET /api/v1/auth/me` for it instead.
+- Errors: `socialSignInUnavailable`, `socialSignInCancelled`,
+  `socialSignInFailed(code:description:)`.
+- Your own browser: conform to `GGIDWebAuthenticationSession`
+  (`start(_:callbackURLScheme:) async throws -> URL`) and pass it as
+  `session:`. Apps that already run a web session (passkey-capable web views,
+  in-app browsers) use this; the default `AppleWebAuthenticationSession` needs
+  nothing else.
+
 ### Methods
 
 | Method | Endpoint | Notes |
@@ -116,10 +184,13 @@ header - so a registered `https://` URI works without a custom URL scheme.
 | `signUp(username:email:password:) -> String` | `POST /api/v1/auth/register` | returns the user id; self-service only |
 | `validSession() -> Session` | refresh when < 60 s left | single-flight across concurrent callers |
 | `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` | always rotates; old token becomes invalid |
-| `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo` | |
+| `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` for a social session | |
 | `signOut() -> SignOutReport` | `POST /oauth/revoke` (access, then refresh) | never throws; the report says what the server revoked |
 | `currentSession() -> Session?` / `clearSession()` | local | |
 | `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
+| `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
+| `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet | see below |
+| `socialSignInURL(for:) -> URL` / `session(fromSocialCallback:) -> Session` | same, in two halves | for apps that drive the browser themselves |
 
 Every session the client stores is bound to its client ID and tenant ID, so
 several `GGIDClient`s can share the Keychain without seeing each other's tokens.
@@ -136,7 +207,9 @@ string-matched on HTTP status:
 `clientRejected`, `sessionExpired`, `invalidState`, `network(underlying:)`,
 `storage(underlying:)`, `invalidResponse`, `invalidInput(message:)`,
 `invalidRequest(description:)`, `serverError(status:requestID:)`,
-`featureUnavailable(String)`, `invalidConfiguration(String)`.
+`featureUnavailable(String)`, `invalidConfiguration(String)`,
+`socialSignInUnavailable`, `socialSignInCancelled`,
+`socialSignInFailed(code:description:)`.
 
 `retryAfter` honours `Retry-After` (delta-seconds or HTTP-date) and the
 body's `retry_after`.
@@ -158,7 +231,8 @@ route requests through your own stack.
 ## Tests
 
 ```sh
-swift test --filter GGIDClientTests   # 71 unit tests, no network
+swift test --filter GGIDClientTests   # 84 unit tests, no network
+swift test --filter GGIDClientE2E     # live suite, see below
 ```
 
 ### End-to-end against a deployment
@@ -201,8 +275,11 @@ deployed, by design.
 
 ## Limitations
 
-- No browser-based / system-browser sign-in (ASWebAuthenticationSession) and
-  no custom URL scheme handling; both flows here verify credentials in-app.
+- No hosted-login page in a web view: credentials are verified in-app, and only
+  social sign-in opens a browser sheet (no custom-tab or in-app-webview
+  fallback for the hosted page itself).
+- No passkey assertion in the SDK: the UI kit renders a passkey tile and hands
+  the `ASAuthorization` request to the app (`GGIDAuthController.onPasskey`).
 - No ID-token signature validation: the SDK sends a nonce, parses the ID
   token's claims and refuses a token whose `nonce` differs, but does not
   verify the signature against the JWKS or check `at_hash`.

@@ -39,7 +39,16 @@ userProfile() → { subject, tenantID, name?, email?, emailVerified?, preferredU
 signOut() → { accessTokenRevoked, refreshTokenRevoked, allRevoked }   // 不抛异常
 revoke(token, type) → bool                         // POST /oauth/revoke
 currentSession() → Session? / clearSession()
+
+// 社交 / 联合登录（Sign in with Apple、Google、企业 SSO）：需要浏览器，按租户配置按需渲染
+socialConnectors() → [SocialConnector{ id, name, provider, icon? }]   // GET /api/v1/auth/social/connectors
+signIn(with: connector, session: WebAuthenticationSession?) → Session   // 系统浏览器页（ASWebAuthenticationSession）或应用自带浏览器
+Session.signInProvider: String?                 // 会话来源，如 "apple" / "google"
+WebAuthenticationSession.start(url, callbackURLScheme) async throws → URL   // 协议注入
 ```
+
+`auth_ticket` 一次性（OAuth 服务以原子 GETDEL 消费），有效期 **60 秒**（`service.AuthTicketTTL`）。
+这是面向原生客户端的对外契约（Veridica iOS/macOS 原生登录与各语言 SDK 共用）：路径、字段与有效期如需变更需提前公告。
 
 登录方式（`flow`，构造时指定）：
 
@@ -47,12 +56,15 @@ currentSession() → Session? / clearSession()
 |---|---|---|---|
 | `authorizationCode(redirectURI)` | `POST /api/v1/auth/verify` 取 `auth_ticket` → `GET /oauth/authorize`（ticket + PKCE S256，读取 302 的 code）→ `POST /oauth/token` | access / refresh / id_token | 客户端拥有 `authorization_code` + `refresh_token` 授权（原生 App 默认） |
 | `passwordGrant` | `POST /oauth/token` `grant_type=password` | access / refresh | 客户端额外拥有 `password` 授权 |
+| `social(connector)` | `GET /api/v1/auth/social/{provider}?redirect_uri=&tenant_id=` → 提供方页面 → 回调 `redirect_uri#access_token=…&provider=…` | access | 租户已配置该连接器；应用注册了自定义 scheme 的 `socialRedirectURI` |
+
+社交登录的选项只渲染租户启用的连接器（`socialConnectors()`），Apple 仅在 Apple 平台提供；企业连接器需要租户的 IdP / SCIM 配置，SDK 不负责配置。
 
 错误模型为类型化枚举（不是 HTTP 状态码或字符串匹配）：
 `invalidCredentials(remainingAttempts)`、`rateLimited(retryAfter)`、`accountLocked(retryAfter)`、`invalidMFACode`、
 `authTicketRejected`、`alreadyExists`、`weakPassword`、`registrationDisabled`、`emailDomainNotAllowed`、
 `passwordGrant`（客户端未开通该授权）、`clientRejected`、`sessionExpired`、`invalidState`、`network`、`storage`、
-`invalidResponse`、`serverError(status, requestID)`。
+`invalidResponse`、`serverError(status, requestID)`、`socialSignInUnavailable`、`socialSignInCancelled`、`socialSignInFailed(code, description)`。
 
 会话存储必须是可替换的（协议注入），默认 Keychain；同一设备上多个客户端 / 租户的会话互相隔离。
 
@@ -129,6 +141,8 @@ evaluateABAC(request: {
 | OAuth/OIDC | ✅ | ✅ | ✅ | TODO | 部分（客户端登录，见 1.3） |
 | 客户端认证：登录 / MFA / 注册 | - | - | - | - | ✅ |
 | 客户端认证：刷新 / 登出 / 用户信息 | - | - | - | - | ✅ |
+| 客户端认证：社交 / 联合登录 | - | - | - | - | ✅ |
+| 现成的 SwiftUI 登录界面（主题、多语言） | - | - | - | - | ✅ `sdk/swift-ui` |
 | CheckPermission | ✅ | TODO | TODO | TODO | TODO |
 | CheckPolicy (ABAC) | ✅ | TODO | TODO | TODO |
 | AssignRole/RevokeRole | ✅ | TODO | TODO | TODO |
@@ -138,4 +152,4 @@ evaluateABAC(request: {
 | HTTP 中间件 | ✅ | TODO | TODO | TODO | TODO |
 | 权限中间件 | TODO | TODO | TODO | TODO | TODO |
 
-Swift SDK：`sdk/swift`（SwiftPM，Swift 6 严格并发，iOS 17+ / macOS 15+），说明见 `sdk/swift/README.md`。
+Swift SDK 分两个包：`sdk/swift`（`GGIDClient` / `GGIDTheme`，SwiftPM，Swift 6 严格并发，iOS 15+ / macOS 13+）与 `sdk/swift-ui`（`GGIDClientUI` 现成界面，iOS 17+ / macOS 15+），说明见各自的 `README.md`。

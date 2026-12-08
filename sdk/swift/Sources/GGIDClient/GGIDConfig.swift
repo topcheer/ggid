@@ -75,6 +75,17 @@ public struct GGIDConfig: Sendable, Equatable {
     /// Follow the `consent_url` returned for extended scopes instead of
     /// surfacing ``SignInResult/consentRequired(_:)`` to the app.
     public var automaticallyApproveConsent: Bool
+    /// Deep link the auth service redirects to once a social / federated
+    /// sign-in completes, e.g. `"virtualcourt://oauth/callback"`. Setting it
+    /// switches on the connector buttons ("Continue with Apple", ...) of the
+    /// UI kit; leave it `nil` when the app only signs in with credentials.
+    ///
+    /// Two things must match on the server and in the app: the scheme is
+    /// allowlisted on the auth service (`GGID_ALLOWED_APP_SCHEMES`), and the
+    /// app registers it as a URL type so the system routes the callback home.
+    public var socialRedirectURI: String? {
+        didSet { socialRedirectURI = socialRedirectURI?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
 
     public init(
         issuer: URL,
@@ -84,7 +95,8 @@ public struct GGIDConfig: Sendable, Equatable {
         flow: SignInFlow,
         endpoints: Endpoints? = nil,
         locale: String? = "en",
-        automaticallyApproveConsent: Bool = false
+        automaticallyApproveConsent: Bool = false,
+        socialRedirectURI: String? = nil
     ) {
         self.issuer = issuer
         self.clientID = clientID
@@ -94,6 +106,7 @@ public struct GGIDConfig: Sendable, Equatable {
         self.endpoints = endpoints ?? .standard(for: issuer)
         self.locale = locale
         self.automaticallyApproveConsent = automaticallyApproveConsent
+        self.socialRedirectURI = socialRedirectURI?.nonEmpty
     }
 
     /// Configuration for the production issuer.
@@ -101,13 +114,35 @@ public struct GGIDConfig: Sendable, Equatable {
         clientID: String,
         tenantID: String,
         flow: SignInFlow,
-        scopes: [String] = GGIDConfig.defaultScopes
+        scopes: [String] = GGIDConfig.defaultScopes,
+        socialRedirectURI: String? = nil
     ) -> GGIDConfig {
-        GGIDConfig(issuer: productionIssuer, clientID: clientID, tenantID: tenantID, scopes: scopes, flow: flow)
+        GGIDConfig(issuer: productionIssuer, clientID: clientID, tenantID: tenantID, scopes: scopes, flow: flow,
+                   socialRedirectURI: socialRedirectURI)
     }
 
     public var scopeString: String {
         scopes.joined(separator: " ")
+    }
+
+    /// Scheme of ``socialRedirectURI`` - what the browser sheet waits for.
+    public var socialRedirectScheme: String? {
+        socialRedirectURI.flatMap { URLComponents(string: $0)?.scheme?.nonEmpty }
+    }
+
+    /// `GET /api/v1/auth/social/connectors`: the tenant's enabled connectors.
+    public var socialConnectorsURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/social/connectors")
+    }
+
+    /// `GET /api/v1/auth/social/{provider}`: 302 to the provider's page.
+    public var socialAuthorizeURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/social")
+    }
+
+    /// `GET /api/v1/auth/me`: profile for tokens minted by a social sign-in.
+    public var authMeURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/me")
     }
 
     var redirectURI: String? {
@@ -137,6 +172,14 @@ public struct GGIDConfig: Sendable, Equatable {
             let trimmed = uri.nonEmpty
             if trimmed == nil || !(trimmed ?? "").allSatisfy({ !$0.isWhitespace }) {
                 problems.append("the authorizationCode flow needs a redirect URI without whitespace")
+            }
+        }
+        if let social = socialRedirectURI {
+            let parsedScheme = URLComponents(string: social)?.scheme
+            if parsedScheme == nil || (parsedScheme ?? "").isEmpty || social.contains(where: { $0.isWhitespace }) {
+                problems.append("socialRedirectURI must be a URL with a scheme and no whitespace")
+            } else if social.contains("#") {
+                problems.append("socialRedirectURI must not contain a fragment (the callback token travels there)")
             }
         }
         return problems

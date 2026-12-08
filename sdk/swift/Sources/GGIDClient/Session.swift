@@ -16,6 +16,11 @@ public struct Session: Codable, Sendable, Equatable {
     public let scope: String?
     public let clientID: String
     public let tenantID: String
+    /// Provider slug (`"apple"`, `"google"`, ...) when the session was
+    /// created by a social / federated sign-in; `nil` for OAuth sessions.
+    /// Such sessions carry an auth-service token and no refresh token: they
+    /// last until `expiresAt` and the user signs in again afterwards.
+    public let signInProvider: String?
 
     public init(
         accessToken: String,
@@ -24,7 +29,8 @@ public struct Session: Codable, Sendable, Equatable {
         expiresAt: Date,
         scope: String?,
         clientID: String,
-        tenantID: String
+        tenantID: String,
+        signInProvider: String? = nil
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
@@ -33,6 +39,7 @@ public struct Session: Codable, Sendable, Equatable {
         self.scope = scope
         self.clientID = clientID
         self.tenantID = tenantID
+        self.signInProvider = signInProvider
     }
 
     public var isExpired: Bool {

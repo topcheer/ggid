@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// Where ``Session`` is kept between app launches.
 public protocol SessionStoring: Sendable {
@@ -10,22 +9,25 @@ public protocol SessionStoring: Sendable {
 }
 
 /// Process-lifetime store for tests and for apps that keep the session elsewhere.
-public final class InMemorySessionStore: SessionStoring {
-    private let state: OSAllocatedUnfairLock<Session?>
+public final class InMemorySessionStore: SessionStoring, @unchecked Sendable {
+    // Plain NSLock + the iOS 15 scoped-lock helper (Compatibility.swift) so
+    // the core module stays available on iOS 15 / macOS 13.
+    private let lock = NSLock()
+    private var session: Session?
 
     public init(initialSession: Session? = nil) {
-        state = OSAllocatedUnfairLock(initialState: initialSession)
+        session = initialSession
     }
 
     public func loadSession() -> Session? {
-        state.withLock { $0 }
+        lock.ggidWithLock { session }
     }
 
     public func saveSession(_ session: Session) throws {
-        state.withLock { $0 = session }
+        lock.ggidWithLock { self.session = session }
     }
 
     public func clearSession() {
-        state.withLock { $0 = nil }
+        lock.ggidWithLock { session = nil }
     }
 }

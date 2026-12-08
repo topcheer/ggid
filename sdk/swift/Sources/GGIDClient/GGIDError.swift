@@ -45,6 +45,15 @@ public enum GGIDError: Error, Sendable {
     case network(underlying: any Error)
     /// The session could not be persisted to secure storage.
     case storage(underlying: any Error)
+    /// Social sign-in cannot run: `GGIDConfig/socialRedirectURI` is missing
+    /// or malformed, or the platform has no browser sheet to open the
+    /// provider's page in.
+    case socialSignInUnavailable
+    /// The user closed the provider's sign-in page without finishing.
+    case socialSignInCancelled
+    /// The provider (or the auth service) refused the sign-in. `code` is the
+    /// OAuth `error` from the callback when the service sent one.
+    case socialSignInFailed(code: String?, description: String?)
 
     /// Stable machine-readable code, handy for analytics and support.
     public enum Code: String, Sendable {
@@ -68,6 +77,9 @@ public enum GGIDError: Error, Sendable {
         case serverError = "server_error"
         case network = "network_error"
         case storage = "storage_error"
+        case socialSignInUnavailable = "social_sign_in_unavailable"
+        case socialSignInCancelled = "social_sign_in_cancelled"
+        case socialSignInFailed = "social_sign_in_failed"
     }
 
     public var code: Code {
@@ -92,6 +104,9 @@ public enum GGIDError: Error, Sendable {
         case .serverError: .serverError
         case .network: .network
         case .storage: .storage
+        case .socialSignInUnavailable: .socialSignInUnavailable
+        case .socialSignInCancelled: .socialSignInCancelled
+        case .socialSignInFailed: .socialSignInFailed
         }
     }
 
@@ -158,6 +173,9 @@ extension GGIDError: Equatable {
         case (.serverError(let ls, let li), .serverError(let rs, let ri)): ls == rs && li == ri
         case (.network, .network): true
         case (.storage, .storage): true
+        case (.socialSignInUnavailable, .socialSignInUnavailable): true
+        case (.socialSignInCancelled, .socialSignInCancelled): true
+        case (.socialSignInFailed(let lc, let ld), .socialSignInFailed(let rc, let rd)): lc == rc && ld == rd
         default: false
         }
     }
@@ -207,6 +225,12 @@ extension GGIDError: LocalizedError {
             "A network problem interrupted the request."
         case .storage:
             "The session could not be saved to secure storage."
+        case .socialSignInUnavailable:
+            "Sign-in with this provider is not set up for this app."
+        case .socialSignInCancelled:
+            "The sign-in was cancelled."
+        case .socialSignInFailed(let code, let description):
+            description?.isEmpty == false ? description! : (code.map { "The provider refused the sign-in (\($0))." } ?? "The provider refused the sign-in.")
         }
     }
 }

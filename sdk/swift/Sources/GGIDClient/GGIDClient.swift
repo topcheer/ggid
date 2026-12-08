@@ -170,10 +170,38 @@ public struct GGIDClient: Sendable {
 
     /// The signed-in user's profile (`GET /api/v1/oauth/userinfo`), using -
     /// and if necessary refreshing - the stored session.
+    ///
+    /// A session created by a social sign-in holds an auth-service token the
+    /// OAuth userinfo endpoint does not accept; for those the profile comes
+    /// from `GET /api/v1/auth/me` instead.
     public func userProfile() async throws -> UserProfile {
         let session = try await validSession()
         let response = try await api.get(config.endpoints.userinfo, bearer: session.accessToken)
-        guard response.status == 200, let profile = UserProfile(json: JSONValue.object(response.body)) else {
+        if response.status == 200, let profile = UserProfile(json: JSONValue.object(response.body)) {
+            return profile
+        }
+        // A social session carries the auth service's own JWT, which the
+        // userinfo endpoint rejects; the profile then comes from /auth/me.
+        if session.signInProvider != nil, response.status == 200 || response.status == 401 || response.status == 403 {
+            return try await authServiceProfile(bearer: session.accessToken)
+        }
+        if let error = GGIDError.common(response) {
+            throw error
+        }
+        if response.status == 401 {
+            store.clearSession()
+            throw GGIDError.sessionExpired
+        }
+        throw GGIDError.invalidResponse
+    }
+
+    /// `GET /api/v1/auth/me` - `user_id` / `username` / `email` / `tenant_id`.
+    func authServiceProfile(bearer: String) async throws -> UserProfile {
+        let response = try await api.get(config.authMeURL, bearer: bearer)
+        guard response.status == 200,
+              let json = JSONValue.object(response.body) as? [String: Any],
+              let userID = (json["user_id"] as? String)?.nonEmpty
+        else {
             if let error = GGIDError.common(response) {
                 throw error
             }
@@ -183,7 +211,15 @@ public struct GGIDClient: Sendable {
             }
             throw GGIDError.invalidResponse
         }
-        return profile
+        let username = json["username"] as? String
+        return UserProfile(
+            subject: userID,
+            name: username,
+            email: json["email"] as? String,
+            emailVerified: nil,
+            preferredUsername: username,
+            tenantID: (json["tenant_id"] as? String) ?? config.tenantID
+        )
     }
 
     static func parseRegister(_ response: HTTPResponse) throws -> String {

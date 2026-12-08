@@ -149,17 +149,16 @@ final class SingleFlight: @unchecked Sendable {
     init() {}
 
     func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let previous = lock.withLock { tail }
+        let previous = lock.ggidWithLock { tail }
         let task = Task<T, Error> {
             _ = await previous?.value
             return try await work()
         }
-        lock.withLock {
-            tail = Task<Void, Never> {
-                _ = try? await task.value
-                return
-            }
+        let next = Task<Void, Never> {
+            _ = try? await task.value
+            return
         }
+        lock.ggidWithLock { tail = next }
         return try await task.value
     }
 }
