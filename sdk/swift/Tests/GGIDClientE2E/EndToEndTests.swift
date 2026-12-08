@@ -53,7 +53,7 @@ final class EndToEndTests: XCTestCase {
         return (GGIDConfig(issuer: issuer, clientID: clientID, tenantID: tenantID, flow: flow), username, password)
     }
 
-    /// Sign in, completing MFA when the account needs it.
+    /// Sign in, completing MFA and a first-time consent when the account needs them.
     private func signIn(_ client: GGIDClient, username: String, password: String) async throws -> Session {
         var result = try await client.signIn(username: username, password: password)
         if case .mfaRequired(let challenge) = result {
@@ -62,22 +62,67 @@ final class EndToEndTests: XCTestCase {
             }
             result = try await client.verifyMFA(challenge, code: code)
         }
+        // A freshly registered account has never authorized this client, so the
+        // authorize step answers consent_required; approve it through the SDK.
+        if case .consentRequired(let consent) = result {
+            print("E2E consent required (first authorization of this client); approving")
+            result = .signedIn(try await client.approveConsent(consent))
+        }
         guard case .signedIn(let session) = result else {
             throw XCTSkip("sign-in did not complete: \(result)")
         }
         return session
     }
 
-    /// Sends a refresh-token grant straight through URLSession, bypassing
-    /// the SDK's session store.
+    /// Sends a request straight through URLSession, bypassing the SDK.
+    private func raw(_ request: URLRequest) async throws -> (status: Int, body: String) {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(data: data, encoding: .utf8) ?? "")
+    }
+
+    /// A refresh-token grant with a given token.
     private func rawRefresh(_ config: GGIDConfig, token: String) async throws -> (status: Int, body: String) {
         var request = URLRequest(url: config.endpoints.token)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(config.tenantID, forHTTPHeaderField: "X-Tenant-ID")
         request.httpBody = Data("grant_type=refresh_token&refresh_token=\(token)&client_id=\(config.clientID)".utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(data: data, encoding: .utf8) ?? "")
+        return try await raw(request)
+    }
+
+    /// `POST /oauth/revoke` exactly as ``GGIDClient/signOut()`` sends it.
+    private func rawRevoke(_ config: GGIDConfig, token: String) async throws -> (status: Int, body: String) {
+        var request = URLRequest(url: config.endpoints.revoke)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(config.tenantID, forHTTPHeaderField: "X-Tenant-ID")
+        request.httpBody = Data("token=\(token)&token_type_hint=refresh_token&client_id=\(config.clientID)".utf8)
+        return try await raw(request)
+    }
+
+    /// A token-endpoint body without its secrets: the OAuth error, or the
+    /// field names - never the tokens themselves.
+    private func summarizeTokenBody(_ body: String) -> String {
+        guard let data = body.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return body.isEmpty ? "(empty)" : String(body.prefix(120)) }
+        if let error = object["error"] {
+            if let text = error as? String {
+                return "\(text) \(object["error_description"] as? String ?? "")".trimmingCharacters(in: .whitespaces)
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: error, options: [.sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                return text
+            }
+        }
+        return "fields: " + object.keys.sorted().joined(separator: ", ")
+    }
+
+    private func refreshToken(inBody body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return object["refresh_token"] as? String
     }
 
     /// The full lifecycle: sign in, profile, refresh, sign out, prove the
@@ -111,10 +156,15 @@ final class EndToEndTests: XCTestCase {
         XCTAssertNil(client.currentSession())
         XCTAssertTrue(report.refreshTokenRevoked, "the deployment did not revoke the refresh token at /oauth/revoke")
 
-        // 5. The refresh token must be dead.
+        // 5. The refresh token must be dead. When it is not, show what
+        //    /oauth/revoke answers for a live token - never the tokens.
         let replay = try await rawRefresh(config, token: refreshed.refreshToken ?? "")
-        print("E2E replay of signed-out refresh token: HTTP \(replay.status) \(replay.body)")
-        XCTAssertEqual(replay.status, 400, "a signed-out refresh token must be refused")
+        print("E2E replay of signed-out refresh token: HTTP \(replay.status) \(summarizeTokenBody(replay.body))")
+        if replay.status == 200, let successor = refreshToken(inBody: replay.body) {
+            let revoke = try await rawRevoke(config, token: successor)
+            print("E2E raw POST /oauth/revoke with a live refresh token: HTTP \(revoke.status) \(summarizeTokenBody(revoke.body))")
+        }
+        XCTAssertEqual(replay.status, 400, "a signed-out refresh token must be refused: the deployment did not revoke it at /oauth/revoke")
     }
 
     /// A rotated refresh token must stop working immediately.

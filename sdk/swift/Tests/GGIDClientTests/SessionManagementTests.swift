@@ -164,11 +164,13 @@ final class SessionManagementTests: XCTestCase {
     }
 
     func testSignOutOfflineStillClearsTheStoreAndReportsUnconfirmed() async throws {
-        let (client, _, store) = try makeStoredClient(session: makeSession(expiresIn: 3600))
+        let (client, transport, store) = try makeStoredClient(session: makeSession(expiresIn: 3600))
         let report = await client.signOut()
         XCTAssertFalse(report.accessTokenRevoked)
         XCTAssertFalse(report.refreshTokenRevoked)
         XCTAssertNil(store.loadSession())
+        // No answer is not a refusal: nothing is retried offline.
+        XCTAssertEqual(transport.requests.count, 2)
     }
 
     func testRevokingAnAlreadyDeadTokenIsNotAnError() async throws {

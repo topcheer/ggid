@@ -185,7 +185,7 @@ print(session.signInProvider ?? "")   // "google" - where the session came from
 | `validSession() -> Session` | refresh when < 60 s left | single-flight across concurrent callers |
 | `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` | always rotates; old token becomes invalid |
 | `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` for a social session | |
-| `signOut() -> SignOutReport` | `POST /oauth/revoke` (access, then refresh) | never throws; the report says what the server revoked |
+| `signOut() -> SignOutReport` | `POST /oauth/revoke` (refresh, then access) | never throws; the report says what the server revoked - `refreshTokenRevoked == false` on a deployment without the server fix below |
 | `currentSession() -> Session?` / `clearSession()` | local | |
 | `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
 | `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
@@ -267,11 +267,19 @@ one account at a time.
 | Sign-out: access token revoked | pass | pass |
 | Sign-out: refresh token revoked | **fails on this deployment** - `/oauth/revoke` answers `401 invalid_client` and the token still refreshes afterwards | **same** |
 
-The refresh-token revocation gap is a **server** defect (the revoke handler
-only recognises refresh tokens kept in Redis, not the ones issued by the
-OAuth service) and is fixed in `services/oauth/internal/service/token_revocation.go`
-in the same change as this SDK; the E2E test stays red until that fix is
-deployed, by design.
+The refresh-token revocation gap is a **server** defect: the public-client
+gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
+ live OAuth-issued token gets `401 invalid_client` and still refreshes
+ afterwards. There is no client-side way around it - the SDK also probed
+ `POST /api/v1/auth/logout` (which does revoke OAuth-issued tokens), but the
+ gateway answers `401 unauthenticated` for a client-audience access token on
+ that route - so `signOut()` reports `refreshTokenRevoked == false` and
+ nothing else. Treat that as "signed out locally; the refresh token outlives
+ this device until it expires (30 days)" and say so in the UI. The fix (accept
+ the token store's records as proof of possession, cascade by the client
+ row's UUID) is in `services/oauth/internal/service/token_revocation.go` in
+ the same change as this SDK; the E2E test stays red until that fix is
+ deployed, by design.
 
 ## Limitations
 
