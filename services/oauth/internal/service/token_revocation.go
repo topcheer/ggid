@@ -210,23 +210,35 @@ func (s *OAuthService) RevokeToken(tokenStr string, tokenTypeHint ...string) err
 	if s.pool != nil {
 		tenantIDStr := getStringClaim(claims, "tenant_id")
 		subStr := getStringClaim(claims, "sub")
-		clientID := getStringClaim(claims, "aud") // audience = client_id
+		clientID := getStringClaim(claims, "aud") // audience = client_id string ("gcid_...")
 		if tenantIDStr != "" && subStr != "" {
 			tenantID, _ := uuid.Parse(tenantIDStr)
 			userID, _ := uuid.Parse(subStr)
 			if tenantID != uuid.Nil && userID != uuid.Nil {
 				ctx := context.Background()
-				if clientID != "" {
+				// (#sdk/swift) oidc_refresh_tokens.client_id is the client ROW's
+				// UUID, while the access token's `aud` carries the public
+				// client_id string. Binding $3 to that string made every cascade
+				// UPDATE fail ("invalid input syntax for type uuid"): the error
+				// was swallowed below as a Warn, so revoking an access token never
+				// revoked its sibling refresh tokens (verified live - refresh still
+				// succeeded after logout). Resolve the string to the row first; an
+				// `aud` that is not one of this tenant's clients (custom resource
+				// audience) falls back to the tenant+user scope, as before.
+				clientUUID := s.resolveClientUUID(tenantID, clientID)
+				if clientID != "" && clientUUID != uuid.Nil {
 					// (#180 R71) the discarded cascade errors left sibling refresh
 					// tokens usable at /token after an access-token revocation,
 					// with no operator signal (handler 200 is RFC 7009-correct).
 					if _, err := s.pool.Exec(ctx,
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND client_id = $3 AND revoked = false`,
-						tenantID, userID, clientID); err != nil {
+						tenantID, userID, clientUUID); err != nil {
 						slog.Warn("oauth: refresh-token cascade revoke (client-scoped) failed", "err", err)
 					} else {
 						durableOK = true
 					}
+				} else if clientID != "" {
+					slog.Warn("oauth: refresh-token cascade: audience is not a client of this tenant, skipping client-scoped revoke", "aud", clientID, "tenant_id", tenantID)
 				} else {
 					if _, err := s.pool.Exec(ctx,
 						`UPDATE oidc_refresh_tokens SET revoked = true WHERE tenant_id = $1 AND user_id = $2 AND revoked = false`,
@@ -421,23 +433,81 @@ func hashTokenSHA256(token string) string {
 }
 
 // IsRefreshTokenLive reports whether an opaque refresh-token string is
-// currently live: present in the tenant-less Redis index ("ggid:rt:<sha256>")
-// that the refresh flow consults (lookupAuthRefreshToken) and that
-// RevokeToken deletes. It is a pure read -- unlike lookupAuthRefreshToken it
-// never consumes the entry (no GetDel), so it is safe to use as an
-// authentication probe. JWT-shaped strings are refused here: they are access
-// tokens, whose liveness is IntrospectToken's job.
+// currently live. Two tiers, because refresh tokens come from two stores:
+//
+//   - the tenant-less Redis index ("ggid:rt:<sha256>") written by the auth
+//     service's refresh path - a pure read, never consumes the entry (no
+//     GetDel), so it is safe as an authentication probe;
+//   - the OAuth token store (oidc_refresh_tokens) - every token minted by the
+//     password / authorization-code / device grants. The refresh grant reads
+//     that store FIRST, so a probe that only consulted Redis rejected each of
+//     them (see the sdk/swift note below).
+//
+// JWT-shaped strings are refused here: they are access tokens, whose liveness
+// is IntrospectToken's job.
 //
 // Pentest 2026-12-01 (S2 follow-up): the public-client /oauth/revoke gate
 // only ran IntrospectToken, which is JWT-only, so a valid refresh token was
 // never accepted as proof of possession -> 401 invalid_client -> the refresh
 // token survived logout.
+//
+// sdk/swift (2026-12-08): the Redis-only probe still rejected OAuth-issued
+// (DB-stored) refresh tokens - on the live deployment a native public client
+// posting its refresh token to /oauth/revoke got 401 invalid_client and the
+// token stayed live for its full 30-day lifetime. Hash-only lookup (nil
+// tenant), the same key RevokeRefreshToken uses; unknown, used, revoked or
+// expired records are not live, so nothing becomes an oracle.
 func (s *OAuthService) IsRefreshTokenLive(tokenStr string) bool {
-	if s == nil || s.rdb == nil || tokenStr == "" || strings.Contains(tokenStr, ".") {
+	if s == nil || tokenStr == "" || strings.Contains(tokenStr, ".") {
 		return false
 	}
-	v, err := s.rdb.Get(context.Background(), "ggid:rt:"+hashTokenSHA256(tokenStr))
-	return err == nil && v != ""
+	hash := hashTokenSHA256(tokenStr)
+	if s.rdb != nil {
+		if v, err := s.rdb.Get(context.Background(), "ggid:rt:"+hash); err == nil && v != "" {
+			return true
+		}
+	}
+	return s.storedRefreshTokenIsLive(hash)
+}
+
+// storedRefreshTokenIsLive is the token-store tier of IsRefreshTokenLive.
+func (s *OAuthService) storedRefreshTokenIsLive(tokenHash string) bool {
+	if s == nil || s.tokenRepo == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rec, err := s.tokenRepo.GetRefreshToken(ctx, uuid.Nil, tokenHash)
+	if err != nil || rec == nil {
+		return false
+	}
+	return !rec.Used && !rec.Revoked && time.Now().Before(rec.ExpiresAt)
+}
+
+// resolveClientUUID maps a public client_id string ("gcid_...") to the client
+// row's UUID for a tenant. uuid.Nil when the client is unknown to the tenant
+// or no client registry is configured. A client_id that is itself a UUID is
+// returned as-is (legacy rows where the string and the id coincide).
+func (s *OAuthService) resolveClientUUID(tenantID uuid.UUID, clientID string) uuid.UUID {
+	if s == nil || clientID == "" {
+		return uuid.Nil
+	}
+	if id, err := uuid.Parse(clientID); err == nil {
+		return id
+	}
+	if s.clientRepo == nil {
+		return uuid.Nil
+	}
+	ctx, cancel := context.WithTimeout(tenant.WithContext(context.Background(), &tenant.Context{
+		TenantID:       tenantID,
+		IsolationLevel: tenant.IsolationShared,
+	}), 5*time.Second)
+	defer cancel()
+	client, err := s.GetClient(ctx, clientID)
+	if err != nil || client == nil {
+		return uuid.Nil
+	}
+	return client.ID
 }
 
 // maskUser redacts a username for safe logging (PII protection).
