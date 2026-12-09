@@ -1777,6 +1777,34 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/auth/account/delete
 // Body: {"password": "...", "confirm": "DELETE"}
 // Soft-deletes the user, revokes all sessions, disables credentials.
+// accountDeletionSQL holds the statements of handleAccountDeletion. They are
+// named so that a test can check every column they reference against the
+// schema the migrations create: two of them named columns that do not exist
+// (oidc_refresh_tokens.revoked_at, password_history.tenant_id) and failed on
+// every deletion, silently, behind a logged error.
+var accountDeletionSQL = struct {
+	softDeleteUser       string
+	revokeSessions       string
+	disableCredentials   string
+	revokeRefreshTokens  string
+	revokeOIDCRefresh    string
+	purgePasswordHistory string
+	purgeBackupCodes     string
+	purgeMFADevices      string
+}{
+	softDeleteUser:      `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+	revokeSessions:      `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	disableCredentials:  `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+	revokeRefreshTokens: `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	revokeOIDCRefresh:   `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
+	// password_history has no tenant column, so the rows are matched by user
+	// id alone: the user's row was soft-deleted above, scoped to the tenant,
+	// and a user id belongs to exactly one tenant.
+	purgePasswordHistory: `DELETE FROM password_history WHERE user_id::text = $1`,
+	purgeBackupCodes:     `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+	purgeMFADevices:      `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+}
+
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1840,7 +1868,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	// Soft-delete user (tenant-scoped)
 	if h.pool != nil {
 		_, err := h.pool.Exec(r.Context(),
-			`UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+			accountDeletionSQL.softDeleteUser,
 			userID, tenantIDStr)
 		if err != nil {
 			slog.Error("Account deletion: DB error", "user_id", userID, "error", err)
@@ -1850,7 +1878,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// Revoke all sessions (tenant-scoped)
 		_, sErr := h.pool.Exec(r.Context(),
-			`UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeSessions,
 			userID, tenantIDStr)
 		if sErr != nil {
 			slog.Error("Account deletion: session revoke failed", "user_id", userID, "error", sErr)
@@ -1858,7 +1886,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// Disable all credentials (tenant-scoped)
 		_, cErr := h.pool.Exec(r.Context(),
-			`UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+			accountDeletionSQL.disableCredentials,
 			userID, tenantIDStr)
 		if cErr != nil {
 			slog.Error("Account deletion: credential disable failed", "user_id", userID, "error", cErr)
@@ -1866,13 +1894,13 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// SECURITY: Revoke all refresh tokens to prevent post-deletion token replay.
 		_, rtErr := h.pool.Exec(r.Context(),
-			`UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeRefreshTokens,
 			userID, tenantIDStr)
 		if rtErr != nil {
 			slog.Error("Account deletion: refresh token revoke failed", "user_id", userID, "error", rtErr)
 		}
 		_, ortErr := h.pool.Exec(r.Context(),
-			`UPDATE oidc_refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeOIDCRefresh,
 			userID, tenantIDStr)
 		if ortErr != nil {
 			slog.Error("Account deletion: OAuth refresh token revoke failed", "user_id", userID, "error", ortErr)
@@ -1880,7 +1908,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// GDPR Art. 17: Purge password history for deleted user.
 		_, phErr := h.pool.Exec(r.Context(),
-			`DELETE FROM password_history WHERE user_id::text = $1 AND tenant_id::text = $2`,
+			accountDeletionSQL.purgePasswordHistory,
 			userID, tenantIDStr)
 		if phErr != nil {
 			slog.Error("Account deletion: password history purge failed", "user_id", userID, "error", phErr)
@@ -1892,7 +1920,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		if userUUID, perr := uuid.Parse(userID); perr == nil {
 			if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
 				_, bcErr := h.pool.Exec(r.Context(),
-					`DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+					accountDeletionSQL.purgeBackupCodes,
 					userUUID, tenantUUID)
 				if bcErr != nil {
 					slog.Error("Account deletion: backup codes purge failed", "user_id", userID, "error", bcErr)
@@ -1900,7 +1928,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 				// GDPR Art. 17: Purge MFA devices for deleted user.
 				_, mfaErr := h.pool.Exec(r.Context(),
-					`DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+					accountDeletionSQL.purgeMFADevices,
 					userUUID, tenantUUID)
 				if mfaErr != nil {
 					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
