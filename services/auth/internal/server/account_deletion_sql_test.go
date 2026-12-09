@@ -2,11 +2,16 @@ package server
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -289,6 +294,97 @@ func TestSchemaCheckRejectsTheStatementsThatFailedInProduction(t *testing.T) {
 	} {
 		if problems := schemaProblems(stmt, s); len(problems) != 0 {
 			t.Errorf("valid statement reported: %s -> %v", stmt, problems)
+		}
+	}
+}
+
+// Plain SQL does not check the argument count either. r261 shipped
+// purgePasswordHistory with one placeholder and two arguments, and production
+// logged "mismatched param and argument count" on every deletion. This test
+// reads the calls: the arguments that follow each statement must be as many
+// as the statement's placeholders, and those must be $1..$n.
+
+var rePlaceholder = regexp.MustCompile(`\$(\d+)`)
+
+// bindProblem says why stmt cannot be run with argc arguments, or "".
+func bindProblem(stmt string, argc int) string {
+	seen := map[int]bool{}
+	for _, m := range rePlaceholder.FindAllStringSubmatch(stmt, -1) {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n == 0 {
+			return fmt.Sprintf("%s is not a positive placeholder index", m[0])
+		}
+		seen[n] = true
+	}
+	for i := 1; i <= len(seen); i++ {
+		if !seen[i] {
+			return fmt.Sprintf("the placeholders are not $1..$%d: %v", len(seen), slices.Sorted(maps.Keys(seen)))
+		}
+	}
+	if argc != len(seen) {
+		return fmt.Sprintf("the statement takes %d argument(s), the call passes %d", len(seen), argc)
+	}
+	return ""
+}
+
+// statementCalls counts, per statement of accountDeletionSQL, the arguments
+// that follow it in its h.pool.Exec(ctx, accountDeletionSQL.<name>, ...) call.
+func statementCalls(t *testing.T) map[string]int {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "http.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]int{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		sel, ok := call.Args[1].(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == "accountDeletionSQL" {
+			calls[sel.Sel.Name] = len(call.Args) - 2
+		}
+		return true
+	})
+	return calls
+}
+
+func TestAccountDeletionStatementsBindTheArgumentsTheyAreCalledWith(t *testing.T) {
+	calls := statementCalls(t)
+	value := reflect.ValueOf(accountDeletionSQL)
+	typ := value.Type()
+	if len(calls) != typ.NumField() {
+		t.Fatalf("http.go calls %d of the %d statements of accountDeletionSQL", len(calls), typ.NumField())
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		name := typ.Field(i).Name
+		if problem := bindProblem(value.Field(i).String(), calls[name]); problem != "" {
+			t.Errorf("%s: %s\n  statement: %s", name, problem, value.Field(i).String())
+		}
+	}
+}
+
+// The checker must see the mismatch that shipped in r261, and accept the
+// statements as they are called now.
+func TestBindProblemSeesTheR261Mismatch(t *testing.T) {
+	for _, c := range []struct {
+		stmt  string
+		argc  int
+		wants string
+	}{
+		{"DELETE FROM password_history WHERE user_id::text = $1", 2, "takes 1 argument(s), the call passes 2"},
+		{"DELETE FROM password_history WHERE user_id::text = $1", 1, ""},
+		{"UPDATE users SET deleted_at = NOW() WHERE id::text = $1 AND tenant_id::text = $2", 2, ""},
+		{"UPDATE users SET deleted_at = NOW() WHERE id::text = $1 AND tenant_id::text = $2", 1, "takes 2 argument(s), the call passes 1"},
+		{"DELETE FROM t WHERE a = $1 AND b = $3", 2, "not $1..$2"},
+		{"UPDATE t SET a = $0", 1, "not a positive placeholder"},
+	} {
+		if got := bindProblem(c.stmt, c.argc); !strings.Contains(got, c.wants) || (c.wants == "" && got != "") {
+			t.Errorf("bindProblem(%q, %d) = %q, want it to contain %q", c.stmt, c.argc, got, c.wants)
 		}
 	}
 }
