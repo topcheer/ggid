@@ -75,14 +75,15 @@ public struct GGIDConfig: Sendable, Equatable {
     /// Follow the `consent_url` returned for extended scopes instead of
     /// surfacing ``SignInResult/consentRequired(_:)`` to the app.
     public var automaticallyApproveConsent: Bool
-    /// Deep link the auth service redirects to once a social / federated
-    /// sign-in completes, e.g. `"virtualcourt://oauth/callback"`. Setting it
-    /// switches on the connector buttons ("Continue with Apple", ...) of the
-    /// UI kit; leave it `nil` when the app only signs in with credentials.
+    /// Deep link the browser comes back to once a social / federated sign-in
+    /// completes, e.g. `"virtualcourt://oauth/callback"`. Setting it switches
+    /// on the connector buttons ("Continue with Apple", ...) of the UI kit;
+    /// leave it `nil` when the app only signs in with credentials.
     ///
-    /// Two things must match on the server and in the app: the scheme is
-    /// allowlisted on the auth service (`GGID_ALLOWED_APP_SCHEMES`), and the
-    /// app registers it as a URL type so the system routes the callback home.
+    /// Two things have to match: the URI is registered for the client, like
+    /// the redirect URI of the authorization-code flow (the service checks
+    /// that before it issues the code), and the app registers its scheme as a
+    /// URL type so the system routes the callback home.
     public var socialRedirectURI: String? {
         didSet { socialRedirectURI = socialRedirectURI?.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
@@ -179,7 +180,7 @@ public struct GGIDConfig: Sendable, Equatable {
             if parsedScheme == nil || (parsedScheme ?? "").isEmpty || social.contains(where: { $0.isWhitespace }) {
                 problems.append("socialRedirectURI must be a URL with a scheme and no whitespace")
             } else if social.contains("#") {
-                problems.append("socialRedirectURI must not contain a fragment (the callback token travels there)")
+                problems.append("socialRedirectURI must not contain a fragment (the callback code arrives in the query)")
             }
         }
         return problems

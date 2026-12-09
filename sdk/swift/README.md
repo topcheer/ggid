@@ -37,7 +37,7 @@ changes to paths or fields must be announced before they ship:
 | Authorize | `GET /oauth/authorize?...PKCE/state/nonce&auth_ticket=...` (redirect not followed) | `302` to the redirect URI with `code`; first authorization of a client: `200 {status: "consent_required", consent_url}` |
 | Token | `POST /oauth/token` (`authorization_code` + `code_verifier`, or `refresh_token`) | access / refresh / ID token |
 | Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
-| Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?redirect_uri=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider |
+| Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?client_id=&redirect_uri=&code_challenge=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider, finally `302 <redirect_uri>?code=` |
 
 `auth_ticket` is single-use (the OAuth service deletes it atomically when the
 code is issued) and valid for **60 s** - long enough for one round trip on a
@@ -176,15 +176,18 @@ header - so a registered `https://` URI works without a custom URL scheme.
 ### Social sign-in (Sign in with Apple, Google, enterprise SSO)
 
 Social sign-in needs a browser, so the SDK opens the provider's page in the
-system sheet (`ASWebAuthenticationSession`) and reads the session from the
-callback. The app registers its deep link as a URL type and sets it on the
-configuration:
+system sheet (`ASWebAuthenticationSession`). It is an authorization-code + PKCE
+sign-in whose credential step happens at the provider: the callback carries a
+`code`, the SDK exchanges it like the password flow, and the session has a
+refresh token. `socialRedirectURI` is where the browser comes back to; it has
+to be registered for the client like any other redirect URI. The app registers
+its deep link as a URL type and sets it on the configuration:
 
 ```swift
 var config = GGIDConfig.production(
     clientID: "gcid_...", tenantID: "...",
     flow: .authorizationCode(redirectURI: "https://app.example.com/oauth/callback"))
-config.socialRedirectURI = "com.example.app:/oauth/callback"   // custom scheme
+config.socialRedirectURI = "com.example.app:/oauth/callback"   // registered for the client
 
 let client = try GGIDClient(config: config)
 
@@ -196,6 +199,7 @@ for connector in try await client.socialConnectors() {
 // Opens the system browser sheet, waits for the callback, stores the session.
 let session = try await client.signIn(with: connector)
 print(session.signInProvider ?? "")   // "google" - where the session came from
+print(session.refreshToken != nil)     // true: it refreshes like any other session
 ```
 
 - Options render on demand: `socialConnectors()` returns only the connectors
@@ -206,15 +210,33 @@ print(session.signInProvider ?? "")   // "google" - where the session came from
 - Sign in with Apple needs the tenant's Apple connector in ggid; enterprise
   connectors (Okta, Entra ID, ...) need the tenant's IdP / SCIM configuration.
   The SDK does not configure any of that.
-- A social session carries the auth service's own JWT, which `/userinfo`
-  rejects; `userProfile()` reads `GET /api/v1/auth/me` for it instead.
-- Errors: `socialSignInUnavailable`, `socialSignInCancelled`,
-  `socialSignInFailed(code:description:)`.
-- Your own browser: conform to `GGIDWebAuthenticationSession`
+- Your own browser, in two halves: `socialSignInRequest(for:)` gives the URL to
+  open, `completeSocialSignIn(_:request:)` turns the callback URL into a stored
+  session. One request is one sign-in attempt, and the callback's `state` has
+  to be its `state`:
+
+  ```swift
+  let request = try client.socialSignInRequest(for: connector)
+  // Open request.url. When the app receives a URL that uses request.callbackURLScheme:
+  let session = try await client.completeSocialSignIn(callbackURL, request: request)
+  ```
+
+- Your own browser object: conform to `GGIDWebAuthenticationSession`
   (`start(_:callbackURLScheme:) async throws -> URL`) and pass it as
   `session:`. Apps that already run a web session (passkey-capable web views,
   in-app browsers) use this; the default `AppleWebAuthenticationSession` needs
   nothing else.
+- A service without the authorization-code social flow ignores `client_id` and
+  ends with a token in the URL fragment instead. `completeSocialSignIn` accepts
+  that callback too; the session then has no refresh token, and `userProfile()`
+  reads `GET /api/v1/auth/me` for it because `/userinfo` rejects that token.
+  `socialSignInURL(for:)` with `session(fromSocialCallback:)` start exactly
+  that legacy hand-off.
+- Errors: `socialSignInUnavailable`, `socialSignInCancelled`,
+  `socialSignInFailed(code:description:)`, `invalidState` (the callback's
+  `state` is not this request's), `invalidResponse` (neither a code nor a
+  token in the callback), `authTicketRejected` (the code was refused at the
+  token endpoint).
 
 ### Methods
 
@@ -226,13 +248,14 @@ print(session.signInProvider ?? "")   // "google" - where the session came from
 | `signUp(username:email:password:) -> String` | `POST /api/v1/auth/register` | returns the user id; self-service only |
 | `validSession() -> Session` | refresh when < 60 s left | single-flight across concurrent callers |
 | `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` | always rotates; old token becomes invalid |
-| `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` for a social session | |
+| `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` when that rejects the token | |
 | `signOut() -> SignOutReport` | `POST /oauth/revoke` (refresh, then access) | never throws; the report says what the server revoked - `refreshTokenRevoked == false` on a deployment without the server fix below |
 | `currentSession() -> Session?` / `clearSession()` | local | |
 | `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
 | `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
-| `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet | see below |
-| `socialSignInURL(for:) -> URL` / `session(fromSocialCallback:) -> Session` | same, in two halves | for apps that drive the browser themselves |
+| `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet, then the token exchange | authorization code + PKCE; see above |
+| `socialSignInRequest(for:) -> SocialSignInRequest` / `completeSocialSignIn(_:request:) -> Session` | same, in two halves | for apps that drive the browser themselves |
+| `socialSignInURL(for:) -> URL` / `session(fromSocialCallback:) -> Session` | legacy hand-off: token in the callback fragment | no refresh token |
 
 Every session the client stores is bound to its client ID and tenant ID, so
 several `GGIDClient`s can share the Keychain without seeing each other's tokens.
