@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -78,6 +79,15 @@ type Handler struct {
 	registrationConfigRepo  registrationConfigStore
 	internalSecret          string
 	internalPrevSecret      string
+
+	// Test seams for the social sign-in flow. Production leaves them nil and
+	// the DB-backed implementations below run; unit tests substitute them to
+	// exercise the handlers without a database or a live provider.
+	socialConfigLoader      socialConfigLoader
+	socialConnectorFactory  socialConnectorFactory
+	socialUserProvisioner   socialUserProvisioner
+	socialTicketIssuer      socialTicketIssuer
+	socialLegacyTokenIssuer socialLegacyTokenIssuer
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -3679,7 +3689,11 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 
 	// If connection is specified, redirect to that social provider.
 	if connection != "" && connection != "Username-Password-Authentication" {
-		// Social connection — redirect to social login begin.
+		// Social connection - hand back the URL that starts the social flow.
+		// It carries the same rules as a direct link to the start endpoint: a
+		// client_id with an S256 code_challenge makes it an authorization-code
+		// + PKCE sign-in, so the Lock client gets a code at its redirect_uri
+		// instead of a token in the fragment.
 		scheme := "https"
 		if r.TLS == nil {
 			scheme = "http"
@@ -3688,8 +3702,14 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
 			host = fh
 		}
-		authURL := fmt.Sprintf("%s://%s/api/v1/auth/social/%s?redirect_uri=%s",
-			scheme, host, connection, redirectURI)
+		socialQ := url.Values{}
+		for _, key := range []string{"redirect_uri", "client_id", "code_challenge", "code_challenge_method", "state", "nonce", "scope"} {
+			if v := r.URL.Query().Get(key); v != "" {
+				socialQ.Set(key, v)
+			}
+		}
+		authURL := fmt.Sprintf("%s://%s/api/v1/auth/social/%s?%s",
+			scheme, host, url.PathEscape(connection), socialQ.Encode())
 		writeJSON(w, http.StatusOK, map[string]string{
 			"redirect_to": authURL,
 			"connection":  connection,

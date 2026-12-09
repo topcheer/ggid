@@ -9,21 +9,27 @@ import XCTest
 /// and answers with a callback URL (or an error) like the real one would.
 final class ScriptedWebSession: GGIDWebAuthenticationSession, @unchecked Sendable {
     private let lock = NSLock()
-    private var result: Result<URL, any Error>
+    private let answer: @Sendable (URL, String) -> Result<URL, any Error>
     private(set) var opened: [(url: URL, scheme: String)] = []
 
     init(callback: URL) {
-        result = .success(callback)
+        answer = { _, _ in .success(callback) }
     }
 
     init(failing error: any Error) {
-        result = .failure(error)
+        answer = { _, _ in .failure(error) }
+    }
+
+    /// Answers with a callback derived from the URL that was opened - the
+    /// `state` of a request is random, so only the opened URL carries it.
+    init(callbackFor makeCallback: @escaping @Sendable (URL, String) -> URL) {
+        answer = { url, scheme in .success(makeCallback(url, scheme)) }
     }
 
     func start(_ url: URL, callbackURLScheme: String) async throws -> URL {
         let result = lock.withLock {
             opened.append((url, callbackURLScheme))
-            return self.result
+            return answer(url, callbackURLScheme)
         }
         return try result.get()
     }
@@ -135,9 +141,10 @@ final class SocialSignInTests: XCTestCase {
         )
     }
 
-    func testSignInOpensTheProviderPageAndStoresTheCallbackSession() async throws {
+    func testSignInStillAcceptsAFragmentTokenFromAnOlderService() async throws {
         let store = InMemorySessionStore()
-        let client = try makeClient(transport: ScriptedTransport([]), config: socialConfig(), store: store)
+        let transport = ScriptedTransport([])
+        let client = try makeClient(transport: transport, config: socialConfig(), store: store)
         let session = ScriptedWebSession(callback: demoCallback)
         let connector = GGIDSocialConnector(id: "g", name: "Google", provider: "google")
 
@@ -145,11 +152,12 @@ final class SocialSignInTests: XCTestCase {
 
         XCTAssertEqual(signedIn.accessToken, "TOKEN")
         XCTAssertEqual(signedIn.signInProvider, "google")
-        XCTAssertNil(signedIn.refreshToken, "social sessions carry no refresh token")
+        XCTAssertNil(signedIn.refreshToken, "a fragment callback carries no refresh token")
         XCTAssertEqual(client.currentSession(), signedIn, "the session is persisted")
         let opened = try XCTUnwrap(session.opened.first)
         XCTAssertEqual(opened.url.path, "/api/v1/auth/social/google")
         XCTAssertEqual(opened.scheme, "virtualcourt")
+        XCTAssertTrue(transport.requests.isEmpty, "the legacy callback has no code to exchange")
     }
 
     func testCallbackTokenExpiryComesFromTheJWT() async throws {
@@ -236,5 +244,121 @@ final class SocialSignInTests: XCTestCase {
         """.utf8)
         let session = try JSONDecoder().decode(Session.self, from: legacy)
         XCTAssertNil(session.signInProvider)
+    }
+}
+
+// Social sign-in as an authorization-code + PKCE flow: the request carries
+// the authorize parameters, the callback's code is exchanged with the PKCE
+// verifier and the session has a refresh token.
+final class SocialAuthorizationCodeSignInTests: XCTestCase {
+    private let connector = GGIDSocialConnector(id: "g", name: "Google", provider: "google")
+
+    private static func query(_ url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+    }
+
+    func testRequestCarriesTheAuthorizeParameters() throws {
+        let client = try makeClient(transport: ScriptedTransport([]), config: socialConfig())
+
+        let request = try client.socialSignInRequest(for: connector)
+
+        XCTAssertEqual(request.url.path, "/api/v1/auth/social/google")
+        XCTAssertEqual(request.callbackURLScheme, "virtualcourt")
+        let query = Self.query(request.url)
+        XCTAssertEqual(query["redirect_uri"], "virtualcourt://oauth/callback")
+        XCTAssertEqual(query["tenant_id"], client.config.tenantID)
+        XCTAssertEqual(query["client_id"], client.config.clientID)
+        XCTAssertEqual(query["code_challenge"], PKCE.challenge(for: request.verifier))
+        XCTAssertEqual(query["code_challenge_method"], "S256")
+        XCTAssertEqual(query["scope"], client.config.scopeString)
+        XCTAssertEqual(query["state"], request.state)
+        XCTAssertEqual(query["nonce"], request.nonce)
+
+        let again = try client.socialSignInRequest(for: connector)
+        XCTAssertNotEqual(again.state, request.state, "every attempt gets its own state")
+        XCTAssertNotEqual(again.verifier, request.verifier, "every attempt gets its own verifier")
+    }
+
+    func testSignInExchangesTheCodeAndStoresASessionWithARefreshToken() async throws {
+        let store = InMemorySessionStore()
+        let transport = ScriptedTransport([tokenResponse(access: "ACCESS", refresh: "REFRESH")])
+        let client = try makeClient(transport: transport, config: socialConfig(), store: store)
+        let session = ScriptedWebSession(callbackFor: { opened, scheme in
+            let state = Self.query(opened)["state"] ?? ""
+            return URL(string: "\(scheme)://oauth/callback?code=CODE&state=\(state)")!
+        })
+
+        let signedIn = try await client.signIn(with: connector, session: session)
+
+        XCTAssertEqual(signedIn.accessToken, "ACCESS")
+        XCTAssertEqual(signedIn.refreshToken, "REFRESH")
+        XCTAssertEqual(signedIn.signInProvider, "google")
+        XCTAssertEqual(signedIn.clientID, client.config.clientID)
+        XCTAssertEqual(client.currentSession(), signedIn, "the session is persisted")
+
+        let opened = try XCTUnwrap(session.opened.first)
+        XCTAssertEqual(opened.url.path, "/api/v1/auth/social/google")
+        XCTAssertEqual(opened.scheme, "virtualcourt")
+        let token = try XCTUnwrap(transport.requests.first)
+        XCTAssertEqual(token.method, "POST")
+        XCTAssertTrue(token.url.path.hasSuffix("/oauth/token"), String(describing: token.url))
+        let form = formBody(token)
+        XCTAssertEqual(form["grant_type"], "authorization_code")
+        XCTAssertEqual(form["code"], "CODE")
+        XCTAssertEqual(form["redirect_uri"], "virtualcourt://oauth/callback")
+        XCTAssertEqual(form["client_id"], client.config.clientID)
+        let verifier = try XCTUnwrap(form["code_verifier"])
+        XCTAssertEqual(PKCE.challenge(for: verifier), Self.query(opened.url)["code_challenge"], "the verifier must match the challenge that started the flow")
+    }
+
+    func testCallbackWithAnotherStateIsRejected() async throws {
+        let store = InMemorySessionStore()
+        let client = try makeClient(transport: ScriptedTransport([]), config: socialConfig(), store: store)
+        let request = try client.socialSignInRequest(for: connector)
+        let callback = URL(string: "virtualcourt://oauth/callback?code=CODE&state=another-session's-state")!
+
+        await assertThrows(
+            { _ = try await client.completeSocialSignIn(callback, request: request) },
+            { $0 == .invalidState }
+        )
+        XCTAssertNil(store.loadSession(), "a callback that is not the answer to this request stores nothing")
+    }
+
+    func testProviderErrorsAndCodelessCallbacksAreReported() async throws {
+        let client = try makeClient(transport: ScriptedTransport([]), config: socialConfig())
+        let request = try client.socialSignInRequest(for: connector)
+
+        let denied = URL(string: "virtualcourt://oauth/callback?error=access_denied&error_description=User%20declined&state=\(request.state)")!
+        await assertThrows(
+            { _ = try await client.completeSocialSignIn(denied, request: request) },
+            { $0 == .socialSignInFailed(code: "access_denied", description: "User declined") }
+        )
+        let codeless = URL(string: "virtualcourt://oauth/callback?state=\(request.state)")!
+        await assertThrows(
+            { _ = try await client.completeSocialSignIn(codeless, request: request) },
+            { $0 == .invalidResponse }
+        )
+        let empty = URL(string: "virtualcourt://oauth/callback")!
+        await assertThrows(
+            { _ = try await client.completeSocialSignIn(empty, request: request) },
+            { $0 == .invalidResponse }
+        )
+    }
+
+    func testACallbackWithAMismatchedNonceIsRejected() async throws {
+        let idToken = fakeJWT(payload: ["sub": "u-1", "nonce": "some-other-nonce"])
+        let store = InMemorySessionStore()
+        let client = try makeClient(transport: ScriptedTransport([tokenResponse(idToken: idToken)]), config: socialConfig(), store: store)
+        let session = ScriptedWebSession(callbackFor: { opened, scheme in
+            let state = Self.query(opened)["state"] ?? ""
+            return URL(string: "\(scheme)://oauth/callback?code=CODE&state=\(state)")!
+        })
+
+        await assertThrows(
+            { _ = try await client.signIn(with: connector, session: session) },
+            { $0 == .invalidState }
+        )
+        XCTAssertNil(store.loadSession())
     }
 }

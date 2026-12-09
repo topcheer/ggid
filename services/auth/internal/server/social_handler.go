@@ -29,7 +29,143 @@ type socialState struct {
 	TenantID    uuid.UUID
 	Provider    string
 	RedirectURI string
-	CreatedAt   time.Time
+	// OAuth is non-nil when the sign-in started in OAuth mode (client_id
+	// present). It carries the authorize parameters that are replayed to
+	// /oauth/authorize after the provider exchange, so the code is bound to
+	// the same client, redirect URI, PKCE challenge, nonce and state the app
+	// sent.
+	OAuth     *socialOAuthParams
+	CreatedAt time.Time
+}
+
+// socialOAuthParams are the authorize parameters of an OAuth-mode social
+// sign-in. They are captured at the start endpoint, kept in the server-side
+// state entry and replayed - untouched - to /oauth/authorize once the
+// provider exchange and JIT provisioning succeeded.
+type socialOAuthParams struct {
+	ClientID            string
+	RedirectURI         string
+	State               string
+	Nonce               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Scope               string
+}
+
+// Test seams for the social flow; nil in production.
+type (
+	socialConfigLoader      func(ctx context.Context, tenantID uuid.UUID, provider string) (*socialLoginConfig, error)
+	socialConnectorFactory  func(provider string, cfg *socialLoginConfig) (social.Connector, error)
+	socialUserProvisioner   func(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, error)
+	socialTicketIssuer      func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
+	socialLegacyTokenIssuer func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
+)
+
+// parseSocialOAuthParams reads the OAuth-mode authorize parameters from the
+// start request. It returns (nil, nil) when no client_id is present: that is
+// the legacy fragment flow, which stays exactly as it was. Validation here is
+// the early, cheap part; /oauth/authorize remains the authoritative check of
+// client registration, redirect URI and PKCE. redirect_uri is validated by the
+// caller, because its rule depends on the mode.
+func parseSocialOAuthParams(q url.Values) (*socialOAuthParams, error) {
+	clientID := strings.TrimSpace(q.Get("client_id"))
+	if clientID == "" {
+		return nil, nil
+	}
+	if len(clientID) > 128 || strings.ContainsAny(clientID, " \t\r\n+") {
+		return nil, fmt.Errorf("invalid client_id")
+	}
+	challenge := q.Get("code_challenge")
+	if challenge == "" {
+		return nil, fmt.Errorf("code_challenge is required for OAuth sign-in")
+	}
+	if !isValidPKCEChallenge(challenge) {
+		return nil, fmt.Errorf("invalid code_challenge")
+	}
+	if method := q.Get("code_challenge_method"); method != "S256" {
+		return nil, fmt.Errorf("code_challenge_method must be S256")
+	}
+	state := q.Get("state")
+	if len(state) > 512 {
+		return nil, fmt.Errorf("state parameter too long")
+	}
+	nonce := q.Get("nonce")
+	if len(nonce) > 256 {
+		return nil, fmt.Errorf("nonce parameter too long")
+	}
+	scope := q.Get("scope")
+	if len(scope) > 2048 {
+		return nil, fmt.Errorf("scope parameter too long")
+	}
+	return &socialOAuthParams{
+		ClientID:            clientID,
+		State:               state,
+		Nonce:               nonce,
+		CodeChallenge:       challenge,
+		CodeChallengeMethod: "S256",
+		Scope:               scope,
+	}, nil
+}
+
+// validateSocialOAuthRedirectURI is the OAuth-mode syntax check of redirect_uri.
+// /oauth/authorize validates it against the client's registered redirect URIs
+// (exact match) before any code is issued, and that registration is the
+// authority - it is what admits the private-use URIs of native apps (RFC 8252).
+// Here it only has to be an absolute URI without a fragment, since the value is
+// replayed to the authorize endpoint from the server-side state entry.
+func validateSocialOAuthRedirectURI(uri string) error {
+	if uri == "" {
+		return stderrors.New("redirect_uri is required for OAuth sign-in")
+	}
+	if len(uri) > 2048 {
+		return stderrors.New("redirect_uri too long")
+	}
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme == "" || strings.Contains(uri, "#") {
+		return stderrors.New("invalid redirect_uri")
+	}
+	return nil
+}
+
+// isValidPKCEChallenge accepts the base64url text of an S256 code_challenge
+// (43 chars) up to the RFC 7636 maximum of 128.
+func isValidPKCEChallenge(challenge string) bool {
+	if len(challenge) < 43 || len(challenge) > 128 {
+		return false
+	}
+	for _, c := range challenge {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// socialAuthorizeURL builds the browser redirect that hands the freshly
+// verified identity to the OAuth service. The ticket is single-use and bound
+// to the provisioned user and tenant; the authorize endpoint consumes it and
+// issues the code to the same client / redirect URI / PKCE challenge / nonce
+// the app sent.
+func socialAuthorizeURL(p *socialOAuthParams, ticket string) string {
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", p.ClientID)
+	q.Set("redirect_uri", p.RedirectURI)
+	if p.Scope != "" {
+		q.Set("scope", p.Scope)
+	}
+	if p.State != "" {
+		q.Set("state", p.State)
+	}
+	if p.Nonce != "" {
+		q.Set("nonce", p.Nonce)
+	}
+	q.Set("code_challenge", p.CodeChallenge)
+	q.Set("code_challenge_method", p.CodeChallengeMethod)
+	q.Set("auth_ticket", ticket)
+	return "/oauth/authorize?" + q.Encode()
 }
 
 // socialStateStore is a simple in-memory TTL store for OAuth state.
@@ -159,9 +295,28 @@ type socialLoginConfig struct {
 }
 
 // handleSocialLogin initiates the OAuth flow for a social provider.
-// GET /api/v1/auth/social/{provider}?redirect_uri=https://console.ggid.iot2.win/auth/callback
+// GET /api/v1/auth/social/{provider}?redirect_uri=<post-login destination>
+//
+// Two modes, told apart by client_id:
+//
+//   - OAuth mode (client_id present, with redirect_uri and an S256
+//     code_challenge): an authorization-code + PKCE sign-in. After the provider
+//     exchange the browser is sent to /oauth/authorize with a single-use
+//     auth_ticket, and the code is issued for the client / redirect URI /
+//     challenge / nonce / state sent here - so the app gets refreshable tokens
+//     like it does for the password flow.
+//   - Legacy mode (no client_id): the browser is sent to redirect_uri with an
+//     auth-service access token in the URL fragment. There is no refresh token
+//     in this mode.
 func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
-	provider, redirectURI, err := parseSocialPath(r.URL.Path)
+	// One prefix route serves both halves of the flow (the mux registers
+	// "/api/v1/auth/social/"); dispatch the IdP callback explicitly.
+	if strings.HasSuffix(r.URL.Path, "/callback") {
+		h.handleSocialCallback(w, r)
+		return
+	}
+
+	provider, _, err := parseSocialPath(r.URL.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "request failed")
 		return
@@ -182,7 +337,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create connector instance.
-	connector, err := createSocialConnector(provider, cfg)
+	connector, err := h.newSocialConnector(provider, cfg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "request failed")
 		return
@@ -201,8 +356,32 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 		callbackURI = socialCallbackURL(r, provider)
 	}
 
-	// P2-11 fix: Validate redirect_uri against allowlist to prevent open redirect.
-	if redirectURI != "" && !isAllowedRedirectURI(redirectURI) {
+	// The post-login destination travels as a query parameter. It was never
+	// read here before (parseSocialPath only looks at the path), which left
+	// the allowlist check below as dead code and every sign-in landing on a
+	// relative "/auth/callback" on the API host. Read it explicitly.
+	q := r.URL.Query()
+	redirectURI := strings.TrimSpace(q.Get("redirect_uri"))
+
+	// OAuth mode: validate what can be validated now and carry the rest in
+	// the server-side state entry.
+	oauthParams, err := parseSocialOAuthParams(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if oauthParams != nil {
+		// This endpoint never sends the browser to redirect_uri in OAuth mode:
+		// it sends it to /oauth/authorize on this host, which checks redirect_uri
+		// against the client's registration. Only the syntax is checked here.
+		if err := validateSocialOAuthRedirectURI(redirectURI); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		oauthParams.RedirectURI = redirectURI
+	} else if redirectURI != "" && !isAllowedRedirectURI(redirectURI) {
+		// Legacy mode sends the browser to redirect_uri with the access token in
+		// the fragment, so the destination itself has to be trusted.
 		writeError(w, http.StatusBadRequest, "redirect_uri not allowed")
 		return
 	}
@@ -212,6 +391,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 		TenantID:    tenantID,
 		Provider:    provider,
 		RedirectURI: redirectURI,
+		OAuth:       oauthParams,
 		CreatedAt:   time.Now(),
 	}, 5*time.Minute)
 
@@ -263,7 +443,7 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	connector, err := createSocialConnector(provider, cfg)
+	connector, err := h.newSocialConnector(provider, cfg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "request failed")
 		return
@@ -298,28 +478,42 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Issue JWT.
-	token, err := h.issueSocialJWT(r.Context(), st.TenantID, userID, provider)
+	// Audit: social login success.
+	h.publishAuditEvent("user.social_login", "success", st.TenantID, userID)
+
+	// OAuth mode: hand the verified identity to the OAuth service. The ticket
+	// is minted only now, after the provider exchange and JIT provisioning
+	// succeeded, and is bound to this user and tenant. /oauth/authorize
+	// consumes it (single-use), performs the consent check and issues a code
+	// for the same client / redirect URI / PKCE challenge / nonce / state.
+	if st.OAuth != nil {
+		ticket, err := h.issueSocialTicket(r.Context(), st.TenantID, userID, strings.Fields(st.OAuth.Scope))
+		if err != nil {
+			slog.Error("social callback: issue auth ticket", "provider", provider, "err", err)
+			writeError(w, http.StatusServiceUnavailable, "failed to issue auth ticket")
+			return
+		}
+		http.Redirect(w, r, socialAuthorizeURL(st.OAuth, ticket), http.StatusFound)
+		return
+	}
+
+	// Legacy mode: issue an auth-service JWT and return it in the fragment.
+	token, err := h.issueSocialToken(r.Context(), st.TenantID, userID, provider)
 	if err != nil {
 		slog.Error("social callback: issue JWT", "provider", provider, "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
 
-	// Audit: social login success.
-	h.publishAuditEvent("user.social_login", "success", st.TenantID, userID)
-
 	// Redirect to frontend with token in URL fragment (not query param — avoids logging).
-	frontendURL := st.RedirectURI
-	if frontendURL == "" {
-		frontendURL = "/auth/callback"
-	}
-	redirectURL := fmt.Sprintf("%s#access_token=%s&token_type=Bearer&provider=%s", frontendURL, token, provider)
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	http.Redirect(w, r, socialLegacyRedirectURL(st.RedirectURI, token, provider), http.StatusFound)
 }
 
 // jitProvisionUser finds an existing user by external identity or creates a new one.
 func (h *Handler) jitProvisionUser(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, error) {
+	if h.socialUserProvisioner != nil {
+		return h.socialUserProvisioner(ctx, tenantID, info)
+	}
 	// 1. Check if external identity already linked.
 	if h.pool != nil {
 		var userIDStr string
@@ -454,6 +648,9 @@ func writeSocialConfigError(w http.ResponseWriter, provider string, err error) {
 
 // loadSocialConfig reads the IdP configuration from the database.
 func (h *Handler) loadSocialConfig(ctx context.Context, tenantID uuid.UUID, provider string) (*socialLoginConfig, error) {
+	if h.socialConfigLoader != nil {
+		return h.socialConfigLoader(ctx, tenantID, provider)
+	}
 	if h.pool == nil {
 		return nil, fmt.Errorf("database not available")
 	}
@@ -549,6 +746,27 @@ func socialCallbackScheme(r *http.Request) string {
 	return "https"
 }
 
+// consoleCallbackURL is the web console's own callback page: it reads the
+// access token from the URL fragment. CONSOLE_BASE_URL is the deployment's
+// public console origin; without it the legacy relative path is kept.
+func consoleCallbackURL() string {
+	base := strings.TrimRight(os.Getenv("CONSOLE_BASE_URL"), "/")
+	if base == "" {
+		return "/auth/callback"
+	}
+	return base + "/auth/callback"
+}
+
+// socialLegacyRedirectURL builds the legacy (fragment) landing URL. The
+// destination is the validated redirect_uri from the start request, or the
+// console callback page when the caller did not send one.
+func socialLegacyRedirectURL(redirectURI, token, provider string) string {
+	if redirectURI == "" {
+		redirectURI = consoleCallbackURL()
+	}
+	return fmt.Sprintf("%s#access_token=%s&token_type=Bearer&provider=%s", redirectURI, token, provider)
+}
+
 // resolveSocialTenant extracts tenant ID from header or query param.
 func resolveSocialTenant(r *http.Request) (uuid.UUID, error) {
 	idStr := r.Header.Get("X-Tenant-ID")
@@ -559,6 +777,32 @@ func resolveSocialTenant(r *http.Request) (uuid.UUID, error) {
 		return uuid.Nil, fmt.Errorf("missing tenant context")
 	}
 	return uuid.Parse(idStr)
+}
+
+// newSocialConnector creates the provider connector, honouring the test seam.
+func (h *Handler) newSocialConnector(provider string, cfg *socialLoginConfig) (social.Connector, error) {
+	if h.socialConnectorFactory != nil {
+		return h.socialConnectorFactory(provider, cfg)
+	}
+	return createSocialConnector(provider, cfg)
+}
+
+// issueSocialTicket mints the auth_ticket of an OAuth-mode sign-in (see
+// socialAuthorizeURL), honouring the test seam.
+func (h *Handler) issueSocialTicket(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error) {
+	if h.socialTicketIssuer != nil {
+		return h.socialTicketIssuer(ctx, tenantID, userID, scopes)
+	}
+	return h.issueAuthTicket(ctx, tenantID, userID, scopes)
+}
+
+// issueSocialToken mints the auth-service JWT of a legacy-mode sign-in (it
+// travels in the URL fragment), honouring the test seam.
+func (h *Handler) issueSocialToken(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error) {
+	if h.socialLegacyTokenIssuer != nil {
+		return h.socialLegacyTokenIssuer(ctx, tenantID, userID, provider)
+	}
+	return h.issueSocialJWT(ctx, tenantID, userID, provider)
 }
 
 // createSocialConnector creates a connector instance for the given provider.

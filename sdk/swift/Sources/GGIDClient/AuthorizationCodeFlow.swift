@@ -220,7 +220,13 @@ extension GGIDClient {
         }
     }
 
-    func exchangeCode(_ code: String, verifier: String, redirectURI: String, expectedNonce: String?) async throws -> Session {
+    func exchangeCode(
+        _ code: String,
+        verifier: String,
+        redirectURI: String,
+        expectedNonce: String?,
+        signInProvider: String? = nil
+    ) async throws -> Session {
         let response = try await api.postForm(
             config.endpoints.token,
             form: [
@@ -248,7 +254,7 @@ extension GGIDClient {
                 throw GGIDError.authTicketRejected
             }
         }
-        let session = makeSession(token, replacing: nil)
+        let session = makeSession(token, replacing: nil, signInProvider: signInProvider)
         if let expectedNonce, let claims = session.idTokenClaims, let echoed = claims.nonce, echoed != expectedNonce {
             throw GGIDError.invalidState
         }
@@ -256,7 +262,7 @@ extension GGIDClient {
         return session
     }
 
-    func makeSession(_ token: TokenResponse, replacing previous: Session?) -> Session {
+    func makeSession(_ token: TokenResponse, replacing previous: Session?, signInProvider: String? = nil) -> Session {
         Session(
             accessToken: token.accessToken,
             refreshToken: token.refreshToken?.nonEmpty ?? previous?.refreshToken,
@@ -264,7 +270,8 @@ extension GGIDClient {
             expiresAt: Date().addingTimeInterval(TimeInterval(max(token.expiresIn, 0))),
             scope: token.scope?.nonEmpty ?? previous?.scope ?? config.scopeString,
             clientID: config.clientID,
-            tenantID: config.tenantID
+            tenantID: config.tenantID,
+            signInProvider: signInProvider
         )
     }
 }

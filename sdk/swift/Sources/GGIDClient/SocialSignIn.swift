@@ -6,14 +6,25 @@ import AuthenticationServices
 // Social / federated sign-in ("Continue with Apple", Google, Microsoft,
 // GitHub, GitLab or a tenant's own SSO connector).
 //
-// Unlike the credential flows this one needs a browser: the auth service
-// redirects to the provider, the provider authenticates the user, and the
-// service redirects back to the app with a token in the URL fragment:
+// Unlike the credential flows this one needs a browser. It is an authorization
+// code + PKCE sign-in whose credential step happens at the provider:
 //
-//   GET /api/v1/auth/social/{provider}?redirect_uri=<app deep link>
+//   GET /api/v1/auth/social/{provider}?client_id=…&redirect_uri=…&code_challenge=…&state=…&nonce=…
 //     -> 302 provider authorization page
 //     -> 302 /api/v1/auth/social/{provider}/callback?code=…&state=…
-//     -> 302 <app deep link>#access_token=…&token_type=Bearer&provider=…
+//     -> (the service hands the verified identity to /oauth/authorize)
+//     -> 302 <app deep link>?code=…&state=…
+//
+// then `POST /oauth/token` with the code and the PKCE verifier, exactly like
+// the password flow. The session therefore carries a refresh token.
+// ``GGIDConfig/socialRedirectURI`` has to be registered for the client, as any
+// other redirect URI.
+//
+// A service that has not deployed that flow ignores `client_id` and ends with
+// an access token in the URL fragment instead. ``GGIDClient/completeSocialSignIn(_:request:)``
+// still turns such a callback into a session (without a refresh token), and
+// ``GGIDClient/socialSignInURL(for:)`` with ``GGIDClient/session(fromSocialCallback:)``
+// stay for apps that want exactly that legacy hand-off.
 //
 // The SDK reads the tenant's enabled connectors so the app can render exactly
 // the options the tenant offers, and opens the flow in the system browser
@@ -97,6 +108,23 @@ public struct GGIDSocialConnector: Codable, Sendable, Hashable, Identifiable {
     public var displayName: String {
         name.nonEmpty ?? kind.displayName
     }
+}
+
+/// A social sign-in prepared by ``GGIDClient/socialSignInRequest(for:)``:
+/// the URL that starts it and the values its callback is checked against.
+/// One value is one sign-in attempt.
+public struct SocialSignInRequest: Sendable {
+    /// The URL that starts the sign-in. Open it in a browser.
+    public let url: URL
+    /// The scheme the browser has to come back to (`callbackURLScheme` of
+    /// `ASWebAuthenticationSession`).
+    public let callbackURLScheme: String
+
+    let provider: String
+    let redirectURI: String
+    let verifier: String
+    let state: String
+    let nonce: String
 }
 
 /// Opens a URL in a browser-like UI and resolves with the first URL that
@@ -210,10 +238,120 @@ public extension GGIDClient {
         return try Self.parseSocialConnectors(response)
     }
 
-    /// URL that starts a connector's sign-in. The auth service answers 302
-    /// to the provider; after the provider's callback it redirects to
-    /// ``GGIDConfig/socialRedirectURI`` with the token in the fragment.
-    /// Use ``signIn(with:session:)`` unless the app drives the browser itself.
+    /// A social sign-in prepared for the browser: the URL that starts it and
+    /// the values its callback is checked against. One request is one sign-in
+    /// attempt - build a new one for every attempt.
+    func socialSignInRequest(for connector: GGIDSocialConnector) throws -> SocialSignInRequest {
+        guard let redirectURI = config.socialRedirectURI?.nonEmpty else {
+            throw GGIDError.socialSignInUnavailable
+        }
+        guard let scheme = config.socialRedirectScheme else {
+            throw GGIDError.socialSignInUnavailable
+        }
+        guard var components = URLComponents(
+            url: config.socialAuthorizeURL.appendingPathComponent(connector.provider),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw GGIDError.invalidConfiguration("social sign-in URL cannot be built from the issuer")
+        }
+        let verifier = PKCE.verifier()
+        let state = PKCE.state()
+        let nonce = PKCE.nonce()
+        var items = [
+            URLQueryItem(name: "redirect_uri", value: redirectURI),
+            URLQueryItem(name: "tenant_id", value: config.tenantID),
+            URLQueryItem(name: "client_id", value: config.clientID),
+            URLQueryItem(name: "code_challenge", value: PKCE.challenge(for: verifier)),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+        ]
+        if !config.scopeString.isEmpty {
+            items.append(URLQueryItem(name: "scope", value: config.scopeString))
+        }
+        items += [
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "nonce", value: nonce),
+        ]
+        components.queryItems = items
+        guard let url = components.url else {
+            throw GGIDError.invalidConfiguration("social sign-in URL cannot carry a query")
+        }
+        return SocialSignInRequest(
+            url: url,
+            callbackURLScheme: scheme,
+            provider: connector.provider,
+            redirectURI: redirectURI,
+            verifier: verifier,
+            state: state,
+            nonce: nonce
+        )
+    }
+
+    /// Sign in with a connector: opens `session` on the provider's page,
+    /// waits for the callback, exchanges the code it carries and stores the
+    /// session it yields.
+    ///
+    /// - Throws: ``GGIDError/socialSignInUnavailable`` when the configuration
+    ///   has no ``GGIDConfig/socialRedirectURI``; ``GGIDError/socialSignInCancelled``
+    ///   when the user dismissed the provider's page;
+    ///   ``GGIDError/socialSignInFailed(code:description:)`` when the provider
+    ///   refused; ``GGIDError/invalidState`` when the callback does not echo
+    ///   this request's `state`; ``GGIDError/invalidResponse`` when it carries
+    ///   neither a code nor a token; ``GGIDError/authTicketRejected`` when the
+    ///   service rejects the code at the token endpoint;
+    ///   ``GGIDError/network(underlying:)`` when the service is unreachable.
+    func signIn(
+        with connector: GGIDSocialConnector,
+        session: any GGIDWebAuthenticationSession = AppleWebAuthenticationSession()
+    ) async throws -> Session {
+        let request = try socialSignInRequest(for: connector)
+        let callback = try await session.start(request.url, callbackURLScheme: request.callbackURLScheme)
+        return try await completeSocialSignIn(callback, request: request)
+    }
+
+    /// Completes a social sign-in the app opened itself: pass the URL the app
+    /// received from its URL handler together with the request it opened. The
+    /// session is stored before it is returned.
+    ///
+    /// A callback from a service without the authorization-code social flow
+    /// carries the access token in the fragment; it is accepted as well, and
+    /// the session then has no refresh token.
+    func completeSocialSignIn(_ url: URL, request: SocialSignInRequest) async throws -> Session {
+        let components = URLComponents(string: url.absoluteString)
+        if let fragment = components?.fragment, !fragment.isEmpty {
+            let legacy = try self.session(fromSocialCallback: url)
+            try store.saveSession(legacy)
+            return legacy
+        }
+        var query: [String: String] = [:]
+        for item in components?.queryItems ?? [] {
+            query[item.name] = item.value ?? ""
+        }
+        if let error = query["error"] {
+            throw GGIDError.socialSignInFailed(code: error, description: query["error_description"])
+        }
+        guard let code = query["code"], !code.isEmpty else {
+            throw GGIDError.invalidResponse
+        }
+        guard query["state"] == request.state else {
+            throw GGIDError.invalidState
+        }
+        return try await exchangeCode(
+            code,
+            verifier: request.verifier,
+            redirectURI: request.redirectURI,
+            expectedNonce: request.nonce,
+            signInProvider: request.provider
+        )
+    }
+
+    /// URL that starts a connector's sign-in in the legacy form: without
+    /// `client_id` the service answers 302 to the provider and, after the
+    /// provider's callback, redirects to ``GGIDConfig/socialRedirectURI`` with
+    /// an access token in the fragment (no refresh token, and the service only
+    /// accepts an allowlisted https destination). Prefer
+    /// ``GGIDClient/socialSignInRequest(for:)`` with
+    /// ``GGIDClient/completeSocialSignIn(_:request:)``, which gets a session
+    /// with a refresh token.
     func socialSignInURL(for connector: GGIDSocialConnector) throws -> URL {
         guard let redirectURI = config.socialRedirectURI?.nonEmpty else {
             throw GGIDError.socialSignInUnavailable
@@ -234,31 +372,10 @@ public extension GGIDClient {
         return url
     }
 
-    /// Sign in with a connector: opens `session` on the provider's page,
-    /// waits for the callback and stores the session it carries.
-    ///
-    /// - Throws: ``GGIDError/socialSignInUnavailable`` when the configuration
-    ///   has no ``GGIDConfig/socialRedirectURI``; ``GGIDError/socialSignInCancelled``
-    ///   when the user dismissed the provider's page;
-    ///   ``GGIDError/socialSignInFailed(code:description:)`` when the provider
-    ///   refused; ``GGIDError/network(underlying:)`` when the service is unreachable.
-    func signIn(
-        with connector: GGIDSocialConnector,
-        session: any GGIDWebAuthenticationSession = AppleWebAuthenticationSession()
-    ) async throws -> Session {
-        let url = try socialSignInURL(for: connector)
-        guard let scheme = config.socialRedirectScheme else {
-            throw GGIDError.socialSignInUnavailable
-        }
-        let callback = try await session.start(url, callbackURLScheme: scheme)
-        let signedIn = try self.session(fromSocialCallback: callback)
-        try store.saveSession(signedIn)
-        return signedIn
-    }
-
-    /// Turns the callback URL into a session. Public for apps that open the
-    /// browser themselves: hand over the URL the app received from its URL
-    /// handler and the session is ready to store.
+    /// Turns a legacy callback URL into a session (access token in the
+    /// fragment, no refresh token). Public for apps that opened the legacy
+    /// ``GGIDClient/socialSignInURL(for:)`` themselves: hand over the URL the
+    /// app received from its URL handler. The session is not stored here.
     func session(fromSocialCallback url: URL) throws -> Session {
         guard let fragment = URLComponents(string: url.absoluteString)?.fragment?
             .removingPercentEncoding ?? URLComponents(string: url.absoluteString)?.fragment
