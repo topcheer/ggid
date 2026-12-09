@@ -1906,10 +1906,11 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 			slog.Error("Account deletion: OAuth refresh token revoke failed", "user_id", userID, "error", ortErr)
 		}
 
-		// GDPR Art. 17: Purge password history for deleted user.
+		// GDPR Art. 17: Purge password history for deleted user. The table has
+		// no tenant column, so the statement takes the user id alone.
 		_, phErr := h.pool.Exec(r.Context(),
 			accountDeletionSQL.purgePasswordHistory,
-			userID, tenantIDStr)
+			userID)
 		if phErr != nil {
 			slog.Error("Account deletion: password history purge failed", "user_id", userID, "error", phErr)
 		}
