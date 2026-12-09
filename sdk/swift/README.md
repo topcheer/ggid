@@ -67,6 +67,39 @@ directly. Use one of:
 - **Vendored copy**: copy the `sdk/swift` folder into your project and add it
   as a local package - it has no third-party dependencies.
 
+### Tagged releases
+
+Releases are tagged `sdk/swift/vX.Y.Z` on the commit that carries them. To take
+exactly a tagged build without cloning the repository's history (about 250 MB),
+check the tag out sparsely:
+
+```sh
+git clone --depth 1 --branch sdk/swift/v0.1.0 --filter=blob:none --sparse \
+    https://github.com/topcheer/ggid.git ggid-sdk
+git -C ggid-sdk sparse-checkout set sdk/swift
+```
+
+`ggid-sdk/sdk/swift` is the local package. Copy it into the app repository (the
+vendored form above), or keep the checkout next to the project and reference it
+in place - with XcodeGen:
+
+```yaml
+packages:
+  GGIDClient:
+    path: Vendor/ggid-sdk/sdk/swift
+targets:
+  MyApp:
+    dependencies:
+      - package: GGIDClient
+```
+
+To move to a later release, repeat the clone with the new tag.
+
+A git submodule pinned to the tag works too (`git submodule add --depth 1`, then
+`git -C <path> fetch --depth 1 origin tag sdk/swift/v0.1.0` and
+`git checkout --detach sdk/swift/v0.1.0` inside it), but a fresh clone of the
+app repository then downloads the full history to resolve that commit.
+
 A standalone repository (or a root-level `Package.swift`) is needed before
 `.package(url: "https://github.com/topcheer/ggid.git", ...)` works.
 
@@ -227,6 +260,22 @@ Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, service
 `URLSessionTransport` by default. Implement `HTTPTransport`
 (`send(_:) async throws -> HTTPResponse`) to stub the network in tests or to
 route requests through your own stack.
+
+### Replacing a hand-written client
+
+| What the app does itself today | With the SDK |
+|---|---|
+| `POST /api/v1/auth/verify`, then `GET /oauth/authorize` with the ticket (redirect not followed), then `POST /oauth/token` | `signIn(username:password:)` - one call; the result says whether MFA or consent is still needed |
+| a second verify with `mfa_code` | `verifyMFA(_:code:)` |
+| `POST /oauth/token` with `grant_type=refresh_token` | `validSession()` (refreshes only when about to expire; concurrent callers share one request) or `refresh()` |
+| `POST /oauth/revoke` for the refresh token, then the access token | `signOut() -> SignOutReport` |
+| `GET /api/v1/oauth/userinfo` | `userProfile()` |
+| `GET /api/v1/auth/social/connectors` and the provider round trip | `socialConnectors()`, `signIn(with:session:)` |
+| mapping server error codes to messages | `GGIDError` (typed; carries `remainingAttempts` and `retryAfter`) |
+
+Sessions written by the old client do not have to be dropped: `Session` has a
+public initializer, so a `SessionStoring` type that reads the old storage can
+hand them to `GGIDClient(config:sessionStore:transport:)`.
 
 ## Tests
 
