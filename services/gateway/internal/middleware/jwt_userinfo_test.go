@@ -76,7 +76,7 @@ func withoutClaim(claims jwt.MapClaims, key string) jwt.MapClaims {
 }
 
 // signHS256Token signs claims with a shared secret, to prove the alg
-// allow-list still applies to the userinfo variant.
+// allow-list still applies when the client-audience rule is in play.
 func signHS256Token(t *testing.T, claims jwt.MapClaims) string {
 	t.Helper()
 	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("secret-key"))
@@ -118,14 +118,14 @@ func runJWT(t *testing.T, chain func(http.Handler) http.Handler, method, path, t
 }
 
 // A client-audience access token (aud = client_id, no client_id claim, jti
-// present, no nonce) is accepted by the userinfo variant, required or not, and
+// present, no nonce) is accepted on GET userinfo, required or not, and
 // its verified identity reaches the backend.
-func TestJWTAuthForUserInfo_AcceptsClientAudienceAccessToken(t *testing.T) {
+func TestJWTAuth_AcceptsClientAudienceAccessTokenOnUserInfo(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 	token := signTestToken(t, priv, userinfoAccessClaims("gcid_public_app"))
 
 	for _, required := range []bool{true, false} {
-		res := runJWT(t, JWTAuthForUserInfo(jwks, required, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
+		res := runJWT(t, JWTAuth(jwks, required, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
 		if !res.called || res.status != http.StatusOK {
 			t.Errorf("required=%v: client-audience access token must pass GET %s, called=%v status=%d", required, UserInfoPath, res.called, res.status)
 		}
@@ -141,59 +141,86 @@ func TestJWTAuthForUserInfo_AcceptsClientAudienceAccessToken(t *testing.T) {
 	}
 }
 
-// The same token is rejected by plain JWTAuth with a configured audience:
-// 401 when required, and fail-closed (stripped, no identity) when optional.
-func TestJWTAuth_RejectsClientAudienceAccessToken(t *testing.T) {
+// A client-audience access token is accepted by plain JWTAuth on every route:
+// the end-user routes an app calls with the token it received from the token
+// endpoint must work, with the verified identity injected (sub, tenant, jti).
+func TestJWTAuth_AcceptsClientAudienceAccessTokenOnEndUserRoutes(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 	token := signTestToken(t, priv, userinfoAccessClaims("gcid_public_app"))
 
-	res := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
-	if res.called || res.status != http.StatusUnauthorized {
-		t.Errorf("plain JWTAuth(required) must 401 a client-audience token even on %s: called=%v status=%d", UserInfoPath, res.called, res.status)
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/auth/me"},
+		{http.MethodPost, "/api/v1/auth/account/delete"},
+		{http.MethodPost, "/api/v1/self-service/privacy/delete-account"},
+		{http.MethodGet, UserInfoPath},
 	}
-
-	res = runJWT(t, JWTAuth(jwks, false, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
-	if !res.called || res.status != http.StatusOK {
-		t.Fatalf("optional chain must pass through after a failed validation: called=%v status=%d", res.called, res.status)
-	}
-	if res.authHeld {
-		t.Error("plain JWTAuth must strip the audience-rejected token before the backend")
-	}
-	if res.userOK || res.jti != "" || res.tenantOK {
-		t.Errorf("plain JWTAuth must inject no identity for the rejected token: userOK=%v jti=%q tenantOK=%v", res.userOK, res.jti, res.tenantOK)
+	for _, rt := range routes {
+		for _, required := range []bool{true, false} {
+			res := runJWT(t, JWTAuth(jwks, required, "test-issuer", "ggid"), rt.method, rt.path, token)
+			if !res.called || res.status != http.StatusOK {
+				t.Errorf("required=%v %s %s: client-audience access token must be accepted, called=%v status=%d", required, rt.method, rt.path, res.called, res.status)
+				continue
+			}
+			if !res.userOK || res.jti != "jti-access-1" || !res.tenantOK {
+				t.Errorf("required=%v %s %s: verified identity must be injected, userOK=%v jti=%q tenantOK=%v", required, rt.method, rt.path, res.userOK, res.jti, res.tenantOK)
+			}
+		}
 	}
 }
 
-// A token carrying the configured audience is accepted by BOTH variants, on
-// any path - the relaxation only ever adds an alternative.
-func TestJWTAuth_BothVariantsAcceptConfiguredAudience(t *testing.T) {
+// Authentication is not authorization: the same token, which carries no admin
+// scope, is stopped with 403 by RequireAdminScope on admin routes and never
+// reaches the backend; with an admin scope in the token it passes.
+func TestJWTAuth_ClientAudienceTokenStillNeedsAdminScope(t *testing.T) {
+	priv, jwks := setupTestJWKS(t)
+	endUser := signTestToken(t, priv, userinfoAccessClaims("gcid_public_app"))
+	admin := signTestToken(t, priv, withClaim(userinfoAccessClaims("gcid_public_app"), "scope", "openid tenant:admin"))
+
+	adminRoutes := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/users"},
+		{http.MethodPost, "/api/v1/oauth/clients"},
+	}
+	for _, rt := range adminRoutes {
+		// Same order as the router's auth chain: JWTAuth first (it puts the
+		// verified claims in the context), RequireAdminScope second.
+		chain := func(n http.Handler) http.Handler {
+			return JWTAuth(jwks, true, "test-issuer", "ggid")(RequireAdminScope(n))
+		}
+		res := runJWT(t, chain, rt.method, rt.path, endUser)
+		if res.called || res.status != http.StatusForbidden {
+			t.Errorf("%s %s without admin scope: must be 403 and not reach the backend, called=%v status=%d", rt.method, rt.path, res.called, res.status)
+		}
+		res = runJWT(t, chain, rt.method, rt.path, admin)
+		if !res.called || res.status != http.StatusOK {
+			t.Errorf("%s %s with tenant:admin scope: must be accepted, called=%v status=%d", rt.method, rt.path, res.called, res.status)
+		}
+	}
+}
+
+// A token carrying the configured audience is accepted on any path - the
+// client-audience rule only ever adds an alternative.
+func TestJWTAuth_AcceptsConfiguredAudienceOnAnyPath(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 
 	tokens := map[string]string{
 		"aud=ggid":          signTestToken(t, priv, userinfoAccessClaims("ggid")),
 		"aud=[other, ggid]": signTestToken(t, priv, userinfoAccessClaims("other-api", "ggid")),
 	}
-	variants := map[string]func(http.Handler) http.Handler{
-		"JWTAuth":            JWTAuth(jwks, true, "test-issuer", "ggid"),
-		"JWTAuthForUserInfo": JWTAuthForUserInfo(jwks, true, "test-issuer", "ggid"),
-	}
-	for vName, mw := range variants {
-		for tName, token := range tokens {
-			for _, path := range []string{UserInfoPath, "/api/v1/users"} {
-				res := runJWT(t, mw, http.MethodGet, path, token)
-				if !res.called || res.status != http.StatusOK {
-					t.Errorf("%s %s GET %s: configured-audience token must be accepted, called=%v status=%d", vName, tName, path, res.called, res.status)
-				}
+	for tName, token := range tokens {
+		for _, path := range []string{UserInfoPath, "/api/v1/auth/me", "/api/v1/users"} {
+			res := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, path, token)
+			if !res.called || res.status != http.StatusOK {
+				t.Errorf("%s GET %s: configured-audience token must be accepted, called=%v status=%d", tName, path, res.called, res.status)
 			}
 		}
 	}
 }
 
 // Everything that is NOT a client-audience access token keeps being rejected
-// by the userinfo variant: the stock validations (issuer, time, signature,
-// alg) are unchanged, ID-token-shaped tokens never pass, and the relaxation
-// is confined to the exact GET userinfo path.
-func TestJWTAuthForUserInfo_Rejections(t *testing.T) {
+// by JWTAuth: the validations (issuer, time, signature, alg) are unchanged,
+// and ID-token-shaped tokens never pass.
+
+func TestJWTAuth_RejectsNonAccessAndInvalidTokens(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 	otherPriv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -202,7 +229,6 @@ func TestJWTAuthForUserInfo_Rejections(t *testing.T) {
 
 	access := userinfoAccessClaims("gcid_public_app")
 	idToken := userinfoIDClaims("gcid_public_app")
-	clientToken := signTestToken(t, priv, access)
 
 	cases := []struct {
 		name   string
@@ -235,33 +261,24 @@ func TestJWTAuthForUserInfo_Rejections(t *testing.T) {
 		{"aud array of empty strings", http.MethodGet, UserInfoPath, signTestToken(t, priv, withClaim(access, "aud", []string{""}))},
 		{"aud wrong type", http.MethodGet, UserInfoPath, signTestToken(t, priv, withClaim(access, "aud", 42))},
 		{"client_id not among aud", http.MethodGet, UserInfoPath, signTestToken(t, priv, withClaim(access, "client_id", "gcid_someone_else"))},
-
-		// The relaxation is bound to the exact GET userinfo path.
-		{"sub-path is not relaxed", http.MethodGet, UserInfoPath + "/extra", clientToken},
-		{"sub-path (trailing slash) is not relaxed", http.MethodGet, UserInfoPath + "/", clientToken},
-		{"POST userinfo is not relaxed", http.MethodPost, UserInfoPath, clientToken},
-		{"other route is not relaxed", http.MethodGet, "/api/v1/users", clientToken},
-		{"other oauth route is not relaxed", http.MethodGet, "/api/v1/oauth/clients", clientToken},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := runJWT(t, JWTAuthForUserInfo(jwks, true, "test-issuer", "ggid"), tc.method, tc.path, tc.token)
+			res := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), tc.method, tc.path, tc.token)
 			if res.called || res.status != http.StatusUnauthorized {
-				t.Errorf("%s %s must be rejected by the userinfo variant: called=%v status=%d", tc.method, tc.path, res.called, res.status)
+				t.Errorf("%s %s must be rejected by JWTAuth: called=%v status=%d", tc.method, tc.path, res.called, res.status)
 			}
 		})
 	}
 }
 
-// Parity, not endorsement: two edge behaviours were verified to be identical
-// on the STOCK JWTAuth path before this variant existed - (a) jwt/v5 does not
-// verify a future `iat` by default, (b) JWKSClient.GetKey falls back to the
-// static key after a kid miss (R152). The userinfo variant shares that exact
-// parse path, so it must stay neither stricter nor looser than stock here; a
-// divergence in either direction would mean the audience option changed
-// something it was not supposed to.
-func TestJWTAuthForUserInfo_MatchesStockOnIatAndKidHandling(t *testing.T) {
+// Parity, not endorsement: two edge behaviours of the parse path are pinned
+// here so the audience rule (configured audience OR client-audience access
+// token, checked after parsing) cannot change them silently - (a) jwt/v5 does
+// not verify a future `iat` by default, (b) JWKSClient.GetKey falls back to the
+// static key after a kid miss (R152).
+func TestJWTAuth_AudienceRuleLeavesIatAndKidHandlingUnchanged(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 
 	tokens := map[string]string{
@@ -269,11 +286,9 @@ func TestJWTAuthForUserInfo_MatchesStockOnIatAndKidHandling(t *testing.T) {
 		"unknown kid, static key": signWithKid(t, priv, "rotated-out-kid", userinfoAccessClaims("ggid")),
 	}
 	for name, token := range tokens {
-		stock := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
-		variant := runJWT(t, JWTAuthForUserInfo(jwks, true, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
-		if stock.called != variant.called || stock.status != variant.status {
-			t.Errorf("\"%s\" must behave identically on stock and userinfo variant: stock called=%v status=%d, variant called=%v status=%d",
-				name, stock.called, stock.status, variant.called, variant.status)
+		res := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, UserInfoPath, token)
+		if !res.called || res.status != http.StatusOK {
+			t.Errorf("%q: pinned parse behaviour must be unchanged, called=%v status=%d", name, res.called, res.status)
 		}
 	}
 }
@@ -292,9 +307,9 @@ func signWithKid(t *testing.T, priv *rsa.PrivateKey, kid string, claims jwt.MapC
 
 // The device grant is the one minter that sets client_id; the relaxed rule
 // binds it to aud when present.
-func TestJWTAuthForUserInfo_ClientIDBinding(t *testing.T) {
+func TestJWTAuth_ClientAudienceTokenIsBoundToItsClientID(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
-	mw := JWTAuthForUserInfo(jwks, true, "test-issuer", "ggid")
+	mw := JWTAuth(jwks, true, "test-issuer", "ggid")
 
 	bound := signTestToken(t, priv, withClaim(userinfoAccessClaims("gcid_device_client"), "client_id", "gcid_device_client"))
 	if res := runJWT(t, mw, http.MethodGet, UserInfoPath, bound); !res.called || res.status != http.StatusOK {
@@ -316,7 +331,7 @@ func TestJWTAuthForUserInfo_ClientIDBinding(t *testing.T) {
 // Fail-closed semantics are those of JWTAuth (#188 R74 / R226 P0): on the
 // optional (public-path) chain a rejected token is stripped and the
 // unverified tenant/user identity is cleared before the backend sees it.
-func TestJWTAuthForUserInfo_FailClosedStripsTokenAndIdentity(t *testing.T) {
+func TestJWTAuth_FailClosedStripsTokenAndIdentity(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 	forgedTenant := "99999999-9999-9999-9999-999999999999"
 
@@ -332,7 +347,7 @@ func TestJWTAuthForUserInfo_FailClosedStripsTokenAndIdentity(t *testing.T) {
 		got.jti, _ = JTIFromRequest(r)
 		w.WriteHeader(http.StatusOK)
 	})
-	chain := TenantResolver("")(JWTAuthForUserInfo(jwks, false, "test-issuer", "ggid")(inner))
+	chain := TenantResolver("")(JWTAuth(jwks, false, "test-issuer", "ggid")(inner))
 
 	for name, token := range map[string]string{"ID token": idToken, "expired access token": expired} {
 		req := httptest.NewRequest(http.MethodGet, UserInfoPath, nil)
@@ -357,77 +372,14 @@ func TestJWTAuthForUserInfo_FailClosedStripsTokenAndIdentity(t *testing.T) {
 	}
 }
 
-// With no configured audience the relaxation is moot: the variant behaves
-// exactly like JWTAuth (no aud check at all).
-func TestJWTAuthForUserInfo_NoConfiguredAudience_MatchesJWTAuth(t *testing.T) {
+// With no configured audience there is no audience check at all
+// (pre-existing behaviour, unchanged).
+func TestJWTAuth_NoConfiguredAudienceSkipsAudienceCheck(t *testing.T) {
 	priv, jwks := setupTestJWKS(t)
 	token := signTestToken(t, priv, userinfoAccessClaims("gcid_public_app"))
 
-	for name, mw := range map[string]func(http.Handler) http.Handler{
-		"JWTAuth":            JWTAuth(jwks, true, "test-issuer", ""),
-		"JWTAuthForUserInfo": JWTAuthForUserInfo(jwks, true, "test-issuer", ""),
-	} {
-		res := runJWT(t, mw, http.MethodGet, UserInfoPath, token)
-		if !res.called || res.status != http.StatusOK {
-			t.Errorf("%s without configured audience must keep the stock behaviour: called=%v status=%d", name, res.called, res.status)
-		}
-	}
-}
-
-// Direct check of the acceptance predicate and the claim helpers.
-func TestIsClientAudienceAccessToken(t *testing.T) {
-	cases := []struct {
-		name   string
-		claims jwt.MapClaims
-		want   bool
-	}{
-		{"access token, aud=client_id", userinfoAccessClaims("gcid_x"), true},
-		{"access token, multi-valued aud", userinfoAccessClaims("a", "b"), true},
-		{"access token, client_id in aud", withClaim(userinfoAccessClaims("gcid_x"), "client_id", "gcid_x"), true},
-		{"ID token", userinfoIDClaims("gcid_x"), false},
-		{"empty nonce marker", withClaim(userinfoAccessClaims("gcid_x"), "nonce", ""), false},
-		{"token_use=access_token", withClaim(userinfoAccessClaims("gcid_x"), "token_use", "access_token"), true},
-		{"token_use=id", withClaim(userinfoAccessClaims("gcid_x"), "token_use", "id"), false},
-		{"no jti", withoutClaim(userinfoAccessClaims("gcid_x"), "jti"), false},
-		{"client_id not in aud", withClaim(userinfoAccessClaims("gcid_x"), "client_id", "gcid_y"), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isClientAudienceAccessToken(tc.claims, audienceClaim(tc.claims)); got != tc.want {
-				t.Errorf("got %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestAudienceClaim_Shapes(t *testing.T) {
-	cases := []struct {
-		name string
-		aud  any
-		want []string
-	}{
-		{"string", "a", []string{"a"}},
-		{"[]any", []any{"a", "b"}, []string{"a", "b"}},
-		{"[]string", []string{"a", "b"}, []string{"a", "b"}},
-		{"mixed []any keeps strings", []any{"a", 1, "b"}, []string{"a", "b"}},
-		{"empty strings dropped", []any{"", "a", ""}, []string{"a"}},
-		{"missing", nil, nil},
-		{"wrong type", 42, nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := audienceClaim(jwt.MapClaims{"aud": tc.aud})
-			if len(got) == 0 && len(tc.want) == 0 {
-				return
-			}
-			if len(got) != len(tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Fatalf("got %v, want %v", got, tc.want)
-				}
-			}
-		})
+	res := runJWT(t, JWTAuth(jwks, true, "test-issuer", ""), http.MethodGet, UserInfoPath, token)
+	if !res.called || res.status != http.StatusOK {
+		t.Errorf("without configured audience there is no audience check: called=%v status=%d", res.called, res.status)
 	}
 }

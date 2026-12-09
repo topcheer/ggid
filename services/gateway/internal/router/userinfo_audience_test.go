@@ -133,54 +133,32 @@ func TestRouter_UserInfo_AcceptsClientAudienceAccessToken(t *testing.T) {
 	}
 }
 
-// Acceptance: the SAME token is still rejected by another audience-checked
-// protected route (never reaches the backend).
-func TestRouter_ProtectedRoute_RejectsClientAudienceAccessToken(t *testing.T) {
+// Authentication is not authorization: the SAME token, which carries no admin
+// scope, is authenticated by the gateway but stopped with 403 by the
+// admin-scope gate on management routes and never reaches the backend. With an
+// admin scope in the token it goes through.
+func TestRouter_AdminRoutesNeedAdminScopeForClientAudienceAccessToken(t *testing.T) {
 	gw, backend := newUserInfoGateway(t)
 	token := signRouterToken(t, gw, routerAccessClaims("gcid_public_app"))
 
-	w := serveGateway(gw, http.MethodGet, "/api/v1/users", token)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("client-audience access token must stay rejected on /api/v1/users, got %d: %s", w.Code, w.Body.String())
-	}
-	if calls := backend.snapshot(); len(calls) != 0 {
-		t.Fatalf("gateway must short-circuit before the backend, got calls %v", calls)
-	}
-
-	// A sibling oauth route that is NOT public keeps the stock check too.
-	w = serveGateway(gw, http.MethodGet, "/api/v1/oauth/clients", token)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("client-audience access token must stay rejected on /api/v1/oauth/clients, got %d", w.Code)
-	}
-	if calls := backend.snapshot(); len(calls) != 0 {
-		t.Fatalf("gateway must short-circuit before the backend, got calls %v", calls)
-	}
-}
-
-// The relaxation is bound to the exact path + GET: a sub-path is not even a
-// public route (required=true -> gateway 401), and POST userinfo runs the
-// stock optional check (token stripped -> backend 401).
-func TestRouter_UserInfo_RelaxationIsExactPathAndGET(t *testing.T) {
-	gw, backend := newUserInfoGateway(t)
-	token := signRouterToken(t, gw, routerAccessClaims("gcid_public_app"))
-
-	for _, path := range []string{middleware.UserInfoPath + "/extra", middleware.UserInfoPath + "/"} {
+	for _, path := range []string{"/api/v1/users", "/api/v1/oauth/clients"} {
 		w := serveGateway(gw, http.MethodGet, path, token)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("GET %s must keep the stock audience check (401), got %d", path, w.Code)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("client-audience access token without admin scope must get 403 on %s, got %d: %s", path, w.Code, w.Body.String())
 		}
 	}
 	if calls := backend.snapshot(); len(calls) != 0 {
-		t.Fatalf("sub-paths must be rejected by the gateway, got backend calls %v", calls)
+		t.Fatalf("the gateway must short-circuit before the backend, got calls %v", calls)
 	}
 
-	w := serveGateway(gw, http.MethodPost, middleware.UserInfoPath, token)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("POST %s is not relaxed: token must be stripped and the backend must 401, got %d", middleware.UserInfoPath, w.Code)
+	adminClaims := routerAccessClaims("gcid_public_app")
+	adminClaims["scope"] = "openid tenant:admin"
+	adminToken := signRouterToken(t, gw, adminClaims)
+	if w := serveGateway(gw, http.MethodGet, "/api/v1/users", adminToken); w.Code != http.StatusOK {
+		t.Fatalf("client-audience access token with tenant:admin must pass the admin gate on /api/v1/users, got %d: %s", w.Code, w.Body.String())
 	}
-	calls := backend.snapshot()
-	if len(calls) != 1 || calls[0] != "POST /api/v1/oauth/userinfo | authorization=absent" {
-		t.Fatalf("POST userinfo must reach the backend WITHOUT the stripped token, got %v", calls)
+	if calls := backend.snapshot(); len(calls) != 1 || calls[0] != "GET /api/v1/users | authorization=present" {
+		t.Fatalf("the admin token must reach the backend exactly once, got %v", calls)
 	}
 }
 
