@@ -70,6 +70,7 @@ func newUserInfoGateway(t *testing.T) (*Gateway, *echoBackend) {
 	cfg.Routes = map[string]string{
 		"/api/v1/oauth": url,
 		"/api/v1/users": url,
+		"/api/v1/auth":  url,
 	}
 	return New(cfg, mustTestJWKS(t)), backend
 }
@@ -159,6 +160,47 @@ func TestRouter_AdminRoutesNeedAdminScopeForClientAudienceAccessToken(t *testing
 	}
 	if calls := backend.snapshot(); len(calls) != 1 || calls[0] != "GET /api/v1/users | authorization=present" {
 		t.Fatalf("the admin token must reach the backend exactly once, got %v", calls)
+	}
+}
+
+// A client_credentials token (M2M: no user behind it, sub is the nil UUID) has
+// the same shape as a client-audience access token. It keeps the behaviour it
+// had before that rule left userinfo: it passes the userinfo request and is
+// held to the configured audience on every other route, where the gateway
+// stops it with 401 (the audience rule, not the admin gate's 403) before any
+// request reaches the backend.
+func TestRouter_ClientCredentialsTokenKeepsTheStockRuleOutsideUserInfo(t *testing.T) {
+	gw, backend := newUserInfoGateway(t)
+	m2mClaims := routerAccessClaims("gcid_m2m_client")
+	m2mClaims["sub"] = "00000000-0000-0000-0000-000000000000"
+	token := signRouterToken(t, gw, m2mClaims)
+
+	// Control: the same token shape WITH a user subject is what the
+	// client-audience rule admits on the end-user route.
+	userToken := signRouterToken(t, gw, routerAccessClaims("gcid_m2m_client"))
+	if w := serveGateway(gw, http.MethodGet, "/api/v1/auth/me", userToken); w.Code != http.StatusOK {
+		t.Fatalf("control: user access token must reach the backend on /api/v1/auth/me, got %d: %s", w.Code, w.Body.String())
+	}
+	if calls := backend.snapshot(); len(calls) != 1 || calls[0] != "GET /api/v1/auth/me | authorization=present" {
+		t.Fatalf("control: the user token must reach the backend exactly once, got %v", calls)
+	}
+
+	if w := serveGateway(gw, http.MethodGet, middleware.UserInfoPath, token); w.Code != http.StatusOK {
+		t.Errorf("userinfo behaviour is unchanged for a client_credentials token, got %d: %s", w.Code, w.Body.String())
+	}
+	// The backend's record is cumulative: two calls so far, and no more after
+	// the two rejected requests below.
+	if calls := backend.snapshot(); len(calls) != 2 || calls[1] != "GET /api/v1/oauth/userinfo | authorization=present" {
+		t.Fatalf("userinfo must reach the backend exactly once, got %v", calls)
+	}
+
+	for _, path := range []string{"/api/v1/auth/me", "/api/v1/users"} {
+		if w := serveGateway(gw, http.MethodGet, path, token); w.Code != http.StatusUnauthorized {
+			t.Errorf("client_credentials token must stay rejected on %s, got %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	if calls := backend.snapshot(); len(calls) != 2 {
+		t.Fatalf("the gateway must stop the token before the backend, got calls %v", calls)
 	}
 }
 

@@ -372,6 +372,80 @@ func TestJWTAuth_FailClosedStripsTokenAndIdentity(t *testing.T) {
 	}
 }
 
+// A client_credentials token (M2M: no user behind it, sub is the nil UUID) has
+// the same shape as a client-audience access token. It keeps the behaviour it
+// had before that rule left userinfo: it passes the userinfo request, and on
+// every other route it is held to the configured audience.
+func TestJWTAuth_ClientCredentialsTokenKeepsTheStockRuleOutsideUserInfo(t *testing.T) {
+	priv, jwks := setupTestJWKS(t)
+	nilSubject := "00000000-0000-0000-0000-000000000000"
+
+	for _, required := range []bool{true, false} {
+		chain := JWTAuth(jwks, required, "test-issuer", "ggid")
+
+		res := runJWT(t, chain, http.MethodGet, UserInfoPath, signTestToken(t, priv, withClaim(userinfoAccessClaims("gcid_m2m_client"), "sub", nilSubject)))
+		if !res.called || res.status != http.StatusOK || !res.authHeld {
+			t.Errorf("required=%v: userinfo behaviour is unchanged for a client_credentials token, called=%v status=%d authHeld=%v", required, res.called, res.status, res.authHeld)
+		}
+
+		// The same claims on an end-user route: rejected (401 when required,
+		// stripped and anonymous otherwise), never authenticated.
+		res = runJWT(t, chain, http.MethodGet, "/api/v1/auth/me", signTestToken(t, priv, withClaim(userinfoAccessClaims("gcid_m2m_client"), "sub", nilSubject)))
+		if res.authHeld || res.userOK || res.jti != "" || res.tenantOK {
+			t.Errorf("required=%v: client_credentials token must not be authenticated outside userinfo, authHeld=%v userOK=%v jti=%q tenantOK=%v", required, res.authHeld, res.userOK, res.jti, res.tenantOK)
+		}
+		if required && (res.called || res.status != http.StatusUnauthorized) {
+			t.Errorf("required=%v: must be a 401, called=%v status=%d", required, res.called, res.status)
+		}
+		if !required && (!res.called || res.status != http.StatusOK) {
+			t.Errorf("required=%v: optional chain must pass through anonymously, called=%v status=%d", required, res.called, res.status)
+		}
+	}
+
+	// A token with no subject at all is not a user's token either.
+	res := runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, "/api/v1/auth/me", signTestToken(t, priv, withoutClaim(userinfoAccessClaims("gcid_public_app"), "sub")))
+	if res.called || res.status != http.StatusUnauthorized {
+		t.Errorf("no subject: must stay rejected outside userinfo, called=%v status=%d", res.called, res.status)
+	}
+
+	// Control: the same token shape WITH a user subject is what the
+	// client-audience rule admits on the end-user route.
+	res = runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, "/api/v1/auth/me", signTestToken(t, priv, userinfoAccessClaims("gcid_m2m_client")))
+	if !res.called || res.status != http.StatusOK || !res.userOK {
+		t.Errorf("control: user access token must pass on an end-user route, called=%v status=%d userOK=%v", res.called, res.status, res.userOK)
+	}
+
+	// Control: with the configured audience the token was, and stays, valid on
+	// any route whatever its subject says. The subject requirement belongs to
+	// the client-audience alternative only.
+	res = runJWT(t, JWTAuth(jwks, true, "test-issuer", "ggid"), http.MethodGet, "/api/v1/auth/me", signTestToken(t, priv, withClaim(userinfoAccessClaims("ggid"), "sub", nilSubject)))
+	if !res.called || res.status != http.StatusOK {
+		t.Errorf("configured audience: the stock rule does not look at sub, called=%v status=%d", res.called, res.status)
+	}
+}
+
+func TestIsUserAccessToken(t *testing.T) {
+	cases := map[string]struct {
+		sub any
+		ok  bool
+	}{
+		"user id":        {"550e8400-e29b-41d4-a716-446655440000", true},
+		"nil UUID (M2M)": {"00000000-0000-0000-0000-000000000000", false},
+		"empty":          {"", false},
+		"missing":        {nil, false},
+		"non-string":     {42, false},
+	}
+	for name, tc := range cases {
+		claims := jwt.MapClaims{"jti": "jti-1", "aud": "gcid_public_app"}
+		if tc.sub != nil {
+			claims["sub"] = tc.sub
+		}
+		if got := isUserAccessToken(claims); got != tc.ok {
+			t.Errorf("%s: isUserAccessToken=%v, want %v", name, got, tc.ok)
+		}
+	}
+}
+
 // With no configured audience there is no audience check at all
 // (pre-existing behaviour, unchanged).
 func TestJWTAuth_NoConfiguredAudienceSkipsAudienceCheck(t *testing.T) {
