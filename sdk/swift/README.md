@@ -38,6 +38,13 @@ changes to paths or fields must be announced before they ship:
 | Token | `POST /oauth/token` (`authorization_code` + `code_verifier`, or `refresh_token`) | access / refresh / ID token |
 | Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
 | Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?client_id=&redirect_uri=&code_challenge=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider, finally `302 <redirect_uri>?code=` |
+| Account routes | any authenticated `/api/v1/...` route with the session's access token (`/api/v1/auth/me`, `/api/v1/auth/logout`, ...) | the service's answer; management routes need an admin scope in the token (`403` otherwise) |
+
+The Social and Account routes rows need **r260 or later** on the server. Before
+it the social callback was not wired (a sign-in could not complete) and the
+gateway refused a client-audience access token on every route but `/userinfo`
+(`401 unauthenticated`). The SDK still starts the legacy token-in-fragment
+flow against such a deployment; see *Social sign-in*.
 
 `auth_ticket` is single-use (the OAuth service deletes it atomically when the
 code is issued) and valid for **60 s** - long enough for one round trip on a
@@ -312,7 +319,7 @@ hand them to `GGIDClient(config:sessionStore:transport:)`.
 ## Tests
 
 ```sh
-swift test --filter GGIDClientTests   # 84 unit tests, no network
+swift test --filter GGIDClientTests   # 89 unit tests, no network
 swift test --filter GGIDClientE2E     # live suite, see below
 ```
 
@@ -351,11 +358,11 @@ one account at a time.
 The refresh-token revocation gap is a **server** defect: the public-client
 gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
  live OAuth-issued token gets `401 invalid_client` and still refreshes
- afterwards. There is no client-side way around it - the SDK also probed
+ afterwards. There was no client-side way around it - the SDK also probed
  `POST /api/v1/auth/logout` (which does revoke OAuth-issued tokens), but the
- gateway answers `401 unauthenticated` for a client-audience access token on
- that route - so `signOut()` reports `refreshTokenRevoked == false` and
- nothing else. Treat that as "signed out locally; the refresh token outlives
+ gateway answered `401 unauthenticated` for a client-audience access token on
+ that route until r260 - so `signOut()` reported `refreshTokenRevoked == false`
+ and nothing else. Treat that as "signed out locally; the refresh token outlives
  this device until it expires (30 days)" and say so in the UI. The fix (accept
  the token store's records as proof of possession, cascade by the client
  row's UUID) is in `services/oauth/internal/service/token_revocation.go` in
@@ -364,6 +371,36 @@ gate at `/oauth/revoke` only recognises refresh tokens kept in Redis, so a
  same throwaway account then reports `refresh revoked=true` and the replayed
  refresh token is refused with `400 invalid_grant`. On a deployment that does
  not carry the fix the E2E test stays red, by design.
+
+#### r260 on `https://auth.ggid.dev` (2026-12-09)
+
+r260 makes the gateway accept a client-audience access token on every
+authenticated route, so an app can use its session's token on its own account
+routes, and it wires the social sign-in callback. The same requests were run
+before the rollout (r259) and after it, with a token minted through
+`authorization_code` + PKCE (`aud` = the client ID):
+
+| Request with the app's access token | r259 | r260 |
+|---|---|---|
+| `GET /api/v1/auth/me`, `/api/v1/auth/profile`, `/api/v1/auth/sessions` | `401` | `200` |
+| `GET /api/v1/oauth/userinfo` | `200` | `200` |
+| `GET /api/v1/users` (management route, no admin scope in the token) | `401` | `403` |
+| the ID token as a bearer token | `401` | `401` |
+| `POST /api/v1/auth/logout` | `401` | `200`; the token is refused afterwards |
+| a `client_credentials` token (no user) on `/api/v1/auth/me` | not measured | `401` - outside `/userinfo` the rule is for user access tokens only |
+
+Social sign-in with the tenant's Google connector enabled:
+
+| Check | r259 | r260 |
+|---|---|---|
+| `redirect_uri` outside the allowlist at `GET /api/v1/auth/social/google` | `302` to the provider - the check was dead code | `400 redirect_uri not allowed` |
+| `GET /api/v1/auth/social/google/callback` | served by the start endpoint: the callback handler was never wired | served by the callback handler - unknown or reused `state` `400`, a forged `code` `502 failed to exchange authorization code` |
+| the `redirect_uri` the provider is sent | the auth service's own callback | same |
+
+Not exercised on the deployment: a complete Google sign-in with a real
+Google account, i.e. the landing on the client's registered redirect URI and
+the session with its refresh token. That half is covered by the service's
+handler tests with a scripted provider.
 
 ## Limitations
 
