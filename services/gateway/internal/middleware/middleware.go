@@ -746,45 +746,31 @@ func (c *JWKSClient) ETag() string {
 	return "\"" + fmt.Sprintf("%x", h) + "\""
 }
 
-// UserInfoPath / UserInfoMethod name the ONE request shape on which the
-// gateway additionally accepts client-audience access tokens (see
-// JWTAuthForUserInfo). Exact match on both - never a prefix - so sub-paths
-// such as /api/v1/oauth/userinfo/<x> and other methods keep the stock rule.
+// UserInfoPath / UserInfoMethod name the userinfo request shape (the first
+// route the client-audience rule was enabled on, before it became global).
 const (
 	UserInfoPath   = "/api/v1/oauth/userinfo"
 	UserInfoMethod = http.MethodGet
 )
 
-// jwtAuthOptions carries the variant knobs of the shared JWTAuth
-// implementation. The zero value is the stock JWTAuth rule set.
-type jwtAuthOptions struct {
-	// acceptClientAudienceAccessTokens enables the userinfo-only audience
-	// relaxation (audienceAcceptable). It engages ONLY for the exact
-	// UserInfoPath + UserInfoMethod request shape, so wiring the variant on a
-	// broader chain cannot leak the relaxation to any other route.
-	acceptClientAudienceAccessTokens bool
-}
-
 // JWTAuth returns middleware that validates JWT Bearer tokens.
 // If required is true, requests without a valid token get 401.
 // If required is false, requests without a token pass through.
-func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
-	return jwtAuth(jwks, required, issuer, audience, jwtAuthOptions{})
-}
-
-// JWTAuthForUserInfo is JWTAuth with ONE additional audience rule, applied on
-// GET UserInfoPath only: a token whose aud does not contain the configured
-// audience is still accepted when it is an access token minted by the
+//
+// Audience rule: when an audience is configured, a token is accepted when its
+// aud contains that audience OR when it is an access token minted by the
 // configured issuer for an OAuth client audience (aud = client_id), see
-// isClientAudienceAccessToken. Signature (JWKS kid + static fallback),
-// algorithm allow-list, issuer, exp/nbf/iat and every fail-closed branch are
-// those of JWTAuth; ID tokens are rejected. Any other path or method that
-// runs through this middleware gets the stock JWTAuth rule set unchanged.
-func JWTAuthForUserInfo(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
-	return jwtAuth(jwks, required, issuer, audience, jwtAuthOptions{acceptClientAudienceAccessTokens: true})
+// isClientAudienceAccessToken. Access tokens handed to native apps and other
+// OAuth clients carry aud = client_id, and those clients must be able to call
+// their own end-user routes (/api/v1/auth/me, account deletion). Signature
+// (JWKS kid + static fallback), algorithm allow-list, issuer, exp/nbf/iat and
+// every fail-closed branch are unchanged; ID tokens are rejected. Which
+// routes a caller may use is decided separately by RequireAdminScope.
+func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
+	return jwtAuth(jwks, required, issuer, audience)
 }
 
-func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string, opts jwtAuthOptions) func(http.Handler) http.Handler {
+func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If API key already authenticated the request, skip JWT requirement.
@@ -858,23 +844,17 @@ func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string, opts jwtA
 			}
 
 			tokenStr := strings.TrimSpace(parts[1])
-			// Client-audience access tokens: only the JWTAuthForUserInfo variant,
-			// only with a configured audience, only on the exact userinfo GET.
-			// For that shape the parser's audience validator is replaced by
-			// audienceAcceptable below; key lookup, alg allow-list, issuer and
-			// exp/nbf/iat validation are unchanged.
-			relaxAudience := opts.acceptClientAudienceAccessTokens && audience != "" &&
-				r.URL.Path == UserInfoPath && r.Method == UserInfoMethod
+			// With a configured audience the parser's own audience validator is
+			// replaced by audienceAcceptable below (configured audience OR a
+			// client-audience access token). Key lookup, alg allow-list, issuer
+			// and exp/nbf/iat validation are unchanged.
 			// Build validation options: jwt/v5 validates exp/nbf/iat by default
-			// when claims are present. We add issuer, audience, and method restrictions.
+			// when claims are present. We add issuer and method restrictions.
 			parseOpts := []jwt.ParserOption{
 				jwt.WithValidMethods(crypto.SupportedAlgs()),
 			}
 			if issuer != "" {
 				parseOpts = append(parseOpts, jwt.WithIssuer(issuer))
-			}
-			if audience != "" && !relaxAudience {
-				parseOpts = append(parseOpts, jwt.WithAudience(audience))
 			}
 			token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (any, error) {
 				if !crypto.IsSupportedAlg(token.Method.Alg()) {
@@ -901,13 +881,14 @@ func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string, opts jwtA
 				return nil, fmt.Errorf("no verification key configured")
 			}, parseOpts...)
 
-			// Userinfo-only audience rule (JWTAuthForUserInfo, GET UserInfoPath):
-			// the parser ran without jwt.WithAudience, so apply
-			// audienceAcceptable here. A miss is reported as the same error class
-			// jwt.WithAudience produces and flows into the IDENTICAL fail-closed
-			// branch below (required -> 401; otherwise strip Authorization and
-			// clear claims/tenant/user context).
-			if err == nil && token.Valid && relaxAudience {
+			// Audience rule (every route): the token must contain the configured
+			// audience or be a client-audience access token. The parser ran
+			// without jwt.WithAudience, so the check is made here. A miss is
+			// reported as the same error class jwt.WithAudience produces and
+			// flows into the IDENTICAL fail-closed branch below (required ->
+			// 401; otherwise strip Authorization and clear claims/tenant/user
+			// context).
+			if err == nil && token.Valid && audience != "" {
 				if claims, ok := token.Claims.(jwt.MapClaims); ok {
 					if !audienceAcceptable(claims, audience) {
 						err = jwt.ErrTokenInvalidAudience
@@ -1048,11 +1029,11 @@ func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string, opts jwtA
 	}
 }
 
-// audienceAcceptable is the audience rule of the userinfo-only JWT variant:
-// the stock rule (aud contains the configured audience) OR the token is a
-// client-audience access token (isClientAudienceAccessToken). The stock
-// jwt.WithAudience comparison is "any token audience equals the configured
-// one" (jwt/v5 verifyAudience with expectAllAud=false); mirrored here.
+// audienceAcceptable is the audience rule of JWTAuth: the stock rule (aud
+// contains the configured audience) OR the token is a client-audience access
+// token (isClientAudienceAccessToken). The stock jwt.WithAudience comparison
+// is "any token audience equals the configured one" (jwt/v5 verifyAudience
+// with expectAllAud=false); mirrored here.
 func audienceAcceptable(claims jwt.MapClaims, audience string) bool {
 	if audience == "" {
 		// No configured audience: stock JWTAuth performs no aud check at all.
@@ -1097,7 +1078,7 @@ func audienceClaim(claims jwt.MapClaims) []string {
 
 // isClientAudienceAccessToken reports whether a signature-verified token whose
 // aud does NOT contain the configured audience may still be used as a BEARER
-// token on the userinfo route.
+// token on the gateway's authenticated routes.
 //
 // Our oauth service mints access tokens with iss/sub/aud/iat/exp/jti/
 // tenant_id/scope (issueAccessTokenWithAMR in oauth_service.go,
