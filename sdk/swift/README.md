@@ -81,14 +81,23 @@ git -C ggid-sdk sparse-checkout set sdk/swift
 
 `ggid-sdk/sdk/swift` is the local package. Copy it into the app repository (the
 vendored form above), or keep the checkout next to the project and reference it
-in place - with XcodeGen:
+in place. With XcodeGen the two things to add to `project.yml` are the
+`packages` entry and the `dependencies` item of the app target - here as a
+complete minimal specification:
 
 ```yaml
+name: MyApp
+options:
+  deploymentTarget:
+    iOS: "17.0"
 packages:
   GGIDClient:
     path: Vendor/ggid-sdk/sdk/swift
 targets:
   MyApp:
+    type: application
+    platform: iOS
+    sources: [MyApp]
     dependencies:
       - package: GGIDClient
 ```
