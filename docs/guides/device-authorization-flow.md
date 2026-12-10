@@ -220,7 +220,9 @@ func validateDeviceCode(deviceCode, clientID string) error {
 |----------|------|-------|
 | `POST /api/v1/oauth/device_authorization` | 60 per hour per source address, 1000 per hour per client, 2000 per hour per tenant | Counted per instance in memory; requests from internal addresses are not counted |
 | `POST /token` (device poll) | Per `interval` | Slow_down if faster |
-| `GET /device` (user_code entry) | 5/min per IP | Burst 10 |
+| `GET /device` (confirmation page), with every other anonymous request | The gateway's budget for anonymous requests: a burst of 20, then 120 per minute | One bucket per source address |
+
+The per-address budgets need the gateway to know the caller's address. Behind an ingress that does not hand it on, two things change and nothing reports it: every anonymous request from the Internet lands in one bucket, so about 120 requests a minute are shared by everybody; and the device authorization budget per source address is not in effect, because the address the gateway sees is an internal one, which is not counted. The per-client and per-tenant ceilings still apply. Check the deployment before relying on the first column: from one address, the 61st device authorization request within an hour has to answer `429`.
 
 ### Phishing Prevention
 
