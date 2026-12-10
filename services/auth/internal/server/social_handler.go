@@ -18,6 +18,7 @@ import (
 	"github.com/ggid/ggid/pkg/pii"
 	"github.com/ggid/ggid/pkg/social"
 	"github.com/ggid/ggid/pkg/tenant"
+	"github.com/ggid/ggid/services/auth/internal/service"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -36,6 +37,11 @@ type socialState struct {
 	// sent.
 	OAuth     *socialOAuthParams
 	CreatedAt time.Time
+	// PendingIdentity is set on the state of an account-linking page (see
+	// renderAccountLinkingPage): the provider identity is verified but not
+	// yet attached to a user, because the person has not chosen between a
+	// new account and an existing one.
+	PendingIdentity *social.UserInfo
 }
 
 // socialOAuthParams are the authorize parameters of an OAuth-mode social
@@ -59,6 +65,7 @@ type (
 	socialUserProvisioner   func(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, error)
 	socialTicketIssuer      func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
 	socialLegacyTokenIssuer func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
+	socialLinkAuthenticator func(ctx context.Context, tenantID uuid.UUID, username, password, mfaCode string) (uuid.UUID, int, string)
 )
 
 // parseSocialOAuthParams reads the OAuth-mode authorize parameters from the
@@ -292,6 +299,28 @@ type socialLoginConfig struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 	RedirectURI  string `json:"redirect_uri"` // optional override
+
+	// Sign in with Apple can sign its own client secrets from the team's
+	// private key instead of storing a pre-signed JWT, which Apple caps at
+	// six months. With the three fields below set, client_secret may be empty.
+	TeamID     string `json:"team_id"`
+	KeyID      string `json:"key_id"`
+	PrivateKey string `json:"private_key"` // PEM, sealed at rest like client_secret
+
+	// AccountLinkingPrompt asks, before a new account is created for an
+	// identity that matches no existing user, whether the person would rather
+	// sign in to an existing account once and bind the identity to it.
+	AccountLinkingPrompt bool `json:"account_linking_prompt"`
+}
+
+// hasCredentials reports whether the config carries everything its connector
+// needs: client_id plus either a ready-made client secret or the key material
+// Apple signs client secrets with.
+func (c *socialLoginConfig) hasCredentials() bool {
+	if c.ClientID == "" {
+		return false
+	}
+	return c.ClientSecret != "" || (c.TeamID != "" && c.KeyID != "" && c.PrivateKey != "")
 }
 
 // handleSocialLogin initiates the OAuth flow for a social provider.
@@ -406,18 +435,40 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
-// handleSocialCallback handles the IdP callback, exchanges the code for user
-// info, JIT-provisions or links the user, and issues a JWT.
-// GET /api/v1/auth/social/{provider}/callback?code=...&state=...
+// handleSocialCallback completes the OAuth flow: validates state, exchanges
+// the code, finds or provisions the user, and issues the code ticket.
+// GET|POST /api/v1/auth/social/{provider}/callback?code=...&state=...
 func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	provider, _, err := parseSocialPath(r.URL.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "request failed")
 		return
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 
-	code := r.URL.Query().Get("code")
-	state := r.URL.Query().Get("state")
+	// Providers return the code in the query string by default. One that asks
+	// for response_mode=form_post - Sign in with Apple does - sends it in the
+	// body of a POST instead, together with the name and email that are only
+	// transmitted on the first authorisation. The gateway rejects bodies it
+	// has no decoder for, so the form is parsed here and not via Decode.
+	code, state := r.URL.Query().Get("code"), r.URL.Query().Get("state")
+	var form url.Values
+	if r.Method == http.MethodPost {
+		if err := r.ParseForm(); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid form body")
+			return
+		}
+		form = r.PostForm
+		if code == "" {
+			code = form.Get("code")
+		}
+		if state == "" {
+			state = form.Get("state")
+		}
+	}
 	if code == "" || state == "" {
 		writeError(w, http.StatusBadRequest, "missing code or state parameter")
 		return
@@ -455,8 +506,15 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 		callbackURI = socialCallbackURL(r, provider)
 	}
 
-	// Exchange code for user info.
-	userInfo, err := connector.HandleCallback(r.Context(), code, state, callbackURI)
+	// Exchange code for user info. A connector that was handed a form_post
+	// gets the whole form, because the first-authorisation name and email
+	// travel only there.
+	var userInfo *social.UserInfo
+	if fc, ok := connector.(social.FormCallbackConnector); ok && form != nil {
+		userInfo, err = fc.HandleFormCallback(r.Context(), form, callbackURI)
+	} else {
+		userInfo, err = connector.HandleCallback(r.Context(), code, state, callbackURI)
+	}
 	if err != nil {
 		slog.Error("social callback: exchange", "provider", provider, "err", err)
 		writeError(w, http.StatusBadGateway, "failed to exchange authorization code")
@@ -470,43 +528,93 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(tenant.WithContext(r.Context(), tc))
 
-	// JIT provision: find or create user.
-	userID, err := h.jitProvisionUser(r.Context(), st.TenantID, userInfo)
-	if err != nil {
-		slog.Error("social callback: JIT provision", "provider", provider, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to provision user")
-		return
-	}
-
-	// Audit: social login success.
-	h.publishAuditEvent("user.social_login", "success", st.TenantID, userID)
-
-	// OAuth mode: hand the verified identity to the OAuth service. The ticket
-	// is minted only now, after the provider exchange and JIT provisioning
-	// succeeded, and is bound to this user and tenant. /oauth/authorize
-	// consumes it (single-use), performs the consent check and issues a code
-	// for the same client / redirect URI / PKCE challenge / nonce / state.
-	if st.OAuth != nil {
-		ticket, err := h.issueSocialTicket(r.Context(), st.TenantID, userID, strings.Fields(st.OAuth.Scope))
-		if err != nil {
-			slog.Error("social callback: issue auth ticket", "provider", provider, "err", err)
-			writeError(w, http.StatusServiceUnavailable, "failed to issue auth ticket")
+	// Find or create the user. With account linking enabled, an identity
+	// that belongs to no user yet leads to a choice instead of a silent
+	// sign-up: create a new account, or sign in to an existing one once and
+	// bind the identity to it.
+	var userID uuid.UUID
+	if cfg.AccountLinkingPrompt && h.socialUserProvisioner == nil {
+		var known bool
+		userID, known = h.resolveSocialUser(r.Context(), st.TenantID, userInfo)
+		if !known {
+			h.renderAccountLinkingPage(w, r, st, userInfo)
 			return
 		}
-		http.Redirect(w, r, socialAuthorizeURL(st.OAuth, ticket), http.StatusFound)
-		return
+	} else {
+		userID, err = h.jitProvisionUser(r.Context(), st.TenantID, userInfo)
+		if stderrors.Is(err, service.ErrIdentityConflict) {
+			// The address belongs to an account that has not verified it. The
+			// sign-in was therefore not matched to that account, and no account
+			// can be made for the address either. This one case is what the
+			// choice answers even where the prompt is off: signing in to the
+			// account is what links, and nothing is decided for the person.
+			h.renderAccountLinkingPage(w, r, st, userInfo)
+			return
+		}
+		if err != nil {
+			slog.Error("social callback: JIT provision", "provider", provider, "err", err)
+			writeError(w, http.StatusInternalServerError, "failed to provision user")
+			return
+		}
 	}
+	h.completeSocialSignIn(w, r, st, userID, provider)
+}
 
-	// Legacy mode: issue an auth-service JWT and return it in the fragment.
-	token, err := h.issueSocialToken(r.Context(), st.TenantID, userID, provider)
+// completeSocialSignIn finishes a social sign-in for a settled user by
+// redirecting the browser to what socialSignInRedirect returns.
+func (h *Handler) completeSocialSignIn(w http.ResponseWriter, r *http.Request, st *socialState, userID uuid.UUID, provider string) {
+	redirectURL, err := h.socialSignInRedirect(r.Context(), st, userID, provider)
 	if err != nil {
-		slog.Error("social callback: issue JWT", "provider", provider, "err", err)
+		slog.Error("social callback: finish sign-in", "provider", provider, "err", err)
+		var si *socialSignInError
+		if stderrors.As(err, &si) {
+			writeError(w, si.Status, si.Message)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
 
-	// Redirect to frontend with token in URL fragment (not query param — avoids logging).
-	http.Redirect(w, r, socialLegacyRedirectURL(st.RedirectURI, token, provider), http.StatusFound)
+// socialSignInError is a failure of socialSignInRedirect with the status and
+// text the browser is answered with.
+type socialSignInError struct {
+	Status  int
+	Message string
+	Err     error
+}
+
+func (e *socialSignInError) Error() string { return e.Err.Error() }
+
+func (e *socialSignInError) Unwrap() error { return e.Err }
+
+// socialSignInRedirect records the sign-in and returns where the browser
+// continues: the code ticket for /oauth/authorize (OAuth mode) or the legacy
+// redirect with the auth-service JWT in its fragment (legacy mode).
+//
+// OAuth mode: the ticket is minted only here, after the provider exchange and
+// provisioning succeeded, and is bound to this user and tenant. /oauth/authorize
+// consumes it (single-use), performs the consent check and issues a code
+// for the same client / redirect URI / PKCE challenge / nonce / state.
+func (h *Handler) socialSignInRedirect(ctx context.Context, st *socialState, userID uuid.UUID, provider string) (string, error) {
+	h.publishAuditEvent("user.social_login", "success", st.TenantID, userID)
+
+	if st.OAuth != nil {
+		ticket, err := h.issueSocialTicket(ctx, st.TenantID, userID, strings.Fields(st.OAuth.Scope))
+		if err != nil {
+			return "", &socialSignInError{Status: http.StatusServiceUnavailable, Message: "failed to issue auth ticket", Err: err}
+		}
+		return socialAuthorizeURL(st.OAuth, ticket), nil
+	}
+
+	// Legacy mode: issue an auth-service JWT and return it in the fragment.
+	token, err := h.issueSocialToken(ctx, st.TenantID, userID, provider)
+	if err != nil {
+		return "", &socialSignInError{Status: http.StatusInternalServerError, Message: "failed to issue token", Err: err}
+	}
+	// Token in the URL fragment, not a query parameter, so it stays out of logs.
+	return socialLegacyRedirectURL(st.RedirectURI, token, provider), nil
 }
 
 // jitProvisionUser finds an existing user by external identity or creates a new one.
@@ -514,32 +622,78 @@ func (h *Handler) jitProvisionUser(ctx context.Context, tenantID uuid.UUID, info
 	if h.socialUserProvisioner != nil {
 		return h.socialUserProvisioner(ctx, tenantID, info)
 	}
+	if userID, known := h.resolveSocialUser(ctx, tenantID, info); known {
+		return userID, nil
+	}
+	userID, err := h.createSocialUser(ctx, tenantID, info)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	// The new account belongs to this provider identity from now on, so
+	// the next sign-in is recognised at the first lookup instead of having
+	// to fall back to a match on the email address.
+	if err := h.linkExternalIdentity(ctx, tenantID, userID, info); err != nil {
+		slog.Warn("social JIT: link new account to its identity", "provider", info.Provider, "err", err)
+	}
+	return userID, nil
+}
+
+// resolveSocialUser maps a provider identity to an existing user of the
+// tenant, linking the identity when it is matched by email. known is false
+// when the identity belongs to no user yet and nothing was written.
+func (h *Handler) resolveSocialUser(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (userID uuid.UUID, known bool) {
+	// users and user_external_identities are under row-level security: a
+	// statement only sees the tenant's rows when the transaction names the
+	// tenant (beginTenantTx). On a bare pooled connection every lookup below
+	// answers "nobody", and every such sign-in then tries to create a second
+	// account for the same person.
+	tx, err := h.beginTenantTx(ctx, tenantID)
+	if err != nil {
+		slog.Warn("social JIT: open tenant transaction", "err", err)
+		return uuid.Nil, false
+	}
+	defer tx.Rollback(ctx)
+
 	// 1. Check if external identity already linked.
-	if h.pool != nil {
-		var userIDStr string
-		err := h.pool.QueryRow(ctx,
-			`SELECT user_id::text FROM user_external_identities
-			 WHERE provider = $1 AND external_id = $2
-			 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3)`,
-			info.Provider, info.ExternalID, tenantID).Scan(&userIDStr)
-		if err == nil {
-			return uuid.Parse(userIDStr)
+	var userIDStr string
+	err = tx.QueryRow(ctx,
+		`SELECT user_id::text FROM user_external_identities
+		 WHERE provider = $1 AND external_id = $2
+		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3)`,
+		info.Provider, info.ExternalID, tenantID).Scan(&userIDStr)
+	if err == nil {
+		if id, perr := uuid.Parse(userIDStr); perr == nil {
+			return id, true
 		}
+		return uuid.Nil, false
 	}
 
-	// 2. Check if email matches an existing user in the tenant.
-	// P2-13 fix: Only merge by email when the IdP has verified the email ownership.
-	// Without this, an attacker can register a social account with a victim's email
-	// and gain access to the victim's existing account (account takeover).
-	if h.pool != nil && info.Email != "" && info.EmailVerified {
-		var userIDStr string
-		err := h.pool.QueryRow(ctx,
-			`SELECT id::text FROM users WHERE lower(email) = lower($1) AND tenant_id = $2 -- (#250 R100)`,
+	// 2. Check if the email is the verified address of an existing user of the
+	// tenant.
+	// Both sides must have established that the address is the person's: the
+	// IdP for the one signing in (P2-13: without that, a social account
+	// registered with somebody else's address took that account over), and
+	// the existing account for itself. An account registered with an address
+	// it never verified can be anybody's - an attacker's registration with
+	// the victim's address - and signing the victim into it would hand over
+	// everything they store from then on to whoever knows its password
+	// (pre-account hijacking). Such a sign-in goes to the account-linking
+	// page instead, where signing in to the account is a deliberate act.
+	if info.Email != "" && info.EmailVerified {
+		err := tx.QueryRow(ctx,
+			`SELECT id::text FROM users WHERE lower(email) = lower($1) AND tenant_id = $2 AND email_verified -- (#250 R100)`,
 			info.Email, tenantID).Scan(&userIDStr)
 		if err == nil {
-			userID, _ := uuid.Parse(userIDStr)
-			h.linkExternalIdentity(ctx, tenantID, userID, info)
-			return userID, nil
+			if id, perr := uuid.Parse(userIDStr); perr == nil {
+				if err := insertExternalIdentity(ctx, tx, id, info); err != nil {
+					slog.Warn("link external identity", "err", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					slog.Warn("social JIT: commit link", "err", err)
+				}
+				return id, true
+			}
+			return uuid.Nil, false
 		}
 	}
 
@@ -549,42 +703,62 @@ func (h *Handler) jitProvisionUser(ctx context.Context, tenantID uuid.UUID, info
 		slog.Warn("social JIT: email not verified by IdP, creating new account instead of merging",
 			"provider", info.Provider, "email", pii.MaskEmail(info.Email))
 	}
-
-	// 3. Create new user via identity client (JIT provisioning).
-	username := info.Email
-	if username == "" {
-		username = fmt.Sprintf("%s_%s", info.Provider, info.ExternalID)
-	}
-	displayName := info.Name
-	if displayName == "" {
-		displayName = username
-	}
-
-	user, err := h.authSvc.IdentityClient().CreateUserFromSocial(
-		ctx, tenantID, username, info.Email, displayName,
-		info.Provider, info.ExternalID, info.RawClaims,
-	)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("create user from social: %w", err)
-	}
-
-	return user.ID, nil
+	return uuid.Nil, false
 }
 
-// linkExternalIdentity inserts a record into user_external_identities.
-func (h *Handler) linkExternalIdentity(ctx context.Context, tenantID, userID uuid.UUID, info *social.UserInfo) {
+// beginTenantTx starts a transaction that names the tenant for PostgreSQL's
+// row-level security. The identity tables (users, user_emails,
+// user_external_identities) only show a tenant's rows to a transaction that
+// has set app.tenant_id; a plain pooled connection sees none of them and its
+// writes are refused. tenantID is taken explicitly rather than from ctx, so
+// the caller's tenant is what counts.
+func (h *Handler) beginTenantTx(ctx context.Context, tenantID uuid.UUID) (pgx.Tx, error) {
 	if h.pool == nil {
-		return
+		return nil, stderrors.New("database not available")
 	}
+	tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID.String()); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("set tenant for row-level security: %w", err)
+	}
+	return tx, nil
+}
+
+// insertExternalIdentity records that a provider identity belongs to a user.
+// tx must name the tenant (beginTenantTx): the table is under row-level
+// security. An identity linked to a user of another tenant is left alone and
+// reports success - the unique constraint is on (provider, external_id).
+func insertExternalIdentity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, info *social.UserInfo) error {
 	metaJSON, _ := json.Marshal(info.RawClaims)
-	_, err := h.pool.Exec(ctx,
+	_, err := tx.Exec(ctx,
 		`INSERT INTO user_external_identities (id, user_id, provider, external_id, metadata)
 		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT (provider, external_id) DO NOTHING`,
 		uuid.New(), userID, info.Provider, info.ExternalID, metaJSON)
-	if err != nil {
-		slog.Warn("link external identity", "err", err)
+	return err
+}
+
+// linkExternalIdentity binds a provider identity to a user of the tenant.
+// It reports an error when the link could not be saved; a sign-in may still
+// continue without it, but a sign-in that exists to create the link (the
+// account-linking page) must not pretend to have succeeded. Without a
+// database there is nothing to write against, and nothing is reported.
+func (h *Handler) linkExternalIdentity(ctx context.Context, tenantID, userID uuid.UUID, info *social.UserInfo) error {
+	if h.pool == nil {
+		return nil
 	}
+	tx, err := h.beginTenantTx(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := insertExternalIdentity(ctx, tx, userID, info); err != nil {
+		return fmt.Errorf("insert external identity: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 // issueSocialJWT signs a JWT for the social-login user.
@@ -676,29 +850,35 @@ func (h *Handler) loadSocialConfig(ctx context.Context, tenantID uuid.UUID, prov
 	// /api/v1/tenants/{id}/idp-config. Unseal before handing it to the
 	// connector; a plain value (legacy row) is used as-is.
 	if err := unsealClientSecret(&cfg); err != nil {
-		return nil, fmt.Errorf("unseal client_secret for %q: %w", provider, err)
+		return nil, fmt.Errorf("unseal secrets for %q: %w", provider, err)
 	}
-	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return nil, fmt.Errorf("incomplete config for %q: client_id and client_secret required", provider)
+	if !cfg.hasCredentials() {
+		return nil, fmt.Errorf("incomplete config for %q: client_id and client_secret required (Apple: client_id with the team key)", provider)
 	}
 	return &cfg, nil
 }
 
-// sealedSecretPrefix marks a client_secret sealed at rest by the identity
+// sealedSecretPrefix marks a secret sealed at rest by the identity
 // service's idp-config store (pkg/crypto encryptedPrefix).
 const sealedSecretPrefix = "enc:"
 
-// unsealClientSecret decrypts cfg.ClientSecret when it carries the sealed
-// prefix. Plain (legacy or manually inserted) values pass through unchanged.
+// unsealClientSecret decrypts cfg.ClientSecret and cfg.PrivateKey when they
+// carry the sealed prefix. Plain (legacy or manually inserted) values pass
+// through unchanged.
 func unsealClientSecret(cfg *socialLoginConfig) error {
-	if cfg == nil || !strings.HasPrefix(cfg.ClientSecret, sealedSecretPrefix) {
+	if cfg == nil {
 		return nil
 	}
-	plain, err := ggidcrypto.DecryptTOTPSecret(cfg.ClientSecret)
-	if err != nil {
-		return err
+	for _, secret := range []*string{&cfg.ClientSecret, &cfg.PrivateKey} {
+		if !strings.HasPrefix(*secret, sealedSecretPrefix) {
+			continue
+		}
+		plain, err := ggidcrypto.DecryptTOTPSecret(*secret)
+		if err != nil {
+			return err
+		}
+		*secret = plain
 	}
-	cfg.ClientSecret = plain
 	return nil
 }
 func parseSocialPath(path string) (provider string, callbackURI string, err error) {
@@ -821,6 +1001,9 @@ func createSocialConnector(provider string, cfg *socialLoginConfig) (social.Conn
 	case "linkedin":
 		return social.NewLinkedInConnector(cfg.ClientID, cfg.ClientSecret), nil
 	case "apple":
+		if cfg.PrivateKey != "" {
+			return social.NewAppleConnectorWithKey(cfg.ClientID, cfg.TeamID, cfg.KeyID, cfg.PrivateKey)
+		}
 		return social.NewAppleConnector(cfg.ClientID, cfg.ClientSecret), nil
 	case "slack":
 		return social.NewSlackConnector(cfg.ClientID, cfg.ClientSecret), nil

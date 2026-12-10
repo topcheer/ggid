@@ -46,12 +46,14 @@ type OAuthService struct {
 	tokenRepo          repository.IDTokenRepository
 	keyProvider        pkgcrypto.KeyProvider
 	issuer             string
-	rdb                RedisCmdable             // optional Redis client for distributed state
-	pool               PoolQuerier              // optional DB pool for user profile queries
-	tokenFamilyStore   TokenFamilyStore         // optional: RFC 6749 §10.4 family registry
-	introspectionCache *IntrospectionCache      // (#302 R123) hot-path introspection cache
-	accessTokenTTL     time.Duration            // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
-	jtiStore           ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
+	rdb                RedisCmdable        // optional Redis client for distributed state
+	pool               PoolQuerier         // optional DB pool for user profile queries
+	tokenFamilyStore   TokenFamilyStore    // optional: RFC 6749 §10.4 family registry
+	introspectionCache *IntrospectionCache // (#302 R123) hot-path introspection cache
+	accessTokenTTL     time.Duration       // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
+	// requireEmailVerification: the password grant refuses an unverified email.
+	requireEmailVerification bool
+	jtiStore                 ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -199,6 +201,12 @@ func (s *OAuthService) SetAccessTokenTTL(d time.Duration) {
 	if d > 0 {
 		s.accessTokenTTL = d
 	}
+}
+
+// SetRequireEmailVerification wires the deployment's email-verification switch
+// for the password grant.
+func (s *OAuthService) SetRequireEmailVerification(on bool) {
+	s.requireEmailVerification = on
 }
 
 // SetPool wires a DB pool for user profile queries (used in access token claims).

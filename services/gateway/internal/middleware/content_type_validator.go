@@ -34,6 +34,15 @@ func isMultipartUploadRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/users/") && strings.HasSuffix(path, "/avatar")
 }
 
+// isFormCallbackRoute reports whether the path is a social sign-in callback:
+// the one place under /api/v1 where an identity provider - not a client -
+// posts an HTML form to the API. A provider asked for response_mode=form_post
+// (Sign in with Apple) returns code, state and the first-authorisation name
+// and email in the body of a POST.
+func isFormCallbackRoute(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/auth/social/") && strings.HasSuffix(path, "/callback")
+}
+
 // ContentTypeValidator enforces Content-Type header on POST/PUT/PATCH requests.
 // It returns 400 Bad Request if a write-method request is missing or has a
 // non-JSON content type when the body is non-empty.
@@ -57,7 +66,13 @@ func ContentTypeValidator(next http.Handler) http.Handler {
 					return
 				}
 				// OAuth endpoints accept application/x-www-form-urlencoded (RFC 6749)
-				if strings.HasPrefix(r.URL.Path, "/oauth/") || strings.HasPrefix(r.URL.Path, "/api/v1/oauth/") {
+				if isFormCallbackRoute(r.URL.Path) {
+					if !isContentTypeAllowed(ct, "application/x-www-form-urlencoded") {
+						WriteErrorWithRequest(w, r, http.StatusUnsupportedMediaType, "invalid_argument",
+							"Content-Type must be application/x-www-form-urlencoded, got: "+ct)
+						return
+					}
+				} else if strings.HasPrefix(r.URL.Path, "/oauth/") || strings.HasPrefix(r.URL.Path, "/api/v1/oauth/") {
 					if !isContentTypeAllowed(ct, "application/x-www-form-urlencoded", "application/json") {
 						WriteErrorWithRequest(w, r, http.StatusUnsupportedMediaType, "invalid_argument",
 							"Content-Type must be application/x-www-form-urlencoded or application/json, got: "+ct)

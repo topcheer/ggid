@@ -6,7 +6,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -219,7 +218,7 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	// to users who authenticated via the local credential provider.
 	if s.cfg.RequireEmailVerification && result.Provider == authprovider.ProviderLocal &&
 		userInfo != nil && !userInfo.EmailVerified {
-		return uuid.Nil, false, fmt.Errorf("email verification required, please verify your email before logging in")
+		return uuid.Nil, false, fmt.Errorf("%w, please verify your email before logging in", ErrEmailVerificationRequired)
 	}
 
 	// SECURITY: Check password expiration policy (MaxAgeDays).
@@ -558,11 +557,7 @@ func (s *AuthService) ForgotPassword(ctx context.Context, tenantID uuid.UUID, em
 	// 3. Send reset email if email sender is configured
 	slog.Info("ForgotPassword: checking email sender", "sender_nil", s.emailSender == nil)
 	if s.emailSender != nil {
-		baseURL := os.Getenv("CONSOLE_BASE_URL")
-		if baseURL == "" {
-			baseURL = "https://ggid-console.iot2.win"
-		}
-		resetURL := fmt.Sprintf("%s/reset-password?token=%s", baseURL, token)
+		resetURL := fmt.Sprintf("%s/reset-password?token=%s", consoleBaseURL(), token)
 		body := fmt.Sprintf("You requested a password reset.\n\nClick the link below to reset your password:\n%s\n\nIf you didn't request this, ignore this email.", resetURL)
 		// (#315 R130) deliver asynchronously, mirroring the R313 registration
 		// fix: awaiting the SMTP ladder inline made the hit path take
@@ -853,13 +848,6 @@ func (s *AuthService) UpdatePasswordPolicy(minLen *int, reqUpper, reqLower, reqD
 	}
 	s.setPasswordPolicyLocked(policy)
 	return nil
-}
-
-// SendVerificationEmail generates an email verification token (24h TTL) and
-// returns the plaintext token. In production the token is sent via email;
-// in dev mode it is returned for direct use.
-func (s *AuthService) SendVerificationEmail(ctx context.Context, tenantID, userID uuid.UUID, email string) (string, error) {
-	return s.emailService.IssueVerificationToken(ctx, tenantID, userID, email)
 }
 
 // --- Per-Tenant MFA Enforcement ---

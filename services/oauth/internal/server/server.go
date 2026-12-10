@@ -215,6 +215,9 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	// (#591 F1 R31) configurable access-token lifetime - keeps oauth grants
 	// aligned with auth's access_token_ttl instead of a hardcoded 15m fork.
 	oauthSvc.SetAccessTokenTTL(cfg.AccessTokenTTL)
+	// The password grant applies the same email-verification rule as the
+	// auth service's own password login.
+	oauthSvc.SetRequireEmailVerification(cfg.RequireEmailVerification)
 
 	// Inject DB pool for user profile queries (access token claims).
 	if pool != nil {
@@ -476,6 +479,16 @@ func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
 		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
 			"error":             cibaErr.Err,
 			"error_description": cibaErr.Desc,
+		}
+	}
+	// A right password for an account whose email is not verified yet. The
+	// answer names the step, where "authentication failed" would send the
+	// person back to the password box.
+	if errors.Is(err, service.ErrEmailVerificationRequired) {
+		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
+			"error":                       "invalid_grant",
+			"error_description":           "email verification required",
+			"email_verification_required": "true",
 		}
 	}
 	msg := err.Error()
@@ -2143,9 +2156,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
 					return
 				}
-				parsed, perr := url.Parse(uri)
-				if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+				// Web URIs as before; a native app's private-use scheme is admitted
+				// for a public client only (see checkClientRedirectURI).
+				if err := checkClientRedirectURI(uri, clientType == domain.ClientTypePublic); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": err.Error()}})
 					return
 				}
 			}
@@ -2424,14 +2438,33 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many redirect_uris (max 100)"}})
 					return
 				}
+				// The client's type cannot change through this endpoint, so it is
+				// read once, and only when a private-use URI shows up among the new
+				// URIs (see checkClientRedirectURI).
+				var existing *domain.OAuthClient
+				typeResolved := false
+				clientIsPublic := func() bool {
+					if !typeResolved {
+						typeResolved = true
+						existing, _ = oauthSvc.GetClient(ctx, clientID)
+					}
+					return existing != nil && existing.IsPublic()
+				}
 				for _, uri := range *update.RedirectURIs {
 					if len(uri) > 2048 {
 						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
 						return
 					}
-					parsed, perr := url.Parse(uri)
-					if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+					privateUse, err := domain.ValidateRedirectURI(uri)
+					if err == nil && privateUse && !clientIsPublic() {
+						if existing == nil {
+							writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "client not found"}})
+							return
+						}
+						err = errPrivateUsePublicOnly(uri)
+					}
+					if err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": err.Error()}})
 						return
 					}
 				}

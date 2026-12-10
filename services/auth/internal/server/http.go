@@ -88,6 +88,8 @@ type Handler struct {
 	socialUserProvisioner   socialUserProvisioner
 	socialTicketIssuer      socialTicketIssuer
 	socialLegacyTokenIssuer socialLegacyTokenIssuer
+	socialLinkAuthenticator socialLinkAuthenticator
+	socialUserCreator       socialUserProvisioner
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -98,11 +100,7 @@ type Handler struct {
 // bare DEV_MODE only, so a fleet that sets just GGID_ENV=production (or
 // GGID_DEV_MODE) left the magic-link / email-change token logs uncontrolled.
 func devModeEnabled() bool {
-	switch os.Getenv("GGID_ENV") {
-	case "test", "dev":
-		return true
-	}
-	return os.Getenv("DEV_MODE") == "true" || os.Getenv("GGID_DEV_MODE") == "true"
+	return service.DevModeEnabled()
 }
 func New(authSvc *service.AuthService) *Handler {
 	h := &Handler{
@@ -602,6 +600,7 @@ func (h *Handler) registerRoutes() {
 	h.mux.HandleFunc("/api/v1/auth/stats/social-providers", h.handleSocialProvidersStats)
 	// Social login OAuth flow — public (pre-auth) endpoints.
 	h.mux.HandleFunc("/api/v1/auth/social/connectors", h.listSocialConnectors) // must be before /social/
+	h.mux.HandleFunc(socialProvisionPath, h.handleSocialProvision)             // exact path: wins over the /social/ prefix
 	h.mux.HandleFunc("/api/v1/auth/social/", h.handleSocialLogin)
 	h.mux.HandleFunc("/api/v1/auth/anomaly/detect", h.handleAnomalyDetect)
 	h.mux.HandleFunc("/api/v1/auth/brute-force/config", h.handleBruteForceConfig)
@@ -843,6 +842,19 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 				"user_id":              userID,
 				"must_change_password": true,
 				"mfa_required":         false,
+			})
+			return
+		}
+		// The password is right; the account only awaits its verification
+		// link. Say so instead of "invalid credentials", and do not count it
+		// as a failed attempt towards lockout.
+		if stderrors.Is(err, service.ErrEmailVerificationRequired) {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "email_not_verified")
+			}
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "email verification required",
+				"code":  "email_verification_required",
 			})
 			return
 		}
@@ -1089,6 +1101,13 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create user in Identity Service
+	// An account that has to verify its email needs a way to receive the
+	// link. Refuse before anything is created when nothing can deliver it:
+	// an account made now could never be unlocked.
+	if h.authSvc.RequireEmailVerification() && !h.authSvc.EmailDeliveryAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "email delivery is not configured")
+		return
+	}
 	user, err := h.authSvc.IdentityClient().CreateUserFromSocial(r.Context(), tc.TenantID, req.Username, req.Email, req.Username, "local", userID.String(), nil)
 	if err != nil {
 		errStr := strings.ToLower(err.Error())
@@ -1112,7 +1131,18 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	// Audit: user registration
 	h.publishAuditEvent("user.register", "success", tc.TenantID, uuid.Nil)
 
-	writeJSON(w, http.StatusCreated, map[string]string{"user_id": userID.String()})
+	resp := map[string]string{"user_id": userID.String()}
+	if h.authSvc.RequireEmailVerification() {
+		// The account cannot sign in until the link it is mailed is opened.
+		// The mail goes out in the background; the token is issued here, while
+		// the request still lives.
+		if _, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, userID, req.Email); err != nil {
+			log.Printf("register: verification email not sent for %s: %v", userID, err)
+		} else {
+			resp["email_verification_required"] = "true"
+		}
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // --- Logout ---
@@ -2453,6 +2483,8 @@ func (h *Handler) magicLink(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// emailVerify handles POST /api/v1/auth/email/verify {"token": "..."}: the
+// JSON form of opening the verification link.
 func (h *Handler) emailVerify(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2462,26 +2494,12 @@ func (h *Handler) emailVerify(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		// Try query param fallback.
 		body.Token = r.URL.Query().Get("token")
 	}
-	if body.Token == "" {
-		body.Token = r.URL.Query().Get("token")
-	}
-	if body.Token == "" {
-		writeError(w, http.StatusBadRequest, "token is required")
-		return
-	}
-
-	_, _, _, err := h.authSvc.VerifyEmailToken(r.Context(), body.Token)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid or expired verification token")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "verified"})
+	h.finishEmailVerification(w, r, body.Token)
 }
 
 func (h *Handler) emailResend(w http.ResponseWriter, r *http.Request) {
@@ -2489,7 +2507,11 @@ func (h *Handler) emailResend(w http.ResponseWriter, r *http.Request) {
 }
 
 // sendVerification handles POST /api/v1/auth/send-verification and /api/v1/auth/email/resend.
-// Generates a verification token, stores it in Redis (24h TTL), and returns it in dev mode.
+//
+// It mails a new verification link to an account named by its address, its
+// username or its user id. The answer is the same whether or not the account
+// exists and whether or not the mail went out: an unauthenticated caller must
+// learn neither from the response. Both are in the log.
 func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2497,16 +2519,17 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Email  string `json:"email"`
-		UserID string `json:"user_id"`
+		Email    string `json:"email"`
+		UserID   string `json:"user_id"`
+		Username string `json:"username"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if body.Email == "" && body.UserID == "" {
-		writeError(w, http.StatusBadRequest, "email or user_id is required")
+	if body.Email == "" && body.UserID == "" && body.Username == "" {
+		writeError(w, http.StatusBadRequest, "email, username or user_id is required")
 		return
 	}
 
@@ -2516,52 +2539,74 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If only email is provided, look up the user.
-	var userID uuid.UUID
-	if body.UserID != "" {
-		userID, err = uuid.Parse(body.UserID)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid user_id")
-			return
-		}
-	} else {
-		user, err := h.authSvc.LookupUser(r.Context(), tc.TenantID, body.Email)
-		if err != nil || user == nil {
-			// (#355 R167) same silent-err swallow as magic link.
-			if err != nil {
-				slog.Error("verify-email lookup failed", "err", err, "email_hint_len", len(body.Email))
-			}
-			// Don't reveal whether email exists.
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "sent",
-				"message": "If the email exists, a verification link has been sent.",
-			})
-			return
-		}
-		userID = user.ID
-		if body.Email == "" {
-			body.Email = user.Email
-		}
+	sent := func() {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "sent",
+			"message": "If the email exists, a verification link has been sent.",
+		})
 	}
 
-	token, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, userID, body.Email)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to send verification email")
+	// Checked before the lookup, so that the answer does not depend on it.
+	if !h.authSvc.EmailDeliveryAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "email delivery is not configured")
+		return
+	}
+	// The bound is per identifier: the address, the username the hosted
+	// login page sends for what was typed into its username box, or the
+	// account - whichever of them selects where the link goes. The request
+	// is valid only with at least one of the three, so the key is never empty.
+	identifier := body.UserID
+	if identifier == "" {
+		identifier = body.Email
+	}
+	if identifier == "" {
+		identifier = body.Username
+	}
+	if err := h.authSvc.CheckEmailVerificationLimit(r.Context(), tc.TenantID, identifier, clientIP(r)); err != nil {
+		writeError(w, http.StatusTooManyRequests, "too many verification requests")
 		return
 	}
 
-	// Don't reveal whether email exists. Log token only in DEV_MODE.
-	if devModeEnabled() {
-		log.Printf("[DEV] verification token for %s: %s", body.Email, token)
+	// The link goes to the account's own address. An address given by the
+	// caller is honoured only when it is that address, so a link meant for
+	// one person is never mailed to somebody else. A username names the
+	// account and has no such reading: whatever address it belongs to is
+	// where the link was going anyway.
+	var user *service.UserInfo
+	if body.UserID != "" {
+		userID, perr := uuid.Parse(body.UserID)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		user, err = h.authSvc.IdentityClient().GetUserByID(r.Context(), tc.TenantID, userID)
+		if err != nil {
+			slog.Error("send verification: user lookup failed", "err", err)
+		}
+	} else {
+		identifier := body.Email
+		if identifier == "" {
+			identifier = body.Username
+		}
+		user, err = h.authSvc.LookupUser(r.Context(), tc.TenantID, identifier)
+		if err != nil {
+			slog.Error("send verification: lookup failed", "err", err, "identifier_len", len(identifier))
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "sent",
-		"message": "If the email exists, a verification link has been sent.",
-	})
+	if user == nil || user.ID == uuid.Nil || user.Email == "" ||
+		(body.Email != "" && !strings.EqualFold(body.Email, user.Email)) {
+		sent()
+		return
+	}
+
+	if _, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, user.ID, user.Email); err != nil {
+		slog.Error("send verification: could not send", "tenant_id", tc.TenantID, "error", err)
+	}
+	sent()
 }
 
-// verifyEmail handles GET /api/v1/auth/verify-email?token=xxx.
-// Also supports POST with JSON body for API clients.
+// verifyEmail handles GET /api/v1/auth/verify-email?token=... - the link in
+// the mail - and the same by POST with a JSON body for API clients.
 func (h *Handler) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2573,23 +2618,12 @@ func (h *Handler) verifyEmail(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token string `json:"token"`
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
 			token = body.Token
 		}
 	}
-	if token == "" {
-		writeError(w, http.StatusBadRequest, "token is required")
-		return
-	}
-
-	_, _, _, err := h.authSvc.VerifyEmailToken(r.Context(), token)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid or expired verification token")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "verified"})
+	h.finishEmailVerification(w, r, token)
 }
 
 // --- Helpers ---

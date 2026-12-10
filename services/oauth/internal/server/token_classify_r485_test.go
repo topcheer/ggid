@@ -28,6 +28,9 @@ func TestClassifyTokenError_R485(t *testing.T) {
 		// console/SDK payload contract (login/page.tsx checks the literal)
 		{"mfa_required typed", pkgerros.New(pkgerros.ErrUnauthenticated, "mfa_required"),
 			tokenErrBusiness, http.StatusBadRequest, "mfa_required"},
+		// a right password for an unverified email names the next step
+		{"email verification required", service.ErrEmailVerificationRequired,
+			tokenErrBusiness, http.StatusBadRequest, "invalid_grant"},
 		{"bad credentials typed", pkgerros.Unauthenticated("invalid credentials"),
 			tokenErrBusiness, http.StatusBadRequest, "invalid_grant"},
 		{"client auth wording", fmt.Errorf("client authentication failed"),
@@ -62,5 +65,16 @@ func TestClassifyTokenError_R485(t *testing.T) {
 			t.Errorf("%s: got kind=%d status=%d code=%q, want kind=%d status=%d code=%q",
 				tc.name, kind, status, body["error"], tc.wantKind, tc.wantStatus, tc.wantCode)
 		}
+	}
+}
+
+// The verification answer carries the field a client can act on, under the
+// name the registration response already uses.
+func TestClassifyTokenError_EmailVerificationRequired(t *testing.T) {
+	_, status, body := classifyTokenError(service.ErrEmailVerificationRequired)
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" ||
+		body["error_description"] != "email verification required" ||
+		body["email_verification_required"] != "true" {
+		t.Fatalf("got status=%d body=%v", status, body)
 	}
 }

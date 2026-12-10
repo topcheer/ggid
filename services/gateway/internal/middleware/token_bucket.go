@@ -151,6 +151,30 @@ const SelfRegisterPath = "/api/v1/identity/tenants/self-register"
 // 10/min the legacy RateLimitConfig.TokenLimit documented (#s2-3).
 const OAuthTokenPath = "/oauth/token"
 
+// UserRegisterPath is the anonymous user registration endpoint of the auth
+// service: one account per request. It sat only in the general anonymous
+// bucket, whose sustained rate is right for an API and lets one address
+// create accounts by the hundred per minute.
+const UserRegisterPath = "/api/v1/auth/register"
+
+// userRegisterRouteLimit returns the per-IP budget for UserRegisterPath: 60
+// per hour by default (60 burst, then one a minute), tunable with
+// GATEWAY_REGISTER_RATE_PER_HOUR (0 disables the override). Mobile clients
+// often sit behind carrier-grade NAT, where thousands of people share one
+// address, so the budget is not set as tight as tenant self-registration's.
+func userRegisterRouteLimit() (BucketTierConfig, bool) {
+	n := 60.0
+	if v := os.Getenv("GATEWAY_REGISTER_RATE_PER_HOUR"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			n = f
+		}
+	}
+	if n <= 0 {
+		return BucketTierConfig{}, false
+	}
+	return BucketTierConfig{MaxTokens: n, RefillPerSec: n / 3600}, true
+}
+
 // oauthTokenRouteLimit returns the per-IP budget for OAuthTokenPath: 30 per
 // minute by default (30 burst, refill 0.5/s), tunable with
 // GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE (0 disables the override). The budget
@@ -238,6 +262,10 @@ func DefaultBucketRateLimitConfig() *BucketRateLimitConfig {
 	// the token endpoint.
 	if ov, ok := oauthTokenRouteLimit(); ok {
 		cfg.RouteOverrides[OAuthTokenPath] = ov
+	}
+	// User registration, the same mechanism.
+	if ov, ok := userRegisterRouteLimit(); ok {
+		cfg.RouteOverrides[UserRegisterPath] = ov
 	}
 
 	return cfg

@@ -191,7 +191,17 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// Admin scopes (platform:*, tenant:*) come from the user's DB role keys,
 	// not from the refresh request - prevents scope escalation.
 	// RFC 6749 §6: requested scope must not include any scope not originally granted.
-	safeScopes := FilterSafeScopes(req.Scope)
+	requested := req.Scope
+	// RFC 6749 §6: a request without a scope parameter is for the scope that
+	// was originally granted. Read as "no scope" - what this did - the new
+	// access token carried none, `openid` was gone so no ID token was issued
+	// (§12), and the empty list was stored on the rotated token: a single
+	// such refresh (the SDK sends no scope) and the grant never got its
+	// scopes back.
+	if len(requested) == 0 {
+		requested = record.Scope
+	}
+	safeScopes := FilterSafeScopes(requested)
 	// Narrow to scopes that were in the original authorization (record.Scope).
 	if len(record.Scope) > 0 {
 		recordScopeSet := make(map[string]bool, len(record.Scope))

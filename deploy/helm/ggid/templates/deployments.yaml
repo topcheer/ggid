@@ -144,6 +144,27 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- /* Email verification is one switch for two services: the auth
+                 service's password sign-in and the OAuth service's password grant
+                 have to refuse an unverified email together, or the other route
+                 stays open. */}}
+            {{- if and (index (default dict $.Values.emailVerification) "required") (or (eq $name "auth") (eq $name "oauth")) }}
+            - name: {{ if eq $name "oauth" }}OAUTH_REQUIRE_EMAIL_VERIFICATION{{ else }}AUTH_REQUIRE_EMAIL_VERIFICATION{{ end }}
+              value: "true"
+            {{- end }}
+            {{- /* `env` above renders plain `value:` entries only. A credential that
+                 must come from a Secret had to be patched into the live
+                 Deployment after `helm upgrade`, and the next upgrade then
+                 dropped it silently. `secretEnv` renders a secretKeyRef for a
+                 Secret the operator creates out of band (this chart does not
+                 create it), so the reference survives upgrades. */}}
+            {{- range $e := ($svc.secretEnv | default list) }}
+            - name: {{ $e.name | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $e.secretRef.name | quote }}
+                  key: {{ $e.secretRef.key | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

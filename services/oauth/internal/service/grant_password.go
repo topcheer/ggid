@@ -31,6 +31,12 @@ import (
 // Internal instead of masquerading as a bad code.
 var errInvalidBackupCode = stderrors.New("invalid backup code")
 
+// ErrEmailVerificationRequired is returned by PasswordGrant when the password
+// was right but the account's email is not verified and the deployment
+// requires it (conf.Config.RequireEmailVerification). The token endpoint
+// answers with an invalid_grant that carries email_verification_required.
+var ErrEmailVerificationRequired = errors.New(errors.ErrUnauthenticated, "email_verification_required")
+
 func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequest) (*TokenResponse, error) {
 	if req.Username == "" || req.Password == "" {
 		return nil, errors.New(errors.ErrInvalidArgument, "username and password are required")
@@ -65,14 +71,15 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 	if s.pool != nil {
 		var dbUserID uuid.UUID
 		var credHash string
+		var emailVerified bool
 		err := s.pool.QueryRow(ctx, `
-			SELECT u.id, c.secret
+			SELECT u.id, c.secret, u.email_verified
 			FROM users u
 			JOIN credentials c ON c.user_id = u.id AND c.type = 'password'
 			WHERE u.username = $1 AND u.tenant_id = $2 AND u.status = 'active'
 			  AND c.enabled = true
 			  AND (c.locked_until IS NULL OR c.locked_until < NOW())`,
-			req.Username, req.TenantID).Scan(&dbUserID, &credHash)
+			req.Username, req.TenantID).Scan(&dbUserID, &credHash, &emailVerified)
 		if err != nil {
 			return nil, errors.Unauthenticated("invalid credentials")
 		}
@@ -106,6 +113,16 @@ func (s *OAuthService) PasswordGrant(ctx context.Context, req *PasswordGrantRequ
 			WHERE user_id = $1 AND tenant_id = $2 AND type = 'password'`,
 			dbUserID, req.TenantID); rerr != nil {
 			slog.Warn("oauth lockout reset failed", "user_id", dbUserID, "tenant_id", req.TenantID, "error", rerr)
+		}
+
+		// A right password is not enough when the deployment requires a
+		// verified email: the mailed link must have been opened first. This
+		// comes after the password check on purpose, so somebody who does not
+		// know it learns nothing about the account. It is the flag the auth
+		// service enforces on its own password login, and it reads the same
+		// users.email_verified that opening the link sets.
+		if s.requireEmailVerification && !emailVerified {
+			return nil, ErrEmailVerificationRequired
 		}
 		userID = dbUserID
 	} else {
