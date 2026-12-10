@@ -1773,10 +1773,13 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"disabled": true})
 }
 
-// handleAccountDeletion implements GDPR Article 17 — Right to Erasure.
+// handleAccountDeletion lets a signed-in user delete their own account.
 // POST /api/v1/auth/account/delete
 // Body: {"password": "...", "confirm": "DELETE"}
-// Soft-deletes the user, revokes all sessions, disables credentials.
+// Revokes every outstanding access and refresh token, revokes all sessions,
+// disables the credentials and soft-deletes the user. The soft delete is the
+// final state: no job purges or anonymizes the row afterwards, so the
+// account can no longer sign in but its profile fields are retained.
 // accountDeletionSQL holds the statements of handleAccountDeletion. They are
 // named so that a test can check every column they reference against the
 // schema the migrations create: two of them named columns that do not exist
@@ -1865,6 +1868,23 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Outstanding tokens must die with the account, and they must die BEFORE
+	// it is deleted. The statements below only touch PostgreSQL; the gateway
+	// enforces nothing but the Redis JTI blocklist and the per-user
+	// revoked-before watermark (it never reads the sessions table), so a
+	// deleted account's access token kept opening authenticated routes until
+	// it expired: 15 minutes for the password and authorization-code grants,
+	// an hour for the device grant (seen on the production deployment,
+	// 2026-12-10: GET /api/v1/auth/me answered 200 after the deletion).
+	// revokeTokensOnAccountDeletion writes both layers. It runs first and
+	// fails closed: once the row is soft-deleted the password no longer
+	// verifies, so a client asked to retry afterwards could only get 401.
+	if err := h.revokeTokensOnAccountDeletion(r.Context(), userID, tenantIDStr); err != nil {
+		slog.Error("Account deletion: token revocation failed - nothing deleted", "user_id", userID, "error", err)
+		writeInternalError(w, "account deletion", err)
+		return
+	}
+
 	// Soft-delete user (tenant-scoped)
 	if h.pool != nil {
 		_, err := h.pool.Exec(r.Context(),
@@ -1947,6 +1967,31 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		"deleted": true,
 		"message": "Account scheduled for deletion. All sessions revoked.",
 	})
+}
+
+// revokeTokensOnAccountDeletion revokes every token of the user who is about
+// to delete their account: the JTIs of their active sessions go to the Redis
+// blocklist and a per-user revoked-before watermark makes the gateway reject
+// every token issued up to now, including the ones no session links to (the
+// authorization-code and device grants). A revocation that fails as a whole
+// is returned: the caller must not report an account deleted while its
+// tokens still open authenticated routes.
+func (h *Handler) revokeTokensOnAccountDeletion(ctx context.Context, userID, tenantID string) error {
+	if h.revocationMgr == nil {
+		return nil
+	}
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return fmt.Errorf("parse user id: %w", err)
+	}
+	tenantUUID, err := uuid.Parse(tenantID)
+	if err != nil {
+		return fmt.Errorf("parse tenant id: %w", err)
+	}
+	if _, err := h.revocationMgr.RevokeUser(ctx, tenantUUID, userUUID, "account_deletion"); err != nil {
+		return fmt.Errorf("revoke tokens: %w", err)
+	}
+	return nil
 }
 
 // --- Password Policy ---

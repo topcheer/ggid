@@ -2016,6 +2016,10 @@ type DeviceAuthorizationRequest struct {
 	ClientID string
 	Scope    []string
 	Issuer   string
+	// ClientIP is the address the request came from, as vouched for by the
+	// gateway (X-Real-IP); empty when unknown. It keys the per-source limit
+	// and is kept on the entry for that count only.
+	ClientIP string
 }
 
 // DeviceAuthorizationResponse is the RFC 8628 §3.2 response.
@@ -2023,8 +2027,12 @@ type DeviceAuthorizationResponse struct {
 	DeviceCode      string `json:"device_code"`
 	UserCode        string `json:"user_code"`
 	VerificationURI string `json:"verification_uri"`
-	ExpiresIn       int    `json:"expires_in"`
-	Interval        int    `json:"interval"`
+	// VerificationURIComplete is the verification URI with the user_code
+	// filled in, on the tenant the code belongs to. Empty only when the
+	// request carries no tenant.
+	VerificationURIComplete string `json:"verification_uri_complete,omitempty"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
 }
 
 // DeviceCodeInfo is the internal representation of a pending device code.
@@ -2033,6 +2041,7 @@ type DeviceCodeInfo struct {
 	UserCode   string
 	ClientID   string
 	TenantID   uuid.UUID
+	ClientIP   string     // source address, kept for the per-source limit
 	UserID     *uuid.UUID // set when user authorizes
 	Scope      []string
 	Status     string // "pending", "approved", "denied", "expired"

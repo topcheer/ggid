@@ -73,6 +73,15 @@ var publicPaths = []string{
 	"/api/v1/oauth/revoke",
 	"/api/v1/oauth/introspect",
 	"/api/v1/oauth/device",
+	// RFC 8628 device authorization, anonymous by definition: the device has
+	// no credentials yet. Only the request is public - /device/approve and
+	// /device/verify, which turn a pending code into a token, stay behind
+	// the JWT. Until r263 only the first of the three names the OAuth service
+	// answers was listed, so the name the discovery document advertises and
+	// the RFC name the CLI posts to both answered 401 and no device could
+	// start the flow.
+	"/api/v1/oauth/device_authorization",
+	"/api/v1/oauth/device_authorize",
 	"/api/v1/oauth/register",
 	"/api/v1/oauth/backchannel",
 	"/api/v1/oauth/userinfo",
