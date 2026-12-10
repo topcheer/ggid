@@ -148,3 +148,73 @@ func TestTenantBucketLimiter_RouteOverride_EnvTunable(t *testing.T) {
 		t.Fatalf("want 20/h bucket, got %+v enabled=%v", ov, ok)
 	}
 }
+
+// User registration is bounded per client address on its own bucket: one
+// account per request, anonymously. The general bucket allows hundreds a
+// minute; this one allows a burst and then a trickle.
+func TestTenantBucketLimiter_UserRegisterRouteOverride(t *testing.T) {
+	limiter := NewTenantBucketLimiter(&BucketRateLimitConfig{
+		DefaultMaxTokens:    1000, // generic bucket effectively unlimited
+		DefaultRefillPerSec: 1000,
+		RouteOverrides: map[string]BucketTierConfig{
+			UserRegisterPath: {MaxTokens: 3, RefillPerSec: 0.0001},
+		},
+	})
+	handler := limiter.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	call := func(path, ip string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.RemoteAddr = ip + ":1234"
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	const ip = "203.0.113.30"
+	for i := 0; i < 3; i++ {
+		if rr := call(UserRegisterPath, ip); rr.Code != http.StatusCreated {
+			t.Fatalf("registration %d: want 201, got %d", i+1, rr.Code)
+		}
+	}
+	rr := call(UserRegisterPath, ip)
+	if rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
+		t.Fatalf("fourth registration from one address: got %d (Retry-After %q), want 429 with Retry-After", rr.Code, rr.Header().Get("Retry-After"))
+	}
+	// Another address has its own budget, and other routes are unaffected.
+	if rr := call(UserRegisterPath, "198.51.100.7"); rr.Code != http.StatusCreated {
+		t.Fatalf("other address: want 201, got %d", rr.Code)
+	}
+	if rr := call("/api/v1/auth/verify", ip); rr.Code != http.StatusCreated {
+		t.Fatalf("login from the limited address: want 201, got %d", rr.Code)
+	}
+}
+
+func TestTenantBucketLimiter_UserRegisterRouteOverride_DefaultsAndKnob(t *testing.T) {
+	for _, env := range []string{"GATEWAY_REGISTER_RATE_PER_HOUR", "GATEWAY_RATE_LIMIT_TOKENS"} {
+		t.Setenv(env, "")
+	}
+	def := DefaultBucketRateLimitConfig()
+	ov, ok := def.RouteOverrides[UserRegisterPath]
+	if !ok || ov.MaxTokens != 60 || ov.RefillPerSec != 60.0/3600 {
+		t.Fatalf("default budget for %s = %+v enabled=%v, want 60 per hour", UserRegisterPath, ov, ok)
+	}
+	// Loosening the general limit must not loosen this one.
+	t.Setenv("GATEWAY_RATE_LIMIT_TOKENS", "100000")
+	if ov := DefaultBucketRateLimitConfig().RouteOverrides[UserRegisterPath]; ov.MaxTokens != 60 {
+		t.Fatalf("the general knob leaked into the registration budget: %+v", ov)
+	}
+
+	t.Setenv("GATEWAY_REGISTER_RATE_PER_HOUR", "0")
+	if ov, ok := userRegisterRouteLimit(); ok {
+		t.Fatalf("rate 0 must disable the override, got %+v", ov)
+	}
+	t.Setenv("GATEWAY_REGISTER_RATE_PER_HOUR", "200")
+	if ov, ok := userRegisterRouteLimit(); !ok || ov.MaxTokens != 200 || ov.RefillPerSec != 200.0/3600 {
+		t.Fatalf("want a 200/hour budget, got %+v enabled=%v", ov, ok)
+	}
+	t.Setenv("GATEWAY_REGISTER_RATE_PER_HOUR", "not-a-number")
+	if ov, ok := userRegisterRouteLimit(); !ok || ov.MaxTokens != 60 {
+		t.Fatalf("an unparsable value must fall back to 60, got %+v enabled=%v", ov, ok)
+	}
+}

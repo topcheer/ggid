@@ -53,8 +53,104 @@ final class SessionManagementTests: XCTestCase {
             "grant_type": "refresh_token",
             "refresh_token": "refresh-1",
             "client_id": "gcid_test",
+            // The scopes the session was granted (see makeSession).
+            "scope": "openid profile offline_access",
         ])
         XCTAssertNil(request.headers["Authorization"])
+    }
+
+    // MARK: - the ID token's own lifetime
+
+    private func storedSession(idTokenExpiresIn seconds: TimeInterval) -> Session {
+        makeSession(expiresIn: 3600, refresh: "refresh-1", idToken: fakeIDToken(expiresIn: seconds))
+    }
+
+    // The access token is good for an hour; the ID token is dead. A relying
+    // party that validates it refuses the session, so it is refreshed.
+    func testExpiredIDTokenIsRefreshedWhileTheAccessTokenIsStillValid() async throws {
+        let fresh = fakeIDToken(expiresIn: 3600)
+        let (client, transport, store) = try makeStoredClient(
+            session: storedSession(idTokenExpiresIn: -60),
+            responses: [tokenResponse(access: "access-2", refresh: "refresh-2", idToken: fresh, expiresIn: 900)]
+        )
+
+        let session = try await client.validSession()
+
+        XCTAssertEqual(session.accessToken, "access-2")
+        XCTAssertEqual(session.idToken, fresh)
+        XCTAssertEqual(store.loadSession()?.idToken, fresh)
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testIDTokenInsideTheRefreshWindowIsRefreshed() async throws {
+        let (client, transport, _) = try makeStoredClient(
+            session: storedSession(idTokenExpiresIn: 30),
+            responses: [tokenResponse(access: "access-2")]
+        )
+        _ = try await client.validSession()
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testFreshIDTokenNeedsNoRequest() async throws {
+        let stored = storedSession(idTokenExpiresIn: 3600)
+        let (client, transport, _) = try makeStoredClient(session: stored)
+        let session = try await client.validSession()
+        XCTAssertEqual(session, stored)
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    // Sessions without an ID token (social hand-off, password grant) are
+    // judged by the access token, as before.
+    func testSessionWithoutIDTokenIsJudgedByTheAccessTokenAlone() async throws {
+        let (client, transport, _) = try makeStoredClient(session: makeSession(expiresIn: 3600))
+        _ = try await client.validSession()
+        XCTAssertTrue(transport.requests.isEmpty)
+
+        let (client2, transport2, _) = try makeStoredClient(
+            session: makeSession(expiresIn: 30),
+            responses: [tokenResponse(access: "access-2", idToken: nil)]
+        )
+        let session = try await client2.validSession()
+        XCTAssertEqual(session.accessToken, "access-2")
+        XCTAssertEqual(transport2.requests.count, 1)
+    }
+
+    // No refresh token: nothing can mint a fresh ID token, so the session is
+    // over rather than handed back with an ID token nobody will accept.
+    func testExpiredIDTokenWithoutRefreshTokenEndsTheSession() async throws {
+        let dead = Session(
+            accessToken: "a", refreshToken: nil, idToken: fakeIDToken(expiresIn: -1),
+            expiresAt: Date().addingTimeInterval(3600), scope: nil,
+            clientID: "gcid_test", tenantID: "11111111-1111-1111-1111-111111111111"
+        )
+        let (client, transport, store) = try makeStoredClient(session: dead)
+        await assertThrows({ try await client.validSession() }) { $0 == .sessionExpired }
+        XCTAssertNil(store.loadSession())
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    // The refresh names the scopes the session was granted, and the
+    // configured ones for a session that recorded none: a server that reads
+    // a scope-less refresh as "no scope" issues no ID token then.
+    func testRefreshNamesTheGrantedScope() async throws {
+        let (client, transport, _) = try makeStoredClient(
+            session: makeSession(expiresIn: 30),
+            responses: [tokenResponse(access: "access-2")]
+        )
+        _ = try await client.validSession()
+        XCTAssertEqual(formBody(transport.requests[0])["scope"], "openid profile offline_access")
+
+        let unscoped = Session(
+            accessToken: "a", refreshToken: "refresh-1", idToken: nil,
+            expiresAt: Date().addingTimeInterval(30), scope: nil,
+            clientID: "gcid_test", tenantID: "11111111-1111-1111-1111-111111111111"
+        )
+        let (client2, transport2, _) = try makeStoredClient(
+            session: unscoped,
+            responses: [tokenResponse(access: "access-2")]
+        )
+        _ = try await client2.validSession()
+        XCTAssertEqual(formBody(transport2.requests[0])["scope"], makeConfig().scopeString)
     }
 
     func testRefreshKeepsTheRefreshTokenWhenTheServerDoesNotRotate() async throws {

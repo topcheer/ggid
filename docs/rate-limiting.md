@@ -18,7 +18,32 @@ GGID enforces rate limiting at multiple layers:
 
 ## Gateway Rate Limits
 
-### Default Limits
+### Enforced Limits
+
+The gateway runs a token bucket per client address (one bucket per tenant and
+address). Three anonymous endpoints have a dedicated budget instead of the
+general one:
+
+| Endpoint | Burst | Then one request per | Tuning (0 removes the dedicated budget) |
+|----------|------:|----------------------|------------------------------------------|
+| `POST /api/v1/auth/register` (user registration) | 60 per hour | minute | `GATEWAY_REGISTER_RATE_PER_HOUR` |
+| `POST /api/v1/identity/tenants/self-register` | 5 per hour | 12 minutes | `GATEWAY_SELF_REGISTER_RATE_PER_HOUR` |
+| `POST /oauth/token` | 30 per minute | 2 seconds | `GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE` |
+
+Every other path draws from the general bucket (`GATEWAY_RATE_LIMIT_TOKENS`,
+`GATEWAY_RATE_LIMIT_REFILL`). The three dedicated budgets do not change with
+the general settings.
+
+The registration budget is per address, not per tenant: mobile clients often
+sit behind carrier-grade NAT, where thousands of people share one address.
+
+### Legacy Reference (Not Enforced)
+
+The table below and the fixed-window algorithm that follows describe the
+limiter in `services/gateway/internal/middleware/ratelimit.go`. It is not wired
+into the gateway, and no service reads `GATEWAY_RATE_LIMIT_LOGIN`,
+`GATEWAY_RATE_LIMIT_REGISTER`, `GATEWAY_RATE_LIMIT_API` or
+`GATEWAY_RATE_LIMIT_WINDOW`. It is kept as a reference only.
 
 | Endpoint Pattern | Limit | Window | Scope |
 |------------------|-------|--------|-------|
@@ -139,6 +164,14 @@ If Redis-backed limiting is unavailable, configure the load balancer with sticky
 ## Configuration
 
 ### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GATEWAY_REGISTER_RATE_PER_HOUR` | `60` | User registrations per client address per hour; `0` removes the dedicated budget |
+| `GATEWAY_SELF_REGISTER_RATE_PER_HOUR` | `5` | Tenant self-registrations per client address per hour |
+| `GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE` | `30` | Token-endpoint requests per client address per minute |
+
+The following belong to the legacy limiter above and are read by no service:
 
 | Variable | Default | Description |
 |----------|---------|-------------|

@@ -253,8 +253,8 @@ print(session.refreshToken != nil)     // true: it refreshes like any other sess
 | `verifyMFA(_:code:) -> SignInResult` | the sign-in endpoint again, with `mfa_code` | TOTP / email / backup codes |
 | `approveConsent(_:) -> Session` | `GET consent.consentURL` (the server records the approval and redirects with the code), then the token exchange | |
 | `signUp(username:email:password:) -> String` | `POST /api/v1/auth/register` | returns the user id; self-service only |
-| `validSession() -> Session` | refresh when < 60 s left | single-flight across concurrent callers |
-| `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` | always rotates; old token becomes invalid |
+| `validSession() -> Session` | refresh when < 60 s left on the access token, or on the ID token when the session has one | single-flight across concurrent callers |
+| `refresh() -> Session` | `POST /oauth/token` `grant_type=refresh_token` (+ `scope`: the ones the session was granted) | always rotates; old token becomes invalid |
 | `userProfile() -> UserProfile` | `GET /api/v1/oauth/userinfo`; `GET /api/v1/auth/me` when that rejects the token | |
 | `signOut() -> SignOutReport` | `POST /oauth/revoke` (refresh, then access) | never throws; the report says what the server revoked - `refreshTokenRevoked == false` on a deployment without the server fix below |
 | `currentSession() -> Session?` / `clearSession()` | local | |
@@ -401,6 +401,29 @@ Not exercised on the deployment: a complete Google sign-in with a real
 Google account, i.e. the landing on the client's registered redirect URI and
 the session with its refresh token. That half is covered by the service's
 handler tests with a scripted provider.
+
+#### The ID token after a refresh (fixed in r265, 2026-12-11)
+
+An app whose backend goes by the ID token saw its requests refused about an
+hour after sign-in - `ID token ... token is expired` - although the access
+token went on refreshing. Two defects, one on each side:
+
+- **Server (`services/oauth/internal/service/grant_refresh.go`).** A refresh
+  request without a `scope` parameter was read as "no scope". The refreshed
+  access token carried none, `openid` had left the grant so no ID token was
+  issued (OIDC Core §12), and the rotated refresh token remembered the empty
+  list. The ID token from the sign-in was all the session had, and it lives
+  one hour. RFC 6749 §6: an omitted scope is the scope originally granted.
+  The server reads it that way from r265 on.
+- **SDK.** `validSession()` and `refresh()` look at the ID token's own `exp`
+  as well as at the access token's, and the refresh request names the scopes
+  the session was granted, so `openid` is asked for by name.
+
+An app on this SDK recovers at the next refresh even against a server that
+still has the old reading, because the request names the scopes. An app on an
+older build needs the server fix, and for sessions that were already refreshed
+under the old reading a new sign-in as well; every session started after the
+rollout keeps a fresh ID token for as long as it refreshes.
 
 ## Limitations
 

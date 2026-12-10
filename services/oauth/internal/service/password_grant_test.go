@@ -28,19 +28,27 @@ func (r fakeRow) Scan(dest ...any) error { return r.scanFn(dest...) }
 type fakePool struct {
 	userID   uuid.UUID
 	credHash string
+	// emailVerified is what the users row says. The password grant reads it
+	// only when the deployment requires a verified email.
+	emailVerified bool
 }
 
 func (p *fakePool) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	switch {
 	case strings.Contains(sql, "FROM users") && strings.Contains(sql, "username"):
 		return fakeRow{scanFn: func(dest ...any) error {
-			// Combined query: SELECT u.id, c.secret (2 dest values)
-			if len(dest) == 2 {
+			// Combined query: SELECT u.id, c.secret, u.email_verified
+			if len(dest) >= 2 {
 				if idp, ok := dest[0].(*uuid.UUID); ok {
 					*idp = p.userID
 				}
 				if sp, ok := dest[1].(*string); ok {
 					*sp = p.credHash
+				}
+				if len(dest) >= 3 {
+					if ev, ok := dest[2].(*bool); ok {
+						*ev = p.emailVerified
+					}
 				}
 				return nil
 			}
@@ -168,6 +176,98 @@ func TestPasswordGrant_OfflineAccessIssuesRefreshToken(t *testing.T) {
 	}
 	if rec.ClientID != client.ID || rec.UserID != userID {
 		t.Errorf("record binding wrong: client=%v user=%v", rec.ClientID, rec.UserID)
+	}
+}
+
+// passwordGrantFixture is the smallest PasswordGrant setup: a client allowed
+// the grant, and a pool holding one right password for an account whose
+// email is or is not verified.
+func passwordGrantFixture(t *testing.T, emailVerified bool) *OAuthService {
+	t.Helper()
+	svc, clientRepo, _, _ := newTestOAuthService()
+	hash, err := pkgcrypto.HashPassword("correct-pass-123")
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	svc.SetPool(&fakePool{userID: uuid.New(), credHash: hash, emailVerified: emailVerified})
+	_ = clientRepo.CreateClient(context.Background(), &domain.OAuthClient{
+		ID:         uuid.New(),
+		TenantID:   testTenantID,
+		ClientID:   "ggid-console",
+		Name:       "Console",
+		Type:       domain.ClientTypePublic,
+		GrantTypes: []string{"password", "authorization_code", "refresh_token"},
+		Enabled:    true,
+	})
+	return svc
+}
+
+func fixturePasswordGrant(svc *OAuthService, password string) (*TokenResponse, error) {
+	return svc.PasswordGrant(context.Background(), &PasswordGrantRequest{
+		TenantID: testTenantID,
+		Username: "admin",
+		Password: password,
+		ClientID: "ggid-console",
+		Scope:    []string{"openid", "profile", "email", "offline_access"},
+	})
+}
+
+// With the deployment requiring a verified email, a right password for an
+// account whose link was never opened gets no token. The password grant is a
+// password login, and the auth service refuses that same account.
+func TestPasswordGrant_UnverifiedEmailRefusedWhenRequired(t *testing.T) {
+	svc := passwordGrantFixture(t, false)
+	svc.SetRequireEmailVerification(true)
+
+	resp, err := fixturePasswordGrant(svc, "correct-pass-123")
+	if !errors.Is(err, ErrEmailVerificationRequired) {
+		t.Fatalf("err = %v, want ErrEmailVerificationRequired", err)
+	}
+	if resp != nil {
+		t.Fatal("expected no token response")
+	}
+}
+
+// Opening the link is what lets the same account through.
+func TestPasswordGrant_VerifiedEmailPassesWhenRequired(t *testing.T) {
+	svc := passwordGrantFixture(t, true)
+	svc.SetRequireEmailVerification(true)
+
+	resp, err := fixturePasswordGrant(svc, "correct-pass-123")
+	if err != nil {
+		t.Fatalf("PasswordGrant: %v", err)
+	}
+	if resp.AccessToken == "" {
+		t.Error("expected access token")
+	}
+}
+
+// The switch off, which is the default, leaves the grant as it was.
+func TestPasswordGrant_UnverifiedEmailPassesWhenNotRequired(t *testing.T) {
+	svc := passwordGrantFixture(t, false)
+
+	resp, err := fixturePasswordGrant(svc, "correct-pass-123")
+	if err != nil {
+		t.Fatalf("PasswordGrant: %v", err)
+	}
+	if resp.AccessToken == "" {
+		t.Error("expected access token")
+	}
+}
+
+// A wrong password still answers "invalid credentials" and nothing about
+// verification: the check sits after the password on purpose, so somebody
+// who does not know it learns nothing about the account.
+func TestPasswordGrant_WrongPasswordIsNotAVerificationAnswer(t *testing.T) {
+	svc := passwordGrantFixture(t, false)
+	svc.SetRequireEmailVerification(true)
+
+	_, err := fixturePasswordGrant(svc, "wrong-pass-456")
+	if err == nil || errors.Is(err, ErrEmailVerificationRequired) {
+		t.Fatalf("err = %v, want invalid credentials", err)
+	}
+	if !strings.Contains(err.Error(), "invalid credentials") {
+		t.Errorf("err = %q, want invalid credentials", err)
 	}
 }
 

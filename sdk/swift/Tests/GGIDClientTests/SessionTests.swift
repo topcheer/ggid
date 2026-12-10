@@ -19,6 +19,38 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(exact.isExpired(at: now.addingTimeInterval(-1)))
     }
 
+    // The ID token has a lifetime of its own; it can be dead while the
+    // access token is not.
+    func testIDTokenExpiryBoundaries() {
+        let now = Date()
+        func session(_ idToken: String?) -> Session {
+            Session(accessToken: "a", refreshToken: nil, idToken: idToken,
+                    expiresAt: now.addingTimeInterval(3600), scope: nil, clientID: "c", tenantID: "t")
+        }
+
+        // Without an ID token, or with one whose exp cannot be read, the
+        // access token decides alone.
+        let unreadable: [String?] = [nil, "not-a-jwt", fakeJWT(payload: ["sub": "u"])]
+        for token in unreadable {
+            let s = session(token)
+            XCTAssertFalse(s.isIDTokenExpired, "\(String(describing: token))")
+            XCTAssertFalse(s.isIDTokenExpiring(within: 600, now: now), "\(String(describing: token))")
+        }
+
+        let live = session(fakeIDToken(expiresIn: 300))
+        XCTAssertFalse(live.isIDTokenExpired)
+        XCTAssertFalse(live.isIDTokenExpiring(now: now))
+        XCTAssertTrue(live.isIDTokenExpiring(within: 600, now: now))
+
+        let almost = session(fakeIDToken(expiresIn: 30))
+        XCTAssertTrue(almost.isIDTokenExpiring(now: now))
+        XCTAssertFalse(almost.isIDTokenExpired)
+
+        let dead = session(fakeIDToken(expiresIn: -1))
+        XCTAssertTrue(dead.isIDTokenExpired)
+        XCTAssertFalse(dead.isExpired)
+    }
+
     func testIDTokenClaimsAreDecoded() {
         let jwt = fakeJWT(payload: [
             "sub": "user-1", "aud": ["gcid_test", "aud2"], "iss": "https://auth.example.test",

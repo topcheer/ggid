@@ -35,6 +35,18 @@ var publicPaths = []string{
 	"/api/v1/auth/login",
 	"/api/v1/auth/verify",
 	"/api/v1/auth/register",
+	// The verification mail is the only way to finish a sign-up while the
+	// email-verification switch is on: sign-in waits for the link, so the
+	// browser that opens it holds no token yet. The link, its JSON form and
+	// the request for a new mail are therefore anonymous - the token in the
+	// link is what authorises the verification, and the resend answers the
+	// same whether or not the address exists (rate-limited in the auth
+	// service). Until r265 none of them was listed and the mailed link
+	// answered 401 at the gateway.
+	"/api/v1/auth/verify-email",
+	"/api/v1/auth/email/verify",
+	"/api/v1/auth/send-verification",
+	"/api/v1/auth/email/resend",
 	"/api/v1/auth/password/forgot",
 	"/api/v1/auth/password/reset",
 	"/api/v1/auth/password/strength",

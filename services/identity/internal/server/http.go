@@ -664,7 +664,7 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 		action == "lock" || action == "unlock" || action == "deactivate" ||
 		action == "activate" || action == "restore" || action == "merge" ||
 		action == "attest" || action == "deprovision" || action == "reactivate" ||
-		action == "reassign" || action == "clone-template"
+		action == "reassign" || action == "clone-template" || action == "verify-email"
 	if adminOnlyWrite && !isAdmin {
 		writeJSONError(w, http.StatusForbidden, "admin scope required")
 		return
@@ -696,6 +696,8 @@ func (h *HTTPHandler) handleUserByID(w http.ResponseWriter, r *http.Request) {
 		h.deactivateUser(ctx, userID, w, r)
 	case action == "activate" && r.Method == http.MethodPost:
 		h.activateUser(ctx, userID, w, r)
+	case action == "verify-email" && r.Method == http.MethodPost:
+		h.verifyUserEmail(ctx, userID, w, r)
 	case action == "restore" && r.Method == http.MethodPost:
 		h.restoreUser(ctx, userID, w, r)
 	case action == "avatar" && r.Method == http.MethodPost:
@@ -1313,6 +1315,35 @@ func (h *HTTPHandler) activateUser(ctx context.Context, userID uuid.UUID, w http
 	if tc, e := ggidtenant.FromContext(ctx); e == nil {
 		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 		h.publishAuditEvent("user.activate", "success", "user", userID, tc.TenantID, actorID)
+	}
+	writeJSON(w, http.StatusOK, userToJSON(user))
+}
+
+// verifyUserEmail handles POST /api/v1/users/{id}/verify-email. It records
+// an email as verified on the caller's word, so it is an admin operation
+// (handleUserByID's gate): the auth service exercises it with service
+// authority after a user opens a verification link it issued. The body may
+// name the address that was proven; it then has to be one of the user's.
+func (h *HTTPHandler) verifyUserEmail(ctx context.Context, userID uuid.UUID, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Email string `json:"email"`
+	}
+	if r.ContentLength != 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	user, err := h.svc.MarkEmailVerified(ctx, userID, body.Email)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	globalTTLCache.Invalidate("users:default:")
+	if tc, e := ggidtenant.FromContext(ctx); e == nil {
+		actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
+		h.publishAuditEvent("user.verify_email", "success", "user", userID, tc.TenantID, actorID)
 	}
 	writeJSON(w, http.StatusOK, userToJSON(user))
 }

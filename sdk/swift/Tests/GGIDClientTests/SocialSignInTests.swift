@@ -43,8 +43,10 @@ private func socialConfig(redirectURI: String? = "virtualcourt://oauth/callback"
     return config
 }
 
+/// The connector list as the server sends it: {"connectors": [...]}.
 private func connectorsJSON(_ items: [[String: String]]) -> HTTPResponse {
-    HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: try! JSONSerialization.data(withJSONObject: items))
+    HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
+                 body: try! JSONSerialization.data(withJSONObject: ["connectors": items]))
 }
 
 final class SocialConnectorTests: XCTestCase {
@@ -68,6 +70,36 @@ final class SocialConnectorTests: XCTestCase {
         XCTAssertEqual(request.url.path, "/api/v1/auth/social/connectors")
         XCTAssertEqual(request.headers["X-Tenant-ID"], client.config.tenantID)
         XCTAssertNil(request.headers["Authorization"], "connector discovery is pre-authentication")
+    }
+
+    // What production answered on 2026-12-10 for the default tenant.
+    func testConnectorsAreReadFromTheProductionShape() async throws {
+        let body = try! JSONSerialization.data(withJSONObject: [
+            "connectors": [["id": "56d843b2-7d1e-4a55-9d0a-1f2e3d4c5b6a", "name": "Google", "provider": "google", "icon": "google"]],
+        ])
+        let client = try makeClient(transport: ScriptedTransport([
+            HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: body),
+        ]))
+
+        let connectors = try await client.socialConnectors()
+
+        XCTAssertEqual(connectors.map(\.provider), ["google"])
+        XCTAssertEqual(connectors.first?.name, "Google")
+    }
+
+    func testABareArrayOfConnectorsIsReadToo() throws {
+        let bare = HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
+                                body: try! JSONSerialization.data(withJSONObject: [["id": "apple", "name": "Apple", "provider": "apple"]]))
+        XCTAssertEqual(try GGIDClient.parseSocialConnectors(bare).map(\.provider), ["apple"])
+    }
+
+    // Neither shape: an error, not an empty list that hides it.
+    func testAListThatIsNeitherShapeIsInvalidResponse() {
+        let other = HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
+                                 body: try! JSONSerialization.data(withJSONObject: ["items": []]))
+        XCTAssertThrowsError(try GGIDClient.parseSocialConnectors(other)) { error in
+            XCTAssertEqual(error as? GGIDError, .invalidResponse)
+        }
     }
 
     func testConnectorFamiliesAreNormalized() {

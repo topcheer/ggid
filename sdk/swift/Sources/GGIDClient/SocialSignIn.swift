@@ -414,6 +414,16 @@ public extension GGIDClient {
             throw GGIDError.invalidRequest(description: "HTTP \(response.status)")
         }
         do {
+            // The server answers {"connectors": [...]}. A bare array is
+            // read as well, so that a deployment answering that way is no
+            // error. The parser used to accept the bare array only - which
+            // no server sends - so the list never decoded.
+            struct ConnectorList: Decodable {
+                let connectors: [GGIDSocialConnector]
+            }
+            if let list = try? JSONDecoder().decode(ConnectorList.self, from: response.body) {
+                return list.connectors
+            }
             return try JSONDecoder().decode([GGIDSocialConnector].self, from: response.body)
         } catch {
             throw GGIDError.invalidResponse
