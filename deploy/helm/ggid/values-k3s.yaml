@@ -1,7 +1,8 @@
 # K3s lightweight deployment — uses manually deployed infra pods
-# Images: ghcr.io/topcheer/ggid/<svc>:r262-accountdelete-cf8d81e3 (built from prod-source-baseline
-# commit cf8d81e3, linux/amd64; r262 = r261 + the argument list of the password history
-# purge; auth is the only service whose source changed);
+# Images: ghcr.io/topcheer/ggid/<svc>:r263-deviceauth-5eeaa0b2 (built from prod-source-baseline
+# commit 5eeaa0b2, linux/amd64; r263 = r262 + revocation of the account's outstanding tokens on
+# account deletion, and the RFC 8628 device authorization flow; auth, oauth and gateway are the
+# services whose source changed);
 # ghcr is private, so the ggid-ghcr docker-registry secret (ns ggid) is needed to pull.
 global:
   imageRegistry: ghcr.io/topcheer
@@ -36,7 +37,7 @@ externalNats:
 # All services: single replica, minimal resources
 gateway:
   enabled: true
-  image: {repository: ggid/gateway, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/gateway, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: NodePort, port: 8080}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -49,42 +50,42 @@ gateway:
 
 identity:
   enabled: true
-  image: {repository: ggid/identity, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/identity, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8080, grpcPort: 9090}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 policy:
   enabled: true
-  image: {repository: ggid/policy, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/policy, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8070, grpcPort: 9070}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 org:
   enabled: true
-  image: {repository: ggid/org, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/org, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8071, grpcPort: 9071}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 audit:
   enabled: true
-  image: {repository: ggid/audit, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/audit, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8072, grpcPort: 9072}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r262-accountdelete-cf8d81e3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
