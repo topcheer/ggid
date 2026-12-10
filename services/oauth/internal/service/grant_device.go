@@ -372,10 +372,17 @@ func (s *OAuthService) issueDeviceAccessToken(tenantID, userID uuid.UUID, client
 	now := time.Now()
 	expiresAt := now.Add(1 * time.Hour)
 
+	// The audience is the client, as in every other grant. The gateway
+	// accepts a token outside its configured audience only as a
+	// client-audience access token, and a token that names a client in its
+	// claims must list that client among its audiences. With the literal
+	// "ggid" here the device flow handed out a token that every
+	// authenticated route then answered 401 (seen on the production
+	// deployment 2026-12-10: its configured audience is the console client).
 	claims := jwt.MapClaims{
 		"iss":       s.issuer,
 		"sub":       userID.String(),
-		"aud":       "ggid",
+		"aud":       clientID,
 		"tenant_id": tenantID.String(),
 		"iat":       now.Unix(),
 		"exp":       expiresAt.Unix(),
