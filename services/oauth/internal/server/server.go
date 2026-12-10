@@ -2530,53 +2530,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	// Device Authorization Flow (RFC 8628)
-	// Device authorization (RFC 8628) -- both /device and /device_authorization
-	mux.HandleFunc("/api/v1/oauth/device", func(w http.ResponseWriter, r *http.Request) {
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/api/v1/oauth/device_authorization"
-		mux.ServeHTTP(w, r2)
-	})
-	mux.HandleFunc("/api/v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method_not_allowed"}})
-			return
-		}
-		_ = r.ParseForm()
-
-		tenantIDStr := r.Header.Get("X-Tenant-ID")
-		if tenantIDStr == "" {
-			tenantIDStr = r.FormValue("tenant_id")
-		}
-		tenantID, err := uuid.Parse(tenantIDStr)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "valid X-Tenant-ID header or tenant_id param required"}})
-			return
-		}
-
-		clientID := r.FormValue("client_id")
-		if clientID == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_id is required"}})
-			return
-		}
-
-		scopeParam := r.FormValue("scope")
-		var scopes []string
-		if scopeParam != "" {
-			scopes = strings.Split(scopeParam, " ")
-		}
-
-		resp, err := oauthSvc.CreateDeviceAuthorization(&service.DeviceAuthorizationRequest{
-			TenantID: tenantID,
-			ClientID: clientID,
-			Scope:    scopes,
-			Issuer:   cfg.Issuer,
-		})
-		if err != nil {
-			writeInternalError(w, "CreateDeviceAuthorization", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, resp)
-	})
+	// Device authorization (RFC 8628 §3.1): three names, one handler. The
+	// discovery document advertises /device_authorize, the CLI posts to the
+	// RFC name /device_authorization, and /device is the name earlier clients
+	// were given. They used to be two implementations with two response
+	// shapes: only one carried verification_uri_complete, and that one pointed
+	// at a domain the deployment does not own any more.
+	deviceAuthorizeRoutes(mux, oauthSvc, func() string { return cfg.Issuer })
 
 	// Device code approval endpoint (user visits verification_uri and enters user_code)
 	mux.HandleFunc("/api/v1/oauth/device/approve", func(w http.ResponseWriter, r *http.Request) {
@@ -2587,7 +2547,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		_ = r.ParseForm()
 
-		userCode := r.FormValue("user_code")
+		// Codes are issued uppercase and the lookup is exact, so take what
+		// the user typed in any case.
+		userCode := strings.ToUpper(strings.TrimSpace(r.FormValue("user_code")))
 		if userCode == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "user_code is required"}})
 			return
@@ -3212,8 +3174,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	mux.HandleFunc("/api/v1/oauth/jwks/rotation-status", func(w http.ResponseWriter, r *http.Request) {
 		handleJWKSRotationStatusWithKP(w, r, rotatingKP)
 	})
-	// Device Authorization (RFC 8628)
-	mux.HandleFunc("/api/v1/oauth/device_authorize", handleDeviceAuthorize(oauthSvc))
+	// Device Authorization (RFC 8628): the verify (approve / deny) endpoint.
+	// The authorization request itself is registered with the other device
+	// routes above.
 	mux.HandleFunc("/api/v1/oauth/device/verify", handleDeviceVerify(oauthSvc))
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

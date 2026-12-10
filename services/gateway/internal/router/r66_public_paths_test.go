@@ -14,6 +14,7 @@ func TestPublicExactPaths_ExcludesManagementSubpaths(t *testing.T) {
 		"/api/v1/oauth/introspect/batch",
 		"/api/v1/oauth/token-events/stream",
 		"/api/v1/oauth/device/approve",
+		"/api/v1/oauth/device/verify",
 		"/api/v1/oauth/introspection/stats",
 		"/api/v1/oauth/introspection/config",
 	}
@@ -38,6 +39,11 @@ func TestPublicExactPaths_RFCEndpointsStillPublic(t *testing.T) {
 		"/api/v1/oauth/revoke",
 		"/api/v1/oauth/introspect",
 		"/api/v1/auth/login",
+		// RFC 8628 device authorization: the three names the OAuth service
+		// answers must all be reachable without a token.
+		"/api/v1/oauth/device",
+		"/api/v1/oauth/device_authorization",
+		"/api/v1/oauth/device_authorize",
 	} {
 		if !publicExactPaths[p] {
 			t.Errorf("%s should remain an exact public path", p)

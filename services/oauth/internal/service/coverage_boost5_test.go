@@ -210,7 +210,7 @@ func TestSec_Device_Create(t *testing.T) {
 	if resp.DeviceCode == "" || len(resp.UserCode) != 9 {
 		t.Errorf("bad codes: dc=%s uc=%s", resp.DeviceCode, resp.UserCode)
 	}
-	if resp.VerificationURI != "https://test.ggid.dev/device" {
+	if resp.VerificationURI != "https://test.ggid.dev/device?tenant_id="+testTenantID.String() {
 		t.Errorf("uri=%s", resp.VerificationURI)
 	}
 }
