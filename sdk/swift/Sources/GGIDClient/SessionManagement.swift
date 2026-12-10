@@ -22,14 +22,15 @@ extension GGIDClient {
         return session
     }
 
-    /// A session with a usable access token: the stored one when it is far
-    /// enough from expiry, otherwise the result of a refresh. Refreshes are
-    /// serialized, so concurrent callers share one round trip.
+    /// A session with a usable access token - and a usable ID token where it
+    /// has one: the stored one when both are far enough from expiry, otherwise
+    /// the result of a refresh. Refreshes are serialized, so concurrent
+    /// callers share one round trip.
     public func validSession() async throws -> Session {
         guard let session = loadMatchingSession() else {
             throw GGIDError.sessionExpired
         }
-        if !session.isExpiring() {
+        if !session.isExpiring(), !session.isIDTokenExpiring() {
             return session
         }
         return try await refresh(force: false)
@@ -54,24 +55,37 @@ extension GGIDClient {
             guard let latest = loadMatchingSession() else {
                 throw GGIDError.sessionExpired
             }
-            if !force && !latest.isExpiring() {
+            if !force && !latest.isExpiring() && !latest.isIDTokenExpiring() {
                 return latest
             }
             guard let refreshToken = latest.refreshToken?.nonEmpty else {
                 // Without `offline_access` the session cannot be extended.
-                if latest.isExpired {
+                // Nothing can mint a fresh ID token either, so a session
+                // whose ID token is dead is over even if the access token
+                // is not: a relying party would refuse it.
+                if latest.isExpired || latest.isIDTokenExpired {
                     store.clearSession()
                     throw GGIDError.sessionExpired
                 }
                 return latest
             }
+            var form = [
+                "grant_type": "refresh_token",
+                "refresh_token": refreshToken,
+                "client_id": config.clientID,
+            ]
+            // The scopes the session was granted, named in the request. A
+            // server that reads a refresh without `scope` as "no scope"
+            // drops `openid` from the grant and issues no ID token, so the
+            // one from the sign-in outlives its own lifetime. Asked for by
+            // name the grant stays what it was; the server narrows to it.
+            let scope = latest.scope?.nonEmpty ?? config.scopeString
+            if !scope.isEmpty {
+                form["scope"] = scope
+            }
             let response = try await api.postForm(
                 config.endpoints.token,
-                form: [
-                    "grant_type": "refresh_token",
-                    "refresh_token": refreshToken,
-                    "client_id": config.clientID,
-                ]
+                form: form
             )
             guard response.status == 200,
                   let token = try? JSONDecoder().decode(TokenResponse.self, from: response.body),

@@ -131,6 +131,11 @@ func fakeJWT(payload: [String: Any]) -> String {
     return "\(header).\(body).c2lnbmF0dXJl"
 }
 
+/// A JWT-shaped ID token whose `exp` is `seconds` from now.
+func fakeIDToken(expiresIn seconds: TimeInterval, subject: String = "user-1") -> String {
+    fakeJWT(payload: ["sub": subject, "exp": Int(Date().addingTimeInterval(seconds).timeIntervalSince1970)])
+}
+
 /// Lock-protected string list a responder can append to from any task.
 final class Recorder: @unchecked Sendable {
     private let lock = NSLock()

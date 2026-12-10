@@ -4,7 +4,7 @@ import Foundation
 /// expires. `Codable` so a ``SessionStoring`` can persist it.
 public struct Session: Codable, Sendable, Equatable {
     /// Seconds before expiry at which ``GGIDClient/validSession()`` refreshes
-    /// the access token preemptively.
+    /// preemptively: the access token's, and the ID token's when it has one.
     public static let refreshSkew: TimeInterval = 60
 
     public let accessToken: String
@@ -53,6 +53,25 @@ public struct Session: Codable, Sendable, Equatable {
     /// True inside the refresh window (within `window` seconds of expiry).
     public func isExpiring(within window: TimeInterval = Session.refreshSkew, now: Date = Date()) -> Bool {
         now.addingTimeInterval(window) >= expiresAt
+    }
+
+    /// True when the ID token's own `exp` has passed. `false` when the session
+    /// has no ID token, or its `exp` cannot be read.
+    public var isIDTokenExpired: Bool {
+        isIDTokenExpiring(within: 0)
+    }
+
+    /// True inside the refresh window for the ID token's own `exp` (within
+    /// `window` seconds of it). `false` without an ID token, so that the
+    /// access token's `expiresAt` decides alone.
+    ///
+    /// The server gives the ID token a lifetime of its own, so it can expire
+    /// while the access token is still valid; a relying party that validates
+    /// it would then refuse the session. ``GGIDClient/validSession()``
+    /// refreshes inside this window as well.
+    public func isIDTokenExpiring(within window: TimeInterval = Session.refreshSkew, now: Date = Date()) -> Bool {
+        guard let idTokenExpiresAt = idTokenClaims?.expiresAt else { return false }
+        return now.addingTimeInterval(window) >= idTokenExpiresAt
     }
 
     /// Claims of the ID token. The signature is NOT verified here: the token
