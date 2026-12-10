@@ -2,7 +2,11 @@
 # Images: ghcr.io/topcheer/ggid/<svc>:r263-deviceauth-5eeaa0b2 (built from prod-source-baseline
 # commit 5eeaa0b2, linux/amd64; r263 = r262 + revocation of the account's outstanding tokens on
 # account deletion, and the RFC 8628 device authorization flow; auth, oauth and gateway are the
-# services whose source changed);
+# services whose source changed), except oauth: r264-deviceaud-a7ed34ae (built from commit
+# a7ed34ae; r264 = the device-flow access token names its client as audience, so the gateway
+# accepts it - with the literal audience "ggid" every authenticated route answered 401);
+# gateway, auth and oauth run the tags pinned here; identity, policy, org and audit still run
+# r259 images until they are rolled (the live values are tracked in infra-k3s);
 # ghcr is private, so the ggid-ghcr docker-registry secret (ns ggid) is needed to pull.
 global:
   imageRegistry: ghcr.io/topcheer
@@ -85,7 +89,7 @@ audit:
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r264-deviceaud-a7ed34ae", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
