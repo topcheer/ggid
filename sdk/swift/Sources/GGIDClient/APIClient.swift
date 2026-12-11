@@ -39,7 +39,7 @@ struct APIClient: Sendable {
         )
     }
 
-    func postJSON(_ url: URL, json: [String: Any]) async throws -> HTTPResponse {
+    func postJSON(_ url: URL, json: [String: Any], bearer: String? = nil) async throws -> HTTPResponse {
         let body: Data
         do {
             body = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
@@ -52,7 +52,8 @@ struct APIClient: Sendable {
                 url: url,
                 headers: ["Content-Type": "application/json", "Accept": "application/json"],
                 body: body
-            )
+            ),
+            bearer: bearer
         )
     }
 

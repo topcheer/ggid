@@ -34,6 +34,9 @@ type appleMock struct {
 	key     *rsa.PrivateKey // the key it publishes
 	idToken string          // what its token endpoint returns
 	form    url.Values      // the form of the last token exchange
+	// rejectWith, when set, makes the token endpoint refuse the code with
+	// this OAuth error instead of answering a token.
+	rejectWith string
 }
 
 func appleTestKey(t *testing.T) *rsa.PrivateKey {
@@ -79,6 +82,11 @@ func newAppleMock(t *testing.T) *appleMock {
 			_ = r.ParseForm()
 			m.form = r.PostForm
 			w.Header().Set("Content-Type", "application/json")
+			if m.rejectWith != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": m.rejectWith})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "mock-at", "token_type": "Bearer", "expires_in": 3600, "id_token": m.idToken,
 			})
@@ -373,6 +381,152 @@ func TestAppleKeys_RefetchedForAnUnknownKid(t *testing.T) {
 func TestAppleConnector_ImplementsFormCallback(t *testing.T) {
 	if _, ok := NewAppleConnector("id", "secret").(FormCallbackConnector); !ok {
 		t.Fatal("the Apple connector does not implement FormCallbackConnector")
+	}
+}
+
+// --- the native sign-in sheet's code ---
+
+func newNativeAppleConnector(t *testing.T, m *appleMock) *appleConnector {
+	t.Helper()
+	pemKey, _ := appleTestP8(t)
+	conn, err := NewAppleConnectorWithKey("dev.ggid.auth.apple", "EGZFS7M525", "D57NDZXMMB", pemKey)
+	if err != nil {
+		t.Fatalf("NewAppleConnectorWithKey: %v", err)
+	}
+	ac := conn.(*appleConnector)
+	ac.config.Endpoint = m.endpoint()
+	return ac
+}
+
+// The code the platform's sheet returned was issued for the app's App ID, so
+// that - not the connector's Services ID - is the client of the exchange and
+// the audience of the ID token. No redirect URI is sent.
+func TestAppleNativeCode_ExchangesForTheAppID(t *testing.T) {
+	m := newAppleMock(t)
+	m.signIDToken(t, with(with(appleClaims(), "aud", "gg.ai.mingli"), "sub", "native-abc"))
+	ac := newNativeAppleConnector(t, m)
+
+	info, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-1", "gg.ai.mingli",
+		`{"first_name":"Ada","last_name":"Lovelace","email":"spoof@example.com"}`)
+	if err != nil {
+		t.Fatalf("HandleNativeCode: %v", err)
+	}
+	if info.Provider != "apple" || info.ExternalID != "native-abc" || !info.EmailVerified {
+		t.Errorf("identity = %+v", info)
+	}
+	if info.Name != "Ada Lovelace" {
+		t.Errorf("Name = %q, want the name of the first authorization", info.Name)
+	}
+	if info.Email != "someone@privaterelay.appleid.com" {
+		t.Errorf("Email = %q, want the ID token's address", info.Email)
+	}
+	if sent := m.form; sent.Get("code") != "native-code-1" || sent.Get("client_id") != "gg.ai.mingli" ||
+		sent.Has("redirect_uri") {
+		t.Errorf("token exchange form = %v", sent)
+	}
+	unparsed, _, err := jwt.NewParser().ParseUnverified(m.form.Get("client_secret"), jwt.MapClaims{})
+	if err != nil {
+		t.Fatalf("the exchange did not carry a JWT client secret: %v", err)
+	}
+	claims, ok := unparsed.Claims.(jwt.MapClaims)
+	if !ok {
+		t.Fatalf("client secret claims = %T", unparsed.Claims)
+	}
+	if unparsed.Header["kid"] != "D57NDZXMMB" || claims["sub"] != "gg.ai.mingli" || claims["iss"] != "EGZFS7M525" {
+		t.Errorf("client secret = %v %v", unparsed.Header, claims)
+	}
+}
+
+// The app sent the user object, so its address is worth nothing: an address
+// comes from the ID token, which Apple signed. A fabricated one must not
+// reach the account that is matched by address.
+func TestAppleNativeCode_EmailOnlyFromTheIDToken(t *testing.T) {
+	m := newAppleMock(t)
+	claims := with(appleClaims(), "aud", "gg.ai.mingli")
+	delete(claims, "email")
+	delete(claims, "email_verified") // Apple sends the flag only with the address
+	m.signIDToken(t, claims)
+	ac := newNativeAppleConnector(t, m)
+
+	info, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-2", "gg.ai.mingli",
+		`{"first_name":"Mallory","email":"victim@example.com"}`)
+	if err != nil {
+		t.Fatalf("HandleNativeCode: %v", err)
+	}
+	if info.Email != "" {
+		t.Fatalf("Email = %q, want none: the ID token has none and the app's value proves nothing", info.Email)
+	}
+	if info.EmailVerified || info.Name != "Mallory" {
+		t.Errorf("identity = %+v", info)
+	}
+
+	// The shape of Apple's form_post `user` object is not this endpoint's:
+	// sent here, it is not mistaken for a name.
+	info, err = ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-2b", "gg.ai.mingli",
+		`{"name":{"firstName":"Nobody","lastName":"Known"}}`)
+	if err != nil {
+		t.Fatalf("HandleNativeCode with the form's shape: %v", err)
+	}
+	if info.Name != "" {
+		t.Errorf("Name = %q from the form_post shape, want none: the native sign-in sends first_name / last_name", info.Name)
+	}
+}
+
+// An ID token addressed to another client - the Services ID of the web flow,
+// or another app's App ID - does not identify the person signing in here.
+func TestAppleNativeCode_TokenForAnotherClientIsRejected(t *testing.T) {
+	m := newAppleMock(t)
+	m.signIDToken(t, appleClaims()) // aud is the Services ID
+	ac := newNativeAppleConnector(t, m)
+
+	if _, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-3", "gg.ai.mingli", ""); err == nil {
+		t.Fatal("expected the ID token of another client to be rejected")
+	}
+}
+
+// A native exchange needs the .p8 key: a pre-signed client secret is bound
+// to the Services ID it was made for.
+func TestAppleNativeCode_NeedsTheKey(t *testing.T) {
+	m := newAppleMock(t)
+	ac := NewAppleConnector("dev.ggid.auth.apple", "pre-signed-secret").(*appleConnector)
+	ac.config.Endpoint = m.endpoint()
+
+	if _, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-4", "gg.ai.mingli", ""); err == nil {
+		t.Fatal("expected an error: a pre-signed secret cannot sign for an App ID")
+	}
+	if m.form != nil {
+		t.Errorf("the token endpoint was called with %v", m.form)
+	}
+	if _, err := ac.HandleNativeCode(context.Background(), "", "gg.ai.mingli", ""); err == nil {
+		t.Fatal("expected an error for a missing code")
+	}
+	if _, err := ac.HandleNativeCode(context.Background(), "c", "", ""); err == nil {
+		t.Fatal("expected an error for a missing app id")
+	}
+}
+
+// A code Apple refuses is reported as ErrCodeRejected, apart from every
+// other failure of the exchange.
+func TestAppleNativeCode_AppleRejectsTheCode(t *testing.T) {
+	m := newAppleMock(t)
+	m.rejectWith = "invalid_grant"
+	ac := newNativeAppleConnector(t, m)
+
+	_, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "used-already", "gg.ai.mingli", "")
+	if !errors.Is(err, ErrCodeRejected) {
+		t.Fatalf("err = %v, want ErrCodeRejected", err)
+	}
+
+	// Anything else is not the code's fault and must not read as if it were.
+	m.rejectWith = "invalid_client"
+	if _, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-6", "gg.ai.mingli", ""); errors.Is(err, ErrCodeRejected) {
+		t.Fatalf("err = %v, an invalid client is a configuration problem, not a rejected code", err)
+	}
+}
+
+func TestAppleConnector_ImplementsNativeCode(t *testing.T) {
+	if _, ok := NewAppleConnector("id", "secret").(NativeCodeConnector); !ok {
+		t.Fatal("the Apple connector does not implement NativeCodeConnector")
 	}
 }
 

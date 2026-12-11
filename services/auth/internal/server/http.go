@@ -90,6 +90,7 @@ type Handler struct {
 	socialLegacyTokenIssuer socialLegacyTokenIssuer
 	socialLinkAuthenticator socialLinkAuthenticator
 	socialUserCreator       socialUserProvisioner
+	socialIdentityOwner     socialIdentityOwner
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -1805,11 +1806,19 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 
 // handleAccountDeletion lets a signed-in user delete their own account.
 // POST /api/v1/auth/account/delete
-// Body: {"password": "...", "confirm": "DELETE"}
+// Body: {"password": "...", "confirm": "DELETE"} - or, for an account that
+// has no password because a social sign-in made it,
+// {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
+// proveAccountDeletionWithApple).
 // Revokes every outstanding access and refresh token, revokes all sessions,
 // disables the credentials and soft-deletes the user. The soft delete is the
 // final state: no job purges or anonymizes the row afterwards, so the
-// account can no longer sign in but its profile fields are retained.
+// account can no longer sign in but its profile fields are retained. What
+// let it sign in goes with it: credentials, sessions, tokens, MFA, and - as
+// of r266 - its social sign-in identities. Whoever deleted an account and
+// signs in with Apple again is asked to create a new one, as the first time;
+// the identity used to keep naming the deleted account and signed straight
+// back into it.
 // accountDeletionSQL holds the statements of handleAccountDeletion. They are
 // named so that a test can check every column they reference against the
 // schema the migrations create: two of them named columns that do not exist
@@ -1822,8 +1831,14 @@ var accountDeletionSQL = struct {
 	revokeRefreshTokens  string
 	revokeOIDCRefresh    string
 	purgePasswordHistory string
-	purgeBackupCodes     string
-	purgeMFADevices      string
+	// purgeExternalIdentities removes the social sign-in identities of the
+	// account (Apple, Google, ...). user_external_identities has no tenant
+	// column either; the rows are matched by user id alone, for the reason
+	// above. Its unique constraint is on (provider, external_id), so the row
+	// has to go for the person to sign in with that identity again.
+	purgeExternalIdentities string
+	purgeBackupCodes        string
+	purgeMFADevices         string
 }{
 	softDeleteUser:      `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
 	revokeSessions:      `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
@@ -1833,9 +1848,10 @@ var accountDeletionSQL = struct {
 	// password_history has no tenant column, so the rows are matched by user
 	// id alone: the user's row was soft-deleted above, scoped to the tenant,
 	// and a user id belongs to exactly one tenant.
-	purgePasswordHistory: `DELETE FROM password_history WHERE user_id::text = $1`,
-	purgeBackupCodes:     `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
-	purgeMFADevices:      `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgePasswordHistory:    `DELETE FROM password_history WHERE user_id::text = $1`,
+	purgeExternalIdentities: `DELETE FROM user_external_identities WHERE user_id::text = $1`,
+	purgeBackupCodes:        `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+	purgeMFADevices:         `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
 }
 
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
@@ -1845,8 +1861,10 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		Password string `json:"password"`
-		Confirm  string `json:"confirm"`
+		Password  string `json:"password"`
+		AppleCode string `json:"apple_code"`
+		ClientID  string `json:"client_id"`
+		Confirm   string `json:"confirm"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1855,7 +1873,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.Confirm != "DELETE" {
-		writeError(w, http.StatusBadRequest, "confirmation text must be 'DELETE'")
+		writeDeletionError(w, http.StatusBadRequest, "invalid_request", "confirmation text must be 'DELETE'")
 		return
 	}
 
@@ -1865,30 +1883,30 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Verify password before account deletion
-	if req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
+	// The person deleting the account proves they are its owner. A password
+	// is the ordinary proof. An account that has none - a social sign-in
+	// made it - is proven by signing in to the provider once more, on this
+	// request (proveAccountDeletionWithApple).
+	req.AppleCode = strings.TrimSpace(req.AppleCode)
+	if req.Password == "" && req.AppleCode == "" {
+		writeDeletionError(w, http.StatusBadRequest, "reauth_required", "password or apple_code is required")
 		return
 	}
 
-	// (#215 R84) native UUID binding - column-side ::text cast seq-scanned.
-	verified := false
-	if userUUID, perr := uuid.Parse(userID); perr == nil && h.pool != nil {
-		var storedHash string
-		err := h.pool.QueryRow(r.Context(),
-			`SELECT c.secret FROM credentials c
-		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
-		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
-			userUUID).Scan(&storedHash)
-		if err == nil && storedHash != "" {
-			match, _ := crypto.VerifyPassword(req.Password, storedHash)
-			verified = match
+	if req.Password != "" {
+		verified, notSet := h.proveAccountDeletionWithPassword(r.Context(), userID, req.Password)
+		if notSet {
+			// No password can prove this account: the person is not sent
+			// back to type another, the client proves with the sign-in
+			// provider instead (proveAccountDeletionWithApple).
+			writeDeletionError(w, http.StatusBadRequest, "password_not_set", "this account has no password; prove ownership with its sign-in provider")
+			return
 		}
-	}
-	if !verified {
-		slog.Error("Account deletion: password verification failed", "user_id", userID)
-		writeError(w, http.StatusUnauthorized, "password verification failed")
-		return
+		if !verified {
+			slog.Error("Account deletion: password verification failed", "user_id", userID)
+			writeDeletionError(w, http.StatusUnauthorized, "password_verification_failed", "password verification failed")
+			return
+		}
 	}
 
 	// SECURITY: Extract tenant from JWT-validated header, not just X-User-ID.
@@ -1896,6 +1914,26 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	if tenantIDStr == "" {
 		writeError(w, http.StatusForbidden, "tenant context required")
 		return
+	}
+
+	if req.AppleCode != "" {
+		err := h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
+			UserID: userID, TenantID: tenantIDStr, ClientID: req.ClientID, Code: req.AppleCode,
+		})
+		var proof *accountDeletionProofError
+		switch {
+		case stderrors.As(err, &proof):
+			// The person was not established: nothing was exchanged that a
+			// retry would make any better, except by proving again.
+			slog.Warn("Account deletion: the sign-in proof did not establish the owner",
+				"user_id", userID, "code", proof.Code)
+			writeDeletionError(w, proof.Status, proof.Code, proof.Message)
+			return
+		case err != nil:
+			slog.Error("Account deletion: sign-in proof failed", "user_id", userID, "error", err)
+			writeInternalError(w, "account deletion", err)
+			return
+		}
 	}
 
 	// Outstanding tokens must die with the account, and they must die BEFORE
@@ -1963,6 +2001,15 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 			userID)
 		if phErr != nil {
 			slog.Error("Account deletion: password history purge failed", "user_id", userID, "error", phErr)
+		}
+
+		// The account's social sign-in identities go with it: an identity that
+		// still names a deleted account must not sign in again.
+		_, eiErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.purgeExternalIdentities,
+			userID)
+		if eiErr != nil {
+			slog.Error("Account deletion: sign-in identity purge failed", "user_id", userID, "error", eiErr)
 		}
 
 		// GDPR Art. 17: Purge backup codes for deleted user.

@@ -119,9 +119,31 @@ type FormCallbackConnector interface {
 	HandleFormCallback(ctx context.Context, form url.Values, redirectURI string) (*UserInfo, error)
 }
 
+// NativeCodeConnector is implemented by providers whose authorization code
+// can come from the platform's own sign-in sheet instead of a browser
+// redirect. Apple is such a provider: on iOS and macOS the app asks
+// ASAuthorizationController, which returns a code issued for the app's App
+// ID. Nothing is redirected, so the return URL the web flow needs is not
+// involved.
+type NativeCodeConnector interface {
+	// HandleNativeCode exchanges a code the platform's sign-in API handed
+	// to the app. appID is the provider's client the code was issued for
+	// (Apple: the app's Bundle ID). userJSON is what the app sends about the
+	// first authorization, {"first_name": "Ada", "last_name": "Lovelace"}:
+	// its name is used, nothing else. The app sent it, so it proves nothing;
+	// an address comes from the ID token.
+	HandleNativeCode(ctx context.Context, code, appID, userJSON string) (*UserInfo, error)
+}
+
+// ErrCodeRejected is returned when the provider refused an authorization
+// code: it expired, was used already, or was not issued for this client.
+// Signing in again is the remedy; nothing is wrong at this end.
+var ErrCodeRejected = errors.New("social: the provider rejected the authorization code")
+
 var (
 	_ Connector             = (*appleConnector)(nil)
 	_ FormCallbackConnector = (*appleConnector)(nil)
+	_ NativeCodeConnector   = (*appleConnector)(nil)
 )
 
 // ParseAppleUser parses the user JSON returned by Apple during the first login.
@@ -155,12 +177,25 @@ func (c *appleConnector) GetAuthURL(_ context.Context, state, redirectURI string
 	return c.config.AuthCodeURL(state, oauth2.SetAuthURLParam("response_mode", "form_post")), nil
 }
 
-// clientSecretNow returns the client secret for one token exchange: a freshly
-// signed JWT when the .p8 key is configured, the pre-signed value otherwise.
+// clientSecretNow returns the client secret for one exchange as the
+// connector's own client.
 func (c *appleConnector) clientSecretNow() (string, error) {
+	return c.clientSecretFor(c.config.ClientID)
+}
+
+// clientSecretFor returns the client secret for one exchange as subject: a
+// freshly signed JWT when the .p8 key is configured, the pre-signed value
+// otherwise. Apple binds a client secret to one client, so the subject is
+// the client of the exchange - the Services ID for the web flow, the App ID
+// for a native one. A pre-signed secret was made for one client and is
+// refused for any other.
+func (c *appleConnector) clientSecretFor(subject string) (string, error) {
 	if c.key == nil {
 		if c.clientSecret == "" {
 			return "", errors.New("apple: no client secret configured")
+		}
+		if subject != c.config.ClientID {
+			return "", errors.New("apple: a pre-signed client secret is bound to " + c.config.ClientID + " and cannot be used for " + subject)
 		}
 		return c.clientSecret, nil
 	}
@@ -170,7 +205,7 @@ func (c *appleConnector) clientSecretNow() (string, error) {
 		"iat": now.Add(-30 * time.Second).Unix(), // tolerate clock skew
 		"exp": now.Add(appleClientSecretLifetime).Unix(),
 		"aud": appleIssuer,
-		"sub": c.config.ClientID,
+		"sub": subject,
 	})
 	token.Header["kid"] = c.keyID
 	signed, err := token.SignedString(c.key)
@@ -199,20 +234,79 @@ func (c *appleConnector) exchange(ctx context.Context, code, userJSON, redirectU
 	if code == "" {
 		return nil, errors.New("apple: missing authorization code")
 	}
-	secret, err := c.clientSecretNow()
+	// Name and email travel in the form on the first authorization only.
+	formName, formEmail := ParseAppleUser(userJSON)
+	return c.exchangeCode(ctx, appleExchange{
+		code: code, clientID: c.config.ClientID, redirectURI: redirectURI,
+		name: formName, formEmail: formEmail,
+	})
+}
+
+// HandleNativeCode exchanges the code of the platform's sign-in sheet. No
+// redirect URI is sent: the code was not issued for a web redirect, so the
+// token endpoint is not given one.
+func (c *appleConnector) HandleNativeCode(ctx context.Context, code, appID, userJSON string) (*UserInfo, error) {
+	if code == "" {
+		return nil, errors.New("apple: missing authorization code")
+	}
+	if appID == "" {
+		return nil, errors.New("apple: app id is required")
+	}
+	// The app sent the user object, so only its name is taken. The address
+	// is what Apple puts in the ID token, and nothing else.
+	return c.exchangeCode(ctx, appleExchange{code: code, clientID: appID, name: parseAppleNativeUser(userJSON)})
+}
+
+// parseAppleNativeUser reads the name an app sends with a native sign-in:
+// {"first_name": "Ada", "last_name": "Lovelace"} (the SDK's signInWithApple). It is
+// not the shape of Apple's form_post `user` object: nothing was posted, the
+// app composed it from what the sheet returned. Nothing else in it is read -
+// an address is whatever Apple puts in the ID token.
+func parseAppleNativeUser(userJSON string) string {
+	if userJSON == "" {
+		return ""
+	}
+	var data struct {
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+	}
+	if err := json.Unmarshal([]byte(userJSON), &data); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(data.FirstName + " " + data.LastName)
+}
+
+// appleExchange is one token exchange with Apple.
+type appleExchange struct {
+	code        string
+	clientID    string // what the code was issued for: the Services ID, or an App ID for a native sign-in
+	redirectURI string // the web flow's return URL; empty for a native sign-in
+	name        string // the display name of the first authorization
+	formEmail   string // the address Apple's form carried; used only when the ID token has none
+}
+
+// exchangeCode is the token exchange for one Apple client. The ID token has
+// to be addressed to the client the code was issued for.
+func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*UserInfo, error) {
+	secret, err := c.clientSecretFor(x.clientID)
 	if err != nil {
 		return nil, err
 	}
 	cfg := *c.config
+	cfg.ClientID = x.clientID
 	cfg.ClientSecret = secret
-	cfg.RedirectURL = redirectURI
+	cfg.RedirectURL = x.redirectURI
 	// Apple documents client_id and client_secret as form fields. The
 	// library would otherwise try HTTP Basic first and only retry with the
 	// form on failure.
 	cfg.Endpoint.AuthStyle = oauth2.AuthStyleInParams
 
-	token, err := cfg.Exchange(ctx, code)
+	token, err := cfg.Exchange(ctx, x.code)
 	if err != nil {
+		var rejected *oauth2.RetrieveError
+		if errors.As(err, &rejected) && rejected.ErrorCode == "invalid_grant" {
+			return nil, fmt.Errorf("apple token exchange: %w (%s)", ErrCodeRejected, rejected.ErrorCode)
+		}
 		return nil, fmt.Errorf("apple token exchange: %w", err)
 	}
 
@@ -224,23 +318,21 @@ func (c *appleConnector) exchange(ctx context.Context, code, userJSON, redirectU
 	if !ok || idToken == "" {
 		return nil, fmt.Errorf("apple: no id_token in response")
 	}
-	profile, err := verifyAppleIDToken(ctx, idToken, c.config.ClientID)
+	profile, err := verifyAppleIDToken(ctx, idToken, x.clientID)
 	if err != nil {
 		return nil, fmt.Errorf("apple: verify id_token: %w", err)
 	}
 
-	// Name and email travel in the form on the first authorization only.
-	formName, formEmail := ParseAppleUser(userJSON)
 	email := profile.Email
 	if email == "" {
-		email = formEmail
+		email = x.formEmail
 	}
 
 	return &UserInfo{
 		Provider:      "apple",
 		ExternalID:    profile.Sub,
 		Email:         email,
-		Name:          formName,
+		Name:          x.name,
 		EmailVerified: profile.EmailVerified == "true",
 		RawClaims:     profile.raw,
 	}, nil

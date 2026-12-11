@@ -66,6 +66,9 @@ type (
 	socialTicketIssuer      func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
 	socialLegacyTokenIssuer func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
 	socialLinkAuthenticator func(ctx context.Context, tenantID uuid.UUID, username, password, mfaCode string) (uuid.UUID, int, string)
+	// socialIdentityOwner reports whether a freshly verified provider identity
+	// is the user's own (appleIdentityBelongsToUser).
+	socialIdentityOwner func(ctx context.Context, tenantID, userID uuid.UUID, info *social.UserInfo) (bool, error)
 )
 
 // parseSocialOAuthParams reads the OAuth-mode authorize parameters from the
@@ -311,6 +314,13 @@ type socialLoginConfig struct {
 	// identity that matches no existing user, whether the person would rather
 	// sign in to an existing account once and bind the identity to it.
 	AccountLinkingPrompt bool `json:"account_linking_prompt"`
+
+	// NativeApps lets an app sign in from the platform's own sheet instead
+	// of the browser flow (see handleSocialNative). It maps the OAuth client
+	// id of the app to the provider's client its sheet issues codes for -
+	// with Apple, the app's App ID (its Bundle ID). A client that is not
+	// listed cannot use the native endpoint.
+	NativeApps map[string]string `json:"native_apps"`
 }
 
 // hasCredentials reports whether the config carries everything its connector
@@ -338,10 +348,15 @@ func (c *socialLoginConfig) hasCredentials() bool {
 //     auth-service access token in the URL fragment. There is no refresh token
 //     in this mode.
 func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
-	// One prefix route serves both halves of the flow (the mux registers
-	// "/api/v1/auth/social/"); dispatch the IdP callback explicitly.
+	// One prefix route serves the whole flow (the mux registers
+	// "/api/v1/auth/social/"); the IdP callback and the native sign-in are
+	// dispatched explicitly.
 	if strings.HasSuffix(r.URL.Path, "/callback") {
 		h.handleSocialCallback(w, r)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/native") {
+		h.handleSocialNative(w, r)
 		return
 	}
 
@@ -528,36 +543,48 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(tenant.WithContext(r.Context(), tc))
 
-	// Find or create the user. With account linking enabled, an identity
-	// that belongs to no user yet leads to a choice instead of a silent
-	// sign-up: create a new account, or sign in to an existing one once and
-	// bind the identity to it.
-	var userID uuid.UUID
-	if cfg.AccountLinkingPrompt && h.socialUserProvisioner == nil {
-		var known bool
-		userID, known = h.resolveSocialUser(r.Context(), st.TenantID, userInfo)
-		if !known {
-			h.renderAccountLinkingPage(w, r, st, userInfo)
-			return
-		}
-	} else {
-		userID, err = h.jitProvisionUser(r.Context(), st.TenantID, userInfo)
-		if stderrors.Is(err, service.ErrIdentityConflict) {
-			// The address belongs to an account that has not verified it. The
-			// sign-in was therefore not matched to that account, and no account
-			// can be made for the address either. This one case is what the
-			// choice answers even where the prompt is off: signing in to the
-			// account is what links, and nothing is decided for the person.
-			h.renderAccountLinkingPage(w, r, st, userInfo)
-			return
-		}
-		if err != nil {
-			slog.Error("social callback: JIT provision", "provider", provider, "err", err)
-			writeError(w, http.StatusInternalServerError, "failed to provision user")
-			return
-		}
+	// Find or create the user, or stop at the account choice.
+	userID, choose, err := h.settleSocialUser(r.Context(), st, userInfo, cfg.AccountLinkingPrompt)
+	if err != nil {
+		slog.Error("social callback: JIT provision", "provider", provider, "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to provision user")
+		return
+	}
+	if choose {
+		h.renderAccountLinkingPage(w, r, st, userInfo)
+		return
 	}
 	h.completeSocialSignIn(w, r, st, userID, provider)
+}
+
+// settleSocialUser maps a verified provider identity to a user, the way the
+// account-linking setting decides. With the prompt on, an identity that
+// belongs to no user leads to a choice instead of a silent sign-up: create a
+// new account, or sign in to an existing one once and bind the identity to
+// it. choose is then true and the caller offers that choice. An error is a
+// provisioning failure the caller answers.
+func (h *Handler) settleSocialUser(ctx context.Context, st *socialState, info *social.UserInfo, prompt bool) (userID uuid.UUID, choose bool, err error) {
+	if prompt && h.socialUserProvisioner == nil {
+		userID, known := h.resolveSocialUser(ctx, st.TenantID, info)
+		if !known {
+			return uuid.Nil, true, nil
+		}
+		return userID, false, nil
+	}
+
+	userID, err = h.jitProvisionUser(ctx, st.TenantID, info)
+	if stderrors.Is(err, service.ErrIdentityConflict) {
+		// The address belongs to an account that has not verified it. The
+		// sign-in was therefore not matched to that account, and no account
+		// can be made for the address either. This one case is what the
+		// choice answers even where the prompt is off: signing in to the
+		// account is what links, and nothing is decided for the person.
+		return uuid.Nil, true, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	return userID, false, nil
 }
 
 // completeSocialSignIn finishes a social sign-in for a settled user by
@@ -654,12 +681,14 @@ func (h *Handler) resolveSocialUser(ctx context.Context, tenantID uuid.UUID, inf
 	}
 	defer tx.Rollback(ctx)
 
-	// 1. Check if external identity already linked.
+	// 1. Check if external identity already linked. An account that was
+	// deleted is nobody's: its link may still exist (accounts deleted before
+	// the link was purged with the account), and it must not sign in.
 	var userIDStr string
 	err = tx.QueryRow(ctx,
 		`SELECT user_id::text FROM user_external_identities
 		 WHERE provider = $1 AND external_id = $2
-		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3)`,
+		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3 AND deleted_at IS NULL)`,
 		info.Provider, info.ExternalID, tenantID).Scan(&userIDStr)
 	if err == nil {
 		if id, perr := uuid.Parse(userIDStr); perr == nil {
@@ -681,7 +710,7 @@ func (h *Handler) resolveSocialUser(ctx context.Context, tenantID uuid.UUID, inf
 	// page instead, where signing in to the account is a deliberate act.
 	if info.Email != "" && info.EmailVerified {
 		err := tx.QueryRow(ctx,
-			`SELECT id::text FROM users WHERE lower(email) = lower($1) AND tenant_id = $2 AND email_verified -- (#250 R100)`,
+			`SELECT id::text FROM users WHERE lower(email) = lower($1) AND tenant_id = $2 AND email_verified AND deleted_at IS NULL -- (#250 R100)`,
 			info.Email, tenantID).Scan(&userIDStr)
 		if err == nil {
 			if id, perr := uuid.Parse(userIDStr); perr == nil {
@@ -729,14 +758,23 @@ func (h *Handler) beginTenantTx(ctx context.Context, tenantID uuid.UUID) (pgx.Tx
 
 // insertExternalIdentity records that a provider identity belongs to a user.
 // tx must name the tenant (beginTenantTx): the table is under row-level
-// security. An identity linked to a user of another tenant is left alone and
-// reports success - the unique constraint is on (provider, external_id).
+// security.
+//
+// The unique constraint is on (provider, external_id), so an identity has one
+// row. When that row still names an account that was deleted - the link was
+// not purged with the account - the identity moves to the user given here:
+// a deleted account is nobody's, and the person signing in with it is
+// starting over. An identity linked to a live account is left alone and
+// reports success: the caller that needs to know (the account choice) asks
+// externalIdentityOwner first.
 func insertExternalIdentity(ctx context.Context, tx pgx.Tx, userID uuid.UUID, info *social.UserInfo) error {
 	metaJSON, _ := json.Marshal(info.RawClaims)
 	_, err := tx.Exec(ctx,
 		`INSERT INTO user_external_identities (id, user_id, provider, external_id, metadata)
 		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (provider, external_id) DO NOTHING`,
+		 ON CONFLICT (provider, external_id) DO UPDATE
+		 SET user_id = EXCLUDED.user_id, metadata = EXCLUDED.metadata, linked_at = NOW()
+		 WHERE user_external_identities.user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL)`,
 		uuid.New(), userID, info.Provider, info.ExternalID, metaJSON)
 	return err
 }

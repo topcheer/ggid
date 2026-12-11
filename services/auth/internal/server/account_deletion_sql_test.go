@@ -259,8 +259,8 @@ func TestAccountDeletionStatementsNameExistingColumns(t *testing.T) {
 	s := readSchema(t)
 	value := reflect.ValueOf(accountDeletionSQL)
 	typ := value.Type()
-	if typ.NumField() != 8 {
-		t.Fatalf("accountDeletionSQL has %d statements, the test documents 8", typ.NumField())
+	if typ.NumField() != 9 {
+		t.Fatalf("accountDeletionSQL has %d statements, the test documents 9", typ.NumField())
 	}
 	for i := 0; i < typ.NumField(); i++ {
 		name, stmt := typ.Field(i).Name, value.Field(i).String()

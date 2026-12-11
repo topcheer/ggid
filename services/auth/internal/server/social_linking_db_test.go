@@ -265,3 +265,49 @@ func TestSocialLinking_AnAddressNobodyVerifiedIsNotMerged(t *testing.T) {
 		}
 	}
 }
+
+// An account that was deleted is nobody's. Its link may still exist (accounts
+// deleted before the link was purged with them), and neither the link nor its
+// verified address may sign anybody in: the sign-in stops at the account
+// choice, as the first one did. "create" then moves the identity to the new
+// account instead of being refused as linked elsewhere, so the next sign-in
+// is recognised.
+func TestSocialLinking_ADeletedAccountsIdentitySignsNobodyIn(t *testing.T) {
+	pool, tenantID, deleted := linkingDB(t)
+	// Everything a sign-in would have matched: the identity's link, and the
+	// provider's address recorded as verified.
+	linkingAsTenant(t, pool, tenantID, `UPDATE users SET email = $1, email_verified = true WHERE id = $2`, linkingAppleEmail, deleted)
+	linkingAsTenant(t, pool, tenantID,
+		`INSERT INTO user_external_identities (user_id, provider, external_id) VALUES ($1, $2, $3)`, deleted, dbAppleProvider, dbAppleExternalID)
+	linkingAsTenant(t, pool, tenantID, `UPDATE users SET deleted_at = now(), status = 'deleted' WHERE id = $1`, deleted)
+
+	if owner, linked := (&Handler{pool: pool}).externalIdentityOwner(context.Background(), tenantID, linkingAppleInfo()); linked {
+		t.Fatalf("a deleted account is reported as the identity's owner: %s", owner)
+	}
+
+	f := newLinkingFormHarness(true, linkingAppleInfo())
+	f.h.pool = pool
+	f.tenantID = tenantID
+	created := uuid.New()
+	f.h.socialUserCreator = func(_ context.Context, tenantID uuid.UUID, _ *social.UserInfo) (uuid.UUID, error) {
+		linkingAsTenant(t, pool, tenantID,
+			`INSERT INTO users (id, tenant_id, username, email) VALUES ($1, $2, $3, $4)`,
+			created, tenantID, "ada-again-"+created.String()[:8], "ada-again-"+created.String()[:8]+"@example.invalid")
+		return created, nil
+	}
+
+	state := f.choicePage(t, true)
+	if f.ticketCalls != 0 {
+		t.Fatalf("the deleted account was signed in: %d ticket(s) issued", f.ticketCalls)
+	}
+	linkingRedirect(t, linkingProvision(f.h, map[string]string{"state": state, "action": "create"}))
+	if n := linkingLinks(t, pool, tenantID, created); n != 1 {
+		t.Fatalf("links stored for the new account: %d, want 1: the identity of a deleted account moves to it", n)
+	}
+	if n := linkingLinks(t, pool, tenantID, deleted); n != 0 {
+		t.Fatalf("links left on the deleted account: %d, want 0", n)
+	}
+	if w := linkingCallback(f, f.start(t, true)); !linkingRecognised(w) {
+		t.Fatalf("second sign-in: got %d, want a redirect to /oauth/authorize", w.Code)
+	}
+}

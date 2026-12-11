@@ -80,6 +80,10 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		exec(`insert into password_history (user_id, password_hash) values ($1, $2)`, user, h)
 	}
 	exec(`insert into password_history (user_id, password_hash) values ($1, 'p3')`, other)
+	for _, x := range []string{"apple-1", "google-2"} {
+		exec(`insert into user_external_identities (user_id, provider, external_id) values ($1, 'test', $2)`, user, x)
+	}
+	exec(`insert into user_external_identities (user_id, provider, external_id) values ($1, 'test', 'control')`, other)
 	for _, h := range []string{"b1", "b2"} {
 		exec(`insert into backup_codes (id, tenant_id, user_id, code_hash) values ($1, $2, $3, $4)`, uuid.New(), tenant, user, h)
 	}
@@ -91,8 +95,8 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 
 	// The statements in the handler's order, each with its own argument count.
 	// One row is seeded for the user on the first four tables and two on the
-	// last four.
-	want := []int64{1, 1, 1, 1, 2, 2, 2, 2}
+	// last five.
+	want := []int64{1, 1, 1, 1, 2, 2, 2, 2, 2}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i).Name
 		stmt := value.Field(i).String()
@@ -116,9 +120,9 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		return
 	}
 
-	// Every count must be 0: the deleted account is dealt with on all eight
+	// Every count must be 0: the deleted account is dealt with on all nine
 	// tables, the control account in the other tenant is untouched.
-	var wrong [16]int
+	var wrong [18]int
 	err = tx.QueryRow(ctx, `select
 		(select count(*) from users where id = $1 and (deleted_at is null or status <> 'deleted')),
 		(select count(*) from users where id = $2 and (deleted_at is not null or status = 'deleted')),
@@ -132,25 +136,28 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		(select count(*) from oidc_refresh_tokens where user_id = $2 and revoked),
 		(select count(*) from password_history where user_id = $1),
 		(select count(*) from password_history where user_id = $2) - 1,
+		(select count(*) from user_external_identities where user_id = $1),
+		(select count(*) from user_external_identities where user_id = $2) - 1,
 		(select count(*) from backup_codes where user_id = $1),
 		(select count(*) from backup_codes where user_id = $2) - 1,
 		(select count(*) from mfa_devices where user_id = $1),
 		(select count(*) from mfa_devices where user_id = $2) - 1`,
 		user, other).Scan(&wrong[0], &wrong[1], &wrong[2], &wrong[3], &wrong[4], &wrong[5], &wrong[6], &wrong[7],
-		&wrong[8], &wrong[9], &wrong[10], &wrong[11], &wrong[12], &wrong[13], &wrong[14], &wrong[15])
+		&wrong[8], &wrong[9], &wrong[10], &wrong[11], &wrong[12], &wrong[13], &wrong[14], &wrong[15], &wrong[16], &wrong[17])
 	if err != nil {
 		t.Fatal(err)
 	}
 	labels := []string{"users deleted", "users control", "sessions revoked", "sessions control", "credentials disabled",
 		"credentials control", "refresh_tokens revoked", "refresh_tokens control", "oidc_refresh_tokens revoked",
-		"oidc_refresh_tokens control", "password_history purged", "password_history control", "backup_codes purged",
+		"oidc_refresh_tokens control", "password_history purged", "password_history control", "user_external_identities purged",
+		"user_external_identities control", "backup_codes purged",
 		"backup_codes control", "mfa_devices purged", "mfa_devices control"}
 	for i, n := range wrong {
 		if n != 0 {
 			t.Errorf("after the statements: %s: %d row(s) in the wrong state", labels[i], n)
 		}
 	}
-	fmt.Printf("account deletion on a database: 8 statements ran with the handler's arguments, %d of 16 checks in the wrong state\n",
+	fmt.Printf("account deletion on a database: 9 statements ran with the handler's arguments, %d of 18 checks in the wrong state\n",
 		len(wrong)-countZeros(wrong[:]))
 }
 

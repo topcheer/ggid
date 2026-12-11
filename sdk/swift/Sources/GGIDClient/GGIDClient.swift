@@ -36,16 +36,28 @@ public struct GGIDClient: Sendable {
     let api: APIClient
     let store: SessionStoring
     let refreshLock: SingleFlight
+    /// The platform's "Sign in with Apple" sheet (``signInWithApple``).
+    let nativeSession: any GGIDNativeAuthorizationSession
+    /// The browser sheet the connector flows open, and where
+    /// ``signInWithApple`` falls back to when the platform's sheet cannot run.
+    let webSession: any GGIDWebAuthenticationSession
 
     /// - Parameters:
     ///   - sessionStore: where the session lives between launches. Defaults to
     ///     a Keychain item scoped to `clientID.tenantID`.
     ///   - transport: the HTTP layer; tests inject a scripted one.
+    ///   - nativeAuthorizationSession: the platform's "Sign in with Apple"
+    ///     sheet. Defaults to `ASAuthorizationController`; tests inject a
+    ///     scripted one.
+    ///   - webAuthenticationSession: the browser sheet ``signInWithApple``
+    ///     falls back to. Defaults to `ASWebAuthenticationSession`.
     /// - Throws: ``GGIDError/invalidConfiguration(_:)`` when `config` cannot work.
     public init(
         config: GGIDConfig,
         sessionStore: SessionStoring? = nil,
-        transport: HTTPTransport = URLSessionTransport()
+        transport: HTTPTransport = URLSessionTransport(),
+        nativeAuthorizationSession: (any GGIDNativeAuthorizationSession)? = nil,
+        webAuthenticationSession: (any GGIDWebAuthenticationSession)? = nil
     ) throws {
         let problems = config.validate()
         guard problems.isEmpty else {
@@ -55,6 +67,8 @@ public struct GGIDClient: Sendable {
         api = APIClient(config: config, transport: transport)
         store = sessionStore ?? KeychainSessionStore(account: "\(config.clientID).\(config.tenantID)")
         refreshLock = SingleFlight()
+        nativeSession = nativeAuthorizationSession ?? AppleNativeAuthorizationSession()
+        webSession = webAuthenticationSession ?? AppleWebAuthenticationSession()
     }
 
     /// Outcome of a sign-in attempt (or of ``verifyMFA(_:code:)`` /
@@ -97,6 +111,9 @@ public struct GGIDClient: Sendable {
         let state: String
         let verifier: String
         let redirectURI: String
+        /// Where the sign-in comes from ("apple" for a Sign in with Apple),
+        /// kept for the session the approval stores.
+        var signInProvider: String? = nil
     }
 
     /// Sign in with username and password, following ``SignInFlow``.

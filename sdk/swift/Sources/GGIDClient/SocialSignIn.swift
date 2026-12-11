@@ -200,20 +200,20 @@ final class GGIDWebAuthSessionController: NSObject, ASWebAuthenticationPresentat
     }
 
     #if canImport(UIKit)
-    private static func presentingWindow() -> ASPresentationAnchor {
+    static func presentingWindow() -> ASPresentationAnchor {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
         return windows.first { $0.isKeyWindow } ?? windows.first ?? UIWindow(frame: .zero)
     }
     #elseif canImport(AppKit)
-    private static func presentingWindow() -> ASPresentationAnchor {
+    static func presentingWindow() -> ASPresentationAnchor {
         if let key = NSApp.keyWindow { return key }
         return NSApp.windows.first { $0.isVisible } ?? NSApp.windows.first
             ?? NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
     }
     #else
-    private static func presentingWindow() -> ASPresentationAnchor {
+    static func presentingWindow() -> ASPresentationAnchor {
         ASPresentationAnchor()
     }
     #endif

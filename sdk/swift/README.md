@@ -38,6 +38,9 @@ changes to paths or fields must be announced before they ship:
 | Token | `POST /oauth/token` (`authorization_code` + `code_verifier`, or `refresh_token`) | access / refresh / ID token |
 | Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
 | Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?client_id=&redirect_uri=&code_challenge=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider, finally `302 <redirect_uri>?code=` |
+| Social, native | `POST /api/v1/auth/social/apple/native` `{code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, state, nonce, user?}` + `X-Tenant-ID` | `200 {redirect}` to `/oauth/authorize` (same continuation as above); first sign-in of an Apple Account: `200 {account_choice: {state, provider, email?, name?, expires_in}}`; `400 invalid_code`; `403 native_not_enabled` |
+| Account choice | `POST /api/v1/auth/social/provision` `{state, action: "create" \| "bind", username?, password?, mfa_code?}` | `200 {redirect}`; `403 {mfa_required: true}`; `401 invalid_credentials` / `invalid_mfa`; `423` locked; `429`; `409 email_taken` / `already_linked` - each with a stable `error_code` beside the usual envelope |
+| Account deletion | `POST /api/v1/auth/account/delete` `{confirm: "DELETE", password}` or `{confirm: "DELETE", apple_code, client_id}` with the session's access token | `200 {deleted: true}`; `401 password_verification_failed`; `400 password_not_set`; `401 apple_verification_failed`; `400 invalid_code`; `403 native_not_enabled` |
 | Account routes | any authenticated `/api/v1/...` route with the session's access token (`/api/v1/auth/me`, `/api/v1/auth/logout`, ...) | the service's answer; management routes need an admin scope in the token (`403` otherwise) |
 
 The Social and Account routes rows need **r260 or later** on the server. Before
@@ -45,6 +48,10 @@ it the social callback was not wired (a sign-in could not complete) and the
 gateway refused a client-audience access token on every route but `/userinfo`
 (`401 unauthenticated`). The SDK still starts the legacy token-in-fragment
 flow against such a deployment; see *Social sign-in*.
+
+The **Social, native** row and the `password_not_set` answer need **r266 or
+later**. Against an older service `signInWithApple` finds no native endpoint
+and falls back to the browser flow (see `appleSignInMode`).
 
 `auth_ticket` is single-use (the OAuth service deletes it atomically when the
 code is issued) and valid for **60 s** - long enough for one round trip on a
@@ -182,8 +189,10 @@ header - so a registered `https://` URI works without a custom URL scheme.
 
 ### Social sign-in (Sign in with Apple, Google, enterprise SSO)
 
-Social sign-in needs a browser, so the SDK opens the provider's page in the
-system sheet (`ASWebAuthenticationSession`). It is an authorization-code + PKCE
+Social sign-in happens at the provider. For every connector the SDK opens the
+provider's page in the system sheet (`ASWebAuthenticationSession`); Sign in with
+Apple can also run in the system's own sheet (*below*). Either way it is an
+authorization-code + PKCE
 sign-in whose credential step happens at the provider: the callback carries a
 `code`, the SDK exchanges it like the password flow, and the session has a
 refresh token. `socialRedirectURI` is where the browser comes back to; it has
@@ -245,6 +254,112 @@ print(session.refreshToken != nil)     // true: it refreshes like any other sess
   token in the callback), `authTicketRejected` (the code was refused at the
   token endpoint).
 
+#### Sign in with Apple from the system sheet
+
+On iOS and macOS Sign in with Apple should not send the person to a browser
+page. `signInWithApple` shows the system sheet (`ASAuthorizationController`),
+hands the authorization code to the native endpoint, and finishes the sign-in
+the way the browser flow does - so the session has a refresh token:
+
+```swift
+switch try await client.signInWithApple() {
+case .signedIn(let session):
+    break
+
+case .accountChoiceRequired(let choice):
+    // First sign-in with this Apple Account. Show your own screen: create a
+    // new account, or sign in to an existing one to link it to.
+    //   choice.email, choice.name: what Apple asserted, to show the person
+    let outcome = try await client.resolveAccountChoice(choice, action: .create)
+    // or: .bind(username: "alice", password: "...", mfaCode: nil)
+
+case .mfaRequired(let choice):
+    // The account to link has a second factor: collect the code, answer again.
+    let outcome = try await client.resolveAccountChoice(
+        choice, action: .bind(username: "alice", password: "...", mfaCode: "123456"))
+
+case .consentRequired(let consent):
+    _ = try await client.approveConsent(consent)
+}
+```
+
+- The app's part is the capability and the entitlement ("Sign in with Apple"
+  on the App ID, `com.apple.developer.applesignin`); the service's part is the
+  tenant's Apple connector with the app's Bundle ID registered for the client.
+  Which Apple client the code is exchanged for is read from that
+  registration by the client ID - the request cannot name another app's.
+- `appleSignInMode`: `.nativeWithWebFallback` (the default) opens the Apple
+  page in the browser sheet where the system sheet cannot run (no Apple
+  Account on the device, a restriction) and where the service has no native
+  endpoint (before r266, or a client not registered for it). `.nativeOnly`
+  reports those as `socialSignInUnavailable`; `.webOnly` never shows the
+  sheet. Dismissing the sheet is `socialSignInCancelled` and never falls back.
+- The name comes with the first authorization only and is a display value; the
+  account's address is whatever Apple puts in the ID token, never the app's
+  `user` object.
+- `signInWithApple(presentationAnchor:)` takes the window the sheet attaches
+  to; `nil` uses the app's key window. For tests, `GGIDClient(init:)` takes a
+  `nativeAuthorizationSession` that conforms to `GGIDNativeAuthorizationSession`
+  (one `start(presentationAnchor:) async throws -> GGIDAppleSignInCredential`).
+- `resolveAccountChoice` throws what the sign-in throws for the same
+  mistake: `invalidCredentials`, `invalidMFACode`, `accountLocked(retryAfter:)`,
+  `rateLimited(retryAfter:)`; plus `emailTaken` (the address belongs to another
+  account - one that has not verified it, which signing in to links; or one that
+  was deleted), `socialSignInFailed(code: "already_linked")` (the Apple Account
+  is linked to another account) and `invalidState` (the choice expired).
+- A first authorization of this client answers `.consentRequired`; the session
+  `approveConsent` stores then has `signInProvider == "apple"` like any other.
+
+#### Which sign-in options to render
+
+Declare what this app offers; `signInOptions()` returns those of them the
+tenant enables, and nothing else:
+
+```swift
+var config = GGIDConfig.production(clientID: "gcid_...", tenantID: "...",
+    flow: .authorizationCode(redirectURI: "https://app.example.com/oauth/callback"))
+config.socialRedirectURI = "com.example.app:/oauth/callback"
+config.signInMethods = [.apple]          // this app offers Sign in with Apple only
+
+for option in try await client.signInOptions() {
+    switch option {
+    case .password: break                     // username + password
+    case .social(let connector): break        // connector.name, connector.kind
+    }
+}
+```
+
+`signInMethods` empty (the default) admits every method: `.password` plus each
+connector. `GGIDSignInMethod` also names `.google`, `.microsoft`, `.github`,
+`.gitlab` and `.enterprise` (a tenant's own SSO connectors).
+
+#### Account deletion
+
+```swift
+// An account with a password: prove it with the password.
+try await client.deleteAccount(password: "...")
+
+// An account that a Sign in with Apple made and has no password: show the
+// system sheet once more; the code it returns is the proof.
+try await client.deleteAccount()
+```
+
+Both send `POST /api/v1/auth/account/delete` with the session's access token
+and clear the stored session once the account is deleted. `session.signInProvider`
+tells which account it is (`"apple"`). A password for an account that has none
+answers `reauthenticationRequired` (the service's `password_not_set`), so the
+call can be retried with the sheet; a wrong password is `invalidCredentials`,
+and a sheet shown for another Apple Account than the account's own is
+`socialSignInFailed(code: "apple_verification_failed")`.
+
+Deleting removes what let the account sign in, its Sign in with Apple identity
+too: signing in with the same Apple Account afterwards asks for the account
+choice again, as the first time. Creating a new account is refused with
+`emailTaken` while the deleted account's address is still on record (the
+service keeps a deleted account's profile), so a person who deleted an Apple
+account and wants one again has to wait for the service to release the
+address; binding the Apple Account to another account works meanwhile.
+
 ### Methods
 
 | Method | Endpoint | Notes |
@@ -261,6 +376,10 @@ print(session.refreshToken != nil)     // true: it refreshes like any other sess
 | `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
 | `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
 | `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet, then the token exchange | authorization code + PKCE; see above |
+| `signInWithApple(presentationAnchor:) -> GGIDAppleSignInOutcome` | the system sheet, `POST /api/v1/auth/social/apple/native`, then the continuation above | `.signedIn`, `.accountChoiceRequired`, `.mfaRequired`, `.consentRequired`; browser flow where the sheet cannot run |
+| `resolveAccountChoice(_:action:) -> GGIDAppleSignInOutcome` | `POST /api/v1/auth/social/provision`, then the continuation above | answers a first sign-in's choice: `.create`, or `.bind` |
+| `signInOptions() -> [GGIDSignInOption]` | `GET /api/v1/auth/social/connectors`, kept to `config.signInMethods` | what the sign-in screen may render |
+| `deleteAccount(password:)` / `deleteAccount(presentationAnchor:)` | `POST /api/v1/auth/account/delete` with the access token | proof: the password, or a fresh Sign in with Apple authorization |
 | `socialSignInRequest(for:) -> SocialSignInRequest` / `completeSocialSignIn(_:request:) -> Session` | same, in two halves | for apps that drive the browser themselves |
 | `socialSignInURL(for:) -> URL` / `session(fromSocialCallback:) -> Session` | legacy hand-off: token in the callback fragment | no refresh token |
 
@@ -281,7 +400,9 @@ string-matched on HTTP status:
 `invalidRequest(description:)`, `serverError(status:requestID:)`,
 `featureUnavailable(String)`, `invalidConfiguration(String)`,
 `socialSignInUnavailable`, `socialSignInCancelled`,
-`socialSignInFailed(code:description:)`.
+`socialSignInFailed(code:description:)`, `appleSignInUnavailable` (the system
+"Sign in with Apple" sheet could not run - `signInWithApple` falls back to the
+browser flow on it), `emailTaken`, `reauthenticationRequired`.
 
 `retryAfter` honours `Retry-After` (delta-seconds or HTTP-date) and the
 body's `retry_after`.
@@ -319,7 +440,7 @@ hand them to `GGIDClient(config:sessionStore:transport:)`.
 ## Tests
 
 ```sh
-swift test --filter GGIDClientTests   # 89 unit tests, no network
+swift test --filter GGIDClientTests   # 126 unit tests, no network
 swift test --filter GGIDClientE2E     # live suite, see below
 ```
 
@@ -343,6 +464,40 @@ It covers sign-in (MFA and consent when the account triggers them), profile,
 refresh, refresh-token rotation, sign-out and sign-up. Sign-in and refresh
 are rate limited per source address (5 attempts / 5 min), so run it against
 one account at a time.
+
+`NativeAppleEndToEndTests` in the same suite runs the native Sign in with Apple
+with the sheet alone replaced: the code the platform's sheet would return
+comes from the environment, good for one request and for a few minutes:
+
+```sh
+export GGID_E2E_APPLE_REDIRECT_URI=<registered for the client>
+export GGID_E2E_APPLE_CODE=<code the sheet returned>
+export GGID_E2E_APPLE_EXPECT=known|choice        # what the service answers first
+export GGID_E2E_APPLE_DELETE_CODE=<second code>  # delete the account afterwards
+swift test --filter NativeAppleEndToEndTests
+```
+
+The tenant's Apple connector must name the client's App ID in `native_apps`.
+
+#### Sign in with Apple on the local end-to-end run (r266, 2026-12-11)
+
+The r266 auth service and gateway built from this repository, an Apple
+stand-in in place of `appleid.apple.com`, and this SDK over `URLSession`
+to the local gateway:
+
+| Path | Result |
+|---|---|
+| known account | `signInWithApple` -> `.signedIn`: refresh token present, `signInProvider == "apple"`, `userProfile()` answered, sign-out revoked both tokens |
+| first sign-in | `.accountChoiceRequired` -> `resolveAccountChoice(.create)` -> `.consentRequired` -> `approveConsent` -> `.signedIn` |
+| made-up code | `socialSignInFailed(code: "invalid_code")`; the browser flow is not started |
+| client not registered for native sign-in | `403 native_not_enabled` (through the gateway), read as `socialSignInUnavailable` in `.nativeOnly` |
+| account without a password | `deleteAccount()` with a second code from the sheet: `200`, session cleared |
+| the same Apple Account afterwards | `account_choice` again - the deleted account is not signed in to; `create` answered `email_taken` (see *Account deletion*) |
+
+Three defects were found this way before any device ran the flow: the
+connector read the first authorization's name from the wrong shape, the
+consent step dropped the sign-in provider, and a deleted account signed back
+in through its identity.
 
 #### Results on `https://auth.ggid.dev` (2026-12-08)
 

@@ -156,11 +156,11 @@ func (h *Handler) createSocialUser(ctx context.Context, tenantID uuid.UUID, info
 	return user.ID, nil
 }
 
-// renderAccountLinkingPage parks the verified identity in a fresh state
-// entry and answers the account-choice page. The original sign-in state has
-// already been consumed by the caller; the entry created here carries the
-// same OAuth parameters, so the sign-in ends where it started.
-func (h *Handler) renderAccountLinkingPage(w http.ResponseWriter, r *http.Request, st *socialState, info *social.UserInfo) {
+// parkPendingIdentity stores a verified identity that waits for the account
+// choice and returns the state the choice is posted with. The sign-in that
+// verified it has already consumed its own state; the entry created here
+// carries the same OAuth parameters, so the sign-in ends where it started.
+func parkPendingIdentity(st *socialState, info *social.UserInfo) string {
 	linkState := uuid.New().String()
 	socialStates.Set(linkState, &socialState{
 		TenantID:        st.TenantID,
@@ -170,6 +170,13 @@ func (h *Handler) renderAccountLinkingPage(w http.ResponseWriter, r *http.Reques
 		PendingIdentity: info,
 		CreatedAt:       time.Now(),
 	}, socialLinkStateTTL)
+	return linkState
+}
+
+// renderAccountLinkingPage parks the verified identity (parkPendingIdentity)
+// and answers the account-choice page.
+func (h *Handler) renderAccountLinkingPage(w http.ResponseWriter, r *http.Request, st *socialState, info *social.UserInfo) {
+	linkState := parkPendingIdentity(st, info)
 
 	lang := "en"
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept-Language")), "zh") {
@@ -432,7 +439,8 @@ func (c *socialLinkCapture) WriteHeader(status int) {
 }
 
 // externalIdentityOwner returns the user a provider identity is bound to in
-// the tenant, if any.
+// the tenant, if any. An account that was deleted is not an owner: the person
+// signing in with its identity starts over (create, or bind to an account).
 func (h *Handler) externalIdentityOwner(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, bool) {
 	tx, err := h.beginTenantTx(ctx, tenantID)
 	if err != nil {
@@ -444,7 +452,7 @@ func (h *Handler) externalIdentityOwner(ctx context.Context, tenantID uuid.UUID,
 	err = tx.QueryRow(ctx,
 		`SELECT user_id::text FROM user_external_identities
 		 WHERE provider = $1 AND external_id = $2
-		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3)`,
+		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3 AND deleted_at IS NULL)`,
 		info.Provider, info.ExternalID, tenantID).Scan(&userIDStr)
 	if err != nil {
 		return uuid.Nil, false

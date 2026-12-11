@@ -210,7 +210,7 @@ extension GGIDClient {
             guard returnedState == consent.state else {
                 throw GGIDError.invalidState
             }
-            return try await exchangeCode(code, verifier: consent.verifier, redirectURI: consent.redirectURI, expectedNonce: nil)
+            return try await exchangeCode(code, verifier: consent.verifier, redirectURI: consent.redirectURI, expectedNonce: nil, signInProvider: consent.signInProvider)
         case .consentRequired:
             throw GGIDError.invalidResponse
         case .ticketRejected:
