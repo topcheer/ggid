@@ -199,11 +199,16 @@ POST /api/v1/auth/account/delete          # with the session's access token
 ```
 
 The account is soft-deleted and what let it sign in goes with it: sessions,
-tokens, credentials, MFA devices and social sign-in identities. It also gives
-up its email address and username, which are replaced by a placeholder that
-names the account's id, so the same person can sign up again with the same
-address - as a new account. An admin restore brings such an account back
-without its former address and username.
+tokens, credentials, MFA devices, passkeys and social sign-in identities. It
+also gives up its email address and username, which are replaced by a
+placeholder that names the account's id, so the same person can sign up again
+with the same address - as a new account. An admin restore brings such an
+account back without its former address and username, and without the
+passkeys it had: new ones have to be registered.
+
+A passkey signs an account in only while that account is active, as a
+password does. One left behind by an account deleted earlier does not sign
+the deleted account in again.
 
 ---
 

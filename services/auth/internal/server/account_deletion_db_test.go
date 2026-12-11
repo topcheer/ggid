@@ -93,6 +93,12 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		exec(`insert into mfa_devices (tenant_id, user_id, secret) values ($1, $2, $3)`, tenant, user, s)
 	}
 	exec(`insert into mfa_devices (tenant_id, user_id, secret) values ($1, $2, 'm3')`, otherTenant, other)
+	// The account's passkeys: they live in their own table, to which nothing
+	// cascades when the account goes.
+	for _, k := range []string{"0101", "0202"} {
+		exec(`insert into webauthn_credentials (id, tenant_id, user_id, name, credential_id, public_key) values ($1, $2, $3, 'k', decode($4, 'hex'), '\x00')`, uuid.New(), tenant, user, k)
+	}
+	exec(`insert into webauthn_credentials (id, tenant_id, user_id, name, credential_id, public_key) values ($1, $2, $3, 'k', decode('0303', 'hex'), '\x00')`, uuid.New(), otherTenant, other)
 	// The account's addresses: user_emails holds them under a unique key.
 	exec(`insert into user_emails (id, user_id, email, is_primary, created_at) values ($1, $2, $3, true, now())`, uuid.New(), user, name+"@example.invalid")
 	exec(`insert into user_emails (id, user_id, email, is_primary, created_at) values ($1, $2, $3, false, now())`, uuid.New(), user, name+"@example.net")
@@ -100,9 +106,9 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 
 	// The statements in the handler's order, each with its own argument count.
 	// One row is seeded for the user on the first five tables and on the last
-	// one, two on the six tables between them; the control account in the other
+	// one, two on the seven tables between them; the control account in the other
 	// tenant keeps its rows.
-	want := []int64{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1}
+	want := []int64{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i).Name
 		stmt := value.Field(i).String()
@@ -128,7 +134,7 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 
 	// Every count must be 0: the deleted account is dealt with on every table,
 	// the control account in the other tenant is untouched.
-	var wrong [20]int
+	var wrong [22]int
 	err = tx.QueryRow(ctx, `select
 		(select count(*) from users where id = $1 and (deleted_at is null or status <> 'deleted')),
 		(select count(*) from users where id = $2 and (deleted_at is not null or status = 'deleted')),
@@ -147,12 +153,14 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		(select count(*) from backup_codes where user_id = $1),
 		(select count(*) from backup_codes where user_id = $2) - 1,
 		(select count(*) from mfa_devices where user_id = $1),
-		(select count(*) from mfa_devices where user_id = $2) - 1,
-		(select count(*) from user_emails where user_id = $1),
-		(select count(*) from user_emails where user_id = $2) - 1`,
+ (select count(*) from mfa_devices where user_id = $2) - 1,
+ (select count(*) from webauthn_credentials where user_id = $1),
+ (select count(*) from webauthn_credentials where user_id = $2) - 1,
+ (select count(*) from user_emails where user_id = $1),
+ (select count(*) from user_emails where user_id = $2) - 1`,
 		user, other).Scan(&wrong[0], &wrong[1], &wrong[2], &wrong[3], &wrong[4], &wrong[5], &wrong[6], &wrong[7],
 		&wrong[8], &wrong[9], &wrong[10], &wrong[11], &wrong[12], &wrong[13], &wrong[14], &wrong[15], &wrong[16], &wrong[17],
-		&wrong[18], &wrong[19])
+		&wrong[18], &wrong[19], &wrong[20], &wrong[21])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +168,8 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 		"credentials control", "refresh_tokens revoked", "refresh_tokens control", "oidc_refresh_tokens revoked",
 		"oidc_refresh_tokens control", "password_history purged", "password_history control", "user_external_identities purged",
 		"user_external_identities control", "backup_codes purged",
-		"backup_codes control", "mfa_devices purged", "mfa_devices control", "user_emails purged", "user_emails control"}
+		"backup_codes control", "mfa_devices purged", "mfa_devices control", "webauthn_credentials purged",
+		"webauthn_credentials control", "user_emails purged", "user_emails control"}
 	for i, n := range wrong {
 		if n != 0 {
 			t.Errorf("after the statements: %s: %d row(s) in the wrong state", labels[i], n)

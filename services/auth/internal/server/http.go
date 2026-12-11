@@ -501,6 +501,13 @@ func (h *Handler) registerRoutes() {
 		if h.aaguidAllowlistRepo != nil {
 			webauthnHandler.SetAAGUIDGate(h.aaguidAllowlistRepo)
 		}
+		// A passkey signs its account in only while the account may sign in at
+		// all. Deleted, disabled and locked accounts do not - the password
+		// login's own rule, asked of the passkey login too. Order-safe: the
+		// auth service is set by New, before this runs.
+		if h.authSvc != nil {
+			webauthnHandler.SetAccountChecker(h.authSvc.AccountMaySignIn)
+		}
 		webauthnHandler.RegisterRoutes(h.mux)
 	}
 
@@ -1848,6 +1855,13 @@ var accountDeletionSQL = struct {
 	purgeExternalIdentities string
 	purgeBackupCodes        string
 	purgeMFADevices         string
+	// purgePasskeys removes the account's passkeys. webauthn_credentials keeps
+	// them by user id and nothing cascades to it, so a deleted account kept
+	// its passkeys, and one of them signed the deleted account in again - a
+	// thing its password could no longer do. The passkey login asks the
+	// account rule as well (AuthService.AccountMaySignIn); this keeps a deleted
+	// account from carrying a sign-in credential it can never use again.
+	purgePasskeys string
 	// purgeEmails removes the account's addresses from user_emails, whose unique
 	// key on email would refuse the address to a new account. The table has no
 	// tenant column either; the rows are matched by user id alone, for the
@@ -1876,6 +1890,7 @@ var accountDeletionSQL = struct {
 	purgeExternalIdentities: `DELETE FROM user_external_identities WHERE user_id::text = $1`,
 	purgeBackupCodes:        `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
 	purgeMFADevices:         `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgePasskeys:           `DELETE FROM webauthn_credentials WHERE user_id = $1 AND tenant_id = $2`,
 	purgeEmails:             `DELETE FROM user_emails WHERE user_id::text = $1`,
 	releaseUserHandles:      `UPDATE users SET email = 'deleted+' || replace(id::text, '-', '') || '@deleted.invalid', username = 'deleted-' || replace(id::text, '-', ''), email_verified = false, primary_email_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
 }
@@ -2066,6 +2081,18 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 					userUUID, tenantUUID)
 				if mfaErr != nil {
 					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				}
+
+				// The account's passkeys go with it: they live in their own table,
+				// nothing else removes them for a self-deleted account, and one left
+				// behind signed the deleted account in again.
+				_, pkErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgePasskeys,
+					userUUID, tenantUUID)
+				if pkErr != nil {
+					// Not fatal for the deletion: the passkey login asks whether the
+					// account may sign in, and this account is deleted.
+					slog.Error("Account deletion: passkey purge failed - the account is deleted, so its passkeys still do not sign in", "user_id", userID, "error", pkErr)
 				}
 				// The account gives up its addresses and its name (see purgeEmails and
 				// releaseUserHandles): the account is deleted and stays deleted, and a

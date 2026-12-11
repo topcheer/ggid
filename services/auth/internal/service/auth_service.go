@@ -199,18 +199,9 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	}
 	userID = *result.LinkedUser
 
-	// SECURITY: Check user status — locked/disabled/deleted users must not log in.
-	// The credential provider's IsLocked check only covers brute-force lockout (Redis),
-	// not admin-initiated status changes in the identity service.
-	userInfo, err := s.identityClient.GetUserByID(ctx, tc.TenantID, userID)
+	userInfo, err := s.signInableAccount(ctx, tc.TenantID, userID)
 	if err != nil {
-		// SECURITY: Fail closed — if identity service is unavailable, deny login
-		// rather than allowing locked/disabled/deleted users to authenticate.
-		slog.Error("identity service unavailable during login, denying for security", "user_id", userID, "error", err)
-		return uuid.Nil, false, fmt.Errorf("unable to verify account status, please try again")
-	}
-	if userInfo != nil && userInfo.Status != "active" {
-		return uuid.Nil, false, fmt.Errorf("account is %s", userInfo.Status)
+		return uuid.Nil, false, err
 	}
 
 	// SECURITY: Enforce email verification for local password logins when enabled.
@@ -233,6 +224,36 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	}
 
 	return userID, false, nil
+}
+
+// AccountMaySignIn reports whether an account may sign in right now: only an
+// active account may. The passkey login asks this of the account whose passkey
+// proved itself - a passkey lives in its own table and outlives the account
+// it was made for, so a deleted account that still had one signed in again.
+// It is the password login's rule, so the two ways in cannot disagree.
+func (s *AuthService) AccountMaySignIn(ctx context.Context, tenantID, userID uuid.UUID) error {
+	_, err := s.signInableAccount(ctx, tenantID, userID)
+	return err
+}
+
+// signInableAccount is the rule behind every sign-in and returns the account
+// it admitted. It fails closed: an account whose status cannot be read is
+// refused, never admitted.
+func (s *AuthService) signInableAccount(ctx context.Context, tenantID, userID uuid.UUID) (*UserInfo, error) {
+	// SECURITY: Check user status — locked/disabled/deleted users must not log in.
+	// The credential provider's IsLocked check only covers brute-force lockout (Redis),
+	// not admin-initiated status changes in the identity service.
+	userInfo, err := s.identityClient.GetUserByID(ctx, tenantID, userID)
+	if err != nil {
+		// SECURITY: Fail closed — if identity service is unavailable, deny login
+		// rather than allowing locked/disabled/deleted users to authenticate.
+		slog.Error("identity service unavailable during login, denying for security", "user_id", userID, "error", err)
+		return nil, fmt.Errorf("unable to verify account status, please try again")
+	}
+	if userInfo != nil && userInfo.Status != "active" {
+		return nil, fmt.Errorf("account is %s", userInfo.Status)
+	}
+	return userInfo, nil
 }
 
 // SetRevocationPool wires the optional cross-store revocation pool (#27).
