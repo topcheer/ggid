@@ -191,6 +191,20 @@ Removes all references including:
 - All associated data
 - Audit events anonymized (actor_id → NULL, actor_name → "deleted user")
 
+### By the User (Self-Service)
+
+```bash
+POST /api/v1/auth/account/delete          # with the session's access token
+{"confirm": "DELETE", "password": "..."}  # or {"confirm": "DELETE", "apple_code": "...", "client_id": "..."}
+```
+
+The account is soft-deleted and what let it sign in goes with it: sessions,
+tokens, credentials, MFA devices and social sign-in identities. It also gives
+up its email address and username, which are replaced by a placeholder that
+names the account's id, so the same person can sign up again with the same
+address - as a new account. An admin restore brings such an account back
+without its former address and username.
+
 ---
 
 ## Account Recovery

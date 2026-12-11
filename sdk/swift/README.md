@@ -354,11 +354,12 @@ and a sheet shown for another Apple Account than the account's own is
 
 Deleting removes what let the account sign in, its Sign in with Apple identity
 too: signing in with the same Apple Account afterwards asks for the account
-choice again, as the first time. Creating a new account is refused with
-`emailTaken` while the deleted account's address is still on record (the
-service keeps a deleted account's profile), so a person who deleted an Apple
-account and wants one again has to wait for the service to release the
-address; binding the Apple Account to another account works meanwhile.
+choice again, as the first time, and `create` makes a new account. The deletion
+also gives up the account's address and name, which are unique in a tenant: the
+service keeps a deleted account's profile, but from then on under a placeholder
+address that names the account's own id. The new account carries the address
+and a new subject; nothing of the deleted account comes back with it.
+`emailTaken` remains the answer while another account holds the address.
 
 ### Methods
 
@@ -474,6 +475,7 @@ export GGID_E2E_APPLE_REDIRECT_URI=<registered for the client>
 export GGID_E2E_APPLE_CODE=<code the sheet returned>
 export GGID_E2E_APPLE_EXPECT=known|choice        # what the service answers first
 export GGID_E2E_APPLE_DELETE_CODE=<second code>  # delete the account afterwards
+export GGID_E2E_APPLE_AGAIN_CODE=<third code>   # ...and sign up again after the deletion
 swift test --filter NativeAppleEndToEndTests
 ```
 
@@ -492,12 +494,14 @@ to the local gateway:
 | made-up code | `socialSignInFailed(code: "invalid_code")`; the browser flow is not started |
 | client not registered for native sign-in | `403 native_not_enabled` (through the gateway), read as `socialSignInUnavailable` in `.nativeOnly` |
 | account without a password | `deleteAccount()` with a second code from the sheet: `200`, session cleared |
-| the same Apple Account afterwards | `account_choice` again - the deleted account is not signed in to; `create` answered `email_taken` (see *Account deletion*) |
+| the same Apple Account afterwards | `account_choice` again - the deleted account is not signed in to. `create` answered `email_taken` on the first run (see *Account deletion*); with the deletion giving up the address and the name, the re-run the same day (`GGID_E2E_APPLE_AGAIN_CODE`) went `create` -> `consentRequired` -> `.signedIn`, as a new subject |
 
 Three defects were found this way before any device ran the flow: the
 connector read the first authorization's name from the wrong shape, the
 consent step dropped the sign-in provider, and a deleted account signed back
-in through its identity.
+in through its identity. The `email_taken` in the last row was the fourth
+thing it showed - the deleted account kept its address - and is fixed since
+(see *Account deletion*).
 
 #### Results on `https://auth.ggid.dev` (2026-12-08)
 

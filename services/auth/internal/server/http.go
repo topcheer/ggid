@@ -1813,24 +1813,33 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 // Revokes every outstanding access and refresh token, revokes all sessions,
 // disables the credentials and soft-deletes the user. The soft delete is the
 // final state: no job purges or anonymizes the row afterwards, so the
-// account can no longer sign in but its profile fields are retained. What
-// let it sign in goes with it: credentials, sessions, tokens, MFA, and - as
-// of r266 - its social sign-in identities. Whoever deleted an account and
+// account can no longer sign in but its other profile fields are retained.
+// What let it sign in goes with it: credentials, sessions, tokens, MFA, and -
+// as of r266 - its social sign-in identities. Whoever deleted an account and
 // signs in with Apple again is asked to create a new one, as the first time;
 // the identity used to keep naming the deleted account and signed straight
-// back into it.
+// back into it. The account gives up its address and its name as well
+// (releaseUserHandles), which it used to keep: creating that new one was then
+// refused with email_taken.
 // accountDeletionSQL holds the statements of handleAccountDeletion. They are
 // named so that a test can check every column they reference against the
 // schema the migrations create: two of them named columns that do not exist
 // (oidc_refresh_tokens.revoked_at, password_history.tenant_id) and failed on
 // every deletion, silently, behind a logged error.
 var accountDeletionSQL = struct {
-	softDeleteUser       string
-	revokeSessions       string
-	disableCredentials   string
-	revokeRefreshTokens  string
-	revokeOIDCRefresh    string
-	purgePasswordHistory string
+	softDeleteUser     string
+	revokeSessions     string
+	disableCredentials string
+	// releaseCredentialIdentifiers gives up the account's username where the
+	// credentials table holds it. That table's unique key is (tenant_id,
+	// identifier, type), so a disabled row still named like the account would
+	// refuse a later account of the same name its password. It runs after
+	// disableCredentials, which finds the rows by that name, and before
+	// releaseUserHandles replaces the name.
+	releaseCredentialIdentifiers string
+	revokeRefreshTokens          string
+	revokeOIDCRefresh            string
+	purgePasswordHistory         string
 	// purgeExternalIdentities removes the social sign-in identities of the
 	// account (Apple, Google, ...). user_external_identities has no tenant
 	// column either; the rows are matched by user id alone, for the reason
@@ -1839,12 +1848,27 @@ var accountDeletionSQL = struct {
 	purgeExternalIdentities string
 	purgeBackupCodes        string
 	purgeMFADevices         string
+	// purgeEmails removes the account's addresses from user_emails, whose unique
+	// key on email would refuse the address to a new account. The table has no
+	// tenant column either; the rows are matched by user id alone, for the
+	// reason above.
+	purgeEmails string
+	// releaseUserHandles gives up the email address and the username of the
+	// deleted account. Both are unique in a tenant, and a deleted account kept
+	// them: signing in again with the same provider identity reached the account
+	// choice, and creating an account was refused with email_taken. In their
+	// place goes a value that names the account's own id: it collides with
+	// nobody, and the address is undeliverable (.invalid is reserved for that,
+	// RFC 2606). The account stays deleted; what is made later is a new one.
+	// It is the last statement: an earlier one still reads the username.
+	releaseUserHandles string
 }{
-	softDeleteUser:      `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
-	revokeSessions:      `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
-	disableCredentials:  `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
-	revokeRefreshTokens: `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
-	revokeOIDCRefresh:   `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
+	softDeleteUser:               `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+	revokeSessions:               `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	disableCredentials:           `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+	releaseCredentialIdentifiers: `UPDATE credentials SET identifier = 'deleted-' || replace(user_id::text, '-', '') WHERE tenant_id::text = $2 AND user_id::text = $1 AND identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2)`,
+	revokeRefreshTokens:          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	revokeOIDCRefresh:            `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
 	// password_history has no tenant column, so the rows are matched by user
 	// id alone: the user's row was soft-deleted above, scoped to the tenant,
 	// and a user id belongs to exactly one tenant.
@@ -1852,6 +1876,8 @@ var accountDeletionSQL = struct {
 	purgeExternalIdentities: `DELETE FROM user_external_identities WHERE user_id::text = $1`,
 	purgeBackupCodes:        `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
 	purgeMFADevices:         `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgeEmails:             `DELETE FROM user_emails WHERE user_id::text = $1`,
+	releaseUserHandles:      `UPDATE users SET email = 'deleted+' || replace(id::text, '-', '') || '@deleted.invalid', username = 'deleted-' || replace(id::text, '-', ''), email_verified = false, primary_email_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
 }
 
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
@@ -1980,6 +2006,16 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 			slog.Error("Account deletion: credential disable failed", "user_id", userID, "error", cErr)
 		}
 
+		// The credentials of the account give up its username (see
+		// releaseCredentialIdentifiers); the account itself does so below, once
+		// nothing reads the name any more.
+		_, rcErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.releaseCredentialIdentifiers,
+			userID, tenantIDStr)
+		if rcErr != nil {
+			slog.Error("Account deletion: credential identifier release failed", "user_id", userID, "error", rcErr)
+		}
+
 		// SECURITY: Revoke all refresh tokens to prevent post-deletion token replay.
 		_, rtErr := h.pool.Exec(r.Context(),
 			accountDeletionSQL.revokeRefreshTokens,
@@ -2030,6 +2066,21 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 					userUUID, tenantUUID)
 				if mfaErr != nil {
 					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				}
+				// The account gives up its addresses and its name (see purgeEmails and
+				// releaseUserHandles): the account is deleted and stays deleted, and a
+				// person who deletes it can register again with the same address.
+				_, emErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgeEmails,
+					userID)
+				if emErr != nil {
+					slog.Error("Account deletion: address purge failed", "user_id", userID, "error", emErr)
+				}
+				_, rhErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.releaseUserHandles,
+					userID, tenantIDStr)
+				if rhErr != nil {
+					slog.Error("Account deletion: handle release failed - the address and the name stay reserved", "user_id", userID, "error", rhErr)
 				}
 			} else {
 				slog.Error("Account deletion: invalid tenant id, purge skipped", "error", terr)

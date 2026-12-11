@@ -12,6 +12,7 @@ import XCTest
 ///     GGID_E2E_APPLE_CODE=<code the platform's sheet returned>  # for the sign-in itself
 ///     GGID_E2E_APPLE_EXPECT=known|choice                         # what the service answers first
 ///     GGID_E2E_APPLE_DELETE_CODE=<a second code>                # delete the account afterwards
+///     GGID_E2E_APPLE_AGAIN_CODE=<a third code>                 # ...and sign up again after the deletion
 ///     swift test --filter GGIDClientE2E
 ///
 /// The code is good for one request and for a few minutes, so fetch it right
@@ -123,8 +124,10 @@ final class NativeAppleEndToEndTests: XCTestCase {
         let store = InMemorySessionStore()
         // With GGID_E2E_APPLE_DELETE_CODE the account is deleted afterwards
         // with a second code from the sheet: the account this sign-in makes
-        // has no password.
+        // has no password. With GGID_E2E_APPLE_AGAIN_CODE too, the same Apple
+        // Account signs up again after the deletion, with a third code.
         let deleteCode = string("GGID_E2E_APPLE_DELETE_CODE")
+        let againCode = string("GGID_E2E_APPLE_AGAIN_CODE")
         var credentials = [GGIDAppleSignInCredential(
             authorizationCode: code,
             givenName: string("GGID_E2E_APPLE_GIVEN_NAME"),
@@ -133,21 +136,17 @@ final class NativeAppleEndToEndTests: XCTestCase {
         if let deleteCode {
             credentials.append(GGIDAppleSignInCredential(authorizationCode: deleteCode))
         }
+        if deleteCode != nil, let againCode {
+            credentials.append(GGIDAppleSignInCredential(authorizationCode: againCode))
+        }
         let client = try client(config: config, credentials: credentials, store: store)
 
-        var outcome = try await client.signInWithApple()
-        switch (outcome, string("GGID_E2E_APPLE_EXPECT")) {
-        case (.accountChoiceRequired(let choice), _):
-            print("E2E: first sign-in, the service asks for the account choice (\(choice.email ?? "no address"), \(choice.name ?? "no name"))")
-            outcome = try await client.resolveAccountChoice(choice, action: .create)
-        case (_, "choice"):
-            return XCTFail("expected the account choice, got \(outcome)")
-        default:
+        let (askedForChoice, outcome) = try await signInToASession(client)
+        if !askedForChoice {
             print("E2E: known account")
-        }
-        if case .consentRequired = outcome {
-            print("E2E: consent required (first authorization of this client); approving")
-            outcome = .signedIn(try await client.approveConsent(try consent(of: outcome)))
+            if string("GGID_E2E_APPLE_EXPECT") == "choice" {
+                return XCTFail("expected the account choice")
+            }
         }
 
         guard case .signedIn(let session) = outcome else {
@@ -166,11 +165,45 @@ final class NativeAppleEndToEndTests: XCTestCase {
             try await client.deleteAccount()
             XCTAssertNil(client.currentSession(), "the session of a deleted account is gone")
             print("E2E: account deleted with a second code from the sheet")
+            if againCode != nil {
+                // The deletion gave up the account's address and name with it, so
+                // the same Apple Account signs up again as it did the first time
+                // and makes a NEW account. (While the deleted account kept its
+                // address, create answered `emailTaken`.)
+                let (askedAgain, again) = try await signInToASession(client)
+                XCTAssertTrue(askedAgain, "after the deletion the service asks for the account choice again")
+                guard case .signedIn(let newSession) = again else {
+                    return XCTFail("sign-up after the deletion did not complete: \(again)")
+                }
+                let newProfile = try await client.userProfile()
+                XCTAssertFalse(newSession.accessToken.isEmpty)
+                XCTAssertNotEqual(newProfile.subject, profile.subject, "the account made after the deletion is a new one")
+                print("E2E: signed up again after the deletion, as a new account (\(newProfile.subject))")
+            }
             return
         }
         let report = await client.signOut()
         print("E2E: signed out; revoked refresh=\(report.refreshTokenRevoked) access=\(report.accessTokenRevoked)")
         XCTAssertNil(client.currentSession())
+    }
+
+    /// One sign-in from the sheet to a session, through whichever steps the
+    /// account needs: the account choice (create), and the consent the first
+    /// time the account authorizes this client. `askedForChoice` is false for a
+    /// known account, which signs straight in.
+    private func signInToASession(_ client: GGIDClient) async throws -> (askedForChoice: Bool, outcome: GGIDAppleSignInOutcome) {
+        var outcome = try await client.signInWithApple()
+        var askedForChoice = false
+        if case .accountChoiceRequired(let choice) = outcome {
+            askedForChoice = true
+            print("E2E: first sign-in, the service asks for the account choice (\(choice.email ?? "no address"), \(choice.name ?? "no name"))")
+            outcome = try await client.resolveAccountChoice(choice, action: .create)
+        }
+        if case .consentRequired = outcome {
+            print("E2E: consent required (first authorization of this client); approving")
+            outcome = .signedIn(try await client.approveConsent(try consent(of: outcome)))
+        }
+        return (askedForChoice, outcome)
     }
 
     private func consent(of outcome: GGIDAppleSignInOutcome) throws -> GGIDClient.ConsentRequest {
