@@ -4,7 +4,11 @@
 # Apple and social account linking, and a refresh request without a scope parameter that keeps
 # the scope it was granted; identity, gateway, auth and oauth are the services whose source
 # changed); identity, gateway and oauth run the tags pinned here. auth runs
-# r267-passkey-e1132d5e4 (built from commit e1132d5e4 on r266-native; r267 = r266 + the passkeys
+# r269-nativeflag-8521fe3bb (built from commit 8521fe3bb on r266-native; r269 = r268 + a
+# `native` flag on `GET /api/v1/auth/social/connectors` for a request that names its own OAuth
+# client, so an app can tell whether it may sign in with Apple from the system sheet; r268 =
+# r267 + Apple's `email_verified` and `is_private_email` read as the booleans Apple sends;
+# r267 = r266 + the passkeys
 # of an account removed when it is deleted, and a passkey that signs an account in only while
 # that account is active, so a deleted account cannot sign in again with a passkey it still
 # holds); r266 = r265 + Sign in
@@ -67,7 +71,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r268-appleflag-19b425ac3", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r269-nativeflag-8521fe3bb", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
