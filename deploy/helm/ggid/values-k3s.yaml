@@ -67,7 +67,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r267-passkey-e1132d5e4", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r268-appleflag-19b425ac3", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
