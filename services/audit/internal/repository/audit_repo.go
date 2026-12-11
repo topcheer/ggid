@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/pkg/pii"
 	"github.com/ggid/ggid/services/audit/internal/domain"
 	"github.com/google/uuid"
 
@@ -34,14 +35,14 @@ func (r *AuditRepository) Insert(ctx context.Context, e *domain.AuditEvent) erro
 	if mErr != nil {
 		return fmt.Errorf("marshal audit metadata: %w", mErr)
 	}
+	// The address is stored masked, as a bare network address. The hash chain
+	// is computed over e.IPAddress, and the tools that verify it read the
+	// column back as host(ip_address), which prints that same bare text
+	// (ChainVerifyQuery). ip_address::text would append the netmask.
+	e.IPAddress = pii.MaskIPForStorage(e.IPAddress)
 	var ipAddr any
 	if e.IPAddress != "" {
-		// Strip port if present (inet type doesn't accept IP:PORT format)
-		ip := e.IPAddress
-		if idx := strings.LastIndex(ip, ":"); idx > 0 && !strings.Contains(ip[idx+1:], ":") {
-			ip = ip[:idx] // IPv4:port → IPv4
-		}
-		ipAddr = ip
+		ipAddr = e.IPAddress
 	}
 
 	// Assign ID and timestamp in Go (before hashing) instead of relying on
