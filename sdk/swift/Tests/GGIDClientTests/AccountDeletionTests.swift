@@ -74,6 +74,13 @@ final class AccountDeletionTests: XCTestCase {
             (apiError(400, code: "bad_request", message: "the authorization code was rejected").withErrorCode("invalid_code"),
              .socialSignInFailed(code: "invalid_code", description: nil)),
             (apiError(429, code: "rate_limited", message: "slow down"), .rateLimited(retryAfter: nil)),
+            // The service's own envelopes, as the local end-to-end run answered
+            // them on 2026-12-11. The inner code of a refused proof is the one
+            // a lost session carries, so the stable code is what tells them apart.
+            (apiError(401, code: "unauthenticated", message: "the Apple Account does not belong to this account").withErrorCode("apple_verification_failed"),
+             .socialSignInFailed(code: "apple_verification_failed", description: nil)),
+            (apiError(400, code: "invalid_argument", message: "the authorization code was rejected").withErrorCode("invalid_code"),
+             .socialSignInFailed(code: "invalid_code", description: nil)),
         ]
         for (response, expected) in cases {
             let (client, store, transport) = try signedInClient(responses: [response])
