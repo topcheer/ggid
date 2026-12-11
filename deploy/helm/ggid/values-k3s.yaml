@@ -3,8 +3,10 @@
 # commit d6740413, linux/amd64; r265 = verified-email sign-in (off by default), Sign in with
 # Apple and social account linking, and a refresh request without a scope parameter that keeps
 # the scope it was granted; identity, gateway, auth and oauth are the services whose source
-# changed); identity, gateway and oauth run the tags pinned here. auth runs
-# r269-nativeflag-8521fe3bb (built from commit 8521fe3bb on r266-native; r269 = r268 + a
+# changed); identity and gateway run the tags pinned here. auth and oauth run
+# r271-clientip-a06f46f6f (built from commit a06f46f6f on r266-native; r271 = the image each
+# service ran before, plus the address the gateway vouches for read before the forwarded chain,
+# so a request is attributed to its client and not to a cluster pod; for auth, r269 = r268 + a
 # `native` flag on `GET /api/v1/auth/social/connectors` for a request that names its own OAuth
 # client, so an app can tell whether it may sign in with Apple from the system sheet; r268 =
 # r267 + Apple's `email_verified` and `is_private_email` read as the booleans Apple sends;
@@ -71,7 +73,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r269-nativeflag-8521fe3bb", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -99,7 +101,7 @@ audit:
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r265-socialauth-d6740413", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
