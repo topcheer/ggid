@@ -3,6 +3,7 @@ package social
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // Apple documents email_verified and is_private_email as "string or bool". Its
@@ -89,5 +90,83 @@ func TestAppleNativeCode_BooleanFlagsAsAppleSendsThem(t *testing.T) {
 				t.Errorf("identity = %+v; want the ID token's address, verified %v", info, tc.verified)
 			}
 		})
+	}
+}
+
+// appleTokenShape is a Sign in with Apple ID token with every value replaced:
+// the structure and the JSON types are the point. email_verified and
+// is_private_email are booleans, as in the token Apple returned on 2026-12-11.
+// The other claims are the ones Apple documents for the ID token; that page
+// was not re-read on the day this was written. This package reads four of
+// them and has to leave the rest alone whatever their type (a boolean
+// nonce_supported, a numeric real_user_status and auth_time). Keep this as a
+// whole token: the tests above pin the two flags, this one pins everything
+// else Apple sends alongside them.
+const appleTokenShape = `{
+	"iss": "https://appleid.apple.com",
+	"aud": "com.example.app",
+	"sub": "001234.5ef6a7b8c9d0e1f2a3b4c5d6e7f8a9b0.1234",
+	"iat": 1760000000,
+	"exp": 1760003600,
+	"auth_time": 1760000000,
+	"nonce": "replaced-nonce",
+	"nonce_supported": true,
+	"email": "replaced@example.invalid",
+	"email_verified": true,
+	"is_private_email": true,
+	"real_user_status": 2,
+	"transfer_sub": "replaced-transfer-sub"
+}`
+
+// appleShapeClaims is appleTokenShape as claims to sign for the given audience.
+// It refuses to hand out the sample if its flags are no longer booleans: a
+// sample edited back to strings would make the tests below prove nothing.
+func appleShapeClaims(t *testing.T, audience string) map[string]any {
+	t.Helper()
+	claims := map[string]any{}
+	if err := json.Unmarshal([]byte(appleTokenShape), &claims); err != nil {
+		t.Fatalf("the sample is not JSON: %v", err)
+	}
+	for _, flag := range []string{"email_verified", "is_private_email"} {
+		if _, ok := claims[flag].(bool); !ok {
+			t.Fatalf("%s is %T in appleTokenShape; Apple sends it as a boolean", flag, claims[flag])
+		}
+	}
+	// The sample's dates are placeholders; a verified read needs a live exp.
+	claims["aud"] = audience
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	return claims
+}
+
+// The verified read of a whole ID token in the shape Apple returns.
+func TestVerifyAppleIDToken_FullTokenShape(t *testing.T) {
+	m := newAppleMock(t)
+	m.signIDToken(t, appleShapeClaims(t, "dev.ggid.auth.apple"))
+
+	profile, err := verifyAppleIDToken(mockCtx(m.ts.URL), m.idToken, "dev.ggid.auth.apple")
+	if err != nil {
+		t.Fatalf("verifyAppleIDToken: %v", err)
+	}
+	if profile.Sub != "001234.5ef6a7b8c9d0e1f2a3b4c5d6e7f8a9b0.1234" ||
+		profile.Email != "replaced@example.invalid" ||
+		!profile.EmailVerified || !profile.IsPrivateEmail {
+		t.Errorf("profile = sub %q, email %q, verified %v, private %v", profile.Sub, profile.Email, profile.EmailVerified, profile.IsPrivateEmail)
+	}
+}
+
+// The native sheet's code, exchanged and read end to end, for a whole ID
+// token in the shape Apple returns.
+func TestAppleNativeCode_FullTokenShape(t *testing.T) {
+	m := newAppleMock(t)
+	m.signIDToken(t, appleShapeClaims(t, "gg.ai.mingli"))
+	ac := newNativeAppleConnector(t, m)
+
+	info, err := ac.HandleNativeCode(mockCtx(m.ts.URL), "native-code-shape", "gg.ai.mingli", `{}`)
+	if err != nil {
+		t.Fatalf("HandleNativeCode: %v", err)
+	}
+	if info.ExternalID != "001234.5ef6a7b8c9d0e1f2a3b4c5d6e7f8a9b0.1234" || info.Email != "replaced@example.invalid" ||
+		!info.EmailVerified {
+		t.Errorf("identity = external id %q, email %q, verified %v", info.ExternalID, info.Email, info.EmailVerified)
 	}
 }
