@@ -16,10 +16,15 @@ public struct Session: Codable, Sendable, Equatable {
     public let scope: String?
     public let clientID: String
     public let tenantID: String
-    /// Provider slug (`"apple"`, `"google"`, ...) when the session was
-    /// created by a social / federated sign-in; `nil` for OAuth sessions.
-    /// Such sessions carry an auth-service token and no refresh token: they
-    /// last until `expiresAt` and the user signs in again afterwards.
+    /// Provider slug (`"apple"`, `"google"`, ...) when a social / federated
+    /// connector signed the person in; `nil` when none was involved (a
+    /// password, passkey or plain OAuth sign-in). A connector sign-in that
+    /// went through the code flow - the connector's page in the browser
+    /// sheet, or the platform's "Sign in with Apple" sheet - is made like
+    /// any other code sign-in, so the session carries a refresh token with
+    /// `offline_access`. Only a session made from the legacy form callback
+    /// carries an auth-service token and no refresh token: it lasts until
+    /// `expiresAt`, and the person signs in again afterwards.
     public let signInProvider: String?
 
     public init(
