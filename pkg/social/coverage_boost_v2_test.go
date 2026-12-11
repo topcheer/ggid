@@ -236,8 +236,11 @@ func TestDecodeAppleIDToken_Valid(t *testing.T) {
 	if profile.Email != "user@privaterelay.appleid.com" {
 		t.Errorf("expected email, got '%s'", profile.Email)
 	}
-	if profile.IsPrivateEmail != "true" {
-		t.Errorf("expected is_private_email 'true', got '%s'", profile.IsPrivateEmail)
+	if !profile.IsPrivateEmail {
+		t.Errorf("expected is_private_email true, got %v", profile.IsPrivateEmail)
+	}
+	if !profile.EmailVerified {
+		t.Errorf("expected email_verified true, got %v", profile.EmailVerified)
 	}
 }
 

@@ -333,18 +333,33 @@ func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*Us
 		ExternalID:    profile.Sub,
 		Email:         email,
 		Name:          x.name,
-		EmailVerified: profile.EmailVerified == "true",
+		EmailVerified: bool(profile.EmailVerified),
 		RawClaims:     profile.raw,
 	}, nil
 }
 
 // appleProfile represents claims in an Apple ID token JWT.
 type appleProfile struct {
-	Sub            string `json:"sub"`
-	Email          string `json:"email"`
-	EmailVerified  string `json:"email_verified"`
-	IsPrivateEmail string `json:"is_private_email"`
+	Sub            string    `json:"sub"`
+	Email          string    `json:"email"`
+	EmailVerified  appleFlag `json:"email_verified"`
+	IsPrivateEmail appleFlag `json:"is_private_email"`
 	raw            map[string]any
+}
+
+// appleFlag is a claim Apple documents as "string or bool": email_verified
+// and is_private_email. Apple's ID tokens carry booleans. "true" and "false"
+// are the documented alternative, and what older tokens and this package's
+// fixtures carried, which is how the string-only reading went unnoticed until
+// the first real sign-in failed in the parser. Both shapes are read here.
+//
+// A claim that is absent or null is false, and so is a value of any other
+// shape: nobody vouched for the address, so it is not a verified one.
+type appleFlag bool
+
+func (f *appleFlag) UnmarshalJSON(b []byte) error {
+	*f = appleFlag(strings.EqualFold(strings.Trim(strings.TrimSpace(string(b)), `"`), "true"))
+	return nil
 }
 
 // decodeAppleIDToken extracts the claims of an Apple ID token WITHOUT checking
