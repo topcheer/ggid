@@ -4,7 +4,10 @@
 # Apple and social account linking, and a refresh request without a scope parameter that keeps
 # the scope it was granted; identity, gateway, auth and oauth are the services whose source
 # changed); identity, gateway and oauth run the tags pinned here. auth runs
-# r266-applenative-576f81e12 (built from commit 576f81e12 on r266-native; r266 = r265 + Sign in
+# r267-passkey-e1132d5e4 (built from commit e1132d5e4 on r266-native; r267 = r266 + the passkeys
+# of an account removed when it is deleted, and a passkey that signs an account in only while
+# that account is active, so a deleted account cannot sign in again with a passkey it still
+# holds); r266 = r265 + Sign in
 # with Apple from the system sheet, which an app is registered for in the Apple connector's
 # native_apps, the identity links of a deleted account removed so it cannot sign in again, and
 # the address and the name of a deleted account released so the same person can sign up again).
@@ -64,7 +67,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r266-applenative-576f81e12", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r267-passkey-e1132d5e4", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
