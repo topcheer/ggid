@@ -72,7 +72,7 @@ func (h *Handler) handleSessionReevaluate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.IPAddr == "" {
-		req.IPAddr = r.RemoteAddr
+		req.IPAddr = clientIP(r)
 	}
 	if req.DeviceFP == "" {
 		req.DeviceFP = "unknown"

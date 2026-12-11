@@ -2910,12 +2910,26 @@ func httpStatusToCode(status int) string {
 // fed attacker-chosen IPs into login risk assessment. Headers are now
 // honored only when the TCP peer is a trusted proxy, and XFF resolves to
 // the RIGHTMOST entry (added by the last trusted proxy).
+//
+// (#394 R202 follow-up) the gateway's own value comes first. The gateway
+// strips the client's copies of both headers and sets X-Real-IP to the
+// address it vouched for (its rederiveClientIP). It deletes
+// X-Forwarded-For, but Go's ReverseProxy adds that header again afterwards
+// with the gateway's own TCP peer, the ingress pod. So of a request that
+// came through the gateway the rightmost X-Forwarded-For entry was the
+// ingress pod, never the client: every request was attributed to one
+// cluster address, and the per-IP brute-force window held every client.
+// Only an address is taken from the header: anything else would end up in
+// a rate-limit key and in a record.
 func clientIP(r *http.Request) string {
 	host := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = h
 	}
 	if isTrustedProxyPeer(host) {
+		if vouched := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(vouched) != nil {
+			return vouched
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
@@ -2924,9 +2938,6 @@ func clientIP(r *http.Request) string {
 					return ip
 				}
 			}
-		}
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return xri
 		}
 	}
 	return host

@@ -11,12 +11,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// deviceClientIP returns the address the request came from: the value the
-// gateway vouches for in X-Real-IP (it strips the client's copy and sets its
-// own, see the gateway's rederiveClientIP), else the direct peer. Reached
-// directly instead of through the gateway, X-Real-IP is caller-supplied,
-// which can only weaken a rate limit.
-func deviceClientIP(r *http.Request) string {
+// clientIP returns the address a request came from: the value the gateway
+// vouches for in X-Real-IP (it strips the client's copy and sets its own, see
+// the gateway's rederiveClientIP), else the direct peer. Reached directly
+// instead of through the gateway, X-Real-IP is caller-supplied, as is anything
+// else a direct caller sends.
+//
+// Every place this service records a client address goes through here. The
+// password grant and its audit events used the raw peer instead, so behind the
+// gateway they named the gateway pod.
+func clientIP(r *http.Request) string {
 	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != nil {
 		return ip.String()
 	}
@@ -68,7 +72,7 @@ func handleDeviceAuthorize(s *service.OAuthService, issuer string) http.HandlerF
 			TenantID: tenantUUID,
 			Scope:    scopes,
 			Issuer:   issuer,
-			ClientIP: deviceClientIP(r),
+			ClientIP: clientIP(r),
 		})
 		if err != nil {
 			writeDeviceAuthorizeError(w, err)

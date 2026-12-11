@@ -181,11 +181,15 @@ func TestDeviceAuthorize_ExhaustedAddressAnswers429(t *testing.T) {
 	}
 }
 
-func TestDeviceClientIP(t *testing.T) {
-	cases := []struct{ name, realIP, remote, want string }{
-		{"gateway-vouched header", "203.0.113.5", "10.42.0.250:51000", "203.0.113.5"},
-		{"no header falls back to the peer", "", "198.51.100.7:51000", "198.51.100.7"},
-		{"a forged non-address falls back to the peer", "not-an-ip", "198.51.100.7:51000", "198.51.100.7"},
+func TestClientIP(t *testing.T) {
+	cases := []struct{ name, realIP, forwarded, remote, want string }{
+		{"gateway-vouched header", "203.0.113.5", "", "10.42.0.250:51000", "203.0.113.5"},
+		// The shape of a request that came through the gateway: it sets
+		// X-Real-IP, and Go's ReverseProxy then adds X-Forwarded-For with the
+		// gateway's own peer, the ingress pod.
+		{"the ingress pod in the forwarded chain does not win", "203.0.113.5", "10.42.0.7", "10.42.0.250:51000", "203.0.113.5"},
+		{"no header falls back to the peer", "", "", "198.51.100.7:51000", "198.51.100.7"},
+		{"a forged non-address falls back to the peer", "not-an-ip", "", "198.51.100.7:51000", "198.51.100.7"},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -193,7 +197,10 @@ func TestDeviceClientIP(t *testing.T) {
 		if tc.realIP != "" {
 			req.Header.Set("X-Real-IP", tc.realIP)
 		}
-		if got := deviceClientIP(req); got != tc.want {
+		if tc.forwarded != "" {
+			req.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		if got := clientIP(req); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
