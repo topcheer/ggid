@@ -4,9 +4,10 @@
 # Apple and social account linking, and a refresh request without a scope parameter that keeps
 # the scope it was granted; identity, gateway, auth and oauth are the services whose source
 # changed); identity, gateway and oauth run the tags pinned here. auth runs
-# r266-applenative-e8f8e5193 (built from commit e8f8e5193 on r266-native; r266 = r265 + Sign in
+# r266-applenative-576f81e12 (built from commit 576f81e12 on r266-native; r266 = r265 + Sign in
 # with Apple from the system sheet, which an app is registered for in the Apple connector's
-# native_apps, and the identity links of a deleted account removed so it cannot sign in again).
+# native_apps, the identity links of a deleted account removed so it cannot sign in again, and
+# the address and the name of a deleted account released so the same person can sign up again).
 # policy, org and audit are pinned to r263-deviceauth-5eeaa0b2 but still run their r259 images
 # until they are rolled (the live values are tracked in infra-k3s);
 # ghcr is private, so the ggid-ghcr docker-registry secret (ns ggid) is needed to pull.
@@ -63,7 +64,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r266-applenative-e8f8e5193", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r266-applenative-576f81e12", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
