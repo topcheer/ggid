@@ -87,6 +87,41 @@ final class SocialConnectorTests: XCTestCase {
         XCTAssertEqual(connectors.first?.name, "Google")
     }
 
+    // The listing asked for the app's own client: each connector says whether
+    // that client may sign in from the system sheet. Only that client is answered.
+    func testTheListingAnswersTheAskingClient() async throws {
+        let body = try! JSONSerialization.data(withJSONObject: ["connectors": [
+            ["id": "a", "name": "Apple", "provider": "apple", "icon": "apple", "native": true],
+            ["id": "g", "name": "Google", "provider": "google", "icon": "google", "native": false],
+        ]])
+        let transport = ScriptedTransport([
+            HTTPResponse(status: 200, headers: ["Content-Type": "application/json"], body: body),
+        ])
+        let client = try makeClient(transport: transport)
+
+        let connectors = try await client.socialConnectors(clientID: "gcid_app")
+
+        XCTAssertEqual(connectors.map(\.provider), ["apple", "google"])
+        XCTAssertEqual(connectors.map(\.native), [true, false])
+        let request = try XCTUnwrap(transport.requests.first)
+        let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query, [URLQueryItem(name: "client_id", value: "gcid_app")])
+        XCTAssertEqual(request.headers["X-Tenant-ID"], client.config.tenantID)
+    }
+
+    // A listing with no client named sends no field, and an older service
+    // sends none either: nothing is claimed, which is no button.
+    func testAListingWithoutTheFieldClaimsNothing() async throws {
+        let client = try makeClient(transport: ScriptedTransport([
+            connectorsJSON([["id": "apple", "name": "Apple", "provider": "apple"]]),
+        ]))
+
+        let connectors = try await client.socialConnectors()
+
+        XCTAssertNil(connectors.first?.native)
+        XCTAssertFalse(connectors.first?.native == true)
+    }
+
     func testABareArrayOfConnectorsIsReadToo() throws {
         let bare = HTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
                                 body: try! JSONSerialization.data(withJSONObject: [["id": "apple", "name": "Apple", "provider": "apple"]]))

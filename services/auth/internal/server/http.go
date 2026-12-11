@@ -91,6 +91,7 @@ type Handler struct {
 	socialLinkAuthenticator socialLinkAuthenticator
 	socialUserCreator       socialUserProvisioner
 	socialIdentityOwner     socialIdentityOwner
+	socialConnectorLister   socialConnectorLister
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -4019,47 +4020,65 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Provider string `json:"provider"`
 		Icon     string `json:"icon,omitempty"`
+		// Native is present only for a request that names its own OAuth
+		// client (client_id): whether that client may sign in with this
+		// provider from a native app. Native sign-in is registered per
+		// client, so the answer belongs to the client asking and says
+		// nothing about any other. Without the parameter the field is
+		// absent and the listing is what it has always been.
+		Native *bool `json:"native,omitempty"`
 	}
+	// The OAuth client the request names for itself, if any (see Native).
+	clientID := nativeListingClient(r)
 	connectors := make([]connectorInfo, 0, 8)
-	seen := make(map[string]bool)
+	bySlug := make(map[string]int, 8)
 	for _, id := range h.socialReg.List() {
 		conn, err := h.socialReg.Get(id)
 		if err != nil {
 			continue
 		}
-		seen[conn.ID()] = true
-		connectors = append(connectors, connectorInfo{
+		bySlug[conn.ID()] = len(connectors)
+		item := connectorInfo{
 			ID: conn.ID(), Name: conn.DisplayName(), Provider: conn.ID(), Icon: conn.ID(),
-		})
+		}
+		if clientID != "" {
+			no := false
+			item.Native = &no
+		}
+		connectors = append(connectors, item)
 	}
 
 	// Tenant-configured providers (console Quick setup). A missing tenant,
 	// a database-less dev instance or a bad tenant id is not an error: the
 	// static list alone is returned.
-	if h.pool != nil {
+	lister := h.socialConnectorLister
+	if lister == nil && h.pool != nil {
+		lister = h.listSocialConnectorRows
+	}
+	if lister != nil {
 		if tenantID, err := resolveSocialTenant(r); err == nil {
-			rows, err := h.pool.Query(r.Context(),
-				`SELECT DISTINCT ON (lower(name)) id, lower(name)
-				   FROM tenant_idp_configs
-				  WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
-				    AND lower(name) = ANY($2)
-				  ORDER BY lower(name), created_at DESC`,
-				tenantID, socialProviderSlugs)
+			tenantRows, err := lister(r.Context(), tenantID, clientID)
 			if err == nil {
-				for rows.Next() {
-					var id, slug string
-					if rows.Scan(&id, &slug) != nil {
+				for _, row := range tenantRows {
+					if i, ok := bySlug[row.Slug]; ok {
+						// A static connector wins on conflict, as before. The
+						// tenant row alone knows about native sign-in.
+						if clientID != "" {
+							yes := row.Native
+							connectors[i].Native = &yes
+						}
 						continue
 					}
-					if seen[slug] {
-						continue
+					bySlug[row.Slug] = len(connectors)
+					item := connectorInfo{
+						ID: row.ID, Name: socialProviderDisplayName(row.Slug), Provider: row.Slug, Icon: row.Slug,
 					}
-					seen[slug] = true
-					connectors = append(connectors, connectorInfo{
-						ID: id, Name: socialProviderDisplayName(slug), Provider: slug, Icon: slug,
-					})
+					if clientID != "" {
+						yes := row.Native
+						item.Native = &yes
+					}
+					connectors = append(connectors, item)
 				}
-				rows.Close()
 			} else {
 				slog.Warn("social connectors: tenant provider query failed", "err", err)
 			}
@@ -4069,6 +4088,18 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connectors": connectors,
 	})
+}
+
+// nativeListingClient is the OAuth client a listing request names for itself
+// (client_id, under the same bound the native endpoint puts on it), or empty.
+// Anything else counts as absent: the caller then gets the plain listing and
+// reads a missing field as "not registered".
+func nativeListingClient(r *http.Request) string {
+	v := strings.TrimSpace(r.URL.Query().Get("client_id"))
+	if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n+") {
+		return ""
+	}
+	return v
 }
 
 func (h *Handler) forceLogout(w http.ResponseWriter, r *http.Request) {

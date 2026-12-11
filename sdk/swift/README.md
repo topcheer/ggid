@@ -212,6 +212,12 @@ for connector in try await client.socialConnectors() {
     // connector.name "Google", connector.kind .google, connector.provider "google"
 }
 
+// An app that signs in from the system sheet asks for its own OAuth client:
+// each connector then says whether that client may. Only `apple` can.
+for connector in try await client.socialConnectors(clientID: "gcid_app") where connector.native == true {
+    // the app's apple connector, once the tenant registered the app for it
+}
+
 // Opens the system browser sheet, waits for the callback, stores the session.
 let session = try await client.signIn(with: connector)
 print(session.signInProvider ?? "")   // "google" - where the session came from
@@ -223,6 +229,10 @@ print(session.refreshToken != nil)     // true: it refreshes like any other sess
   Apple off Apple devices, and `socialRedirectURI` left `nil` disables social
   sign-in entirely (`socialConnectors()` still works; `signIn(with:)` throws
   `socialSignInUnavailable`).
+- `socialConnectors(clientID:)` asks the same listing for one OAuth client, and
+  each connector's `native` then says whether that client may sign in with it
+  from the system's own sheet. The field is absent without a client and on a
+  service without it; nil reads as false, so a button appears only on `true`.
 - Sign in with Apple needs the tenant's Apple connector in ggid; enterprise
   connectors (Okta, Entra ID, ...) need the tenant's IdP / SCIM configuration.
   The SDK does not configure any of that.
@@ -376,6 +386,7 @@ and a new subject; nothing of the deleted account comes back with it.
 | `currentSession() -> Session?` / `clearSession()` | local | |
 | `revoke(_:type:) -> Bool` | `POST /oauth/revoke` | for a token you hold yourself |
 | `socialConnectors() -> [GGIDSocialConnector]` | `GET /api/v1/auth/social/connectors` | the options the tenant enabled |
+| `socialConnectors(clientID:) -> [GGIDSocialConnector]` | the same, with `client_id` | each connector's `native`: whether that client may use the system sheet |
 | `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet, then the token exchange | authorization code + PKCE; see above |
 | `signInWithApple(presentationAnchor:) -> GGIDAppleSignInOutcome` | the system sheet, `POST /api/v1/auth/social/apple/native`, then the continuation above | `.signedIn`, `.accountChoiceRequired`, `.mfaRequired`, `.consentRequired`; browser flow where the sheet cannot run |
 | `resolveAccountChoice(_:action:) -> GGIDAppleSignInOutcome` | `POST /api/v1/auth/social/provision`, then the continuation above | answers a first sign-in's choice: `.create`, or `.bind` |

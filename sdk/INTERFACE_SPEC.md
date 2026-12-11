@@ -41,7 +41,8 @@ revoke(token, type) → bool                         // POST /oauth/revoke
 currentSession() → Session? / clearSession()
 
 // 社交 / 联合登录（Sign in with Apple、Google、企业 SSO）：需要浏览器，按租户配置按需渲染
-socialConnectors() → [SocialConnector{ id, name, provider, icon? }]   // GET /api/v1/auth/social/connectors
+socialConnectors() → [SocialConnector{ id, name, provider, icon?, native? }]   // GET /api/v1/auth/social/connectors
+socialConnectors(clientID:) → [SocialConnector]   // 同上，带 client_id：每项的 native 表示这个 client 能否用系统面板登录（apple 专用）；不带 client 时字段缺失，读作 false
 signIn(with: connector, session: WebAuthenticationSession?) → Session   // 系统浏览器页（ASWebAuthenticationSession）或应用自带浏览器
 Session.signInProvider: String?                 // 会话来源，如 "apple" / "google"
 WebAuthenticationSession.start(url, callbackURLScheme) async throws → URL   // 协议注入

@@ -91,12 +91,19 @@ public struct GGIDSocialConnector: Codable, Sendable, Hashable, Identifiable {
     /// Provider slug (`apple`, `google`, `okta`, ...).
     public let provider: String
     public let icon: String?
+    /// Whether this app's own OAuth client may sign in with this connector
+    /// from the system's own sheet. Only `apple` has such a sign-in. The
+    /// field is present only for a listing that named the client
+    /// (``GGIDClient/socialConnectors(clientID:)``); an older service, or a
+    /// listing with no client named, sends none, and nil reads as false.
+    public let native: Bool?
 
-    public init(id: String, name: String, provider: String, icon: String? = nil) {
+    public init(id: String, name: String, provider: String, icon: String? = nil, native: Bool? = nil) {
         self.id = id
         self.name = name
         self.provider = provider
         self.icon = icon
+        self.native = native
     }
 
     /// The provider family this connector belongs to.
@@ -236,6 +243,20 @@ public extension GGIDClient {
     func socialConnectors() async throws -> [GGIDSocialConnector] {
         let response = try await api.get(config.socialConnectorsURL)
         return try Self.parseSocialConnectors(response)
+    }
+
+    /// The same listing, asked for one OAuth client - the app's own
+    /// (`client_id`). Each connector then carries ``GGIDSocialConnector/native``:
+    /// whether that client may sign in with it from the system's own sheet.
+    /// Only the client asking is answered. An app shows its native sign-in
+    /// button when its `apple` connector reads `true`.
+    func socialConnectors(clientID: String) async throws -> [GGIDSocialConnector] {
+        var parts = URLComponents(url: config.socialConnectorsURL, resolvingAgainstBaseURL: false)
+        parts?.queryItems = [URLQueryItem(name: "client_id", value: clientID)]
+        guard let url = parts?.url else {
+            throw GGIDError.invalidConfiguration("social sign-in URL cannot be built from the issuer")
+        }
+        return try Self.parseSocialConnectors(try await api.get(url))
     }
 
     /// A social sign-in prepared for the browser: the URL that starts it and

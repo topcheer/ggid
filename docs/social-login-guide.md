@@ -163,6 +163,13 @@ social:
   the app's OAuth client id to its App ID (Bundle ID). A client that is not
   registered is refused with `native_not_enabled` (HTTP 403). The app side is
   `signInWithApple` in the Swift SDK (see `sdk/swift/README.md`).
+- **Asking whether an app may use it**: `GET /api/v1/auth/social/connectors?client_id=gcid_xxx`
+  adds `"native": true` or `"native": false` to every connector for that client,
+  `true` only for `apple` with `gcid_xxx` in `native_apps`. A client that is not
+  registered is answered `false` and still gets the connector, which stays valid
+  for the browser flow. Without `client_id` the field is absent, and nothing is
+  said about any other client. The app side is `socialConnectors(clientID:)` in
+  the Swift SDK; an app shows the button only when its `apple` connector reads `true`.
 - The system sheet needs `team_id`, `key_id` and `private_key`: the client secret
   for an App ID is signed on demand. A pre-signed `client_secret` is bound to the
   Services ID and cannot be used for it.

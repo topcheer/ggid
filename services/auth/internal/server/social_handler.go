@@ -69,7 +69,47 @@ type (
 	// socialIdentityOwner reports whether a freshly verified provider identity
 	// is the user's own (appleIdentityBelongsToUser).
 	socialIdentityOwner func(ctx context.Context, tenantID, userID uuid.UUID, info *social.UserInfo) (bool, error)
+	// socialConnectorLister reads the tenant's enabled connectors for
+	// GET /api/v1/auth/social/connectors. clientID is the OAuth client the
+	// request names for itself, or empty; a row's Native says whether that
+	// client may sign in from a native app through the row's provider.
+	socialConnectorLister func(ctx context.Context, tenantID uuid.UUID, clientID string) ([]socialConnectorRow, error)
 )
+
+// socialConnectorRow is one enabled tenant connector as the listing needs it.
+type socialConnectorRow struct {
+	ID     string
+	Slug   string
+	Native bool
+}
+
+// listSocialConnectorRows is the connector listing from tenant_idp_configs.
+// Native sign-in is registered per OAuth client in the apple connector's
+// config (config_json.native_apps), so Native is answered for the one client
+// the request names; with no client named it is false for every row.
+func (h *Handler) listSocialConnectorRows(ctx context.Context, tenantID uuid.UUID, clientID string) ([]socialConnectorRow, error) {
+	rows, err := h.pool.Query(ctx,
+		`SELECT DISTINCT ON (lower(name)) id, lower(name),
+		        COALESCE(lower(name) = 'apple' AND (config_json -> 'native_apps') ? $3, false)
+		   FROM tenant_idp_configs
+		  WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
+		    AND lower(name) = ANY($2)
+		  ORDER BY lower(name), created_at DESC`,
+		tenantID, socialProviderSlugs, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []socialConnectorRow
+	for rows.Next() {
+		var row socialConnectorRow
+		if err := rows.Scan(&row.ID, &row.Slug, &row.Native); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
 
 // parseSocialOAuthParams reads the OAuth-mode authorize parameters from the
 // start request. It returns (nil, nil) when no client_id is present: that is
