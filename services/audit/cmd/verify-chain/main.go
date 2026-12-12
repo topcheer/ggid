@@ -65,8 +65,8 @@ func main() {
 				log.Fatalf("scan audit event (tenant %s): %v", tid, err)
 			}
 			e.CreatedAt = e.CreatedAt.UTC().Truncate(time.Microsecond)
-			computed := e.ComputeHash(prevHash)
-			if e.Hash != computed || e.PrevHash != prevHash {
+			computed, verified := e.LinkHash(prevHash)
+			if !verified || e.PrevHash != prevHash {
 				tenantBroken++
 			}
 			prevHash = computed

@@ -222,9 +222,9 @@ func (s *HTTPServer) handleTamperCheck(w http.ResponseWriter, r *http.Request) {
 // tenant and returns them in chain order (oldest first).
 func (s *HTTPServer) loadChainEvents(r *http.Request, tenantID uuid.UUID, limit int) ([]*auditChainRow, error) {
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, tenant_id, actor_type, NULLIF(actor_id, '00000000-0000-0000-0000-000000000000'),
+		SELECT id, tenant_id, actor_type, actor_id,
 		       COALESCE(actor_name,''), action,
-		       COALESCE(resource_type, ''), NULLIF(resource_id, '00000000-0000-0000-0000-000000000000'),
+		       COALESCE(resource_type, ''), resource_id,
 		       COALESCE(resource_name,''), result,
 		       COALESCE(host(ip_address), ''),
 		       COALESCE(user_agent,''), COALESCE(request_id,''),
@@ -426,9 +426,9 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		rows, err := s.pool.Query(r.Context(), `
-			SELECT id, tenant_id, actor_type, NULLIF(actor_id, '00000000-0000-0000-0000-000000000000'),
+			SELECT id, tenant_id, actor_type, actor_id,
 			       COALESCE(actor_name,''), action,
-			       COALESCE(resource_type, ''), NULLIF(resource_id, '00000000-0000-0000-0000-000000000000'),
+			       COALESCE(resource_type, ''), resource_id,
 			       COALESCE(resource_name,''), result,
 			       COALESCE(host(ip_address), ''),
 			       COALESCE(user_agent,''), COALESCE(request_id,''),
@@ -471,9 +471,9 @@ func (s *HTTPServer) handleRepairChain(w http.ResponseWriter, r *http.Request) {
 		pending := events[:0]
 		for i := range events {
 			e := &events[i]
-			e.PrevHash = prevHash
-			newHash := e.ComputeHash(prevHash)
-			if newHash != e.Hash || e.PrevHash != prevHash {
+			newHash, verified := e.LinkHash(prevHash)
+			if !verified || e.PrevHash != prevHash {
+				e.PrevHash = prevHash
 				e.Hash = newHash
 				pending = append(pending, *e)
 			}
