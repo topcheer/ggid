@@ -43,8 +43,12 @@ struct APIErrorInfo {
     var description: String?
     /// Correlation id for support.
     var requestID: String?
+    /// `error_code`: the stable code the social sign-in answers put beside
+    /// the message, where `error` is the message itself.
+    var errorCode: String?
 
     init(json: [String: Any]) {
+        errorCode = json["error_code"] as? String
         if let text = json["error"] as? String {
             code = text
         } else if let envelope = json["error"] as? [String: Any] {

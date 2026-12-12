@@ -54,6 +54,16 @@ public enum GGIDError: Error, Sendable {
     /// The provider (or the auth service) refused the sign-in. `code` is the
     /// OAuth `error` from the callback when the service sent one.
     case socialSignInFailed(code: String?, description: String?)
+    /// Sign in with Apple cannot run on this device: the platform's sheet
+    /// could not be shown or did not finish (no Apple Account, a
+    /// restriction, a failed request). The browser flow is the alternative.
+    case appleSignInUnavailable
+    /// The address of the Apple Account belongs to an account that has not
+    /// verified it. Signing in to that account links the two.
+    case emailTaken
+    /// The account can be deleted only after the person proves they own it
+    /// again: with the password, or with a fresh Sign in with Apple.
+    case reauthenticationRequired
 
     /// Stable machine-readable code, handy for analytics and support.
     public enum Code: String, Sendable {
@@ -80,6 +90,9 @@ public enum GGIDError: Error, Sendable {
         case socialSignInUnavailable = "social_sign_in_unavailable"
         case socialSignInCancelled = "social_sign_in_cancelled"
         case socialSignInFailed = "social_sign_in_failed"
+        case appleSignInUnavailable = "apple_sign_in_unavailable"
+        case emailTaken = "email_taken"
+        case reauthenticationRequired = "reauthentication_required"
     }
 
     public var code: Code {
@@ -107,6 +120,9 @@ public enum GGIDError: Error, Sendable {
         case .socialSignInUnavailable: .socialSignInUnavailable
         case .socialSignInCancelled: .socialSignInCancelled
         case .socialSignInFailed: .socialSignInFailed
+        case .appleSignInUnavailable: .appleSignInUnavailable
+        case .emailTaken: .emailTaken
+        case .reauthenticationRequired: .reauthenticationRequired
         }
     }
 
@@ -176,6 +192,9 @@ extension GGIDError: Equatable {
         case (.socialSignInUnavailable, .socialSignInUnavailable): true
         case (.socialSignInCancelled, .socialSignInCancelled): true
         case (.socialSignInFailed(let lc, let ld), .socialSignInFailed(let rc, let rd)): lc == rc && ld == rd
+        case (.appleSignInUnavailable, .appleSignInUnavailable): true
+        case (.emailTaken, .emailTaken): true
+        case (.reauthenticationRequired, .reauthenticationRequired): true
         default: false
         }
     }
@@ -231,6 +250,12 @@ extension GGIDError: LocalizedError {
             "The sign-in was cancelled."
         case .socialSignInFailed(let code, let description):
             description?.isEmpty == false ? description! : (code.map { "The provider refused the sign-in (\($0))." } ?? "The provider refused the sign-in.")
+        case .appleSignInUnavailable:
+            "Sign in with Apple is not available on this device."
+        case .emailTaken:
+            "An account with this email already exists. Sign in to it to link your Apple Account."
+        case .reauthenticationRequired:
+            "Please confirm it's you before the account is deleted."
         }
     }
 }

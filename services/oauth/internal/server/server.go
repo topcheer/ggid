@@ -1131,7 +1131,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			// The OAuth service verifies credentials via the auth service,
 			// then issues its own token (unified issuer model).
 			// Inject client IP and User-Agent for session audit tracking.
-			ctx = service.WithClientInfo(ctx, r.RemoteAddr, r.UserAgent())
+			ctx = service.WithClientInfo(ctx, clientIP(r), r.UserAgent())
 			resp, tokenErr = oauthSvc.PasswordGrant(ctx, &service.PasswordGrantRequest{
 				TenantID:     tenantID,
 				Username:     r.FormValue("username"),
@@ -1247,7 +1247,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if kind == tokenErrBusiness && r.FormValue("grant_type") == "password" && auditPub != nil {
 				ev := audit.NewEvent("user.login", "failure", tenantID, uuid.Nil)
 				ev.ResourceType = "auth"
-				ev.IPAddress = r.RemoteAddr
+				ev.IPAddress = clientIP(r)
 				ev.Metadata = map[string]any{"username": r.FormValue("username"), "error": tokenErr.Error()}
 				auditPub.PublishAsync(ev)
 			}
@@ -1303,7 +1303,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 			event := audit.NewEvent("token_issued", "success", tenantID, actorID)
 			event.ResourceType = "oauth_token"
-			event.IPAddress = r.RemoteAddr
+			event.IPAddress = clientIP(r)
 			event.UserAgent = r.UserAgent()
 			event.Metadata = map[string]any{"client_id": r.FormValue("client_id"), "grant_type": r.FormValue("grant_type")}
 			auditPub.PublishAsync(event)

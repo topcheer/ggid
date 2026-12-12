@@ -90,6 +90,8 @@ type Handler struct {
 	socialLegacyTokenIssuer socialLegacyTokenIssuer
 	socialLinkAuthenticator socialLinkAuthenticator
 	socialUserCreator       socialUserProvisioner
+	socialIdentityOwner     socialIdentityOwner
+	socialConnectorLister   socialConnectorLister
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -499,6 +501,13 @@ func (h *Handler) registerRoutes() {
 		// SetAAGUIDAllowlistRepo whichever runs first.
 		if h.aaguidAllowlistRepo != nil {
 			webauthnHandler.SetAAGUIDGate(h.aaguidAllowlistRepo)
+		}
+		// A passkey signs its account in only while the account may sign in at
+		// all. Deleted, disabled and locked accounts do not - the password
+		// login's own rule, asked of the passkey login too. Order-safe: the
+		// auth service is set by New, before this runs.
+		if h.authSvc != nil {
+			webauthnHandler.SetAccountChecker(h.authSvc.AccountMaySignIn)
 		}
 		webauthnHandler.RegisterRoutes(h.mux)
 	}
@@ -1805,37 +1814,86 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 
 // handleAccountDeletion lets a signed-in user delete their own account.
 // POST /api/v1/auth/account/delete
-// Body: {"password": "...", "confirm": "DELETE"}
+// Body: {"password": "...", "confirm": "DELETE"} - or, for an account that
+// has no password because a social sign-in made it,
+// {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
+// proveAccountDeletionWithApple).
 // Revokes every outstanding access and refresh token, revokes all sessions,
 // disables the credentials and soft-deletes the user. The soft delete is the
 // final state: no job purges or anonymizes the row afterwards, so the
-// account can no longer sign in but its profile fields are retained.
+// account can no longer sign in but its other profile fields are retained.
+// What let it sign in goes with it: credentials, sessions, tokens, MFA, and -
+// as of r266 - its social sign-in identities. Whoever deleted an account and
+// signs in with Apple again is asked to create a new one, as the first time;
+// the identity used to keep naming the deleted account and signed straight
+// back into it. The account gives up its address and its name as well
+// (releaseUserHandles), which it used to keep: creating that new one was then
+// refused with email_taken.
 // accountDeletionSQL holds the statements of handleAccountDeletion. They are
 // named so that a test can check every column they reference against the
 // schema the migrations create: two of them named columns that do not exist
 // (oidc_refresh_tokens.revoked_at, password_history.tenant_id) and failed on
 // every deletion, silently, behind a logged error.
 var accountDeletionSQL = struct {
-	softDeleteUser       string
-	revokeSessions       string
-	disableCredentials   string
-	revokeRefreshTokens  string
-	revokeOIDCRefresh    string
-	purgePasswordHistory string
-	purgeBackupCodes     string
-	purgeMFADevices      string
+	softDeleteUser     string
+	revokeSessions     string
+	disableCredentials string
+	// releaseCredentialIdentifiers gives up the account's username where the
+	// credentials table holds it. That table's unique key is (tenant_id,
+	// identifier, type), so a disabled row still named like the account would
+	// refuse a later account of the same name its password. It runs after
+	// disableCredentials, which finds the rows by that name, and before
+	// releaseUserHandles replaces the name.
+	releaseCredentialIdentifiers string
+	revokeRefreshTokens          string
+	revokeOIDCRefresh            string
+	purgePasswordHistory         string
+	// purgeExternalIdentities removes the social sign-in identities of the
+	// account (Apple, Google, ...). user_external_identities has no tenant
+	// column either; the rows are matched by user id alone, for the reason
+	// above. Its unique constraint is on (provider, external_id), so the row
+	// has to go for the person to sign in with that identity again.
+	purgeExternalIdentities string
+	purgeBackupCodes        string
+	purgeMFADevices         string
+	// purgePasskeys removes the account's passkeys. webauthn_credentials keeps
+	// them by user id and nothing cascades to it, so a deleted account kept
+	// its passkeys, and one of them signed the deleted account in again - a
+	// thing its password could no longer do. The passkey login asks the
+	// account rule as well (AuthService.AccountMaySignIn); this keeps a deleted
+	// account from carrying a sign-in credential it can never use again.
+	purgePasskeys string
+	// purgeEmails removes the account's addresses from user_emails, whose unique
+	// key on email would refuse the address to a new account. The table has no
+	// tenant column either; the rows are matched by user id alone, for the
+	// reason above.
+	purgeEmails string
+	// releaseUserHandles gives up the email address and the username of the
+	// deleted account. Both are unique in a tenant, and a deleted account kept
+	// them: signing in again with the same provider identity reached the account
+	// choice, and creating an account was refused with email_taken. In their
+	// place goes a value that names the account's own id: it collides with
+	// nobody, and the address is undeliverable (.invalid is reserved for that,
+	// RFC 2606). The account stays deleted; what is made later is a new one.
+	// It is the last statement: an earlier one still reads the username.
+	releaseUserHandles string
 }{
-	softDeleteUser:      `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
-	revokeSessions:      `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
-	disableCredentials:  `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
-	revokeRefreshTokens: `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
-	revokeOIDCRefresh:   `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
+	softDeleteUser:               `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+	revokeSessions:               `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	disableCredentials:           `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+	releaseCredentialIdentifiers: `UPDATE credentials SET identifier = 'deleted-' || replace(user_id::text, '-', '') WHERE tenant_id::text = $2 AND user_id::text = $1 AND identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2)`,
+	revokeRefreshTokens:          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	revokeOIDCRefresh:            `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
 	// password_history has no tenant column, so the rows are matched by user
 	// id alone: the user's row was soft-deleted above, scoped to the tenant,
 	// and a user id belongs to exactly one tenant.
-	purgePasswordHistory: `DELETE FROM password_history WHERE user_id::text = $1`,
-	purgeBackupCodes:     `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
-	purgeMFADevices:      `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgePasswordHistory:    `DELETE FROM password_history WHERE user_id::text = $1`,
+	purgeExternalIdentities: `DELETE FROM user_external_identities WHERE user_id::text = $1`,
+	purgeBackupCodes:        `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+	purgeMFADevices:         `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgePasskeys:           `DELETE FROM webauthn_credentials WHERE user_id = $1 AND tenant_id = $2`,
+	purgeEmails:             `DELETE FROM user_emails WHERE user_id::text = $1`,
+	releaseUserHandles:      `UPDATE users SET email = 'deleted+' || replace(id::text, '-', '') || '@deleted.invalid', username = 'deleted-' || replace(id::text, '-', ''), email_verified = false, primary_email_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
 }
 
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
@@ -1845,8 +1903,10 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		Password string `json:"password"`
-		Confirm  string `json:"confirm"`
+		Password  string `json:"password"`
+		AppleCode string `json:"apple_code"`
+		ClientID  string `json:"client_id"`
+		Confirm   string `json:"confirm"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1855,7 +1915,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.Confirm != "DELETE" {
-		writeError(w, http.StatusBadRequest, "confirmation text must be 'DELETE'")
+		writeDeletionError(w, http.StatusBadRequest, "invalid_request", "confirmation text must be 'DELETE'")
 		return
 	}
 
@@ -1865,30 +1925,30 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Verify password before account deletion
-	if req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
+	// The person deleting the account proves they are its owner. A password
+	// is the ordinary proof. An account that has none - a social sign-in
+	// made it - is proven by signing in to the provider once more, on this
+	// request (proveAccountDeletionWithApple).
+	req.AppleCode = strings.TrimSpace(req.AppleCode)
+	if req.Password == "" && req.AppleCode == "" {
+		writeDeletionError(w, http.StatusBadRequest, "reauth_required", "password or apple_code is required")
 		return
 	}
 
-	// (#215 R84) native UUID binding - column-side ::text cast seq-scanned.
-	verified := false
-	if userUUID, perr := uuid.Parse(userID); perr == nil && h.pool != nil {
-		var storedHash string
-		err := h.pool.QueryRow(r.Context(),
-			`SELECT c.secret FROM credentials c
-		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
-		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
-			userUUID).Scan(&storedHash)
-		if err == nil && storedHash != "" {
-			match, _ := crypto.VerifyPassword(req.Password, storedHash)
-			verified = match
+	if req.Password != "" {
+		verified, notSet := h.proveAccountDeletionWithPassword(r.Context(), userID, req.Password)
+		if notSet {
+			// No password can prove this account: the person is not sent
+			// back to type another, the client proves with the sign-in
+			// provider instead (proveAccountDeletionWithApple).
+			writeDeletionError(w, http.StatusBadRequest, "password_not_set", "this account has no password; prove ownership with its sign-in provider")
+			return
 		}
-	}
-	if !verified {
-		slog.Error("Account deletion: password verification failed", "user_id", userID)
-		writeError(w, http.StatusUnauthorized, "password verification failed")
-		return
+		if !verified {
+			slog.Error("Account deletion: password verification failed", "user_id", userID)
+			writeDeletionError(w, http.StatusUnauthorized, "password_verification_failed", "password verification failed")
+			return
+		}
 	}
 
 	// SECURITY: Extract tenant from JWT-validated header, not just X-User-ID.
@@ -1896,6 +1956,26 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	if tenantIDStr == "" {
 		writeError(w, http.StatusForbidden, "tenant context required")
 		return
+	}
+
+	if req.AppleCode != "" {
+		err := h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
+			UserID: userID, TenantID: tenantIDStr, ClientID: req.ClientID, Code: req.AppleCode,
+		})
+		var proof *accountDeletionProofError
+		switch {
+		case stderrors.As(err, &proof):
+			// The person was not established: nothing was exchanged that a
+			// retry would make any better, except by proving again.
+			slog.Warn("Account deletion: the sign-in proof did not establish the owner",
+				"user_id", userID, "code", proof.Code)
+			writeDeletionError(w, proof.Status, proof.Code, proof.Message)
+			return
+		case err != nil:
+			slog.Error("Account deletion: sign-in proof failed", "user_id", userID, "error", err)
+			writeInternalError(w, "account deletion", err)
+			return
+		}
 	}
 
 	// Outstanding tokens must die with the account, and they must die BEFORE
@@ -1942,6 +2022,16 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 			slog.Error("Account deletion: credential disable failed", "user_id", userID, "error", cErr)
 		}
 
+		// The credentials of the account give up its username (see
+		// releaseCredentialIdentifiers); the account itself does so below, once
+		// nothing reads the name any more.
+		_, rcErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.releaseCredentialIdentifiers,
+			userID, tenantIDStr)
+		if rcErr != nil {
+			slog.Error("Account deletion: credential identifier release failed", "user_id", userID, "error", rcErr)
+		}
+
 		// SECURITY: Revoke all refresh tokens to prevent post-deletion token replay.
 		_, rtErr := h.pool.Exec(r.Context(),
 			accountDeletionSQL.revokeRefreshTokens,
@@ -1965,6 +2055,15 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 			slog.Error("Account deletion: password history purge failed", "user_id", userID, "error", phErr)
 		}
 
+		// The account's social sign-in identities go with it: an identity that
+		// still names a deleted account must not sign in again.
+		_, eiErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.purgeExternalIdentities,
+			userID)
+		if eiErr != nil {
+			slog.Error("Account deletion: sign-in identity purge failed", "user_id", userID, "error", eiErr)
+		}
+
 		// GDPR Art. 17: Purge backup codes for deleted user.
 		// (#215 R84) native UUID bindings - column-side ::text casts defeated
 		// idx backup_codes/mfa_devices tenant+user indexes.
@@ -1983,6 +2082,33 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 					userUUID, tenantUUID)
 				if mfaErr != nil {
 					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				}
+
+				// The account's passkeys go with it: they live in their own table,
+				// nothing else removes them for a self-deleted account, and one left
+				// behind signed the deleted account in again.
+				_, pkErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgePasskeys,
+					userUUID, tenantUUID)
+				if pkErr != nil {
+					// Not fatal for the deletion: the passkey login asks whether the
+					// account may sign in, and this account is deleted.
+					slog.Error("Account deletion: passkey purge failed - the account is deleted, so its passkeys still do not sign in", "user_id", userID, "error", pkErr)
+				}
+				// The account gives up its addresses and its name (see purgeEmails and
+				// releaseUserHandles): the account is deleted and stays deleted, and a
+				// person who deletes it can register again with the same address.
+				_, emErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgeEmails,
+					userID)
+				if emErr != nil {
+					slog.Error("Account deletion: address purge failed", "user_id", userID, "error", emErr)
+				}
+				_, rhErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.releaseUserHandles,
+					userID, tenantIDStr)
+				if rhErr != nil {
+					slog.Error("Account deletion: handle release failed - the address and the name stay reserved", "user_id", userID, "error", rhErr)
 				}
 			} else {
 				slog.Error("Account deletion: invalid tenant id, purge skipped", "error", terr)
@@ -2784,12 +2910,26 @@ func httpStatusToCode(status int) string {
 // fed attacker-chosen IPs into login risk assessment. Headers are now
 // honored only when the TCP peer is a trusted proxy, and XFF resolves to
 // the RIGHTMOST entry (added by the last trusted proxy).
+//
+// (#394 R202 follow-up) the gateway's own value comes first. The gateway
+// strips the client's copies of both headers and sets X-Real-IP to the
+// address it vouched for (its rederiveClientIP). It deletes
+// X-Forwarded-For, but Go's ReverseProxy adds that header again afterwards
+// with the gateway's own TCP peer, the ingress pod. So of a request that
+// came through the gateway the rightmost X-Forwarded-For entry was the
+// ingress pod, never the client: every request was attributed to one
+// cluster address, and the per-IP brute-force window held every client.
+// Only an address is taken from the header: anything else would end up in
+// a rate-limit key and in a record.
 func clientIP(r *http.Request) string {
 	host := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = h
 	}
 	if isTrustedProxyPeer(host) {
+		if vouched := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(vouched) != nil {
+			return vouched
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
@@ -2798,9 +2938,6 @@ func clientIP(r *http.Request) string {
 					return ip
 				}
 			}
-		}
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return xri
 		}
 	}
 	return host
@@ -3894,47 +4031,65 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Provider string `json:"provider"`
 		Icon     string `json:"icon,omitempty"`
+		// Native is present only for a request that names its own OAuth
+		// client (client_id): whether that client may sign in with this
+		// provider from a native app. Native sign-in is registered per
+		// client, so the answer belongs to the client asking and says
+		// nothing about any other. Without the parameter the field is
+		// absent and the listing is what it has always been.
+		Native *bool `json:"native,omitempty"`
 	}
+	// The OAuth client the request names for itself, if any (see Native).
+	clientID := nativeListingClient(r)
 	connectors := make([]connectorInfo, 0, 8)
-	seen := make(map[string]bool)
+	bySlug := make(map[string]int, 8)
 	for _, id := range h.socialReg.List() {
 		conn, err := h.socialReg.Get(id)
 		if err != nil {
 			continue
 		}
-		seen[conn.ID()] = true
-		connectors = append(connectors, connectorInfo{
+		bySlug[conn.ID()] = len(connectors)
+		item := connectorInfo{
 			ID: conn.ID(), Name: conn.DisplayName(), Provider: conn.ID(), Icon: conn.ID(),
-		})
+		}
+		if clientID != "" {
+			no := false
+			item.Native = &no
+		}
+		connectors = append(connectors, item)
 	}
 
 	// Tenant-configured providers (console Quick setup). A missing tenant,
 	// a database-less dev instance or a bad tenant id is not an error: the
 	// static list alone is returned.
-	if h.pool != nil {
+	lister := h.socialConnectorLister
+	if lister == nil && h.pool != nil {
+		lister = h.listSocialConnectorRows
+	}
+	if lister != nil {
 		if tenantID, err := resolveSocialTenant(r); err == nil {
-			rows, err := h.pool.Query(r.Context(),
-				`SELECT DISTINCT ON (lower(name)) id, lower(name)
-				   FROM tenant_idp_configs
-				  WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
-				    AND lower(name) = ANY($2)
-				  ORDER BY lower(name), created_at DESC`,
-				tenantID, socialProviderSlugs)
+			tenantRows, err := lister(r.Context(), tenantID, clientID)
 			if err == nil {
-				for rows.Next() {
-					var id, slug string
-					if rows.Scan(&id, &slug) != nil {
+				for _, row := range tenantRows {
+					if i, ok := bySlug[row.Slug]; ok {
+						// A static connector wins on conflict, as before. The
+						// tenant row alone knows about native sign-in.
+						if clientID != "" {
+							yes := row.Native
+							connectors[i].Native = &yes
+						}
 						continue
 					}
-					if seen[slug] {
-						continue
+					bySlug[row.Slug] = len(connectors)
+					item := connectorInfo{
+						ID: row.ID, Name: socialProviderDisplayName(row.Slug), Provider: row.Slug, Icon: row.Slug,
 					}
-					seen[slug] = true
-					connectors = append(connectors, connectorInfo{
-						ID: id, Name: socialProviderDisplayName(slug), Provider: slug, Icon: slug,
-					})
+					if clientID != "" {
+						yes := row.Native
+						item.Native = &yes
+					}
+					connectors = append(connectors, item)
 				}
-				rows.Close()
 			} else {
 				slog.Warn("social connectors: tenant provider query failed", "err", err)
 			}
@@ -3944,6 +4099,18 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connectors": connectors,
 	})
+}
+
+// nativeListingClient is the OAuth client a listing request names for itself
+// (client_id, under the same bound the native endpoint puts on it), or empty.
+// Anything else counts as absent: the caller then gets the plain listing and
+// reads a missing field as "not registered".
+func nativeListingClient(r *http.Request) string {
+	v := strings.TrimSpace(r.URL.Query().Get("client_id"))
+	if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n+") {
+		return ""
+	}
+	return v
 }
 
 func (h *Handler) forceLogout(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/pkg/pii"
 	"github.com/ggid/ggid/services/audit/internal/domain"
 	"github.com/google/uuid"
 
@@ -34,14 +35,14 @@ func (r *AuditRepository) Insert(ctx context.Context, e *domain.AuditEvent) erro
 	if mErr != nil {
 		return fmt.Errorf("marshal audit metadata: %w", mErr)
 	}
+	// The address is stored masked, as a bare network address. The hash chain
+	// is computed over e.IPAddress, and the tools that verify it read the
+	// column back as host(ip_address), which prints that same bare text
+	// (ChainVerifyQuery). ip_address::text would append the netmask.
+	e.IPAddress = pii.MaskIPForStorage(e.IPAddress)
 	var ipAddr any
 	if e.IPAddress != "" {
-		// Strip port if present (inet type doesn't accept IP:PORT format)
-		ip := e.IPAddress
-		if idx := strings.LastIndex(ip, ":"); idx > 0 && !strings.Contains(ip[idx+1:], ":") {
-			ip = ip[:idx] // IPv4:port → IPv4
-		}
-		ipAddr = ip
+		ipAddr = e.IPAddress
 	}
 
 	// Assign ID and timestamp in Go (before hashing) instead of relying on
@@ -81,15 +82,24 @@ func (r *AuditRepository) Insert(ctx context.Context, e *domain.AuditEvent) erro
 			return fmt.Errorf("acquire chain lock: %w", err)
 		}
 		var ph string
+		var tipAt time.Time
 		// FOR UPDATE is retained as belt-and-braces for any writer that
 		// bypasses the advisory lock.
 		err := tx.QueryRow(ctx,
-			`SELECT COALESCE(hash, '') FROM audit_events
+			`SELECT COALESCE(hash, ''), created_at FROM audit_events
 			 WHERE tenant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
 			e.TenantID,
-		).Scan(&ph)
+		).Scan(&ph, &tipAt)
 		if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("query prev hash: %w", err)
+		}
+		// The chain is read in order of created_at, so a row must not sort
+		// before the link it is appended to: an event that arrives late keeps
+		// its place by taking a timestamp just past the tip's. Without this a
+		// retried or replayed event, or two events sharing a microsecond, put
+		// the chain out of order, and two of them forked it.
+		if !tipAt.IsZero() && !e.CreatedAt.After(tipAt) {
+			e.CreatedAt = tipAt.Add(time.Microsecond)
 		}
 		e.PrevHash = ph
 		e.Hash = e.ComputeHash(ph)

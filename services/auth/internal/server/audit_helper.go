@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/ggid/ggid/pkg/audit"
 	"github.com/ggid/ggid/pkg/tenant"
@@ -64,36 +63,19 @@ func (h *Handler) publishAuditEventFull(
 	h.auditPublisher.PublishAsync(event)
 }
 
-// clientIPFromRequest extracts the real client IP for audit attribution.
+// clientIPFromRequest is the address an audit event names: the same rule as
+// clientIP in http.go.
 // (#498 R286) was taking the FIRST XFF entry - the client-controlled
-// leftmost value - so audit IP attribution was spoofable. Now gated on a
-// trusted TCP peer and resolving the RIGHTMOST entry (same semantics as
-// clientIP in http.go / gateway #123 R51).
+// leftmost value - so audit IP attribution was spoofable. It then had a
+// rule of its own that differed from clientIP in one way: it never read the
+// value the gateway vouches for, so an audit event named the ingress pod.
 func clientIPFromRequest(r *http.Request) string {
-	if isTrustedProxyPeer(strings.Split(r.RemoteAddr, ":")[0]) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				ip := strings.TrimSpace(parts[i])
-				if ip != "" {
-					return ip
-				}
-			}
-		}
-	}
-	if r.RemoteAddr != "" {
-		// Strip port
-		if idx := strings.LastIndex(r.RemoteAddr, ":"); idx > 0 {
-			return r.RemoteAddr[:idx]
-		}
-		return r.RemoteAddr
-	}
-	return ""
+	return clientIP(r)
 }
 
 // publishAuditEventWithMeta sends an audit event enriched with resource info
-// and metadata. Extracts tenantID from request context, IP from RemoteAddr,
-// and user agent from headers.
+// and metadata. Extracts tenantID from request context, the address the
+// request came from (clientIP), and user agent from headers.
 func (h *Handler) publishAuditEventWithMeta(
 	r *http.Request,
 	action, result, resourceType, resourceName string,
@@ -114,7 +96,7 @@ func (h *Handler) publishAuditEventWithMeta(
 	event.ResourceType = resourceType
 	event.ResourceID = resourceID
 	event.ResourceName = resourceName
-	event.IPAddress = r.RemoteAddr
+	event.IPAddress = clientIP(r)
 	event.UserAgent = r.UserAgent()
 	event.RequestID = r.Header.Get("X-Request-ID")
 	event.Metadata = metadata

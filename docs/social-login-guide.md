@@ -150,12 +150,49 @@ social:
     private_key: "${APPLE_PRIVATE_KEY}"     # .p8 file contents
     scopes: ["email", "name"]
     redirect_url: "https://iam.example.com/oauth/callback/apple"
+    native_apps:                            # apps that sign in from the system sheet
+      "gcid_xxx": "com.example.app"         # OAuth client id -> App ID (Bundle ID)
 ```
 
 **Apple-specific notes**:
 - Apple provides `email` and `name` **only on the first login**. Store them immediately.
 - Apple may provide a relay email (`xxx@privaterelay.appleid.com`).
 - Private key is used for JWT client authentication (not client_secret).
+- **Apps**: an iOS or macOS app can sign in from the system's own "Sign in with
+  Apple" sheet instead of the browser. Register it with `native_apps`, which maps
+  the app's OAuth client id to its App ID (Bundle ID). A client that is not
+  registered is refused with `native_not_enabled` (HTTP 403). The app side is
+  `signInWithApple` in the Swift SDK (see `sdk/swift/README.md`).
+- **Asking whether an app may use it**: `GET /api/v1/auth/social/connectors?client_id=gcid_xxx`
+  adds `"native": true` or `"native": false` to every connector for that client,
+  `true` only for `apple` with `gcid_xxx` in `native_apps`. A client that is not
+  registered is answered `false` and still gets the connector, which stays valid
+  for the browser flow. Without `client_id` the field is absent, and nothing is
+  said about any other client. The app side is `socialConnectors(clientID:)` in
+  the Swift SDK; an app shows the button only when its `apple` connector reads `true`.
+- The system sheet needs `team_id`, `key_id` and `private_key`: the client secret
+  for an App ID is signed on demand. A pre-signed `client_secret` is bound to the
+  Services ID and cannot be used for it.
+
+The Social Login settings page has no field for `native_apps`; set it through the
+IdP config API. `config_json` is replaced, so send every key. A sealed field sent
+as `__GGID_KEEP__` keeps its stored value. `$APPLE_CONFIG_ID` is the `id` of the
+tenant's `apple` entry of `GET /api/v1/tenants/$TENANT/idp-config`.
+
+```bash
+curl -X PUT https://iam.example.com/api/v1/tenants/$TENANT/idp-config/$APPLE_CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "config_json": {
+      "client_id": "com.example.signin",
+      "team_id": "TEAMXXXXXX",
+      "key_id": "KEYXXXXXXX",
+      "private_key": "__GGID_KEEP__",
+      "native_apps": {"gcid_xxx": "com.example.app"}
+    }
+  }'
+```
 
 ### GitLab
 

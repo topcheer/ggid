@@ -87,6 +87,15 @@ public struct GGIDConfig: Sendable, Equatable {
     public var socialRedirectURI: String? {
         didSet { socialRedirectURI = socialRedirectURI?.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
+    /// How ``GGIDClient/signInWithApple(presentationAnchor:)`` signs in. The
+    /// default is the platform's own sheet, with the provider's page in the
+    /// browser sheet wherever the first cannot run.
+    public var appleSignInMode: GGIDAppleSignInMode
+    /// The sign-in methods this app offers. Empty - the default - admits every
+    /// method the tenant enables. List the ones the app renders (for example
+    /// `[.apple]` for an app that offers nothing else) and
+    /// ``GGIDClient/signInOptions()`` returns only those.
+    public var signInMethods: [GGIDSignInMethod]
 
     public init(
         issuer: URL,
@@ -97,7 +106,9 @@ public struct GGIDConfig: Sendable, Equatable {
         endpoints: Endpoints? = nil,
         locale: String? = "en",
         automaticallyApproveConsent: Bool = false,
-        socialRedirectURI: String? = nil
+        socialRedirectURI: String? = nil,
+        appleSignInMode: GGIDAppleSignInMode = .nativeWithWebFallback,
+        signInMethods: [GGIDSignInMethod] = []
     ) {
         self.issuer = issuer
         self.clientID = clientID
@@ -108,6 +119,8 @@ public struct GGIDConfig: Sendable, Equatable {
         self.locale = locale
         self.automaticallyApproveConsent = automaticallyApproveConsent
         self.socialRedirectURI = socialRedirectURI?.nonEmpty
+        self.appleSignInMode = appleSignInMode
+        self.signInMethods = signInMethods
     }
 
     /// Configuration for the production issuer.
@@ -144,6 +157,24 @@ public struct GGIDConfig: Sendable, Equatable {
     /// `GET /api/v1/auth/me`: profile for tokens minted by a social sign-in.
     public var authMeURL: URL {
         issuer.appendingPathComponent("api/v1/auth/me")
+    }
+
+    /// `POST /api/v1/auth/social/apple/native`: Sign in with Apple from the
+    /// platform's own sheet. The app posts the code the sheet returned.
+    public var appleNativeSignInURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/social/apple/native")
+    }
+
+    /// `POST /api/v1/auth/social/provision`: the account choice of a first
+    /// social sign-in - a new account, or an existing one to bind to.
+    public var socialProvisionURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/social/provision")
+    }
+
+    /// `POST /api/v1/auth/account/delete`: the signed-in user deletes their
+    /// own account after proving they own it.
+    public var accountDeleteURL: URL {
+        issuer.appendingPathComponent("api/v1/auth/account/delete")
     }
 
     var redirectURI: String? {
