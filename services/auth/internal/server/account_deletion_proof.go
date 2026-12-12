@@ -93,17 +93,35 @@ type appleDeletionProof struct {
 	Code string
 }
 
+// appleDeletionGrant is what the proof of a deletion holds of the person's
+// Sign in with Apple authorization: the Apple client the code was issued
+// for, and the refresh token of the exchange, which is what takes that
+// authorization back. It lives for the request; the token is never stored.
+type appleDeletionGrant struct {
+	appID   string
+	revoker social.TokenRevoker
+	tokens  *social.Tokens
+}
+
+// canRevoke reports whether the grant holds what an authorization is taken
+// back with.
+func (g *appleDeletionGrant) canRevoke() bool {
+	return g != nil && g.revoker != nil && g.tokens != nil && g.tokens.RefreshToken != ""
+}
+
 // proveAccountDeletionWithApple exchanges the code and establishes that the
-// Apple identity it belongs to is the user's own.
-func (h *Handler) proveAccountDeletionWithApple(ctx context.Context, p appleDeletionProof) error {
+// Apple identity it belongs to is the user's own. What the exchange issued
+// for taking that authorization back goes with the answer
+// (appleDeletionGrant); nothing is done with it here.
+func (h *Handler) proveAccountDeletionWithApple(ctx context.Context, p appleDeletionProof) (*appleDeletionGrant, error) {
 	tenantID, terr := uuid.Parse(p.TenantID)
 	userID, uerr := uuid.Parse(p.UserID)
 	if terr != nil || uerr != nil {
-		return &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
+		return nil, &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
 			Message: "account context required"}
 	}
 	if strings.TrimSpace(p.ClientID) == "" {
-		return &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
+		return nil, &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
 			Message: "client_id is required with apple_code"}
 	}
 
@@ -117,42 +135,55 @@ func (h *Handler) proveAccountDeletionWithApple(ctx context.Context, p appleDele
 			proof.Status, proof.Code, proof.Message =
 				http.StatusForbidden, "native_not_enabled", "Sign in with Apple is not configured for this tenant"
 		}
-		return proof
+		return nil, proof
 	}
 	appID := strings.TrimSpace(cfg.NativeApps[p.ClientID])
 	if appID == "" {
-		return &accountDeletionProofError{Status: http.StatusForbidden, Code: "native_not_enabled",
+		return nil, &accountDeletionProofError{Status: http.StatusForbidden, Code: "native_not_enabled",
 			Message: "native sign-in is not enabled for this client"}
 	}
 	connector, err := h.newSocialConnector("apple", cfg)
 	if err != nil {
-		return &accountDeletionProofError{Status: http.StatusServiceUnavailable, Code: "server_error",
+		return nil, &accountDeletionProofError{Status: http.StatusServiceUnavailable, Code: "server_error",
 			Message: "sign-in provider temporarily unavailable", Err: err}
 	}
 	native, ok := connector.(social.NativeCodeConnector)
 	if !ok {
-		return &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
+		return nil, &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_request",
 			Message: "this provider has no native sign-in"}
 	}
 
-	info, err := native.HandleNativeCode(ctx, p.Code, appID, "")
+	// A connector that hands out its tokens (social.NativeCodeTokens) is asked
+	// for them: the refresh token is what takes the authorization back once the
+	// proof has established the owner. One that does not is used as before.
+	var tokens *social.Tokens
+	var info *social.UserInfo
+	if withTokens, ok := connector.(social.NativeCodeTokens); ok {
+		info, tokens, err = withTokens.HandleNativeCodeWithTokens(ctx, p.Code, appID, "")
+	} else {
+		info, err = native.HandleNativeCode(ctx, p.Code, appID, "")
+	}
 	if err != nil {
 		if stderrors.Is(err, social.ErrCodeRejected) {
-			return &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_code",
+			return nil, &accountDeletionProofError{Status: http.StatusBadRequest, Code: "invalid_code",
 				Message: "the authorization code was rejected"}
 		}
-		return fmt.Errorf("exchange the authorization code: %w", err)
+		return nil, fmt.Errorf("exchange the authorization code: %w", err)
 	}
 
 	belongs, err := h.appleIdentityBelongsToUser(ctx, tenantID, userID, info)
 	if err != nil {
-		return fmt.Errorf("check whose identity it is: %w", err)
+		return nil, fmt.Errorf("check whose identity it is: %w", err)
 	}
 	if !belongs {
-		return &accountDeletionProofError{Status: http.StatusUnauthorized, Code: "apple_verification_failed",
+		return nil, &accountDeletionProofError{Status: http.StatusUnauthorized, Code: "apple_verification_failed",
 			Message: "the Apple Account does not belong to this account"}
 	}
-	return nil
+	var revoker social.TokenRevoker
+	if r, ok := connector.(social.TokenRevoker); ok {
+		revoker = r
+	}
+	return &appleDeletionGrant{appID: appID, revoker: revoker, tokens: tokens}, nil
 }
 
 // appleIdentityBelongsToUser reports whether a freshly verified Apple

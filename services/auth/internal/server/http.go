@@ -1818,6 +1818,10 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 // has no password because a social sign-in made it,
 // {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
 // proveAccountDeletionWithApple).
+// The person's Sign in with Apple authorization is taken back once the account
+// is deleted, when the request carried what does it
+// (revokeSocialGrantAfterDeletion): the refresh token of the proof's
+// exchange, or of an apple_code sent beside the password.
 // Revokes every outstanding access and refresh token, revokes all sessions,
 // disables the credentials and soft-deletes the user. The soft delete is the
 // final state: no job purges or anonymizes the row afterwards, so the
@@ -1958,8 +1962,13 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// What the proof holds of the person's Sign in with Apple authorization
+	// (nil without an apple_code): it says what the deletion still has to do
+	// once the account is gone, and goes no further.
+	var grant *appleDeletionGrant
 	if req.AppleCode != "" {
-		err := h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
+		var err error
+		grant, err = h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
 			UserID: userID, TenantID: tenantIDStr, ClientID: req.ClientID, Code: req.AppleCode,
 		})
 		var proof *accountDeletionProofError
@@ -1993,6 +2002,16 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		slog.Error("Account deletion: token revocation failed - nothing deleted", "user_id", userID, "error", err)
 		writeInternalError(w, "account deletion", err)
 		return
+	}
+
+	// What the deletion will still have to do about the person's Sign in with
+	// Apple authorization is read now: the statements below remove the
+	// identity it asks about.
+	var pending *socialGrantPending
+	if userUUID, uerr := uuid.Parse(userID); uerr == nil {
+		if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
+			pending = h.socialGrantPendingOf(r.Context(), userUUID, tenantUUID, grant)
+		}
 	}
 
 	// Soft-delete user (tenant-scoped)
@@ -2119,6 +2138,14 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	slog.Info("Account deleted (GDPR Art. 17)", "user_id", userID)
+
+	// The person's Sign in with Apple authorization is taken back now that the
+	// account is gone, on a clock of its own (revokeSocialGrantAfterDeletion):
+	// the answer waits for Apple no longer than a moment, and whoever gives the
+	// request up cannot cut the asking short.
+	if pending != nil {
+		h.revokeSocialGrantAfterDeletion(r.Context(), pending)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
 		"message": "Account scheduled for deletion. All sessions revoked.",

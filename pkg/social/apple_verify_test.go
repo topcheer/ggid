@@ -37,6 +37,16 @@ type appleMock struct {
 	// rejectWith, when set, makes the token endpoint refuse the code with
 	// this OAuth error instead of answering a token.
 	rejectWith string
+
+	// refreshToken, when set, is the refresh token the token endpoint issues.
+	refreshToken string
+	// revokeForm is the form of the last call to the revoke endpoint and
+	// revokeCalls how many were made; revokeStatus and revokeAnswer are what
+	// it answers instead of 200 (revokeStatus 0).
+	revokeForm   url.Values
+	revokeCalls  int
+	revokeStatus int
+	revokeAnswer string
 }
 
 func appleTestKey(t *testing.T) *rsa.PrivateKey {
@@ -87,9 +97,24 @@ func newAppleMock(t *testing.T) *appleMock {
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": m.rejectWith})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			issued := map[string]any{
 				"access_token": "mock-at", "token_type": "Bearer", "expires_in": 3600, "id_token": m.idToken,
-			})
+			}
+			if m.refreshToken != "" {
+				issued["refresh_token"] = m.refreshToken
+			}
+			_ = json.NewEncoder(w).Encode(issued)
+		case r.Method == http.MethodPost && r.URL.Path == "/revoke":
+			_ = r.ParseForm()
+			m.revokeForm = r.PostForm
+			m.revokeCalls++
+			w.Header().Set("Content-Type", "application/json")
+			if m.revokeStatus != 0 {
+				w.WriteHeader(m.revokeStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": m.revokeAnswer})
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodGet && r.URL.Path == "/auth/keys":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(appleJWKSDoc(t, m.key, appleTestKID))

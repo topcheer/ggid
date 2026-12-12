@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -246,15 +247,110 @@ func (c *appleConnector) exchange(ctx context.Context, code, userJSON, redirectU
 // redirect URI is sent: the code was not issued for a web redirect, so the
 // token endpoint is not given one.
 func (c *appleConnector) HandleNativeCode(ctx context.Context, code, appID, userJSON string) (*UserInfo, error) {
+	info, _, err := c.HandleNativeCodeWithTokens(ctx, code, appID, userJSON)
+	return info, err
+}
+
+// HandleNativeCodeWithTokens is HandleNativeCode, and the tokens of the
+// exchange as well: a sign-in throws them away, the proof of an account
+// deletion keeps the refresh token to take the authorization back.
+func (c *appleConnector) HandleNativeCodeWithTokens(ctx context.Context, code, appID, userJSON string) (*UserInfo, *Tokens, error) {
 	if code == "" {
-		return nil, errors.New("apple: missing authorization code")
+		return nil, nil, errors.New("apple: missing authorization code")
 	}
 	if appID == "" {
-		return nil, errors.New("apple: app id is required")
+		return nil, nil, errors.New("apple: app id is required")
 	}
 	// The app sent the user object, so only its name is taken. The address
 	// is what Apple puts in the ID token, and nothing else.
-	return c.exchangeCode(ctx, appleExchange{code: code, clientID: appID, name: parseAppleNativeUser(userJSON)})
+	return c.exchangeCodeWithTokens(ctx, appleExchange{code: code, clientID: appID, name: parseAppleNativeUser(userJSON)})
+}
+
+// RevokeRefreshToken asks Apple to take back the authorization a refresh
+// token stands for, for the client the token was issued to.
+//
+// A token Apple no longer knows is not an error: nothing behind it is left
+// to revoke. Any other refusal is ErrRevokeRejected, which a retry cannot
+// change. Apple not answering, or answering with a 5xx, is an error worth
+// another try. Neither the token nor the client secret is ever in an error.
+func (c *appleConnector) RevokeRefreshToken(ctx context.Context, refreshToken, clientID string) error {
+	if refreshToken == "" {
+		return errors.New("apple: no refresh token to revoke")
+	}
+	if clientID == "" {
+		clientID = c.config.ClientID
+	}
+	secret, err := c.clientSecretFor(clientID)
+	if err != nil {
+		return err
+	}
+	form := url.Values{
+		"client_id":       {clientID},
+		"client_secret":   {secret},
+		"token":           {refreshToken},
+		"token_type_hint": {"refresh_token"},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		appleRevokeURL(c.config.Endpoint.TokenURL), strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("apple revoke: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := contextHTTPClient(ctx).Do(req)
+	if err != nil {
+		return fmt.Errorf("apple revoke: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return nil
+	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+		code := appleErrorCode(body, resp.StatusCode)
+		if code == "invalid_grant" {
+			return nil
+		}
+		return fmt.Errorf("%w (%s)", ErrRevokeRejected, code)
+	default:
+		return fmt.Errorf("apple revoke: Apple answered HTTP %d", resp.StatusCode)
+	}
+}
+
+// appleRevokeURL is where an authorization is taken back: the host of the
+// token endpoint, at its revoke path. It follows the token endpoint wherever
+// that points - Apple's, and a test's.
+func appleRevokeURL(tokenURL string) string {
+	return strings.TrimSuffix(tokenURL, "/token") + "/revoke"
+}
+
+// contextHTTPClient is the HTTP client of the context - the one the oauth2
+// library uses for the token exchange - or Go's default client.
+func contextHTTPClient(ctx context.Context) *http.Client {
+	if c, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && c != nil {
+		return c
+	}
+	return http.DefaultClient
+}
+
+// appleErrorCode reads the error code of an error answer. Only what looks
+// like one of Apple's codes is returned (lower-case letters and
+// underscores): the rest of the body is never repeated into an error, where
+// it would be logged.
+func appleErrorCode(body []byte, status int) string {
+	var refused struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &refused)
+	if refused.Error == "" || len(refused.Error) > 40 {
+		return fmt.Sprintf("HTTP %d", status)
+	}
+	for _, r := range refused.Error {
+		if !(r >= 'a' && r <= 'z' || r == '_') {
+			return fmt.Sprintf("HTTP %d", status)
+		}
+	}
+	return refused.Error
 }
 
 // parseAppleNativeUser reads the name an app sends with a native sign-in:
@@ -285,12 +381,19 @@ type appleExchange struct {
 	formEmail   string // the address Apple's form carried; used only when the ID token has none
 }
 
-// exchangeCode is the token exchange for one Apple client. The ID token has
-// to be addressed to the client the code was issued for.
+// exchangeCode is the token exchange that answers with the identity alone.
 func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*UserInfo, error) {
+	info, _, err := c.exchangeCodeWithTokens(ctx, x)
+	return info, err
+}
+
+// exchangeCodeWithTokens is the token exchange for one Apple client, and the
+// refresh token Apple issued with it. The ID token has to be addressed to the
+// client the code was issued for.
+func (c *appleConnector) exchangeCodeWithTokens(ctx context.Context, x appleExchange) (*UserInfo, *Tokens, error) {
 	secret, err := c.clientSecretFor(x.clientID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg := *c.config
 	cfg.ClientID = x.clientID
@@ -305,9 +408,9 @@ func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*Us
 	if err != nil {
 		var rejected *oauth2.RetrieveError
 		if errors.As(err, &rejected) && rejected.ErrorCode == "invalid_grant" {
-			return nil, fmt.Errorf("apple token exchange: %w (%s)", ErrCodeRejected, rejected.ErrorCode)
+			return nil, nil, fmt.Errorf("apple token exchange: %w (%s)", ErrCodeRejected, rejected.ErrorCode)
 		}
-		return nil, fmt.Errorf("apple token exchange: %w", err)
+		return nil, nil, fmt.Errorf("apple token exchange: %w", err)
 	}
 
 	// Apple returns the user identity in the ID token. It is verified here:
@@ -316,11 +419,11 @@ func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*Us
 	// minted for another client, or by anyone but Apple, is never trusted.
 	idToken, ok := token.Extra("id_token").(string)
 	if !ok || idToken == "" {
-		return nil, fmt.Errorf("apple: no id_token in response")
+		return nil, nil, fmt.Errorf("apple: no id_token in response")
 	}
 	profile, err := verifyAppleIDToken(ctx, idToken, x.clientID)
 	if err != nil {
-		return nil, fmt.Errorf("apple: verify id_token: %w", err)
+		return nil, nil, fmt.Errorf("apple: verify id_token: %w", err)
 	}
 
 	email := profile.Email
@@ -328,6 +431,10 @@ func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*Us
 		email = x.formEmail
 	}
 
+	var issued *Tokens
+	if token.RefreshToken != "" {
+		issued = &Tokens{RefreshToken: token.RefreshToken}
+	}
 	return &UserInfo{
 		Provider:      "apple",
 		ExternalID:    profile.Sub,
@@ -335,7 +442,7 @@ func (c *appleConnector) exchangeCode(ctx context.Context, x appleExchange) (*Us
 		Name:          x.name,
 		EmailVerified: bool(profile.EmailVerified),
 		RawClaims:     profile.raw,
-	}, nil
+	}, issued, nil
 }
 
 // appleProfile represents claims in an Apple ID token JWT.

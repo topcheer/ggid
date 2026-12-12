@@ -28,15 +28,52 @@ type nativeConnector struct {
 
 	code, appID, userJSON string
 	calls                 int
+
+	// tokens is what HandleNativeCodeWithTokens hands out with the identity.
+	// All of the rest belong to the proof of an account deletion, which takes
+	// the Apple authorization back: revokeErr is what RevokeRefreshToken
+	// answers; revokeHang makes it not answer until the caller gives up.
+	// revokeHook is told of each call at its start, and revokeEnded of how a
+	// call that hung ended - a test waits on them for asking that goes on in
+	// the background, where reading a field would race with it.
+	tokens                      *social.Tokens
+	revokeErr                   error
+	revokeHang                  bool
+	revokeHook                  func(calls int)
+	revokeEnded                 func(calls int, err error)
+	revokeCalls                 int
+	revokedToken, revokedClient string
 }
 
-func (c *nativeConnector) HandleNativeCode(_ context.Context, code, appID, userJSON string) (*social.UserInfo, error) {
+func (c *nativeConnector) HandleNativeCode(ctx context.Context, code, appID, userJSON string) (*social.UserInfo, error) {
+	info, _, err := c.HandleNativeCodeWithTokens(ctx, code, appID, userJSON)
+	return info, err
+}
+
+func (c *nativeConnector) HandleNativeCodeWithTokens(_ context.Context, code, appID, userJSON string) (*social.UserInfo, *social.Tokens, error) {
 	c.calls++
 	c.code, c.appID, c.userJSON = code, appID, userJSON
 	if c.err != nil {
-		return nil, c.err
+		return nil, nil, c.err
 	}
-	return c.info, nil
+	return c.info, c.tokens, nil
+}
+
+func (c *nativeConnector) RevokeRefreshToken(ctx context.Context, refreshToken, clientID string) error {
+	c.revokeCalls++
+	c.revokedToken, c.revokedClient = refreshToken, clientID
+	if c.revokeHook != nil {
+		c.revokeHook(c.revokeCalls)
+	}
+	if c.revokeHang {
+		<-ctx.Done()
+		err := ctx.Err()
+		if c.revokeEnded != nil {
+			c.revokeEnded(c.revokeCalls, err)
+		}
+		return err
+	}
+	return c.revokeErr
 }
 
 // nativeHarness is a Handler whose provider, config and ticket seams are
