@@ -406,6 +406,16 @@ func (h *Handler) authenticateForLinking(r *http.Request, tenantID uuid.UUID, us
 	case rec.status == http.StatusUnauthorized && strings.Contains(strings.ToLower(resp.Error.Message), "mfa"):
 		return uuid.Nil, &socialLinkFailure{Status: http.StatusUnauthorized, Code: "invalid_mfa", Message: "invalid MFA code"}
 	case rec.status == http.StatusUnauthorized:
+		// A wrong password - or no password at all. An account that a social
+		// sign-in made has none, so no password of the person's can ever prove
+		// it; the check above has already charged it a failed sign-in, which is
+		// taken back. Said plainly, the person is not sent to try again.
+		if h.bindAccountHasNoPassword(r.Context(), tenantID, username) {
+			if err := h.authSvc.ResetFailedLogins(r.Context(), tenantID, username); err != nil {
+				slog.Warn("social linking: take back the failed sign-in of an account without a password", "err", err)
+			}
+			return uuid.Nil, &socialLinkFailure{Status: http.StatusBadRequest, Code: "password_not_set", Message: "this account has no password"}
+		}
 		return uuid.Nil, &socialLinkFailure{Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "invalid credentials"}
 	case rec.status == http.StatusLocked:
 		return uuid.Nil, &socialLinkFailure{Status: http.StatusLocked, Code: "account_locked", Message: "account locked"}
@@ -413,6 +423,42 @@ func (h *Handler) authenticateForLinking(r *http.Request, tenantID uuid.UUID, us
 		return uuid.Nil, &socialLinkFailure{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many login attempts"}
 	}
 	return uuid.Nil, &socialLinkFailure{Status: http.StatusInternalServerError, Code: "server_error", Message: "failed to verify credentials"}
+}
+
+// bindAccountHasNoPassword reports whether the tenant has a live account by
+// this identifier - its username or its address - that has no enabled password
+// credential, as a social sign-in leaves it. An identifier that names no
+// account answers false: the ordinary password check then answers for it, as
+// for any wrong guess.
+func (h *Handler) bindAccountHasNoPassword(ctx context.Context, tenantID uuid.UUID, identifier string) bool {
+	if h.socialPasswordlessAccount != nil {
+		return h.socialPasswordlessAccount(ctx, tenantID, identifier)
+	}
+	if h.pool == nil {
+		return false
+	}
+	// The account tables are under row-level security: the transaction names
+	// the tenant (beginTenantTx).
+	tx, err := h.beginTenantTx(ctx, tenantID)
+	if err != nil {
+		slog.Warn("social linking: open tenant transaction", "err", err)
+		return false
+	}
+	defer tx.Rollback(ctx)
+	var secret *string
+	err = tx.QueryRow(ctx,
+		`SELECT c.secret FROM users u
+		 LEFT JOIN credentials c
+		   ON c.tenant_id = u.tenant_id AND c.identifier = u.username
+		  AND c.type = 'password' AND c.enabled = true
+		 WHERE u.tenant_id = $1 AND u.deleted_at IS NULL
+		   AND (u.username = $2 OR lower(u.email) = lower($2))
+		 ORDER BY (u.username = $2) DESC LIMIT 1`,
+		tenantID, identifier).Scan(&secret)
+	if err != nil {
+		return false
+	}
+	return secret == nil || *secret == ""
 }
 
 // socialLinkCapture records what a handler writes, so that a handler can be
@@ -516,6 +562,7 @@ type accountLinkingText struct {
 	ErrRate        string
 	ErrConflict    string
 	ErrEmailTaken  string
+	ErrNoPassword  string
 	ErrNotVerified string
 	ErrExpired     string
 	ErrNetwork     string
@@ -541,6 +588,7 @@ var accountLinkingMessages = map[string]accountLinkingText{
 		ErrRate:        "Too many attempts. Try again later.",
 		ErrConflict:    "This sign-in identity is already linked to another account.",
 		ErrEmailTaken:  "An account with this email already exists. Sign in to it to link this sign-in identity.",
+		ErrNoPassword:  "This account has no password. Sign in to it the way you created it, with its provider.",
 		ErrNotVerified: "This account's email is not verified yet. Verify it first, then link.",
 		ErrExpired:     "This page has expired. Start the sign-in again.",
 		ErrNetwork:     "Network error. Please try again.",
@@ -563,6 +611,7 @@ var accountLinkingMessages = map[string]accountLinkingText{
 		ErrRate:        "尝试次数过多，请稍后再试。",
 		ErrConflict:    "这个登录身份已经绑定到另一个账号。",
 		ErrEmailTaken:  "已有账号使用这个邮箱。请登录该账号来完成绑定。",
+		ErrNoPassword:  "该账号没有密码。请用创建它时的登录方式（如 Apple）登录。",
 		ErrNotVerified: "该账号的邮箱还没有验证。请先验证邮箱，再来绑定。",
 		ErrExpired:     "页面已过期，请重新开始登录。",
 		ErrNetwork:     "网络出错，请重试。",
@@ -630,6 +679,7 @@ input:focus{outline:2px solid #111;outline-offset:1px}
     rate_limited: '{{.T.ErrRate}}',
     already_linked: '{{.T.ErrConflict}}',
     email_taken: '{{.T.ErrEmailTaken}}',
+    password_not_set: '{{.T.ErrNoPassword}}',
     email_not_verified: '{{.T.ErrNotVerified}}',
     invalid_state: '{{.T.ErrExpired}}'
   };

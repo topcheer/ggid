@@ -66,6 +66,9 @@ type (
 	socialTicketIssuer      func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
 	socialLegacyTokenIssuer func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
 	socialLinkAuthenticator func(ctx context.Context, tenantID uuid.UUID, username, password, mfaCode string) (uuid.UUID, int, string)
+	// socialPasswordlessAccount reports whether the tenant has a live account
+	// by this identifier that has no enabled password (bindAccountHasNoPassword).
+	socialPasswordlessAccount func(ctx context.Context, tenantID uuid.UUID, identifier string) bool
 	// socialIdentityOwner reports whether a freshly verified provider identity
 	// is the user's own (appleIdentityBelongsToUser).
 	socialIdentityOwner func(ctx context.Context, tenantID, userID uuid.UUID, info *social.UserInfo) (bool, error)

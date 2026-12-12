@@ -83,15 +83,16 @@ type Handler struct {
 	// Test seams for the social sign-in flow. Production leaves them nil and
 	// the DB-backed implementations below run; unit tests substitute them to
 	// exercise the handlers without a database or a live provider.
-	socialConfigLoader      socialConfigLoader
-	socialConnectorFactory  socialConnectorFactory
-	socialUserProvisioner   socialUserProvisioner
-	socialTicketIssuer      socialTicketIssuer
-	socialLegacyTokenIssuer socialLegacyTokenIssuer
-	socialLinkAuthenticator socialLinkAuthenticator
-	socialUserCreator       socialUserProvisioner
-	socialIdentityOwner     socialIdentityOwner
-	socialConnectorLister   socialConnectorLister
+	socialConfigLoader        socialConfigLoader
+	socialConnectorFactory    socialConnectorFactory
+	socialUserProvisioner     socialUserProvisioner
+	socialTicketIssuer        socialTicketIssuer
+	socialLegacyTokenIssuer   socialLegacyTokenIssuer
+	socialLinkAuthenticator   socialLinkAuthenticator
+	socialPasswordlessAccount socialPasswordlessAccount
+	socialUserCreator         socialUserProvisioner
+	socialIdentityOwner       socialIdentityOwner
+	socialConnectorLister     socialConnectorLister
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -772,6 +773,19 @@ func (h *Handler) resolveTenantBySlug(ctx context.Context, slug string) uuid.UUI
 //
 // This is the ONLY credential verification endpoint. Tokens are issued
 // exclusively by the OAuth service.
+// lockedSignInEvent is the audit event of a sign-in that was refused because
+// the account is locked. The audit store takes three results only - success,
+// failure, denied - so the event says "denied" and keeps "account_locked" as
+// its reason: written with the result "locked" it could not be stored, and
+// the attempt left no trace in the audit trail.
+func lockedSignInEvent(tenantID uuid.UUID, username, ip string) audit.Event {
+	event := audit.NewEvent("user.login", "denied", tenantID, uuid.Nil)
+	event.ActorName = username
+	event.IPAddress = ip
+	event.Metadata = map[string]any{"reason": "account_locked"}
+	return event
+}
+
 func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -820,11 +834,8 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			// the attempt trail consumed by risk tooling.
 			h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "account_locked")
 			if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
-				event := audit.NewEvent("user.login", "locked", tc.TenantID, uuid.Nil)
-				event.ActorName = req.Username
-				event.IPAddress = ip
 				if h.auditPublisher != nil {
-					h.auditPublisher.PublishAsync(event)
+					h.auditPublisher.PublishAsync(lockedSignInEvent(tc.TenantID, req.Username, ip))
 				}
 			}
 			writeJSON(w, http.StatusLocked, map[string]any{
@@ -864,6 +875,35 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": "email verification required",
 				"code":  "email_verification_required",
+			})
+			return
+		}
+		// The address has used up its sign-ins for this minute and the password
+		// was never checked. That is neither a wrong password nor a failed
+		// sign-in of the account: it is said plainly and not counted towards
+		// lockout.
+		if stderrors.Is(err, service.ErrRateLimited) {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "rate_limited")
+			}
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":       "too many login attempts",
+				"code":        "rate_limited",
+				"retry_after": 60,
+			})
+			return
+		}
+		// The limiter itself could not be read, so nothing was checked. The
+		// sign-in does not go through - it cannot be judged - and the account is
+		// not charged for it.
+		if stderrors.Is(err, service.ErrRateLimitUnavailable) {
+			slog.Error("sign-in: the limiter could not be read", "error", err)
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":       "sign-in temporarily unavailable",
+				"code":        "temporarily_unavailable",
+				"retry_after": 5,
 			})
 			return
 		}

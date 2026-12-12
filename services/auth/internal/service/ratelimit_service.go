@@ -29,7 +29,7 @@ func (rl *RateLimiter) CheckAndIncrement(ctx context.Context, key string, limit 
 
 	_, err := pipe.Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("rate limit check: %w", err)
+		return fmt.Errorf("rate limit check: %w: %w", ErrRateLimitUnavailable, err)
 	}
 
 	count := incr.Val()
