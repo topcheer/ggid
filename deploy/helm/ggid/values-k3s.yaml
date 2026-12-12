@@ -3,7 +3,13 @@
 # commit d6740413, linux/amd64; r265 = verified-email sign-in (off by default), Sign in with
 # Apple and social account linking, and a refresh request without a scope parameter that keeps
 # the scope it was granted; identity, gateway, auth and oauth are the services whose source
-# changed); identity and gateway run the tags pinned here. auth and oauth run
+# changed); identity and gateway run the tags pinned here. auth runs
+# r273-signin-ecd1f059 (built from commit ecd1f059 on r266-native; r273 = the image described
+# next, plus the person's Sign in with Apple authorization taken back when the account is
+# deleted, the sign-in refused for a locked account recorded in the audit trail as denied, the
+# sign-in refused by the per-minute limit of an address answered 429 rate_limited with
+# Retry-After instead of as a wrong password, and a bind to an account without a password
+# answered 400 password_not_set). oauth runs
 # r271-clientip-a06f46f6f (built from commit a06f46f6f on r266-native; r271 = the image each
 # service ran before, plus the address the gateway vouches for read before the forwarded chain,
 # so a request is attributed to its client and not to a cluster pod; for auth, r269 = r268 + a
@@ -19,7 +25,9 @@
 # the address and the name of a deleted account released so the same person can sign up again).
 # policy and org are pinned to r263-deviceauth-5eeaa0b2 but still run their r259 images
 # until they are rolled (the live values are tracked in infra-k3s). audit runs
-# r272-auditfix-af8d18eef (built from commit af8d18eef on r266-native; r272 = the
+# r273-signin-ecd1f059 (built from commit ecd1f059 on r266-native; r273 = the r272 image plus
+# an event that names no actor verified under either form, so the tamper check reports only
+# what really changed; r272 = the
 # r259 image it ran, plus the masked address written in the form the address column
 # takes, so an event that carries an address is stored again, an event that arrives
 # late kept in the chain's order, and an event that cannot be stored kept in
@@ -78,7 +86,7 @@ identity:
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r273-signin-ecd1f059", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -99,7 +107,7 @@ org:
 
 audit:
   enabled: true
-  image: {repository: ggid/audit, tag: "r272-auditfix-af8d18eef", pullPolicy: IfNotPresent}
+  image: {repository: ggid/audit, tag: "r273-signin-ecd1f059", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8072, grpcPort: 9072}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
