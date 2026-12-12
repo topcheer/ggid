@@ -8,12 +8,12 @@ import (
 
 // migrationData holds the data needed for migrating an OAuth client.
 type migrationData struct {
-	ClientID       string            `json:"client_id"`
-	ClientName     string            `json:"client_name"`
-	CurrentConfig  map[string]any    `json:"current_config"`
-	Dependencies   []map[string]any  `json:"dependencies"`
-	ImpactAnalysis map[string]any    `json:"impact_analysis"`
-	CompatFlags    map[string]bool   `json:"compatibility_flags"`
+	ClientID       string           `json:"client_id"`
+	ClientName     string           `json:"client_name"`
+	CurrentConfig  map[string]any   `json:"current_config"`
+	Dependencies   []map[string]any `json:"dependencies"`
+	ImpactAnalysis map[string]any   `json:"impact_analysis"`
+	CompatFlags    map[string]bool  `json:"compatibility_flags"`
 }
 
 var migrationDataStore = struct {
@@ -23,12 +23,12 @@ var migrationDataStore = struct {
 	"web-app": {
 		ClientID: "web-app", ClientName: "Web Application",
 		CurrentConfig: map[string]any{
-			"grant_types":       []string{"authorization_code", "refresh_token"},
-			"response_types":    []string{"code"},
-			"scopes":            []string{"openid", "profile", "email"},
-			"redirect_uris":     []string{"https://app.example.com/callback"},
+			"grant_types":         []string{"authorization_code", "refresh_token"},
+			"response_types":      []string{"code"},
+			"scopes":              []string{"openid", "profile", "email"},
+			"redirect_uris":       []string{"https://app.example.com/callback"},
 			"token_endpoint_auth": "client_secret_post",
-			"subject_type":       "public",
+			"subject_type":        "public",
 		},
 		Dependencies: []map[string]any{
 			{"type": "idp", "name": "primary-okta", "required": true},
@@ -37,17 +37,17 @@ var migrationDataStore = struct {
 			{"type": "webhook", "name": "provisioning-hook", "required": false},
 		},
 		ImpactAnalysis: map[string]any{
-			"active_users_affected":   15420,
-			"active_tokens_affected":  320,
-			"estimated_downtime_min":  5,
-			"rollback_possible":       true,
-			"breaking_changes":        []string{"token format change", "session invalidation required"},
+			"active_users_affected":  15420,
+			"active_tokens_affected": 320,
+			"estimated_downtime_min": 5,
+			"rollback_possible":      true,
+			"breaking_changes":       []string{"token format change", "session invalidation required"},
 		},
 		CompatFlags: map[string]bool{
-			"oidc_compliant":          true,
-			"supports_pkce":           true,
-			"supports_dpop":           false,
-			"requires_mtls":           false,
+			"oidc_compliant": true,
+			"supports_pkce":  true,
+			"supports_dpop":  false,
+			"requires_mtls":  false,
 		},
 	},
 }}
@@ -80,11 +80,11 @@ func handleClientMigrationData(w http.ResponseWriter, r *http.Request) {
 			"client_id":   clientID,
 			"client_name": clientID,
 			"current_config": map[string]any{
-				"grant_types":     []string{"client_credentials"},
-				"scopes":          []string{"read", "write"},
+				"grant_types":         []string{"client_credentials"},
+				"scopes":              []string{"read", "write"},
 				"token_endpoint_auth": "client_secret_basic",
 			},
-			"dependencies":    []map[string]any{},
+			"dependencies": []map[string]any{},
 			"impact_analysis": map[string]any{
 				"active_users_affected":  0,
 				"estimated_downtime_min": 0,

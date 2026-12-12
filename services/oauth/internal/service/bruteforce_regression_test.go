@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/services/oauth/internal/domain"
 	"github.com/google/uuid"
 )
 

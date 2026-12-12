@@ -5,7 +5,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -14,6 +16,82 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
+
+// Device authorization limits, per rolling hour. The store is in-process
+// memory and every request costs a client lookup, so creation has to be
+// bounded. Until r263 the only bound was 10 requests per client per hour,
+// which bounded CONCURRENT USER LOGINS rather than abuse: every device of an
+// integration shares one client_id, so the eleventh user of the hour was
+// refused for the whole client (and the refusal answered 500). The budget is
+// now per source address; the per-client and per-tenant figures are memory
+// ceilings that no healthy population reaches.
+const (
+	// DeviceAuthPerIPHour bounds one source address. Exported for the handler
+	// tests.
+	//
+	// Private and loopback addresses get no budget of their own: they are
+	// in-cluster callers, or the sign that the gateway could not resolve a
+	// client address (without a trusted-proxy list every public client
+	// collapses onto the ingress pod IP), and counting them would put the
+	// whole internet back on one small budget. The per-client and per-tenant
+	// ceilings still apply to them.
+	DeviceAuthPerIPHour     = 60
+	deviceAuthPerClientHour = 1000
+	deviceAuthPerTenantHour = 2000
+)
+
+// Errors of CreateDeviceAuthorization that the handlers map to a status code.
+var (
+	// ErrDeviceClientInvalid: client_id is unknown in the tenant.
+	ErrDeviceClientInvalid = errors.New("invalid_client")
+	// ErrDeviceClientDisabled: the client exists but is disabled.
+	ErrDeviceClientDisabled = errors.New("client is disabled")
+	// ErrDeviceRateLimited: the source address, the client or the tenant has
+	// spent its budget of the last hour.
+	ErrDeviceRateLimited = errors.New("too many device authorization requests")
+)
+
+// deviceAuthCountsIP reports whether a source address gets a budget of its
+// own (see DeviceAuthPerIPHour).
+func deviceAuthCountsIP(ip string) bool {
+	parsed := net.ParseIP(ip)
+	return parsed != nil && parsed.IsGlobalUnicast() && !parsed.IsPrivate()
+}
+
+// deviceAuthUsage counts the authorizations of the last hour per source
+// address, per client and per tenant. The caller holds deviceCodeMu.
+func deviceAuthUsage(req *DeviceAuthorizationRequest, now time.Time) (perIP, perClient, perTenant int) {
+	cutoff := now.Add(-time.Hour)
+	countIP := deviceAuthCountsIP(req.ClientIP)
+	for _, stored := range deviceCodeStore {
+		if !stored.CreatedAt.After(cutoff) {
+			continue
+		}
+		if countIP && stored.ClientIP == req.ClientIP {
+			perIP++
+		}
+		if stored.TenantID == req.TenantID {
+			perTenant++
+			if stored.ClientID == req.ClientID {
+				perClient++
+			}
+		}
+	}
+	return perIP, perClient, perTenant
+}
+
+// sweepExpiredDeviceCodes drops the entries past their expiry. Most device
+// codes are never polled to the end (the device is switched off, the user
+// walks away) and nothing else removed them, so the store only ever grew.
+// The caller holds deviceCodeMu.
+func sweepExpiredDeviceCodes(now time.Time) {
+	for code, info := range deviceCodeStore {
+		if now.After(info.ExpiresAt) {
+			delete(deviceCodeStore, code)
+			delete(userCodeIndex, info.UserCode)
+		}
+	}
+}
 
 func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest) (*DeviceAuthorizationResponse, error) {
 	// SECURITY (R24 P1): Validate client_id exists and tenant is valid.
@@ -34,10 +112,10 @@ func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest
 	// re-checked the scope grant).
 	client, err := s.clientRepo.GetClientByID(context.Background(), req.TenantID, req.ClientID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid_client")
+		return nil, ErrDeviceClientInvalid
 	}
 	if !client.Enabled {
-		return nil, fmt.Errorf("client is disabled")
+		return nil, ErrDeviceClientDisabled
 	}
 	if len(req.Scope) > 0 {
 		req.Scope = intersectScopes(req.Scope, client.Scopes)
@@ -45,51 +123,53 @@ func (s *OAuthService) CreateDeviceAuthorization(req *DeviceAuthorizationRequest
 
 	deviceCode := generateDeviceCode(40)
 	userCode := generateUserCode()
+	now := time.Now()
 
 	info := &DeviceCodeInfo{
 		DeviceCode: deviceCode,
 		UserCode:   userCode,
 		ClientID:   req.ClientID,
 		TenantID:   req.TenantID,
+		ClientIP:   req.ClientIP,
 		Scope:      req.Scope,
 		Status:     "pending",
-		CreatedAt:  time.Now(),
-		ExpiresAt:  time.Now().Add(15 * time.Minute),
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(15 * time.Minute),
 	}
 
-	// SECURITY: Rate limit device code creation per client to prevent memory
-	// exhaustion DoS. (#850 R57) the count check and the store write are now
-	// ONE critical section: they used to bracket the GetClientByID DB
-	// round-trip, so N concurrent CreateDeviceAuthorization calls all saw
-	// active<10 and all wrote, blowing the per-client cap.
+	// SECURITY: rate limit device code creation to prevent memory exhaustion
+	// DoS. (#850 R57) the count check and the store write are ONE critical
+	// section: they used to bracket the GetClientByID DB round-trip, so N
+	// concurrent CreateDeviceAuthorization calls all saw active<10 and all
+	// wrote, blowing the cap.
 	deviceCodeMu.Lock()
-	now := time.Now()
-	cutoff := now.Add(-time.Hour)
-	active := 0
-	for _, stored := range deviceCodeStore {
-		if stored.CreatedAt.After(cutoff) && stored.ClientID == req.ClientID {
-			active++
-		}
-	}
-	if active >= 10 {
+	sweepExpiredDeviceCodes(now)
+	perIP, perClient, perTenant := deviceAuthUsage(req, now)
+	if perIP >= DeviceAuthPerIPHour || perClient >= deviceAuthPerClientHour || perTenant >= deviceAuthPerTenantHour {
 		deviceCodeMu.Unlock()
-		return nil, fmt.Errorf("too many pending device authorization requests, please try again later")
+		return nil, ErrDeviceRateLimited
 	}
 	deviceCodeStore[deviceCode] = info
 	userCodeIndex[userCode] = deviceCode
 	deviceCodeMu.Unlock()
 
-	verificationURI := req.Issuer + "/device"
-	if req.Issuer == "" {
-		verificationURI = "/device"
+	// The hosted page learns the tenant from the URL alone: a bare /device
+	// renders an empty one and the sign-in it posts fails. So the tenant
+	// rides on the verification URI, and the complete form adds the code.
+	verificationURI := strings.TrimRight(req.Issuer, "/") + "/device"
+	separator := "?"
+	if req.TenantID != uuid.Nil {
+		verificationURI += "?tenant_id=" + req.TenantID.String()
+		separator = "&"
 	}
 
 	return &DeviceAuthorizationResponse{
-		DeviceCode:      deviceCode,
-		UserCode:        userCode,
-		VerificationURI: verificationURI,
-		ExpiresIn:       900, // 15 minutes
-		Interval:        5,   // 5 seconds between polls
+		DeviceCode:              deviceCode,
+		UserCode:                userCode,
+		VerificationURI:         verificationURI,
+		VerificationURIComplete: verificationURI + separator + "user_code=" + userCode,
+		ExpiresIn:               900, // 15 minutes
+		Interval:                5,   // 5 seconds between polls
 	}, nil
 }
 
@@ -292,10 +372,17 @@ func (s *OAuthService) issueDeviceAccessToken(tenantID, userID uuid.UUID, client
 	now := time.Now()
 	expiresAt := now.Add(1 * time.Hour)
 
+	// The audience is the client, as in every other grant. The gateway
+	// accepts a token outside its configured audience only as a
+	// client-audience access token, and a token that names a client in its
+	// claims must list that client among its audiences. With the literal
+	// "ggid" here the device flow handed out a token that every
+	// authenticated route then answered 401 (seen on the production
+	// deployment 2026-12-10: its configured audience is the console client).
 	claims := jwt.MapClaims{
 		"iss":       s.issuer,
 		"sub":       userID.String(),
-		"aud":       "ggid",
+		"aud":       clientID,
 		"tenant_id": tenantID.String(),
 		"iat":       now.Unix(),
 		"exp":       expiresAt.Unix(),

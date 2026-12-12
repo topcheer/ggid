@@ -21,6 +21,14 @@ import (
 // the gateway's X-Tenant-ID). No-tenant ctx degrades to plain execution
 // (system ops / tests) - under enforced RLS that matches zero rows.
 
+// sessionColumns is the SINGLE SELECT list every scanSession caller must use.
+// It must stay in lock-step with scanSession: a column omitted here is silently
+// zero-valued on the domain.Session (HIGH-4: jti/token_exp were missing, which
+// made Logout's #19 access-token JTI blocklist dead code for every flow).
+// jti is nullable in the schema (013) - COALESCE keeps the scan non-failing.
+const sessionColumns = `id, tenant_id, user_id, token_hash, device_info, COALESCE(ip_address::text, '') AS ip_address, user_agent,
+       expires_at, revoked_at, created_at, metadata, COALESCE(jti, '') AS jti, token_exp`
+
 // SessionRepository manages session persistence.
 type SessionRepository struct {
 	db *pgxpool.Pool
@@ -55,9 +63,7 @@ func (r *SessionRepository) FindByTokenHash(ctx context.Context, tokenHash strin
 	if _, err := tenant.FromContext(ctx); err != nil { // (#29) observability
 		slog.Warn("session_repo: FindByTokenHash without tenant ctx - RLS may hide the row", "error", err)
 	}
-	row := rls.WithTenantQueryRow(ctx, r.db, `
-		SELECT id, tenant_id, user_id, token_hash, device_info, COALESCE(ip_address::text, '') AS ip_address, user_agent,
-		       expires_at, revoked_at, created_at, metadata
+	row := rls.WithTenantQueryRow(ctx, r.db, `SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE token_hash = $1
 		LIMIT 1`,
@@ -71,9 +77,7 @@ func (r *SessionRepository) FindByID(ctx context.Context, id uuid.UUID) (*domain
 	if _, err := tenant.FromContext(ctx); err != nil { // (#29) observability
 		slog.Warn("session_repo: FindByID without tenant ctx - RLS may hide the row", "session_id", id, "error", err)
 	}
-	row := rls.WithTenantQueryRow(ctx, r.db, `
-		SELECT id, tenant_id, user_id, token_hash, device_info, COALESCE(ip_address::text, '') AS ip_address, user_agent,
-		       expires_at, revoked_at, created_at, metadata
+	row := rls.WithTenantQueryRow(ctx, r.db, `SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE id = $1
 		LIMIT 1`,
@@ -82,11 +86,37 @@ func (r *SessionRepository) FindByID(ctx context.Context, id uuid.UUID) (*domain
 	return scanSession(row)
 }
 
+// FindByJTI looks up a session by the jti of an access token issued for it
+// (#175 R71 Bearer-token logout). Returns service.ErrSessionNotFound when no
+// row matches so callers can distinguish "no session" from a storage error.
+func (r *SessionRepository) FindByJTI(ctx context.Context, jti string) (*domain.Session, error) {
+	if _, err := tenant.FromContext(ctx); err != nil { // (#29) observability
+		slog.Warn("session_repo: FindByJTI without tenant ctx - RLS may hide the row", "jti", jti, "error", err)
+	}
+	// revoked_at IS NULL is REQUIRED for the planner to use the partial index
+	// idx_sessions_jti (013: WHERE revoked_at IS NULL AND jti IS NOT NULL) -
+	// without it every logout is a sessions seq-scan. An already-revoked session
+	// has nothing left to revoke (refresh family died with the first revoke and
+	// the 056 refresh gate blocks it), so skipping it is semantically neutral.
+	row := rls.WithTenantQueryRow(ctx, r.db, `SELECT `+sessionColumns+`
+		FROM sessions
+		WHERE jti = $1 AND revoked_at IS NULL
+		LIMIT 1`,
+		jti,
+	)
+	sess, err := scanSession(row)
+	if err != nil {
+		return nil, err
+	}
+	if sess == nil { // scanSession returns (nil, nil) on no rows
+		return nil, domain.ErrSessionNotFound
+	}
+	return sess, nil
+}
+
 // ListByUser returns all active sessions for a user within a tenant.
 func (r *SessionRepository) ListByUser(ctx context.Context, tenantID, userID uuid.UUID) ([]*domain.Session, error) {
-	rows, err := rls.WithTenantQuery(ctx, r.db, `
-		SELECT id, tenant_id, user_id, token_hash, device_info, COALESCE(ip_address::text, '') AS ip_address, user_agent,
-		       expires_at, revoked_at, created_at, metadata
+	rows, err := rls.WithTenantQuery(ctx, r.db, `SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
 		  AND expires_at > now()
@@ -202,11 +232,12 @@ func (r *SessionRepository) DeleteExpired(ctx context.Context, cutoff time.Time)
 func scanSession(row rowScanner) (*domain.Session, error) {
 	var s domain.Session
 	var deviceInfo, metadata []byte
-	var revokedAt sql.NullTime
+	var revokedAt, tokenExp sql.NullTime
 
+	// Order MUST match sessionColumns (jti/token_exp appended - HIGH-4).
 	err := row.Scan(
 		&s.ID, &s.TenantID, &s.UserID, &s.TokenHash, &deviceInfo, &s.IPAddress, &s.UserAgent,
-		&s.ExpiresAt, &revokedAt, &s.CreatedAt, &metadata,
+		&s.ExpiresAt, &revokedAt, &s.CreatedAt, &metadata, &s.JTI, &tokenExp,
 	)
 	if err != nil {
 		if stderrors.Is(err, pgx.ErrNoRows) {
@@ -226,6 +257,9 @@ func scanSession(row rowScanner) (*domain.Session, error) {
 	}
 	if revokedAt.Valid {
 		s.RevokedAt = &revokedAt.Time
+	}
+	if tokenExp.Valid {
+		s.TokenExp = tokenExp.Time
 	}
 	return &s, nil
 }

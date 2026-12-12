@@ -73,8 +73,8 @@ func TestGateway_ReloadRoutes_WithReloadFunc(t *testing.T) {
 		callCount++
 		newCfg := config.Default()
 		newCfg.Routes = map[string]string{
-			"/api/v1/test":  "http://localhost:9999",
-			"/api/v1/new":   "http://localhost:8888",
+			"/api/v1/test": "http://localhost:9999",
+			"/api/v1/new":  "http://localhost:8888",
 		}
 		return newCfg, nil
 	})

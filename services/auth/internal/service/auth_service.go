@@ -6,7 +6,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -200,18 +199,9 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	}
 	userID = *result.LinkedUser
 
-	// SECURITY: Check user status — locked/disabled/deleted users must not log in.
-	// The credential provider's IsLocked check only covers brute-force lockout (Redis),
-	// not admin-initiated status changes in the identity service.
-	userInfo, err := s.identityClient.GetUserByID(ctx, tc.TenantID, userID)
+	userInfo, err := s.signInableAccount(ctx, tc.TenantID, userID)
 	if err != nil {
-		// SECURITY: Fail closed — if identity service is unavailable, deny login
-		// rather than allowing locked/disabled/deleted users to authenticate.
-		slog.Error("identity service unavailable during login, denying for security", "user_id", userID, "error", err)
-		return uuid.Nil, false, fmt.Errorf("unable to verify account status, please try again")
-	}
-	if userInfo != nil && userInfo.Status != "active" {
-		return uuid.Nil, false, fmt.Errorf("account is %s", userInfo.Status)
+		return uuid.Nil, false, err
 	}
 
 	// SECURITY: Enforce email verification for local password logins when enabled.
@@ -219,7 +209,7 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	// to users who authenticated via the local credential provider.
 	if s.cfg.RequireEmailVerification && result.Provider == authprovider.ProviderLocal &&
 		userInfo != nil && !userInfo.EmailVerified {
-		return uuid.Nil, false, fmt.Errorf("email verification required, please verify your email before logging in")
+		return uuid.Nil, false, fmt.Errorf("%w, please verify your email before logging in", ErrEmailVerificationRequired)
 	}
 
 	// SECURITY: Check password expiration policy (MaxAgeDays).
@@ -234,6 +224,36 @@ func (s *AuthService) VerifyCredentials(ctx context.Context, username, password,
 	}
 
 	return userID, false, nil
+}
+
+// AccountMaySignIn reports whether an account may sign in right now: only an
+// active account may. The passkey login asks this of the account whose passkey
+// proved itself - a passkey lives in its own table and outlives the account
+// it was made for, so a deleted account that still had one signed in again.
+// It is the password login's rule, so the two ways in cannot disagree.
+func (s *AuthService) AccountMaySignIn(ctx context.Context, tenantID, userID uuid.UUID) error {
+	_, err := s.signInableAccount(ctx, tenantID, userID)
+	return err
+}
+
+// signInableAccount is the rule behind every sign-in and returns the account
+// it admitted. It fails closed: an account whose status cannot be read is
+// refused, never admitted.
+func (s *AuthService) signInableAccount(ctx context.Context, tenantID, userID uuid.UUID) (*UserInfo, error) {
+	// SECURITY: Check user status — locked/disabled/deleted users must not log in.
+	// The credential provider's IsLocked check only covers brute-force lockout (Redis),
+	// not admin-initiated status changes in the identity service.
+	userInfo, err := s.identityClient.GetUserByID(ctx, tenantID, userID)
+	if err != nil {
+		// SECURITY: Fail closed — if identity service is unavailable, deny login
+		// rather than allowing locked/disabled/deleted users to authenticate.
+		slog.Error("identity service unavailable during login, denying for security", "user_id", userID, "error", err)
+		return nil, fmt.Errorf("unable to verify account status, please try again")
+	}
+	if userInfo != nil && userInfo.Status != "active" {
+		return nil, fmt.Errorf("account is %s", userInfo.Status)
+	}
+	return userInfo, nil
 }
 
 // SetRevocationPool wires the optional cross-store revocation pool (#27).
@@ -289,6 +309,13 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		if sess, err := s.sessionService.FindByID(ctx, sessionID); err == nil && sess != nil {
 			liveJTI = sess.JTI
 			liveExp = sess.TokenExp
+			// HIGH-4: oauth-native sessions (password grant) are invisible to the
+			// auth-store RT lookup above, so wmUserID stayed Nil and the #957 R58
+			// watermark fallback below never fired for them. The session row
+			// carries the identity - seed the fallback from it for every flow.
+			if wmUserID == uuid.Nil {
+				wmTenantID, wmUserID = sess.TenantID, sess.UserID
+			}
 		} else if err != nil {
 			// (#26) Silent fail-open made the whole #19 blocklist no-op on
 			// transient DB errors with zero observability. Sibling precedent:
@@ -305,6 +332,10 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		if err := s.sessionService.Revoke(ctx, sessionID); err != nil {
 			slog.Warn("logout: session revoke failed - session row survives logout", "session_id", sessionID, "error", err) // (#180 R71) the one #26 sibling line that was missed
 		}
+		// Pentest 2026-12-01 (S2-2): liveJTI is only the token presented here; the
+		// session may have minted others (every refresh rotates the jti). Sweep
+		// the per-session registry so those die with the session too.
+		s.blocklistSessionJTIs(ctx, sessionID.String())
 	}
 	// (#19) Best-effort JTI blocklist write: gateway CAECheck rejects the
 	// access token immediately instead of honoring it until exp.
@@ -325,6 +356,62 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) error {
 		wmTTL := 24 * time.Hour
 		if err := s.jtiBlocklist.SetRevokedBefore(ctx, wmTenantID.String(), wmUserID.String(), time.Now().UTC(), wmTTL); err != nil {
 			slog.Warn("logout: degraded-tracking watermark fallback failed - access token survives until exp", "error", err)
+		}
+	}
+	return nil
+}
+
+// LogoutByJTI revokes the session that owns a presented access token (identified
+// by its jti) together with the whole refresh-token family, and blocklists the jti
+// so the gateway CAE check rejects the access token immediately.
+//
+// (#175 R71) Bearer-token logout. The legacy /auth/logout body carried only a
+// session_id; with the id a caller could revoke ANY session (no ownership
+// check), and without it nothing was revoked at all. Identity here comes from the
+// VERIFIED JWT only (r215/r245/r246 convention): userID/tenantID are taken from
+// the token claims, and the session is revoked only if it is owned by that
+// (tenant, user) pair. A token whose session cannot be found (degraded-tracking
+// path #957) still gets its jti blocklisted, so the access token dies at the
+// gateway even when no session row exists.
+func (s *AuthService) LogoutByJTI(ctx context.Context, jti string, claimsUserID, claimsTenantID uuid.UUID, exp time.Time) error {
+	jti = strings.TrimSpace(jti)
+	if jti == "" {
+		return fmt.Errorf("jti is required")
+	}
+	if s.sessionService == nil {
+		return fmt.Errorf("session service not configured")
+	}
+
+	// 1. Resolve the owning session by jti; revoke it only if it belongs to the
+	// token's subject. A mismatch is logged and treated as not-found (fail-closed:
+	// the jti is still blocklisted below, which only harms the presenter).
+	if sess, err := s.sessionService.FindByJTI(ctx, jti); err != nil {
+		if !stderrors.Is(err, ErrSessionNotFound) {
+			slog.Warn("logout: jti lookup failed - refresh tokens for this session survive", "error", err)
+		}
+	} else if sess.TenantID != claimsTenantID || sess.UserID != claimsUserID {
+		slog.Warn("logout: jti belongs to another subject - session not revoked",
+			"tenant_id", claimsTenantID, "user_id", claimsUserID)
+	} else {
+		// 2. Revoke the refresh-token family first (same order as Logout).
+		if err := s.tokenService.RevokeAllForSession(ctx, sess.ID); err != nil {
+			slog.Warn("logout: refresh token revocation failed", "error", err)
+		}
+		if err := s.sessionService.Revoke(ctx, sess.ID); err != nil {
+			return fmt.Errorf("revoke session: %w", err)
+		}
+		s.blocklistSessionJTIs(ctx, sess.ID.String())
+	}
+
+	// 3. Blocklist the jti so the gateway CAE check rejects the access token
+	// even if the session lookup above failed.
+	if s.jtiBlocklist != nil {
+		blockExp := exp
+		if blockExp.IsZero() || blockExp.Before(time.Now()) {
+			blockExp = time.Now().Add(15 * time.Minute)
+		}
+		if err := s.jtiBlocklist.Revoke(ctx, jti, blockExp); err != nil {
+			slog.Warn("logout: JTI blocklist write failed - access token survives until exp", "error", err)
 		}
 	}
 	return nil
@@ -491,11 +578,7 @@ func (s *AuthService) ForgotPassword(ctx context.Context, tenantID uuid.UUID, em
 	// 3. Send reset email if email sender is configured
 	slog.Info("ForgotPassword: checking email sender", "sender_nil", s.emailSender == nil)
 	if s.emailSender != nil {
-		baseURL := os.Getenv("CONSOLE_BASE_URL")
-		if baseURL == "" {
-			baseURL = "https://ggid-console.iot2.win"
-		}
-		resetURL := fmt.Sprintf("%s/reset-password?token=%s", baseURL, token)
+		resetURL := fmt.Sprintf("%s/reset-password?token=%s", consoleBaseURL(), token)
 		body := fmt.Sprintf("You requested a password reset.\n\nClick the link below to reset your password:\n%s\n\nIf you didn't request this, ignore this email.", resetURL)
 		// (#315 R130) deliver asynchronously, mirroring the R313 registration
 		// fix: awaiting the SMTP ladder inline made the hit path take
@@ -786,13 +869,6 @@ func (s *AuthService) UpdatePasswordPolicy(minLen *int, reqUpper, reqLower, reqD
 	}
 	s.setPasswordPolicyLocked(policy)
 	return nil
-}
-
-// SendVerificationEmail generates an email verification token (24h TTL) and
-// returns the plaintext token. In production the token is sent via email;
-// in dev mode it is returned for direct use.
-func (s *AuthService) SendVerificationEmail(ctx context.Context, tenantID, userID uuid.UUID, email string) (string, error) {
-	return s.emailService.IssueVerificationToken(ctx, tenantID, userID, email)
 }
 
 // --- Per-Tenant MFA Enforcement ---

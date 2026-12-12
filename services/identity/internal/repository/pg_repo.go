@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -284,9 +285,14 @@ func (r *pgRepo) DeleteUser(ctx context.Context, tenantID, id uuid.UUID) error {
 	// These tables lack ON DELETE CASCADE FK constraints, so we clean them
 	// explicitly within the same transaction to prevent security-relevant
 	// orphan data (password hashes, permission bindings) from persisting.
-	for _, name := range UserOwnedTables {
-		if _, err := tx.Exec(ctx, "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", id, tenantID); err != nil {
-			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cascade cleanup "+name, err)
+	// (#HIGH-1) The predicate shape comes from OwnedTable: four members have
+	// no tenant_id column and the old blanket `AND tenant_id = $2` aborted
+	// the tx with 42703. The table name and driver error stay in the server
+	// log; the client gets a generic message (no schema leak).
+	for _, t := range UserOwnedTables {
+		if _, err := tx.Exec(ctx, t.DeleteByUserSQL(), t.UserArgs(id, tenantID)...); err != nil {
+			slog.Error("DeleteUser: cascade cleanup failed", "table", t.Name, "user_id", id, "tenant_id", tenantID, "error", err)
+			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cleanup failed", err)
 		}
 	}
 
@@ -324,7 +330,7 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		// so the pushed-down disjunction must cover all four - the old
 		// two-column predicate let the server fall back to full-corpus
 		// pulls (see smart_search_handler listUsersCapped history).
-		where = append(where, fmt.Sprintf("(username ILIKE $%d OR email ILIKE $%d OR display_name ILIKE $%d OR phone ILIKE $%d) ESCAPE '\\'", argIdx, argIdx, argIdx, argIdx))
+		where = append(where, userSearchPredicate(argIdx))
 		args = append(args, "%"+escapeLikeWildcards(filter.Search)+"%")
 		argIdx++
 	}
@@ -1068,4 +1074,24 @@ func escapeLikeWildcards(s string) string {
 	s = strings.ReplaceAll(s, "%", "\\%")
 	s = strings.ReplaceAll(s, "_", "\\_")
 	return s
+}
+
+// userSearchPredicate builds the ListUsers search disjunction for the LIKE
+// pattern bound at $argIdx.
+//
+// ESCAPE is part of a single LIKE/ILIKE expression (PostgreSQL grammar:
+// `a_expr ILIKE a_expr ESCAPE a_expr`), so it has to follow each column. The
+// previous form hung one ESCAPE after the closing parenthesis of the OR-group,
+// which PostgreSQL rejects with "syntax error at or near \"ESCAPE\"" - every
+// GET /api/v1/users/search?q=... answered 500 in production while the handler
+// swallowed the error. TestUserSearchPredicate_PostgresParses runs the fragment
+// against a real server.
+func userSearchPredicate(argIdx int) string {
+	col := func(name string) string {
+		return fmt.Sprintf("%s ILIKE $%d ESCAPE '\\'", name, argIdx)
+	}
+	return "(" + strings.Join(
+		[]string{col("username"), col("email"), col("display_name"), col("phone")},
+		" OR ",
+	) + ")"
 }

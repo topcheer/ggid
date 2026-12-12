@@ -13,6 +13,7 @@ import (
 
 func testGatewayNoJWKS(t *testing.T) *Gateway {
 	cfg := config.Default()
+	cfg.MetricsExpose = true // /metrics is opt-in (S2-5 retest); tests model an in-cluster scrape
 	cfg.Routes = map[string]string{}
 	return New(cfg, nil)
 }

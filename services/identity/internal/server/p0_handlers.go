@@ -227,11 +227,13 @@ func (h *HTTPHandler) handleGDPRDeleteAccount(w http.ResponseWriter, r *http.Req
 	// SECURITY: tenant_id comes from the JWT context read above (set by
 	// gateway, never the client header) - prevents cross-tenant deletion.
 	deletions := repository.UserOwnedTables // (#379 R187) single source of truth - was a 16-table hand-synced copy
-	for _, name := range deletions {
-		if _, err := tx.Exec(r.Context(), "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", userID, tenantID); err != nil {
-			slog.Error("GDPR delete: failed to clean up table", "table", name, "error", err)
+	// (#HIGH-1) Predicate shape from OwnedTable (four members have no
+	// tenant_id column); table name logged server-side only.
+	for _, t := range deletions {
+		if _, err := tx.Exec(r.Context(), t.DeleteByUserSQL(), t.UserArgs(userID, tenantID)...); err != nil {
+			slog.Error("GDPR delete: failed to clean up table", "table", t.Name, "user_id", userIDStr, "error", err)
 			tx.Rollback(r.Context())
-			writeJSONError(w, http.StatusInternalServerError, "failed to delete user data from "+name)
+			writeJSONError(w, http.StatusInternalServerError, "failed to delete user data")
 			return
 		}
 	}

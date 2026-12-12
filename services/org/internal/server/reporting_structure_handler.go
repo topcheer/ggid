@@ -7,11 +7,11 @@ import (
 )
 
 type ReportingNode struct {
-	UserID   string   `json:"user_id"`
-	Name     string   `json:"name"`
-	Title    string   `json:"title"`
-	Manager  string   `json:"manager_id,omitempty"`
-	Reports  []string `json:"direct_reports"`
+	UserID  string   `json:"user_id"`
+	Name    string   `json:"name"`
+	Title   string   `json:"title"`
+	Manager string   `json:"manager_id,omitempty"`
+	Reports []string `json:"direct_reports"`
 }
 
 type ReportingStructureResult struct {
@@ -40,9 +40,9 @@ func (s *HTTPServer) handleReportingStructure(w http.ResponseWriter, r *http.Req
 			{UserID: "u-007", Name: "Grace Zhao", Title: "Engineer", Manager: "u-003", Reports: []string{}},
 			{UserID: "u-008", Name: "Henry Wang", Title: "Sales Rep", Manager: "u-005", Reports: []string{}},
 		},
-		SpanOfControl:  2.0,
-		Layers:         4,
-		OrphanManagers: []string{},
+		SpanOfControl:     2.0,
+		Layers:            4,
+		OrphanManagers:    []string{},
 		CircularReporting: []string{},
 	}
 

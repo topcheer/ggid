@@ -3,7 +3,11 @@ package service
 import (
 	"context"
 	"log/slog"
+	"time"
 
+	ggidauth "github.com/ggid/ggid/pkg/auth"
+	"github.com/ggid/ggid/pkg/rls"
+	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/google/uuid"
 )
 
@@ -59,6 +63,51 @@ func (s *OAuthService) revokeFamily(ctx context.Context, tenantID, userID, clien
 	if err := s.tokenRepo.RevokeAllRefreshTokens(ctx, tenantID, clientID); err != nil {
 		slog.Error("RevokeAllRefreshTokens failed — stolen tokens may remain valid",
 			"tenant_id", tenantID, "client_id", clientID, "error", err)
+	}
+}
+
+// killSessionOnTheft is the access-token half of the RFC 6749 §10.4 theft
+// response (pentest 2026-12-01 S2-6b). revokeFamily only kills refresh
+// tokens: the access tokens already minted for the session - including the
+// one stored next to the stolen refresh token - stayed valid until exp even
+// though the theft had been detected. Mirror the logout path (#704 R71):
+// blocklist every jti the session minted through the per-session registry,
+// then mark the session row revoked so the DB tier (IsTokenRevoked, the
+// refresh grant's 4c check, the session-management face) converges too.
+// Both steps are best-effort and must never mask the theft response itself.
+func (s *OAuthService) killSessionOnTheft(ctx context.Context, tenantID, sessionID uuid.UUID, reason string) {
+	if sessionID == uuid.Nil {
+		return
+	}
+	sid := sessionID.String()
+	if n, err := ggidauth.RevokeSessionJTIs(ctx, s.jtiStore, sid); err != nil {
+		slog.Warn("oauth: theft response - session jti sweep failed, minted access tokens survive until exp",
+			"session_id", sid, "reason", reason, "error", err)
+	} else if n > 0 {
+		slog.Warn("oauth: theft response - blocklisted session access tokens",
+			"session_id", sid, "jtis", n, "reason", reason)
+	}
+
+	// sessions is RLS-FORCED (036): a tenant-less UPDATE silently no-ops.
+	// Detach from the request context so a client disconnect between the
+	// theft detection and the DB write cannot cancel the revocation.
+	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stmt := `UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`
+	if p := s.rlsPool(); p != nil {
+		tctx := tenant.WithContext(dbCtx, &tenant.Context{TenantID: tenantID})
+		if _, err := rls.WithTenantExec(tctx, p, stmt, sid); err != nil {
+			slog.Warn("oauth: theft response - session revoke (tenant-scoped) failed",
+				"session_id", sid, "reason", reason, "error", err)
+		}
+		return
+	}
+	if s.pool != nil {
+		// Test seam (line-699 pattern): fakes fall back to raw exec.
+		if _, err := s.pool.Exec(dbCtx, stmt, sid); err != nil {
+			slog.Warn("oauth: theft response - session revoke failed",
+				"session_id", sid, "reason", reason, "error", err)
+		}
 	}
 }
 

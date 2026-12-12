@@ -1,6 +1,34 @@
 # K3s lightweight deployment — uses manually deployed infra pods
+# Images: ghcr.io/topcheer/ggid/<svc>:r265-socialauth-d6740413 (built from prod-source-baseline
+# commit d6740413, linux/amd64; r265 = verified-email sign-in (off by default), Sign in with
+# Apple and social account linking, and a refresh request without a scope parameter that keeps
+# the scope it was granted; identity, gateway, auth and oauth are the services whose source
+# changed); identity and gateway run the tags pinned here. auth and oauth run
+# r271-clientip-a06f46f6f (built from commit a06f46f6f on r266-native; r271 = the image each
+# service ran before, plus the address the gateway vouches for read before the forwarded chain,
+# so a request is attributed to its client and not to a cluster pod; for auth, r269 = r268 + a
+# `native` flag on `GET /api/v1/auth/social/connectors` for a request that names its own OAuth
+# client, so an app can tell whether it may sign in with Apple from the system sheet; r268 =
+# r267 + Apple's `email_verified` and `is_private_email` read as the booleans Apple sends;
+# r267 = r266 + the passkeys
+# of an account removed when it is deleted, and a passkey that signs an account in only while
+# that account is active, so a deleted account cannot sign in again with a passkey it still
+# holds); r266 = r265 + Sign in
+# with Apple from the system sheet, which an app is registered for in the Apple connector's
+# native_apps, the identity links of a deleted account removed so it cannot sign in again, and
+# the address and the name of a deleted account released so the same person can sign up again).
+# policy and org are pinned to r263-deviceauth-5eeaa0b2 but still run their r259 images
+# until they are rolled (the live values are tracked in infra-k3s). audit runs
+# r272-auditfix-af8d18eef (built from commit af8d18eef on r266-native; r272 = the
+# r259 image it ran, plus the masked address written in the form the address column
+# takes, so an event that carries an address is stored again, an event that arrives
+# late kept in the chain's order, and an event that cannot be stored kept in
+# audit_dead_letters and reported in /readyz;
+# ghcr is private, so the ggid-ghcr docker-registry secret (ns ggid) is needed to pull.
 global:
-  imageRegistry: registry.iot2.win
+  imageRegistry: ghcr.io/topcheer
+  imagePullSecrets:
+    - name: ggid-ghcr
 
 # Disable built-in infra (using manually deployed pods in ggid namespace)
 postgresql:
@@ -30,7 +58,7 @@ externalNats:
 # All services: single replica, minimal resources
 gateway:
   enabled: true
-  image: {repository: ggid/gateway, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/gateway, tag: "r265-socialauth-d6740413", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: NodePort, port: 8080}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -43,42 +71,42 @@ gateway:
 
 identity:
   enabled: true
-  image: {repository: ggid/identity, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/identity, tag: "r265-socialauth-d6740413", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8080, grpcPort: 9090}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/auth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 policy:
   enabled: true
-  image: {repository: ggid/policy, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/policy, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8070, grpcPort: 9070}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 org:
   enabled: true
-  image: {repository: ggid/org, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/org, tag: "r263-deviceauth-5eeaa0b2", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8071, grpcPort: 9071}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 audit:
   enabled: true
-  image: {repository: ggid/audit, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/audit, tag: "r272-auditfix-af8d18eef", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8072, grpcPort: 9072}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "latest", pullPolicy: Always}
+  image: {repository: ggid/oauth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -95,8 +123,8 @@ config:
 ingress: {enabled: false}
 globalEnv:
   GGID_ENV: dev
-  OAUTH_ISSUER: "https://ggid.iot2.win"
-  GATEWAY_JWT_ISSUER: "https://ggid.iot2.win"
+  OAUTH_ISSUER: "https://auth.ggid.dev"
+  GATEWAY_JWT_ISSUER: "https://auth.ggid.dev"
   GATEWAY_JWT_AUDIENCE: "ggid"
   CRED_VAULT_AES_KEY: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
   BIOMETRIC_AES_KEY: "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"

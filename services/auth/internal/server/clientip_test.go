@@ -56,3 +56,39 @@ func TestClientIPFromRequestUntrusted(t *testing.T) {
 		t.Fatalf("untrusted peer must ignore XFF, got %q", got)
 	}
 }
+
+// The shape of a request that came through the gateway, as production saw it:
+// the gateway sets X-Real-IP to the address it vouched for, and Go's
+// ReverseProxy then adds X-Forwarded-For with the gateway's own TCP peer, the
+// ingress pod. Reading the forwarded chain first attributed every request to
+// that pod: one brute-force bucket for every client, sessions and audit events
+// naming a cluster address.
+func TestClientIPGatewayVouchedValueFirst(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/x", nil)
+	r.RemoteAddr = "10.42.1.23:54321" // the gateway pod
+	r.Header.Set("X-Real-IP", "203.0.113.9")
+	r.Header.Set("X-Forwarded-For", "10.42.0.7") // the ingress pod, added after the gateway's director
+	if got := clientIP(r); got != "203.0.113.9" {
+		t.Fatalf("the address the gateway vouched for should come first, got %q", got)
+	}
+	// Audit attribution is the same address.
+	if got := clientIPFromRequest(r); got != "203.0.113.9" {
+		t.Fatalf("audit attribution should name the same address, got %q", got)
+	}
+}
+
+// A vouched value that is not an address is not used: the forwarded chain and
+// then the peer decide.
+func TestClientIPVouchedValueMustBeAnAddress(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/x", nil)
+	r.RemoteAddr = "10.42.1.23:54321"
+	r.Header.Set("X-Real-IP", "not-an-ip")
+	r.Header.Set("X-Forwarded-For", "203.0.113.9, 198.51.100.7")
+	if got := clientIP(r); got != "198.51.100.7" {
+		t.Fatalf("a vouched value that is not an address should be skipped, got %q", got)
+	}
+	r.Header.Del("X-Forwarded-For")
+	if got := clientIP(r); got != "10.42.1.23" {
+		t.Fatalf("with nothing usable in the headers the peer decides, got %q", got)
+	}
+}

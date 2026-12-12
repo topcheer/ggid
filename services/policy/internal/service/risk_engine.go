@@ -17,9 +17,9 @@ const (
 type RiskAction string
 
 const (
-	ActionAllow    RiskAction = "allow"
-	ActionStepUp   RiskAction = "step_up"
-	ActionBlock    RiskAction = "block"
+	ActionAllow  RiskAction = "allow"
+	ActionStepUp RiskAction = "step_up"
+	ActionBlock  RiskAction = "block"
 )
 
 type RiskFactor struct {
@@ -29,10 +29,10 @@ type RiskFactor struct {
 }
 
 type RiskScore struct {
-	Score            float64      `json:"score"`
-	Level            RiskLevel    `json:"level"`
-	Action           RiskAction   `json:"action"`
-	TriggeredFactors []string     `json:"triggered_factors"`
+	Score            float64    `json:"score"`
+	Level            RiskLevel  `json:"level"`
+	Action           RiskAction `json:"action"`
+	TriggeredFactors []string   `json:"triggered_factors"`
 }
 
 type RiskContext struct {

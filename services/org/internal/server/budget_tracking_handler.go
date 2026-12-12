@@ -26,12 +26,12 @@ type BudgetTrackingAlert struct {
 }
 
 type BudgetTrackingResult struct {
-	Departments     []BudgetDepartment `json:"departments"`
-	OverBudgetAlerts []BudgetTrackingAlert     `json:"over_budget_alerts"`
-	TotalBudget     float64            `json:"total_budget"`
-	TotalSpend      float64            `json:"total_spend"`
-	ProjectedTotal  float64            `json:"projected_total_eoy"`
-	AvgCostPerUser  float64            `json:"avg_cost_per_user"`
+	Departments      []BudgetDepartment    `json:"departments"`
+	OverBudgetAlerts []BudgetTrackingAlert `json:"over_budget_alerts"`
+	TotalBudget      float64               `json:"total_budget"`
+	TotalSpend       float64               `json:"total_spend"`
+	ProjectedTotal   float64               `json:"projected_total_eoy"`
+	AvgCostPerUser   float64               `json:"avg_cost_per_user"`
 }
 
 var budgetTrackingOnce sync.Once

@@ -11,13 +11,13 @@ import (
 
 // secretRotationEntry holds one rotation event.
 type secretRotationEntry struct {
-	ID               string `json:"id"`
-	RotatedAt        string `json:"rotated_at"`
-	RotatedBy        string `json:"rotated_by"`
+	ID                 string `json:"id"`
+	RotatedAt          string `json:"rotated_at"`
+	RotatedBy          string `json:"rotated_by"`
 	PreviousThumbprint string `json:"previous_thumbprint"`
 	CurrentThumbprint  string `json:"current_thumbprint"`
 	AgeDays            int    `json:"age_days"`
-	Reason           string `json:"reason"`
+	Reason             string `json:"reason"`
 }
 
 var secretHistoryStore = struct {
@@ -25,12 +25,12 @@ var secretHistoryStore = struct {
 	data map[string][]secretRotationEntry
 }{data: map[string][]secretRotationEntry{
 	"web-app": {
-		{ID: "r1", RotatedAt: time.Now().UTC().Add(-180*24*time.Hour).Format(time.RFC3339), RotatedBy: "admin", PreviousThumbprint: "a1b2****", CurrentThumbprint: "c3d4****", AgeDays: 180, Reason: "scheduled_rotation"},
-		{ID: "r2", RotatedAt: time.Now().UTC().Add(-90*24*time.Hour).Format(time.RFC3339), RotatedBy: "ci-cd", PreviousThumbprint: "c3d4****", CurrentThumbprint: "e5f6****", AgeDays: 90, Reason: "scheduled_rotation"},
-		{ID: "r3", RotatedAt: time.Now().UTC().Add(-12*24*time.Hour).Format(time.RFC3339), RotatedBy: "sec-admin", PreviousThumbprint: "e5f6****", CurrentThumbprint: "g7h8****", AgeDays: 12, Reason: "security_incident"},
+		{ID: "r1", RotatedAt: time.Now().UTC().Add(-180 * 24 * time.Hour).Format(time.RFC3339), RotatedBy: "admin", PreviousThumbprint: "a1b2****", CurrentThumbprint: "c3d4****", AgeDays: 180, Reason: "scheduled_rotation"},
+		{ID: "r2", RotatedAt: time.Now().UTC().Add(-90 * 24 * time.Hour).Format(time.RFC3339), RotatedBy: "ci-cd", PreviousThumbprint: "c3d4****", CurrentThumbprint: "e5f6****", AgeDays: 90, Reason: "scheduled_rotation"},
+		{ID: "r3", RotatedAt: time.Now().UTC().Add(-12 * 24 * time.Hour).Format(time.RFC3339), RotatedBy: "sec-admin", PreviousThumbprint: "e5f6****", CurrentThumbprint: "g7h8****", AgeDays: 12, Reason: "security_incident"},
 	},
 	"admin-cli": {
-		{ID: "r4", RotatedAt: time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339), RotatedBy: "admin", PreviousThumbprint: "i9j0****", CurrentThumbprint: "k1l2****", AgeDays: 30, Reason: "scheduled_rotation"},
+		{ID: "r4", RotatedAt: time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339), RotatedBy: "admin", PreviousThumbprint: "i9j0****", CurrentThumbprint: "k1l2****", AgeDays: 30, Reason: "scheduled_rotation"},
 	},
 }}
 
@@ -69,11 +69,11 @@ func handleSecretHistory(w http.ResponseWriter, r *http.Request) {
 	currentThumbprint := hex.EncodeToString(h[:4]) + "****"
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"client_id":             clientID,
-		"rotation_log":          result,
-		"total_rotations":       len(result),
-		"current_age_days":      currentAgeDays,
-		"current_thumbprint":    currentThumbprint,
+		"client_id":          clientID,
+		"rotation_log":       result,
+		"total_rotations":    len(result),
+		"current_age_days":   currentAgeDays,
+		"current_thumbprint": currentThumbprint,
 		"avg_rotation_interval": func() int {
 			if len(result) < 2 {
 				return 0

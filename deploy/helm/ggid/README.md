@@ -28,6 +28,29 @@ helm install ggid ./deploy/helm/ggid \
 - [ ] Configure `global.storageClass` for persistent volumes
 - [ ] Set `imagePullSecrets` for private registries
 - [ ] Configure HPA (requires metrics-server)
+- [ ] Put every credential in `secretEnv`, never in a service's `env` map
+
+## Environment variables and secrets
+
+Each service takes plain settings from its `env` map. Those render as
+literal `value:` entries, so a password placed there ends up in plain text in
+the release and in the rendered manifest.
+
+For a variable that must come from a Secret, use the service's `secretEnv`
+list. It renders a `secretKeyRef`, so the reference survives `helm upgrade`.
+The Secret itself is created out of band - this chart does not manage it.
+
+```yaml
+auth:
+  env:
+    SMTP_HOST: mail.example.com
+    SMTP_USER: ggid-noreply
+  secretEnv:
+    - name: SMTP_PASS
+      secretRef:
+        name: ggid-smtp      # existing Secret, any namespace-local name
+        key: SMTP_PASS
+```
 
 ## Values
 
@@ -39,3 +62,5 @@ helm install ggid ./deploy/helm/ggid \
 | `ingress.enabled` | `false` | Enable ingress controller |
 | `ingress.hosts[0].host` | `iam.example.com` | Ingress hostname |
 | `postgresql.enabled` | `true` | Deploy bundled PostgreSQL |
+| `<service>.env` | `{}` | Plain environment variables (literal values) |
+| `<service>.secretEnv` | `[]` | Variables sourced from existing Secrets (`secretKeyRef`) |

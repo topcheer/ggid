@@ -94,8 +94,8 @@ func TestPolicySimulation_AnalyzeImpact(t *testing.T) {
 
 	baseline := map[string]bool{
 		reqHash(decisions[0].Request): false, // was denied, now allowed → change
-		reqHash(decisions[1].Request): true, // was allowed, now denied → change
-		reqHash(decisions[2].Request): true, // was allowed, still allowed → no change
+		reqHash(decisions[1].Request): true,  // was allowed, now denied → change
+		reqHash(decisions[2].Request): true,  // was allowed, still allowed → no change
 	}
 
 	analysis := sim.AnalyzeImpact(decisions, baseline)

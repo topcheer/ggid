@@ -70,6 +70,11 @@ func main() {
 	cfg.PrivateKeyPath = *privateKeyPath
 	cfg.PublicKeyPath = *publicKeyPath
 	cfg.Database.URL = *dbURL
+	// The auth service's AUTH_REQUIRE_EMAIL_VERIFICATION, for the password
+	// grant (conf.Config.RequireEmailVerification). Set both together.
+	if v := os.Getenv("OAUTH_REQUIRE_EMAIL_VERIFICATION"); v == "true" || v == "1" {
+		cfg.RequireEmailVerification = true
+	}
 
 	// Initialize key provider (local default, PKCS#11 via GGID_KEY_PROVIDER env).
 	providerType := envOrDefault("GGID_KEY_PROVIDER", "local")

@@ -81,6 +81,40 @@ func TestMaskIP_EdgeCases(t *testing.T) {
 	}
 }
 
+func TestMaskIPForStorage(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"192.168.1.100", "192.168.0.0"},
+		{"203.0.113.77:443", "203.0.0.0"},
+		{" 10.1.2.3 ", "10.1.0.0"},
+		// An IPv6 address keeps its first four groups.
+		{"2001:db8:1234:5678:9abc:def0:1234:5678", "2001:db8:1234:5678::"},
+		{"[2001:db8::1]:443", "2001:db8::"},
+		{"fe80::1%eth0", "fe80::"},
+		{"::1", "::"},
+		// An IPv4 address written as IPv6 is the IPv4 address.
+		{"::ffff:192.0.2.1", "192.0.0.0"},
+		// The log form is not an address.
+		{"192.168.x.x", ""},
+		{"not_an_ip", ""},
+		{"1.2.3", ""},
+		{"999.1.1.1", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		got := MaskIPForStorage(tt.input)
+		if got != tt.want {
+			t.Errorf("MaskIPForStorage(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+		// Masking a masked address changes nothing.
+		if again := MaskIPForStorage(got); again != got {
+			t.Errorf("MaskIPForStorage(%q) = %q: masking twice changed it", tt.input, again)
+		}
+	}
+}
+
 func TestMaskUUID(t *testing.T) {
 	got := MaskUUID("550e8400-e29b-41d4-a716-446655440000")
 	if !strings.HasPrefix(got, "550e8400-") {

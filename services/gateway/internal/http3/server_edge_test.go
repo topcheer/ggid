@@ -134,8 +134,6 @@ func TestHappyEyeballsMiddleware_PassesToNext(t *testing.T) {
 	}
 }
 
-
-
 func TestNew_EmptyAddr(t *testing.T) {
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{}}
 	srv, err := New(Config{TLSConfig: tlsCfg}, http.DefaultServeMux)
@@ -146,7 +144,3 @@ func TestNew_EmptyAddr(t *testing.T) {
 		t.Errorf("empty addr should default to ':8443', got %q", srv.addr)
 	}
 }
-
-
-
-

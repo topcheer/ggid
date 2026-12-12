@@ -35,6 +35,18 @@ var publicPaths = []string{
 	"/api/v1/auth/login",
 	"/api/v1/auth/verify",
 	"/api/v1/auth/register",
+	// The verification mail is the only way to finish a sign-up while the
+	// email-verification switch is on: sign-in waits for the link, so the
+	// browser that opens it holds no token yet. The link, its JSON form and
+	// the request for a new mail are therefore anonymous - the token in the
+	// link is what authorises the verification, and the resend answers the
+	// same whether or not the address exists (rate-limited in the auth
+	// service). Until r265 none of them was listed and the mailed link
+	// answered 401 at the gateway.
+	"/api/v1/auth/verify-email",
+	"/api/v1/auth/email/verify",
+	"/api/v1/auth/send-verification",
+	"/api/v1/auth/email/resend",
 	"/api/v1/auth/password/forgot",
 	"/api/v1/auth/password/reset",
 	"/api/v1/auth/password/strength",
@@ -73,6 +85,15 @@ var publicPaths = []string{
 	"/api/v1/oauth/revoke",
 	"/api/v1/oauth/introspect",
 	"/api/v1/oauth/device",
+	// RFC 8628 device authorization, anonymous by definition: the device has
+	// no credentials yet. Only the request is public - /device/approve and
+	// /device/verify, which turn a pending code into a token, stay behind
+	// the JWT. Until r263 only the first of the three names the OAuth service
+	// answers was listed, so the name the discovery document advertises and
+	// the RFC name the CLI posts to both answered 401 and no device could
+	// start the flow.
+	"/api/v1/oauth/device_authorization",
+	"/api/v1/oauth/device_authorize",
 	"/api/v1/oauth/register",
 	"/api/v1/oauth/backchannel",
 	"/api/v1/oauth/userinfo",
@@ -172,9 +193,105 @@ func rederiveClientIP(req *http.Request, trusted []*net.IPNet) string {
 			if xri := req.Header.Get("X-Real-IP"); xri != "" && net.ParseIP(xri) != nil {
 				return xri
 			}
+			// (pentest 2026-12 S2-4) Traefik-style ingress (the ggid.dev k3s
+			// deployment) never sets X-Real-IP - it only appends X-Forwarded-
+			// For, and it REPLACES any client-supplied X-Forwarded-* by default
+			// (forwardedHeaders.insecure=false). With only the X-Real-IP branch
+			// every public client collapsed onto the ingress pod IP: one shared
+			// limiter bucket per route for the whole internet (trivial login/
+			// register lockout DoS) and pod-IP attribution in auth sessions.
+			// Rightmost entry = appended by the trusted peer itself.
+			if xff := req.Header.Get("X-Forwarded-For"); xff != "" {
+				parts := strings.Split(xff, ",")
+				for i := len(parts) - 1; i >= 0; i-- {
+					if e := strings.TrimSpace(parts[i]); e != "" && net.ParseIP(e) != nil {
+						return e
+					}
+				}
+			}
 		}
 	}
 	return peer
+}
+
+// isPrivateNetworkIP reports whether ip belongs to the cluster-internal
+// address space (loopback, RFC1918/ULA, link-local). Pod-direct scrapers and
+// in-cluster callers always fall in here; public clients never do.
+func isPrivateNetworkIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+// callerIsInCluster decides whether an operator-only endpoint (/metrics, the
+// detailed health bodies) may be served (pentest 2026-12 S2-5, S2-6). It is
+// satisfied only by a caller that looks like an in-cluster client (the
+// ServiceMonitor, kubelet): the trusted-proxy-resolved client IP is private
+// AND, when the peer is not a configured trusted proxy, the request carries no
+// forwarding headers (a pod-direct scrape never does; a request relayed by an
+// unrecognised proxy does - covering a misconfigured trusted_proxies list
+// without re-opening the public scrape surface).
+// NOTE: a public ingress that SNATs the client before the gateway defeats this
+// heuristic (S2-5 retest), so every endpoint using it is ALSO opt-in and the
+// default (off) is the safe production posture.
+func (gw *Gateway) callerIsInCluster(r *http.Request) bool {
+	if ip := net.ParseIP(rederiveClientIP(r, gw.loadTrustedProxies())); !isPrivateNetworkIP(ip) {
+		return false
+	}
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	if !isTrustedProxyPeer(peer, gw.loadTrustedProxies()) {
+		return r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
+	}
+	return true
+}
+
+// metricsExposeEnabled reports whether /metrics is switched on at all
+// (GGID_METRICS_EXPOSE=true). Default off: exposure is an explicit operator
+// decision taken only once an in-cluster ServiceMonitor exists.
+func (gw *Gateway) metricsExposeEnabled() bool {
+	if gw.cfg == nil {
+		return false
+	}
+	gw.mu.RLock()
+	defer gw.mu.RUnlock()
+	return gw.cfg.MetricsExpose
+}
+
+// deepHealthExposeEnabled reports whether the detailed health bodies
+// (/healthz/deep, and the per-service detail of /healthz/ready) are switched on
+// at all (GGID_DEEP_HEALTH_EXPOSE=true). Default off (external pentest 2026-12
+// S2-6): the bodies enumerate every backend the gateway proxies to, which is
+// an internal inventory leak when served to the public internet.
+func (gw *Gateway) deepHealthExposeEnabled() bool {
+	if gw.cfg == nil {
+		return false
+	}
+	gw.mu.RLock()
+	defer gw.mu.RUnlock()
+	return gw.cfg.DeepHealthExpose
+}
+
+// detailedHealthAllowed reports whether the caller may see per-service health
+// detail. The aggregated status code is always served (kubelet and external
+// load balancers only need it); only the body is withheld otherwise.
+func (gw *Gateway) detailedHealthAllowed(r *http.Request) bool {
+	return gw.deepHealthExposeEnabled() && gw.callerIsInCluster(r)
+}
+
+// isTrustedProxyPeer reports whether the raw peer address is covered by the
+// configured trusted_proxies list.
+func isTrustedProxyPeer(peer string, trusted []*net.IPNet) bool {
+	ip := net.ParseIP(peer)
+	if ip == nil {
+		return false
+	}
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 type Gateway struct {
@@ -465,9 +582,18 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Readiness probe (Kubernetes: checks all backends) ---
+	// SECURITY (external pentest 2026-12 S2-6): the readiness body carries the
+	// full per-service map (every backend route + its URL/latency/error). That
+	// is an internal inventory when served to the public internet, so callers
+	// that are not demonstrably in-cluster (and without the operator opt-in)
+	// get the SAME status code with an aggregate-only body; probes keep working.
 	if r.URL.Path == "/healthz/ready" || r.URL.Path == "/readyz" {
 		if gw.healthChecker != nil {
-			gw.healthChecker.ReadyHandler().ServeHTTP(w, r)
+			if gw.detailedHealthAllowed(r) {
+				gw.healthChecker.ReadyHandler().ServeHTTP(w, r)
+			} else {
+				gw.healthChecker.SummaryHandler().ServeHTTP(w, r)
+			}
 		} else {
 			// SECURITY: Fail-closed when healthChecker not configured.
 			// Don't report Ready without backend checks.
@@ -479,7 +605,15 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Deep health check (aggregated from all backends with latency) ---
+	// SECURITY (external pentest 2026-12 S2-6): /healthz/deep is NOT a probe -
+	// it is an operator diagnostic that enumerates every backend route. It is
+	// served only to in-cluster callers with the operator opt-in, and is a
+	// plain 404 for everyone else (same posture as /metrics).
 	if r.URL.Path == "/healthz/deep" {
+		if !gw.detailedHealthAllowed(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if gw.healthChecker != nil {
 			gw.healthChecker.DeepHandler().ServeHTTP(w, r)
 		} else {
@@ -499,6 +633,23 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Prometheus metrics
 	if r.URL.Path == "/metrics" {
+		// SECURITY (external pentest 2026-12 S2-5): the public ingress forwarded
+		// /metrics to anonymous callers, exposing the full route inventory
+		// (admin/internal paths included), business counters and raw object IDs
+		// in un-normalised path labels. Scrapes come from the in-cluster
+		// ServiceMonitor (pod-direct, private peer, no forwarding headers).
+		// Anything that resolved to a public client IP, or that arrived through
+		// an untrusted proxy carrying forwarding headers (misconfigured
+		// trusted_proxies), is refused with a plain 404.
+		// S2-5 retest (2026-12): the ggid.dev ingress SNATs the client to a
+		// node IP before the gateway, so a forwarded PUBLIC request carried a
+		// private XFF and passed the caller heuristic. The handler is therefore
+		// opt-in (GGID_METRICS_EXPOSE=true); off by default it is a plain 404
+		// for everyone, and the heuristic still applies once enabled.
+		if !gw.metricsExposeEnabled() || !gw.callerIsInCluster(r) {
+			http.NotFound(w, r)
+			return
+		}
 		middleware.MetricsHandler().ServeHTTP(w, r)
 		return
 	}
@@ -571,6 +722,7 @@ func (gw *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Hosted registration page
 	if r.URL.Path == "/register" {
 		html := strings.ReplaceAll(hostedRegisterHTML, "__TENANT_ID__", resolveTenant(r))
+		html = strings.ReplaceAll(html, "__NEXT__", hostedNextURL(r))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(html))
 		return
@@ -1053,7 +1205,10 @@ func (gw *Gateway) Handler() http.Handler {
 
 // buildAuthChain constructs the authentication middleware chain for a request.
 // jwtRequired controls whether JWTAuth rejects missing tokens (protected paths)
-// or passes through (public paths). All other middleware layers are identical.
+// or passes through (public paths). JWTAuth itself accepts client-audience
+// access tokens (aud = OAuth client_id) on every route; RequireAdminScope and
+// the dynamic RBAC resolver decide what an authenticated caller may do. All
+// other middleware layers are identical.
 func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 	// (#399 R206 sa-11 follow-up) the 4th per-request jwtMW build: snapshot
 	// issuer/audience under the reload lock like the three in Handler()
@@ -1109,7 +1264,7 @@ func (gw *Gateway) buildAuthChain(jwtRequired bool) http.Handler {
 // AdminOnlyPaths are paths that require tenant:admin or platform:admin scope.
 // Exported so middleware package can check if a path is admin-only.
 var AdminOnlyPaths = []string{
-	"/api/v1/users", "/api/v1/roles", "/api/v1/audit/",
+	"/api/v1/users", "/api/v1/roles", "/api/v1/audit",
 	"/api/v1/policies", "/api/v1/policy/", "/api/v1/sod", "/api/v1/webhooks", "/api/v1/oauth/clients",
 	"/api/v1/settings/", "/api/v1/admin/", "/api/v1/identity/dashboard",
 	// (#9) "/api/v1/tenants" removed from AdminOnlyPaths: the wired fallback
@@ -2012,4 +2167,23 @@ func (gw *Gateway) handlePostureUpdatePolicy(w http.ResponseWriter, r *http.Requ
 	}
 	gw.postureEngine.SetPolicy(tenantID, policy)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated", "tenant_id": tenantID})
+}
+
+// hostedNextURL returns the URL the hosted registration page continues to after
+// a successful sign-up, as a JSON string literal for the page's <script>. Only a
+// site-relative /oauth/authorize request is accepted (the OAuth hosted login
+// page links here with ?next= so the user lands back in the authorize flow);
+// anything else - foreign origins, protocol-relative URLs, other paths - falls
+// back to "/login" so the page can never become an open redirect.
+func hostedNextURL(r *http.Request) string {
+	next := r.URL.Query().Get("next")
+	if !strings.HasPrefix(next, "/oauth/authorize?") {
+		return `"/login"`
+	}
+	// json.Marshal escapes <, > and & (e.g. a "</script>" payload) and quotes.
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return `"/login"`
+	}
+	return string(encoded)
 }

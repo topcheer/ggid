@@ -104,8 +104,9 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			slog.Warn("oauth: refresh rejected - session revoked", // (#26)
 				"tenant_id", req.TenantID, "user_id", record.UserID, "session_id", record.SessionID)
 			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "session revoked")
 			return nil, errors.Unauthenticated("session has been revoked")
-		} else if err != nil && err != pgx.ErrNoRows {
+		} else if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
 			// (#212 R83) sessions is a core table (001): an unreadable
 			// revocation check must not hand a possibly-revoked session a
 			// fresh 30-day token pair. Fail closed - the users lookup in
@@ -125,6 +126,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+		s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "refresh token reuse")
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
@@ -173,6 +175,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
 		}
 		s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+		s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "concurrent refresh use")
 		return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 	}
 
@@ -188,7 +191,17 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// Admin scopes (platform:*, tenant:*) come from the user's DB role keys,
 	// not from the refresh request - prevents scope escalation.
 	// RFC 6749 §6: requested scope must not include any scope not originally granted.
-	safeScopes := FilterSafeScopes(req.Scope)
+	requested := req.Scope
+	// RFC 6749 §6: a request without a scope parameter is for the scope that
+	// was originally granted. Read as "no scope" - what this did - the new
+	// access token carried none, `openid` was gone so no ID token was issued
+	// (§12), and the empty list was stored on the rotated token: a single
+	// such refresh (the SDK sends no scope) and the grant never got its
+	// scopes back.
+	if len(requested) == 0 {
+		requested = record.Scope
+	}
+	safeScopes := FilterSafeScopes(requested)
 	// Narrow to scopes that were in the original authorization (record.Scope).
 	if len(record.Scope) > 0 {
 		recordScopeSet := make(map[string]bool, len(record.Scope))
@@ -244,6 +257,7 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 				"session_id", record.SessionID, "err", jtiErr)
 			return nil, errors.Internal("session jti update failed", jtiErr)
 		}
+		s.trackSessionJTI(ctx, record.SessionID.String(), jti, time.Now().Add(time.Duration(expiresIn)*time.Second))
 	}
 
 	// 9. Issue new refresh token (rotation).

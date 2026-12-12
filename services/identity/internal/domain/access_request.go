@@ -29,18 +29,18 @@ const (
 // Users submit requests; approvers review and approve/deny them.
 // Requests auto-expire after ExpiresAt.
 type AccessRequest struct {
-	ID           uuid.UUID          `json:"id"`
-	TenantID     uuid.UUID          `json:"tenant_id"`
-	RequesterID  uuid.UUID          `json:"requester_id"`
-	ResourceType ResourceType       `json:"resource_type"`
-	ResourceID   string             `json:"resource_id"`
-	Reason       string             `json:"reason"`
+	ID           uuid.UUID           `json:"id"`
+	TenantID     uuid.UUID           `json:"tenant_id"`
+	RequesterID  uuid.UUID           `json:"requester_id"`
+	ResourceType ResourceType        `json:"resource_type"`
+	ResourceID   string              `json:"resource_id"`
+	Reason       string              `json:"reason"`
 	Status       AccessRequestStatus `json:"status"`
-	ApproverID   *uuid.UUID         `json:"approver_id,omitempty"`
-	DenialReason string             `json:"denial_reason,omitempty"`
-	CreatedAt    time.Time          `json:"created_at"`
-	ResolvedAt   *time.Time         `json:"resolved_at,omitempty"`
-	ExpiresAt    time.Time          `json:"expires_at"`
+	ApproverID   *uuid.UUID          `json:"approver_id,omitempty"`
+	DenialReason string              `json:"denial_reason,omitempty"`
+	CreatedAt    time.Time           `json:"created_at"`
+	ResolvedAt   *time.Time          `json:"resolved_at,omitempty"`
+	ExpiresAt    time.Time           `json:"expires_at"`
 }
 
 // IsValid validates the AccessRequest fields.

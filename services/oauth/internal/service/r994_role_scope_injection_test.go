@@ -169,12 +169,18 @@ type r994CredPool struct {
 func (p *r994CredPool) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 	if strings.Contains(sql, "FROM users") && strings.Contains(sql, "username") {
 		return fakeRow{scanFn: func(dest ...any) error {
-			if len(dest) == 2 {
+			// SELECT u.id, c.secret, u.email_verified: a verified account.
+			if len(dest) >= 2 {
 				if idp, ok := dest[0].(*uuid.UUID); ok {
 					*idp = p.userID
 				}
 				if sp, ok := dest[1].(*string); ok {
 					*sp = p.credHash
+				}
+				if len(dest) >= 3 {
+					if ev, ok := dest[2].(*bool); ok {
+						*ev = true
+					}
 				}
 				return nil
 			}

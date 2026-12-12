@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useTranslations } from "@/lib/i18n";
 import { authHeader } from "@/lib/auth-helpers";
+import { CONSOLE_BASE_DOMAIN, getTenantHost, getTenantUrl } from "@/lib/tenant-domain";
 import {
   Building2, Plus, Loader2, Check, Users, Crown, Zap,
   Sparkles, Shield, AlertCircle, Trash2,
@@ -163,8 +164,8 @@ function TenantList({ tenants, onDelete }: { tenants: Tenant[]; onDelete: (t: Te
                     {t_item.demo && <span className="px-1.5 py-0.5 text-xs bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300 rounded">{t("tenants.list.demo")}</span>}
                   </div>
                   {t_item.slug && (
-                    <a href={`https://${t_item.slug}.ggid-console.iot2.win`} target="_blank" rel="noopener noreferrer"
-                       className="text-xs text-blue-500 hover:underline font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">{t_item.slug}.ggid-console.iot2.win</a>
+                    <a href={getTenantUrl(t_item.slug)} target="_blank" rel="noopener noreferrer"
+                       className="text-xs text-blue-500 hover:underline font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">{getTenantHost(t_item.slug)}</a>
                   )}
                 </td>
                 <td className="py-3 px-4"><code className="text-xs text-gray-400 font-mono">{t_item.id}</code></td>
@@ -261,12 +262,12 @@ function CreateTenant({ onCreated }: { onCreated: () => void }) {
           <input type="text" aria-label="Subdomain" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
             placeholder="acme"
             className="flex-1 px-4 py-2.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm text-gray-900 dark:text-white font-mono" />
-          <span className="text-sm text-gray-500 whitespace-nowrap">.ggid-console.iot2.win</span>
+          <span className="text-sm text-gray-500 whitespace-nowrap">.{CONSOLE_BASE_DOMAIN}</span>
         </div>
         {slug && (
           <p className="mt-1.5 text-xs text-green-600 dark:text-green-400 flex items-center gap-1">
             <span>✓</span>
-            <span>租户访问地址: <span className="font-mono font-medium">{slug}.ggid-console.iot2.win</span></span>
+            <span>租户访问地址: <span className="font-mono font-medium">{getTenantHost(slug)}</span></span>
           </p>
         )}
       </div>

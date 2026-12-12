@@ -95,8 +95,9 @@ func TestCreateDeviceAuthorization_EmptyIssuer(t *testing.T) {
 		t.Fatalf("CreateDeviceAuthorization: %v", err)
 	}
 
-	if resp.VerificationURI != "/device" {
-		t.Errorf("expected '/device' for empty issuer, got '%s'", resp.VerificationURI)
+	wantURI := "/device?tenant_id=" + testTenantID.String()
+	if resp.VerificationURI != wantURI {
+		t.Errorf("expected '%s' for empty issuer, got '%s'", wantURI, resp.VerificationURI)
 	}
 }
 

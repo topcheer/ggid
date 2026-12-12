@@ -208,8 +208,8 @@ func TestRiskEngine_StepUpBoundary(t *testing.T) {
 
 func TestScoreToLevel_Boundaries(t *testing.T) {
 	tests := []struct {
-		score     float64
-		wantLevel RiskLevel
+		score      float64
+		wantLevel  RiskLevel
 		wantAction RiskAction
 	}{
 		{0.0, RiskLow, ActionAllow},

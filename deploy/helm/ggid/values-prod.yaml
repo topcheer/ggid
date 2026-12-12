@@ -9,9 +9,12 @@
 #   --set config.auditHashSecret=$(openssl rand -hex 32)
 
 global:
-  imageRegistry: "registry.iot2.win"
+  # Production images are pushed to the private ghcr.io/topcheer namespace (see
+  # scripts/build-all-images.sh) and pulled with the ggid-ghcr docker-registry
+  # secret, the same as the live release and values-k3s.yaml.
+  imageRegistry: "ghcr.io/topcheer"
   imagePullSecrets:
-    - name: registry-creds
+    - name: ggid-ghcr
   storageClass: "fast-ssd"
 
 # Production: 3 replicas minimum for true HA
@@ -130,25 +133,46 @@ redis:
     persistence:
       size: 10Gi
 
+# Public API + OAuth issuer: https://auth.ggid.dev (gateway :8080), TLS issued by
+# cert-manager (the cluster's issuer is letsencrypt-prod-acct2, ingress class traefik).
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod-acct2
+  hosts:
+    - host: auth.ggid.dev
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: ggid-tls
+      hosts:
+        - auth.ggid.dev
+
+# Management console: https://console.ggid.dev (per-tenant *.console.ggid.dev).
 console:
   enabled: true
   replicaCount: 3
   ingress:
     enabled: true
-    className: nginx
+    className: traefik
     annotations:
-      cert-manager.io/cluster-issuer: letsencrypt-prod
-      nginx.ingress.kubernetes.io/rate-limit: "100"
-      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+      cert-manager.io/cluster-issuer: letsencrypt-prod-acct2
     hosts:
-      - host: ggid.iot2.win
+      - host: console.ggid.dev
+        paths:
+          - path: /
+            pathType: Prefix
+      - host: "*.console.ggid.dev"
         paths:
           - path: /
             pathType: Prefix
     tls:
       - secretName: ggid-console-tls
         hosts:
-          - ggid.iot2.win
+          - console.ggid.dev
+          - "*.console.ggid.dev"
 
 # Production: strict security
 networkPolicy:

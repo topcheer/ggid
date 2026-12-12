@@ -89,3 +89,4 @@ configMapGenerator:
       - migrations/080_zt_posture_history.sql
       - migrations/081_refresh_token_families.sql
       - migrations/082_users_search_trgm_completion.sql
+      - migrations/084_oauth_clients_auth_methods.sql

@@ -214,6 +214,8 @@ export default function ImpersonatePage() {
         }),
       }).catch(() => null);
 
+      // Hoisted: both branches below produce the session that the history entry uses.
+      let newSession: ImpersonationState;
       if (impResp && (impResp.access_token || impResp.token)) {
         const token = impResp.access_token || impResp.token || "";
         // Store impersonation token
@@ -221,7 +223,7 @@ export default function ImpersonatePage() {
         // Extract token_id from JWT if present
         let tokenId = "";
         try { tokenId = JSON.parse(atob(token.split(".")[1])).jti || ""; } catch {}
-        const newSession: ImpersonationState = {
+        newSession = {
           userId: selectedUser.id,
           username: selectedUser.username,
           email: selectedUser.email,
@@ -232,7 +234,7 @@ export default function ImpersonatePage() {
         persistImpersonation(newSession);
       } else {
         // API failed — still update local state for UI feedback
-        const newSession: ImpersonationState = {
+        newSession = {
           userId: selectedUser.id,
           username: selectedUser.username,
           email: selectedUser.email,

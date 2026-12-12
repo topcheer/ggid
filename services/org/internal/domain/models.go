@@ -49,12 +49,12 @@ type Tenant struct {
 
 // Organization represents a node in the organizational tree within a tenant.
 type Organization struct {
-	ID       uuid.UUID
-	TenantID uuid.UUID
-	ParentID *uuid.UUID
-	Name     string
-	Path     string // LTREE path for hierarchical queries
-	Metadata map[string]any
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	ParentID  *uuid.UUID
+	Name      string
+	Path      string // LTREE path for hierarchical queries
+	Metadata  map[string]any
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -83,14 +83,14 @@ type Team struct {
 
 // Membership represents a user's membership in an org/dept/team.
 type Membership struct {
-	ID        uuid.UUID
-	UserID    uuid.UUID
-	TenantID  uuid.UUID
-	OrgID     uuid.UUID
-	DeptID    *uuid.UUID
-	TeamID    *uuid.UUID
-	Title     string
-	Status    MembershipStatus
-	JoinedAt  *time.Time
-	Metadata  map[string]any
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	TenantID uuid.UUID
+	OrgID    uuid.UUID
+	DeptID   *uuid.UUID
+	TeamID   *uuid.UUID
+	Title    string
+	Status   MembershipStatus
+	JoinedAt *time.Time
+	Metadata map[string]any
 }

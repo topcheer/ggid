@@ -124,13 +124,22 @@ func (s *Server) serve(addr string, ctx context.Context) error {
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil && rec != http.ErrAbortHandler {
+			if rec := recover(); rec != nil && !isErrAbortHandler(rec) {
 				log.Printf("panic in MCP handler %s %s: %v", r.Method, r.URL.Path, rec)
 				writeJSONRPCError(w, nil, -32603, "internal error")
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isErrAbortHandler reports whether a recovered panic value is
+// http.ErrAbortHandler (directly or wrapped). net/http aborts the request
+// silently for that sentinel, so it must not be turned into a JSON-RPC
+// envelope; errors.Is is used because recovered values may be wrapped.
+func isErrAbortHandler(rec any) bool {
+	err, ok := rec.(error)
+	return ok && errors.Is(err, http.ErrAbortHandler)
 }
 
 // jwtAuth middleware validates a Bearer JWT token before allowing MCP requests.
@@ -167,8 +176,10 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		if !strings.HasPrefix(authHeader, "Bearer ") {
 			// SECURITY: fail-closed — require authentication when JWT_SECRET is configured.
-			// When no secret is configured, only allow if GGID_ENV is explicitly set to dev/test.
-			if len(s.jwtSecret) == 0 {
+			// When no secret is configured, only allow if GGID_ENV is explicitly set to dev/test
+			// AND no static API key is configured: a configured MCP_API_KEY means the operator
+			// requires auth, so an unknown credential must never fall through to the dev bypass.
+			if len(s.jwtSecret) == 0 && s.apiKey == "" {
 				env := os.Getenv("GGID_ENV")
 				if env == "dev" || env == "test" {
 					log.Printf("MCP WARNING: no JWT_SECRET configured (GGID_ENV=%s) — allowing unauthenticated request from %s", env, r.RemoteAddr)
@@ -197,8 +208,9 @@ func (s *Server) jwtAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 
-		// If no secret configured, skip validation only in dev/test mode.
-		if len(s.jwtSecret) == 0 {
+		// If no secret configured, skip validation only in dev/test mode — and never when a
+		// static API key is configured (a non-matching key would otherwise be accepted).
+		if len(s.jwtSecret) == 0 && s.apiKey == "" {
 			env := os.Getenv("GGID_ENV")
 			if env == "dev" || env == "test" {
 				log.Printf("MCP WARNING: no JWT_SECRET — token accepted without validation (GGID_ENV=%s)", env)

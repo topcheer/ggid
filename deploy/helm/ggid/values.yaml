@@ -141,6 +141,22 @@ auth:
     # SECURITY: JWT audience must match gateway GATEWAY_JWT_AUDIENCE.
     # Auth signs tokens with this aud claim; gateway validates it.
     JWT_AUDIENCE: gcid-console
+    # Outbound SMTP (verification and notification mail). Setting SMTP_HOST
+    # switches the mail sender on. SMTP_PORT defaults to 587; SMTP_TLS_MODE
+    # accepts none / starttls / tls and defaults to starttls.
+    # SMTP_HOST: mail.example.com
+    # SMTP_PORT: "587"
+    # SMTP_USER: ggid-noreply
+    # SMTP_FROM: noreply@example.com
+  # Variables sourced from Secrets the operator creates out of band. Unlike
+  # `env`, these render as secretKeyRef, so the reference survives
+  # `helm upgrade`. Never put a password in `env` above - it would be stored
+  # as plain text in the release and in the rendered manifest.
+  # secretEnv:
+  #   - name: SMTP_PASS
+  #     secretRef:
+  #       name: ggid-smtp
+  #       key: SMTP_PASS
 
 # OAuth Service
 oauth:
@@ -221,6 +237,18 @@ audit:
     requests:
       cpu: 100m
       memory: 128Mi
+
+# Email verification. When required, an account cannot sign in with its
+# password until the link mailed to its address has been opened. Two services
+# enforce that, and this one value sets the switch on both: the auth service
+# (its password sign-in, AUTH_REQUIRE_EMAIL_VERIFICATION) and the OAuth
+# service (the token endpoint's password grant,
+# OAUTH_REQUIRE_EMAIL_VERIFICATION). Setting only one of them by hand leaves
+# the other route open. Mail has to work first (auth.env.SMTP_HOST), and the
+# switch stays off by default so that existing unverified accounts keep
+# signing in.
+emailVerification:
+  required: false
 
 # Global NetworkPolicy settings
 networkPolicy:

@@ -83,6 +83,96 @@ func (b *JTIBlocklist) RevokeAll(ctx context.Context, jtis []string, jwtExp time
 	return nil
 }
 
+// sessionJTIKeyPrefix namespaces the per-session jti registry. sessions.jti only
+// ever holds the LATEST access token of a session; every refresh rotation
+// replaces it, so a logout that blocklists "the session jti" leaves the
+// rotated-away, still-valid access tokens of the same session usable until
+// they expire (pentest 2026-12-01, S2-2). The registry is a ZSET keyed by
+// session (score = token exp) so a revocation can blocklist every token the
+// session ever minted with each token's own expiry.
+const sessionJTIKeyPrefix = "ggid:sess_jti:"
+
+// sessionJTIRegistryTTL bounds the registry key. Every TrackSessionJTI call
+// re-arms it, so the key lives as long as the session keeps rotating tokens.
+const sessionJTIRegistryTTL = 30 * 24 * time.Hour
+
+// SessionJTIStore is the Redis subset the per-session jti registry needs.
+// *redis.Client satisfies it. Services whose Redis wiring goes through an
+// adapter (oauth) pass the raw client here via SetJTIRegistry.
+type SessionJTIStore interface {
+	ZAdd(ctx context.Context, key string, members ...redis.Z) *redis.IntCmd
+	ZRangeWithScores(ctx context.Context, key string, start, stop int64) *redis.ZSliceCmd
+	Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
+}
+
+// TrackSessionJTI records that `jti` was minted by `sessionID`. Best-effort
+// on the login path: a failure here only means an earlier token of the same
+// session would survive a logout blocklist until exp (callers log loudly).
+func TrackSessionJTI(ctx context.Context, st SessionJTIStore, sessionID, jti string, exp time.Time) error {
+	if st == nil || sessionID == "" || jti == "" {
+		return nil
+	}
+	key := sessionJTIKeyPrefix + sessionID
+	if err := st.ZAdd(ctx, key, redis.Z{Score: float64(exp.Unix()), Member: jti}).Err(); err != nil {
+		return fmt.Errorf("session jti registry zadd: %w", err)
+	}
+	if err := st.Expire(ctx, key, sessionJTIRegistryTTL).Err(); err != nil {
+		return fmt.Errorf("session jti registry expire: %w", err)
+	}
+	return nil
+}
+
+// RevokeSessionJTIs blocklists every jti the session minted (each with its own
+// exp) and drops the registry key. Returns the number of jtis processed.
+// Expired members are counted but not re-added to the blocklist.
+func RevokeSessionJTIs(ctx context.Context, st SessionJTIStore, sessionID string) (int, error) {
+	if st == nil || sessionID == "" {
+		return 0, nil
+	}
+	key := sessionJTIKeyPrefix + sessionID
+	members, err := st.ZRangeWithScores(ctx, key, 0, -1).Result()
+	if err != nil {
+		return 0, fmt.Errorf("session jti registry read: %w", err)
+	}
+	n := 0
+	for _, z := range members {
+		jti, _ := z.Member.(string)
+		if jti == "" {
+			continue
+		}
+		n++
+		if !time.Unix(int64(z.Score), 0).After(time.Now()) {
+			continue // already expired - nothing to block
+		}
+		if err := st.ZAdd(ctx, revokedJTIKey, redis.Z{Score: z.Score, Member: jti}).Err(); err != nil {
+			return n, fmt.Errorf("session jti blocklist: %w", err)
+		}
+	}
+	if err := st.Del(ctx, key).Err(); err != nil {
+		return n, fmt.Errorf("session jti registry delete: %w", err)
+	}
+	return n, nil
+}
+
+// TrackSessionJTI records a session-minted access-token jti in the per-session
+// registry (see the package-level function).
+func (b *JTIBlocklist) TrackSessionJTI(ctx context.Context, sessionID, jti string, exp time.Time) error {
+	if b == nil || b.rdb == nil {
+		return nil
+	}
+	return TrackSessionJTI(ctx, b.rdb, sessionID, jti, exp)
+}
+
+// RevokeSessionJTIs blocklists every jti the session ever minted and drops the
+// registry key (see the package-level function).
+func (b *JTIBlocklist) RevokeSessionJTIs(ctx context.Context, sessionID string) (int, error) {
+	if b == nil || b.rdb == nil {
+		return 0, nil
+	}
+	return RevokeSessionJTIs(ctx, b.rdb, sessionID)
+}
+
 // SetRevokedBefore records a revocation watermark for a user: any token
 // issued at or before t is considered revoked even if its JTI was never
 // enumerated (the RevokeUser TOCTOU - a login minting a token between the

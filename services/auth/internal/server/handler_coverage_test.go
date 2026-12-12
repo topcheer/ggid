@@ -72,8 +72,10 @@ func TestLogout_EmptyBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
 	rr := httptest.NewRecorder()
 	h.logout(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for empty body, got %d", rr.Code)
+	// R71: logout needs a credential to act on. No Bearer token and no
+	// refresh_token is an authentication failure, not a malformed body.
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 for logout without credentials, got %d", rr.Code)
 	}
 }
 

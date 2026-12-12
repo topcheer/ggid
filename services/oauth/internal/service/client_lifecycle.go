@@ -15,12 +15,12 @@ const (
 )
 
 type ClientLifecycle struct {
-	ClientID   string       `json:"client_id"`
-	Status     ClientStatus `json:"status"`
-	Created    time.Time    `json:"created"`
-	LastUsed   time.Time    `json:"last_used"`
-	GrantTypes []string     `json:"grant_types"`
-	Scopes     []string     `json:"scopes"`
+	ClientID   string         `json:"client_id"`
+	Status     ClientStatus   `json:"status"`
+	Created    time.Time      `json:"created"`
+	LastUsed   time.Time      `json:"last_used"`
+	GrantTypes []string       `json:"grant_types"`
+	Scopes     []string       `json:"scopes"`
 	Metadata   map[string]any `json:"metadata"`
 }
 

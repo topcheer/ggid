@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/smtp"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 	ggidauth "github.com/ggid/ggid/pkg/auth"
 	"github.com/ggid/ggid/pkg/authprovider"
 	"github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/email"
 	"github.com/ggid/ggid/pkg/middleware"
 	"github.com/ggid/ggid/pkg/rbac"
 	"github.com/ggid/ggid/pkg/rls"
@@ -250,27 +250,39 @@ func main() {
 		mfaService,
 	)
 
-	// 7a. Configure email sender if SMTP is configured
+	// 7a. Configure the mail sender when SMTP is configured.
+	// The repository-wide SMTP_* convention: HOST, PORT (587 by default),
+	// USER and PASS for authentication, FROM as the sender address, TLS_MODE
+	// (starttls by default, tls, or none). Without USER nothing is
+	// authenticated, which suits a local sink.
 	smtpHost := os.Getenv("SMTP_HOST")
 	if smtpHost != "" {
 		smtpPort := 587
 		if p := os.Getenv("SMTP_PORT"); p != "" {
 			fmt.Sscanf(p, "%d", &smtpPort)
 		}
-		sender := &smtpEmailSender{
-			host: smtpHost,
-			port: smtpPort,
-			from: os.Getenv("SMTP_FROM"),
-		}
+		mailer := email.NewSMTPSender(email.Config{
+			Host:     smtpHost,
+			Port:     smtpPort,
+			Username: os.Getenv("SMTP_USER"),
+			Password: os.Getenv("SMTP_PASS"),
+			From:     os.Getenv("SMTP_FROM"),
+			TLSMode:  os.Getenv("SMTP_TLS_MODE"),
+			Timeout:  10 * time.Second,
+		})
 		// Wire trust store CA pool for custom CA support
 		if ts := loadTrustStoreCAs(ctx, pool); ts != nil {
 			if cp, err := ts.CertPool(); err == nil {
-				sender.SetCAPool(cp)
+				mailer.SetCAPool(cp)
 				log.Printf("Trust store CA pool wired to email sender")
 			}
 		}
-		authSvc.SetEmailSender(sender)
-		log.Printf("SMTP email sender configured: %s:%d", smtpHost, smtpPort)
+		authSvc.SetEmailSender(smtpMailer{sender: mailer})
+		if os.Getenv("SMTP_USER") == "" {
+			log.Printf("SMTP email sender configured without authentication: %s:%d", smtpHost, smtpPort)
+		} else {
+			log.Printf("SMTP email sender configured: %s:%d", smtpHost, smtpPort)
+		}
 	}
 
 	// 7. Start session cleanup goroutine
@@ -622,12 +634,16 @@ func init() {
 	}
 }
 
-// smtpEmailSender implements service.EmailSender using net/smtp.
-type smtpEmailSender struct {
-	host   string
-	port   int
-	from   string
-	caPool *x509.CertPool
+// smtpMailer adapts the repository's SMTP sender (pkg/email: STARTTLS or
+// TLS, authentication, header assembly) to the three-string form the auth
+// service mails with. The sender it replaces spoke plain unauthenticated
+// SMTP only, which a submission server such as mail.ggid.dev refuses.
+type smtpMailer struct {
+	sender *email.SMTPSender
+}
+
+func (m smtpMailer) Send(ctx context.Context, to, subject, body string) error {
+	return m.sender.Send(ctx, &email.Message{To: []string{to}, Subject: subject, TextBody: body})
 }
 
 // initKeyProvider creates a crypto.KeyProvider from auth service JWT config.
@@ -751,22 +767,6 @@ func validateRSAKeyPair(privateKeyPath, publicKeyPath string) error {
 	}
 
 	return nil
-}
-
-func (s *smtpEmailSender) SetCAPool(cp *x509.CertPool) {
-	s.caPool = cp
-}
-
-func (s *smtpEmailSender) Send(ctx context.Context, to, subject, body string) error {
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		s.from, to, subject, body)
-	addr := fmt.Sprintf("%s:%d", s.host, s.port)
-	return smtpSendMail(addr, s.from, []string{to}, []byte(msg))
-}
-
-// smtpSendMail sends plain SMTP (no auth, suitable for MailHog).
-func smtpSendMail(addr, from string, to []string, msg []byte) error {
-	return smtp.SendMail(addr, nil, from, to, msg)
 }
 
 // loadTrustStoreCAs loads trusted CA certificates from the database into a truststore.MemoryStore.

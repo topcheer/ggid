@@ -51,10 +51,10 @@ type DeviceToken struct {
 
 // deviceTokenClaims is the internal JWT-like payload for device-bound tokens.
 type deviceTokenClaims struct {
-	DeviceID string `json:"device_id"`
-	UserID   string `json:"user_id"`
-	IssuedAt int64  `json:"iat"`
-	ExpiresAt int64 `json:"exp"`
+	DeviceID  string `json:"device_id"`
+	UserID    string `json:"user_id"`
+	IssuedAt  int64  `json:"iat"`
+	ExpiresAt int64  `json:"exp"`
 }
 
 // IssueDeviceBoundToken creates a token bound to a specific device.

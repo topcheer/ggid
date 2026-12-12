@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/go-ldap/ldap/v3"
 	"github.com/ggid/ggid/pkg/authprovider"
+	"github.com/go-ldap/ldap/v3"
 )
 
 // testLDAPConnection connects to the LDAP server, binds with the service

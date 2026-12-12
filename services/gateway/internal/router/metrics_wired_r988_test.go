@@ -55,6 +55,7 @@ func TestHandlerChain_MetricsSelfExcluded_r988(t *testing.T) {
 	handler := gw.Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.RemoteAddr = "10.42.0.5:54321" // in-cluster scraper (public peers get 404)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {

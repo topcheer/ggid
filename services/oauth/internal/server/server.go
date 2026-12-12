@@ -175,6 +175,16 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 				// Initialize map repo for remaining in-memory stores.
 				mapRepoVar = newOAuthMapRepo(pool)
 				consentHistoryPool = pool
+				// Remembered consent: /oauth/authorize consults the migration-owned
+				// consent_records grant (purpose oauth_authorize) before asking
+				// again. EnsureSchema runs no DDL once that table exists (it does
+				// in every migrated environment) and mirrors migration 029 only
+				// on a database without it; a failure just logs and degrades to
+				// "always ask for consent".
+				consentStoreVar = service.NewPGConsentStore(pool)
+				if err := consentStoreVar.EnsureSchema(ctx); err != nil {
+					log.Printf("warning: oauth consent store schema error: %v", err)
+				}
 				if err := mapRepoVar.EnsureSchema(ctx); err != nil {
 					log.Printf("warning: oauth map repo schema error: %v", err)
 				}
@@ -205,6 +215,9 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	// (#591 F1 R31) configurable access-token lifetime - keeps oauth grants
 	// aligned with auth's access_token_ttl instead of a hardcoded 15m fork.
 	oauthSvc.SetAccessTokenTTL(cfg.AccessTokenTTL)
+	// The password grant applies the same email-verification rule as the
+	// auth service's own password login.
+	oauthSvc.SetRequireEmailVerification(cfg.RequireEmailVerification)
 
 	// Inject DB pool for user profile queries (access token claims).
 	if pool != nil {
@@ -248,7 +261,8 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 			rdb := redis.NewClient(opts)
 			if err := rdb.Ping(ctx).Err(); err == nil {
 				oauthSvc.SetRedisClient(&redisAdapter{rdb: rdb})
-				consentRdb = rdb // package-level for cross-instance consent token replay prevention
+				oauthSvc.SetJTIRegistry(rdb) // raw client: per-session jti registry (S2-2)
+				consentRdb = rdb             // package-level for cross-instance consent token replay prevention
 				log.Printf("OAuth Redis connected for refresh token lookup")
 			} else {
 				log.Printf("warning: Redis ping failed: %v (refresh token fallback disabled)", err)
@@ -467,6 +481,16 @@ func classifyTokenError(err error) (tokenErrorKind, int, map[string]string) {
 			"error_description": cibaErr.Desc,
 		}
 	}
+	// A right password for an account whose email is not verified yet. The
+	// answer names the step, where "authentication failed" would send the
+	// person back to the password box.
+	if errors.Is(err, service.ErrEmailVerificationRequired) {
+		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
+			"error":                       "invalid_grant",
+			"error_description":           "email verification required",
+			"email_verification_required": "true",
+		}
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "mfa_required") || strings.Contains(msg, "mfa required") {
 		return tokenErrBusiness, http.StatusBadRequest, map[string]string{
@@ -574,6 +598,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		codeChallengeMethod := r.URL.Query().Get("code_challenge_method")
 		acrValues := r.URL.Query().Get("acr_values") // NIST 800-63-3 requested AAL level
 		requestURI := r.URL.Query().Get("request_uri")
+		promptParam := r.URL.Query().Get("prompt") // OIDC Core §3.1.2.1; only "consent" is honoured
 
 		// SECURITY (R228): consume PAR (RFC 9126) before validating required
 		// params -- pushed params (redirect_uri/scope/state/nonce) are stored
@@ -618,6 +643,11 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				}
 				if v, _ := parClaims["code_challenge_method"].(string); v != "" {
 					codeChallengeMethod = v
+				}
+				// prompt can be pushed too (RFC 9126 §3): honour a pushed
+				// prompt=consent so a forced re-consent cannot be lost on the way.
+				if v, _ := parClaims["prompt"].(string); v != "" {
+					promptParam = v
 				}
 			}
 		}
@@ -728,7 +758,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if loginClient != nil {
 				authMethods = loginClient.GetAuthMethods()
 			}
-			renderDynamicLoginPage(w, r, tenantID, authMethods, os.Getenv("GGID_URL"))
+			renderDynamicLoginPage(w, r, tenantID, authMethods, os.Getenv("GGID_URL"), selfRegistrationEnabled(r.Context(), pool, tenantID))
 			return
 		}
 
@@ -783,7 +813,27 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			// Validate signed consent token (HMAC) rather than trusting a bare "true" flag.
 			consentGiven = validateConsentToken(consentParam, clientID, userID.String(), scopeParam)
 		}
-		if hasExtendedScope && !consentGiven {
+		// grantableScopes is what this request can actually end up granting
+		// (client-registered ∩ requested, privileged scopes stripped) - the
+		// same reduction CreateAuthorizationCode applies. It is the only thing
+		// ever remembered, and the yardstick for whether a remembered grant
+		// covers the request.
+		grantableScopes := service.GrantedConsentScopes(scopes, client.Scopes)
+		// Remembered consent: before asking, consult the persisted grant for
+		// the AUTHENTICATED (tenant, user, client) - all three resolved above
+		// from the gateway-verified ticket/header and the client registry, never
+		// from request parameters. prompt=consent always re-asks. A lookup
+		// error fails safe (ask) but is logged, never silently "found".
+		consentRemembered := false
+		if hasExtendedScope && !consentGiven && promptParam != "consent" {
+			covered, cerr := consentGrantCovers(ctx, tenantID, userID, clientID, grantableScopes)
+			if cerr != nil {
+				slog.Warn("remembered consent lookup failed; requiring consent", "error", cerr,
+					"tenant_id", tenantID, "user_id", userID, "client_id", clientID)
+			}
+			consentRemembered = covered
+		}
+		if hasExtendedScope && !consentGiven && !consentRemembered {
 			// Issue a signed one-time consent token for the UI to pass back.
 			consentToken := issueConsentToken(clientID, userID.String(), scopeParam)
 			consentURL := "/oauth/authorize?consent=" + url.QueryEscape(consentToken) + "&client_id=" + url.QueryEscape(clientID) + "&redirect_uri=" + url.QueryEscape(redirectURI) + "&response_type=code&scope=" + url.QueryEscape(scopeParam) + "&state=" + url.QueryEscape(state)
@@ -804,15 +854,35 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if ticket, terr := oauthSvc.IssueAuthTicket(r.Context(), tenantID, userID, scopes, 5*time.Minute); terr == nil {
 				consentURL += "&auth_ticket=" + url.QueryEscape(ticket)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":           "consent_required",
-				"client_id":        clientID,
-				"requested_scopes": scopes,
-				"state":            state,
-				"message":          "User consent is required for the requested scopes.",
-				"consent_url":      consentURL,
+			// Carry the OIDC nonce forward too: the consent callback issues the
+			// code whose id_token must echo it, otherwise the relying party
+			// rejects the id_token after a consent round-trip.
+			if n := r.URL.Query().Get("nonce"); n != "" {
+				consentURL += "&nonce=" + url.QueryEscape(n)
+			}
+			clientName := client.Name
+			if clientName == "" {
+				clientName = clientID
+			}
+			writeConsentRequired(w, r, consentRequest{
+				ClientName:  clientName,
+				ClientID:    clientID,
+				Scopes:      scopes,
+				ApproveURL:  consentURL,
+				RedirectURI: redirectURI,
+				State:       state,
 			})
 			return
+		}
+		if hasExtendedScope && consentGiven {
+			// The user just approved: the signed consent token validated against
+			// exactly this client + user + scope string. This is the single
+			// convergence point of every approval path (hosted consent page,
+			// /oauth/consent POST decision=approve, the consent_required JSON's
+			// consent_url) - they all re-enter authorize with the token. Persist
+			// the union of granted scopes so the next authorize for the same
+			// scopes needs no consent (never scopes the token will not carry).
+			rememberConsentGrant(ctx, tenantID, userID, clientID, grantableScopes)
 		}
 
 		// RAR: read authorization_details parameter (RFC 9396).
@@ -1061,7 +1131,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			// The OAuth service verifies credentials via the auth service,
 			// then issues its own token (unified issuer model).
 			// Inject client IP and User-Agent for session audit tracking.
-			ctx = service.WithClientInfo(ctx, r.RemoteAddr, r.UserAgent())
+			ctx = service.WithClientInfo(ctx, clientIP(r), r.UserAgent())
 			resp, tokenErr = oauthSvc.PasswordGrant(ctx, &service.PasswordGrantRequest{
 				TenantID:     tenantID,
 				Username:     r.FormValue("username"),
@@ -1177,7 +1247,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if kind == tokenErrBusiness && r.FormValue("grant_type") == "password" && auditPub != nil {
 				ev := audit.NewEvent("user.login", "failure", tenantID, uuid.Nil)
 				ev.ResourceType = "auth"
-				ev.IPAddress = r.RemoteAddr
+				ev.IPAddress = clientIP(r)
 				ev.Metadata = map[string]any{"username": r.FormValue("username"), "error": tokenErr.Error()}
 				auditPub.PublishAsync(ev)
 			}
@@ -1233,7 +1303,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			actorID, _ := uuid.Parse(r.Header.Get("X-User-ID"))
 			event := audit.NewEvent("token_issued", "success", tenantID, actorID)
 			event.ResourceType = "oauth_token"
-			event.IPAddress = r.RemoteAddr
+			event.IPAddress = clientIP(r)
 			event.UserAgent = r.UserAgent()
 			event.Metadata = map[string]any{"client_id": r.FormValue("client_id"), "grant_type": r.FormValue("grant_type")}
 			auditPub.PublishAsync(event)
@@ -1342,8 +1412,16 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
+			// Proof of possession must accept BOTH token kinds the endpoint is
+			// documented to revoke (token_type_hint=access_token|refresh_token).
+			// IntrospectToken is JWT-only, so an opaque refresh token always
+			// failed this gate -> 401 -> the refresh token survived logout
+			// (pentest 2026-12-01, S2 follow-up). IsRefreshTokenLive is a
+			// non-consuming read of the same Redis index the refresh flow uses.
+			// Unknown / already-revoked / expired values of either kind still
+			// fall through to 401, so nothing here becomes an oracle.
 			resp := oauthSvc.IntrospectToken(token)
-			if resp == nil || !resp.Active {
+			if (resp == nil || !resp.Active) && !oauthSvc.IsRefreshTokenLive(token) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
@@ -1381,13 +1459,14 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		token := r.FormValue("token")
 		tokenTypeHint := r.FormValue("token_type_hint")
 		if !introspectRequestAuthenticated(oauthSvc, r) {
-			// Public client fallback: verify token is active.
+			// Public client fallback: verify token is active. Accept a live
+			// opaque refresh token as proof of possession too (see /oauth/revoke).
 			if token == "" {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
 			resp := oauthSvc.IntrospectToken(token)
-			if resp == nil || !resp.Active {
+			if (resp == nil || !resp.Active) && !oauthSvc.IsRefreshTokenLive(token) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 				return
 			}
@@ -2030,6 +2109,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				RedirectURIs            []string `json:"redirect_uris"`
 				Scopes                  []string `json:"scopes"`
 				TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+				AuthMethods             []string `json:"auth_methods"`
 				Description             string   `json:"description"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
@@ -2076,9 +2156,10 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
 					return
 				}
-				parsed, perr := url.Parse(uri)
-				if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+				// Web URIs as before; a native app's private-use scheme is admitted
+				// for a public client only (see checkClientRedirectURI).
+				if err := checkClientRedirectURI(uri, clientType == domain.ClientTypePublic); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": err.Error()}})
 					return
 				}
 			}
@@ -2124,6 +2205,12 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many scopes (max 64)"}})
 				return
 			}
+			// auth_methods was previously accepted nowhere on this resource: the
+			// hosted login page reads it, but the admin API could not set it.
+			if msg, ok := validateAuthMethods(body.AuthMethods); !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": msg}})
+				return
+			}
 			for _, s := range body.Scopes {
 				if len(s) > 256 {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "scope too long (max 256): " + s}})
@@ -2140,6 +2227,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				RedirectURIs:            body.RedirectURIs,
 				Scopes:                  body.Scopes,
 				TokenEndpointAuthMethod: body.TokenEndpointAuthMethod,
+				AuthMethods:             body.AuthMethods,
 				Description:             body.Description,
 			})
 			if err != nil {
@@ -2328,6 +2416,7 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Scopes                  *[]string `json:"scopes"`
 				Enabled                 *bool     `json:"enabled"`
 				TokenEndpointAuthMethod *string   `json:"token_endpoint_auth_method"`
+				AuthMethods             *[]string `json:"auth_methods"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
@@ -2349,14 +2438,33 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "too many redirect_uris (max 100)"}})
 					return
 				}
+				// The client's type cannot change through this endpoint, so it is
+				// read once, and only when a private-use URI shows up among the new
+				// URIs (see checkClientRedirectURI).
+				var existing *domain.OAuthClient
+				typeResolved := false
+				clientIsPublic := func() bool {
+					if !typeResolved {
+						typeResolved = true
+						existing, _ = oauthSvc.GetClient(ctx, clientID)
+					}
+					return existing != nil && existing.IsPublic()
+				}
 				for _, uri := range *update.RedirectURIs {
 					if len(uri) > 2048 {
 						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri too long (max 2048): " + uri}})
 						return
 					}
-					parsed, perr := url.Parse(uri)
-					if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "redirect_uri must use http or https scheme: " + uri}})
+					privateUse, err := domain.ValidateRedirectURI(uri)
+					if err == nil && privateUse && !clientIsPublic() {
+						if existing == nil {
+							writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "not_found", "message": "client not found"}})
+							return
+						}
+						err = errPrivateUsePublicOnly(uri)
+					}
+					if err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": err.Error()}})
 						return
 					}
 				}
@@ -2396,6 +2504,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Name:                    update.Name,
 				TokenEndpointAuthMethod: update.TokenEndpointAuthMethod,
 				Enabled:                 update.Enabled,
+			}
+			if update.AuthMethods != nil {
+				if msg, ok := validateAuthMethods(*update.AuthMethods); !ok {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": msg}})
+					return
+				}
+				upd.AuthMethods = *update.AuthMethods
 			}
 			if update.RedirectURIs != nil {
 				upd.RedirectURIs = *update.RedirectURIs
@@ -2448,53 +2563,13 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	})
 
 	// Device Authorization Flow (RFC 8628)
-	// Device authorization (RFC 8628) -- both /device and /device_authorization
-	mux.HandleFunc("/api/v1/oauth/device", func(w http.ResponseWriter, r *http.Request) {
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/api/v1/oauth/device_authorization"
-		mux.ServeHTTP(w, r2)
-	})
-	mux.HandleFunc("/api/v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": map[string]string{"code": "method_not_allowed", "message": "method_not_allowed"}})
-			return
-		}
-		_ = r.ParseForm()
-
-		tenantIDStr := r.Header.Get("X-Tenant-ID")
-		if tenantIDStr == "" {
-			tenantIDStr = r.FormValue("tenant_id")
-		}
-		tenantID, err := uuid.Parse(tenantIDStr)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "valid X-Tenant-ID header or tenant_id param required"}})
-			return
-		}
-
-		clientID := r.FormValue("client_id")
-		if clientID == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "client_id is required"}})
-			return
-		}
-
-		scopeParam := r.FormValue("scope")
-		var scopes []string
-		if scopeParam != "" {
-			scopes = strings.Split(scopeParam, " ")
-		}
-
-		resp, err := oauthSvc.CreateDeviceAuthorization(&service.DeviceAuthorizationRequest{
-			TenantID: tenantID,
-			ClientID: clientID,
-			Scope:    scopes,
-			Issuer:   cfg.Issuer,
-		})
-		if err != nil {
-			writeInternalError(w, "CreateDeviceAuthorization", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, resp)
-	})
+	// Device authorization (RFC 8628 §3.1): three names, one handler. The
+	// discovery document advertises /device_authorize, the CLI posts to the
+	// RFC name /device_authorization, and /device is the name earlier clients
+	// were given. They used to be two implementations with two response
+	// shapes: only one carried verification_uri_complete, and that one pointed
+	// at a domain the deployment does not own any more.
+	deviceAuthorizeRoutes(mux, oauthSvc, func() string { return cfg.Issuer })
 
 	// Device code approval endpoint (user visits verification_uri and enters user_code)
 	mux.HandleFunc("/api/v1/oauth/device/approve", func(w http.ResponseWriter, r *http.Request) {
@@ -2505,7 +2580,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 
 		_ = r.ParseForm()
 
-		userCode := r.FormValue("user_code")
+		// Codes are issued uppercase and the lookup is exact, so take what
+		// the user typed in any case.
+		userCode := strings.ToUpper(strings.TrimSpace(r.FormValue("user_code")))
 		if userCode == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "user_code is required"}})
 			return
@@ -3130,8 +3207,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 	mux.HandleFunc("/api/v1/oauth/jwks/rotation-status", func(w http.ResponseWriter, r *http.Request) {
 		handleJWKSRotationStatusWithKP(w, r, rotatingKP)
 	})
-	// Device Authorization (RFC 8628)
-	mux.HandleFunc("/api/v1/oauth/device_authorize", handleDeviceAuthorize(oauthSvc))
+	// Device Authorization (RFC 8628): the verify (approve / deny) endpoint.
+	// The authorization request itself is registered with the other device
+	// routes above.
 	mux.HandleFunc("/api/v1/oauth/device/verify", handleDeviceVerify(oauthSvc))
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -4195,6 +4273,31 @@ func handleConsentRevoke(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 		}
 
 		scope := r.URL.Query().Get("scope")
+
+		// Remembered consent: the map-repo collection above is NOT what
+		// /oauth/authorize consults - that is the migration-owned
+		// consent_records grant (consentStoreVar). Withdraw it here as well,
+		// keyed by the path id (consent_records.id or client_id) and narrowed
+		// by ?scope= exactly like the cascade, otherwise a "revoked" consent
+		// would still skip the consent screen on the next authorize. A failure
+		// is a 500: the grant still stands, so the caller must not be told
+		// it was revoked. authorize only ever records grants for UUID users
+		// and tenants, so a non-UUID identity cannot own one - logged, skipped.
+		if consentStoreVar != nil {
+			tid, terr := uuid.Parse(tenantID)
+			uid, uerr := uuid.Parse(userID)
+			if terr != nil || uerr != nil || tid == uuid.Nil || uid == uuid.Nil {
+				slog.Warn("consent revoke: non-uuid identity, no consent_records grant can exist",
+					"consent_id", consentID, "user_id", userID, "tenant_id", tenantID)
+			} else {
+				wctx := tenant.WithContext(r.Context(), &tenant.Context{TenantID: tid, IsolationLevel: tenant.IsolationShared})
+				if err := consentStoreVar.Withdraw(wctx, tid, uid, consentID, scope); err != nil {
+					slog.Error("consent_records withdrawal failed", "error", err, "consent_id", consentID, "user_id", userID, "scope", scope)
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "failed", "error": "consent record withdraw failed"})
+					return
+				}
+			}
+		}
 
 		// (#775 R501) sa-108: with no ?scope= the cascade was skipped
 		// entirely yet the response said {"status":"revoked"} - a full

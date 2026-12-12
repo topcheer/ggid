@@ -774,6 +774,16 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 		return
 	}
 
+	// (#HIGH-1) users, user_emails, oauth_clients, mfa_devices, ... carry
+	// FORCE ROW LEVEL SECURITY (001/036). Without the tenant GUC every policy
+	// evaluates to NULL and the wipe would delete zero rows silently. Scope
+	// the transaction to the tenant being wiped (set_config local = tx-only).
+	if _, err := tx.Exec(r.Context(), "SELECT set_config('app.tenant_id', $1, true)", tenantUUID); err != nil {
+		slog.Error("tenant delete: failed to set tenant RLS context", "tenant", tenantUUID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed"})
+		return
+	}
+
 	// Delete all tenant-scoped data
 	// (#379 R187 sa-128/sa-130) the user-owned prefix derives from
 	// repository.UserOwnedTables - this copy previously missed
@@ -781,30 +791,32 @@ func (h *HTTPHandler) tenantDelete(w http.ResponseWriter, r *http.Request, tenan
 	// token rows) and swallowed EVERY per-table error with `continue`,
 	// so lock/RLS denials silently skipped cleanup. Now only a genuinely
 	// missing table (42P01) is skippable; everything else fails the wipe.
-	tenantTables := make([]struct{ name, sql string }, 0, len(repository.UserOwnedTables)+8)
-	for _, name := range repository.UserOwnedTables {
-		tenantTables = append(tenantTables, struct{ name, sql string }{name, "DELETE FROM " + name + " WHERE tenant_id = $1::uuid"})
+	// (#HIGH-1) user_roles / password_history / email_verification_tokens /
+	// user_emails have no tenant_id column: they are wiped through the
+	// tenant's users instead, so this prefix MUST run before `users` is
+	// deleted below (it does - the list order is preserved).
+	tenantTables := make([]repository.WipeTable, 0, len(repository.UserOwnedTables)+len(repository.TenantWipeTables))
+	for _, t := range repository.UserOwnedTables {
+		tenantTables = append(tenantTables, repository.WipeTable{Name: t.Name, SQL: t.DeleteByTenantSQL()})
 	}
-	tenantTables = append(tenantTables, []struct{ name, sql string }{
-		{"oauth_clients", `DELETE FROM oauth_clients WHERE tenant_id = $1::uuid`},
-		{"role_permissions", `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE tenant_id = $1::uuid)`},
-		{"audit_events", `DELETE FROM audit_events WHERE tenant_id = $1::uuid`},
-		{"roles", `DELETE FROM roles WHERE tenant_id = $1::uuid`},
-		{"user_external_identities", `DELETE FROM user_external_identities WHERE tenant_id = $1::uuid`},
-		{"users", `DELETE FROM users WHERE tenant_id = $1::uuid`},
-		{"conditional_access_store", `DELETE FROM conditional_access_store WHERE tenant_id = $1::uuid`},
-		{"tenant_branding", `DELETE FROM tenant_branding WHERE tenant_id = $1::uuid`},
-	}...)
+	// (#HIGH-1 retest 2026-12-01) the tail used to be a hand-written copy here
+	// whose user_external_identities entry claimed a tenant_id column. It has
+	// none (001_all_up.sql:318), so the live wipe died on 42703 AFTER the
+	// UserOwnedTables fix and every DELETE /tenants/{id} still returned 500.
+	// The tail now lives next to UserOwnedTables and is covered by the same
+	// DDL guard (TestTenantWipeTables_SchemaGuard).
+	tenantTables = append(tenantTables, repository.TenantWipeTables...)
 	for _, t := range tenantTables {
-		if _, err := tx.Exec(r.Context(), t.sql, tenantUUID); err != nil {
+		if _, err := tx.Exec(r.Context(), t.SQL, tenantUUID); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
 				// table genuinely absent in this deployment - safe to skip
 				continue
 			}
-			slog.Error("tenant delete: cleanup failed", "table", t.name, "error", err)
+			slog.Error("tenant delete: cleanup failed", "table", t.Name, "tenant", tenantUUID, "error", err)
 			tx.Rollback(r.Context())
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed for " + t.name})
+			// (#HIGH-1) generic body - the table name is in the server log only
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "tenant cleanup failed"})
 			return
 		}
 	}
