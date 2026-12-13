@@ -83,15 +83,16 @@ type Handler struct {
 	// Test seams for the social sign-in flow. Production leaves them nil and
 	// the DB-backed implementations below run; unit tests substitute them to
 	// exercise the handlers without a database or a live provider.
-	socialConfigLoader      socialConfigLoader
-	socialConnectorFactory  socialConnectorFactory
-	socialUserProvisioner   socialUserProvisioner
-	socialTicketIssuer      socialTicketIssuer
-	socialLegacyTokenIssuer socialLegacyTokenIssuer
-	socialLinkAuthenticator socialLinkAuthenticator
-	socialUserCreator       socialUserProvisioner
-	socialIdentityOwner     socialIdentityOwner
-	socialConnectorLister   socialConnectorLister
+	socialConfigLoader        socialConfigLoader
+	socialConnectorFactory    socialConnectorFactory
+	socialUserProvisioner     socialUserProvisioner
+	socialTicketIssuer        socialTicketIssuer
+	socialLegacyTokenIssuer   socialLegacyTokenIssuer
+	socialLinkAuthenticator   socialLinkAuthenticator
+	socialPasswordlessAccount socialPasswordlessAccount
+	socialUserCreator         socialUserProvisioner
+	socialIdentityOwner       socialIdentityOwner
+	socialConnectorLister     socialConnectorLister
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -772,6 +773,19 @@ func (h *Handler) resolveTenantBySlug(ctx context.Context, slug string) uuid.UUI
 //
 // This is the ONLY credential verification endpoint. Tokens are issued
 // exclusively by the OAuth service.
+// lockedSignInEvent is the audit event of a sign-in that was refused because
+// the account is locked. The audit store takes three results only - success,
+// failure, denied - so the event says "denied" and keeps "account_locked" as
+// its reason: written with the result "locked" it could not be stored, and
+// the attempt left no trace in the audit trail.
+func lockedSignInEvent(tenantID uuid.UUID, username, ip string) audit.Event {
+	event := audit.NewEvent("user.login", "denied", tenantID, uuid.Nil)
+	event.ActorName = username
+	event.IPAddress = ip
+	event.Metadata = map[string]any{"reason": "account_locked"}
+	return event
+}
+
 func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -820,11 +834,8 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			// the attempt trail consumed by risk tooling.
 			h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "account_locked")
 			if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
-				event := audit.NewEvent("user.login", "locked", tc.TenantID, uuid.Nil)
-				event.ActorName = req.Username
-				event.IPAddress = ip
 				if h.auditPublisher != nil {
-					h.auditPublisher.PublishAsync(event)
+					h.auditPublisher.PublishAsync(lockedSignInEvent(tc.TenantID, req.Username, ip))
 				}
 			}
 			writeJSON(w, http.StatusLocked, map[string]any{
@@ -864,6 +875,35 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": "email verification required",
 				"code":  "email_verification_required",
+			})
+			return
+		}
+		// The address has used up its sign-ins for this minute and the password
+		// was never checked. That is neither a wrong password nor a failed
+		// sign-in of the account: it is said plainly and not counted towards
+		// lockout.
+		if stderrors.Is(err, service.ErrRateLimited) {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "rate_limited")
+			}
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":       "too many login attempts",
+				"code":        "rate_limited",
+				"retry_after": 60,
+			})
+			return
+		}
+		// The limiter itself could not be read, so nothing was checked. The
+		// sign-in does not go through - it cannot be judged - and the account is
+		// not charged for it.
+		if stderrors.Is(err, service.ErrRateLimitUnavailable) {
+			slog.Error("sign-in: the limiter could not be read", "error", err)
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":       "sign-in temporarily unavailable",
+				"code":        "temporarily_unavailable",
+				"retry_after": 5,
 			})
 			return
 		}
@@ -1818,6 +1858,10 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 // has no password because a social sign-in made it,
 // {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
 // proveAccountDeletionWithApple).
+// The person's Sign in with Apple authorization is taken back once the account
+// is deleted, when the request carried what does it
+// (revokeSocialGrantAfterDeletion): the refresh token of the proof's
+// exchange, or of an apple_code sent beside the password.
 // Revokes every outstanding access and refresh token, revokes all sessions,
 // disables the credentials and soft-deletes the user. The soft delete is the
 // final state: no job purges or anonymizes the row afterwards, so the
@@ -1958,8 +2002,13 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// What the proof holds of the person's Sign in with Apple authorization
+	// (nil without an apple_code): it says what the deletion still has to do
+	// once the account is gone, and goes no further.
+	var grant *appleDeletionGrant
 	if req.AppleCode != "" {
-		err := h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
+		var err error
+		grant, err = h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
 			UserID: userID, TenantID: tenantIDStr, ClientID: req.ClientID, Code: req.AppleCode,
 		})
 		var proof *accountDeletionProofError
@@ -1993,6 +2042,16 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		slog.Error("Account deletion: token revocation failed - nothing deleted", "user_id", userID, "error", err)
 		writeInternalError(w, "account deletion", err)
 		return
+	}
+
+	// What the deletion will still have to do about the person's Sign in with
+	// Apple authorization is read now: the statements below remove the
+	// identity it asks about.
+	var pending *socialGrantPending
+	if userUUID, uerr := uuid.Parse(userID); uerr == nil {
+		if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
+			pending = h.socialGrantPendingOf(r.Context(), userUUID, tenantUUID, grant)
+		}
 	}
 
 	// Soft-delete user (tenant-scoped)
@@ -2119,6 +2178,14 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	slog.Info("Account deleted (GDPR Art. 17)", "user_id", userID)
+
+	// The person's Sign in with Apple authorization is taken back now that the
+	// account is gone, on a clock of its own (revokeSocialGrantAfterDeletion):
+	// the answer waits for Apple no longer than a moment, and whoever gives the
+	// request up cannot cut the asking short.
+	if pending != nil {
+		h.revokeSocialGrantAfterDeletion(r.Context(), pending)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
 		"message": "Account scheduled for deletion. All sessions revoked.",

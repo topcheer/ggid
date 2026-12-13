@@ -85,10 +85,11 @@ directly. Use one of:
 
 Releases are tagged `sdk/swift/vX.Y.Z` on the commit that carries them. To take
 exactly a tagged build without cloning the repository's history (about 250 MB),
-check the tag out sparsely:
+check the tag out sparsely. The tag in the example is the release this README
+belongs to; for another release, name its tag:
 
 ```sh
-git clone --depth 1 --branch sdk/swift/v0.1.0 --filter=blob:none --sparse \
+git clone --depth 1 --branch sdk/swift/v0.2.0 --filter=blob:none --sparse \
     https://github.com/topcheer/ggid.git ggid-sdk
 git -C ggid-sdk sparse-checkout set sdk/swift
 ```
