@@ -269,6 +269,7 @@ final class AppleNativeSignInTests: XCTestCase {
             (json(["error": "too many login attempts", "error_code": "rate_limited"], status: 429), .rateLimited(retryAfter: nil)),
             (json(["error": "an account with this email already exists", "error_code": "email_taken"], status: 409), .emailTaken),
             (json(["error": "linked to another account", "error_code": "already_linked"], status: 409), .socialSignInFailed(code: "already_linked", description: nil)),
+            (json(["error": "this account has no password", "error_code": "password_not_set"], status: 400), .socialSignInFailed(code: "password_not_set", description: nil)),
             (json(["error": "invalid or expired state", "error_code": "invalid_state"], status: 400), .invalidState),
         ]
         for (response, expected) in cases {

@@ -269,7 +269,9 @@ public extension GGIDClient {
     ///   has not verified it - signing in to that account links the two;
     ///   ``GGIDError/socialSignInFailed(code:description:)`` with
     ///   `already_linked` when the Apple Account is linked to another
-    ///   account; ``GGIDError/invalidState`` when the choice expired.
+    ///   account, and with `password_not_set` when the `.bind` names an
+    ///   account that has no password; ``GGIDError/invalidState`` when the
+    ///   choice expired.
     func resolveAccountChoice(_ choice: GGIDAccountChoice, action: GGIDAccountChoiceAction) async throws -> GGIDAppleSignInOutcome {
         var body: [String: Any] = ["state": choice.state]
         switch action {
@@ -460,6 +462,7 @@ extension GGIDClient {
         case "rate_limited": .rateLimited(retryAfter: retryAfter)
         case "email_taken": .emailTaken
         case "already_linked": .socialSignInFailed(code: "already_linked", description: nil)
+        case "password_not_set": .socialSignInFailed(code: "password_not_set", description: nil)
         case "invalid_state": .invalidState
         default: .invalidRequest(description: info.text.isEmpty ? "HTTP \(response.status)" : info.text)
         }

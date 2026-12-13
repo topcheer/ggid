@@ -196,6 +196,7 @@ Removes all references including:
 ```bash
 POST /api/v1/auth/account/delete          # with the session's access token
 {"confirm": "DELETE", "password": "..."}  # or {"confirm": "DELETE", "apple_code": "...", "client_id": "..."}
+{"confirm": "DELETE", "password": "...", "apple_code": "...", "client_id": "..."}  # a password and a linked Apple identity
 ```
 
 The account is soft-deleted and what let it sign in goes with it: sessions,
@@ -209,6 +210,25 @@ passkeys it had: new ones have to be registered.
 A passkey signs an account in only while that account is active, as a
 password does. One left behind by an account deleted earlier does not sign
 the deleted account in again.
+
+The person's Sign in with Apple authorization is taken back as well when the
+request carries what does it - Apple asks this of an app that lets accounts
+be deleted. What does it is a refresh token of an exchange made for the
+request, which is why the service stores none:
+
+- a deletion proven with `apple_code` (an account without a password) takes
+  the authorization back for the app the person is deleting through;
+- a deletion proven with a password takes nothing back at Apple unless the
+  client sends an `apple_code` beside the password. A client should, for an
+  account with a linked Apple identity.
+
+Without it the authorization stands until the person stops it themselves, in
+the list of apps using Sign in with Apple in their Apple Account settings.
+The audit event `user.social_grant.revoke` records what became of it:
+`success`, or `failure` with the reason in the event - `no_code` (an account
+with an Apple identity, deleted on a password alone), `no_token`, `refused`
+(Apple refused) or `unreachable` (Apple did not answer). The account is
+deleted all the same in every case: erasure is not held back by it.
 
 ---
 
@@ -332,6 +352,7 @@ LDAP changes without requiring user login.
 | `mfa.enable` | MFA method added | Self |
 | `mfa.disable` | MFA method removed | Self or admin |
 | `session.revoke` | Session revoked | Self or admin |
+| `user.social_grant.revoke` | Sign in with Apple authorization taken back, not taken back, or left standing at account deletion | Self |
 | `user.scim.create` | Created via SCIM | System (IdP) |
 | `user.scim.update` | Updated via SCIM | System (IdP) |
 | `user.ldap.sync` | Attributes synced from LDAP | System |

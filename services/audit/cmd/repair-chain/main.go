@@ -74,9 +74,9 @@ func main() {
 
 func repairTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (int, int, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT id, tenant_id, actor_type, NULLIF(actor_id, '00000000-0000-0000-0000-000000000000'),
+		SELECT id, tenant_id, actor_type, actor_id,
 		       COALESCE(actor_name,''), action,
-		       COALESCE(resource_type, ''), NULLIF(resource_id, '00000000-0000-0000-0000-000000000000'),
+		       COALESCE(resource_type, ''), resource_id,
 		       COALESCE(resource_name,''), result,
 		       COALESCE(host(ip_address), ''),
 		       COALESCE(user_agent,''), COALESCE(request_id,''),
@@ -121,8 +121,8 @@ func repairTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (
 	updated := 0
 	for _, e := range events {
 		e.CreatedAt = e.CreatedAt.UTC().Truncate(time.Microsecond)
-		newHash := e.ComputeHash(prevHash)
-		if e.PrevHash != prevHash || e.Hash != newHash {
+		newHash, verified := e.LinkHash(prevHash)
+		if !verified || e.PrevHash != prevHash {
 			if _, err := tx.Exec(ctx,
 				`UPDATE audit_events SET prev_hash = $1, hash = $2 WHERE id = $3`,
 				prevHash, newHash, e.ID); err != nil {
