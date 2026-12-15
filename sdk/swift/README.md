@@ -89,7 +89,7 @@ check the tag out sparsely. The tag in the example is the release this README
 belongs to; for another release, name its tag:
 
 ```sh
-git clone --depth 1 --branch sdk/swift/v0.2.0 --filter=blob:none --sparse \
+git clone --depth 1 --branch sdk/swift/v0.2.1 --filter=blob:none --sparse \
     https://github.com/topcheer/ggid.git ggid-sdk
 git -C ggid-sdk sparse-checkout set sdk/swift
 ```
