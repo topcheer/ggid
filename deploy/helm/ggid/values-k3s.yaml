@@ -81,14 +81,14 @@ gateway:
 
 identity:
   enabled: true
-  image: {repository: ggid/identity, tag: "r265-socialauth-d6740413", pullPolicy: IfNotPresent}
+  image: {repository: ggid/identity, tag: "r275-appconnectors-46406517", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8080, grpcPort: 9090}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r273-signin-ecd1f059", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r275-appconnectors-46406517", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
