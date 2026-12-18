@@ -346,10 +346,18 @@ func TestAccessLogRotatesAndKeepsTheSettings(t *testing.T) {
 	if lines := readLines(t, path); len(lines) != 1 || !strings.Contains(lines[0], "/second") {
 		t.Fatalf("after a roll the new file holds the new request: %v", lines)
 	}
-	// A rolled file is named access-<time>.log, compressed to access-<time>.log.gz.
-	rolled, _ := filepath.Glob(filepath.Join(dir, "access-*.log*"))
-	if len(rolled) != 1 {
-		t.Fatalf("rolled files: %v", rolled)
+	// A rolled file is named access-<time>.log. The rotation library compresses it in a
+	// background goroutine started by Rotate, so the plain file and the .gz being written
+	// exist together for a moment: wait until only the compressed one is left.
+	var rolled []string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		rolled, _ = filepath.Glob(filepath.Join(dir, "access-*.log*"))
+		if len(rolled) == 1 && strings.HasSuffix(rolled[0], ".gz") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rolled files after the background compression: %v", rolled)
+		}
 	}
 	if lines := readFirstLineAny(t, rolled[0]); !strings.Contains(lines, "/first") {
 		t.Fatalf("the rolled file holds the earlier request: %q", lines)
