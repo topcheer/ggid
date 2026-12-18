@@ -4998,6 +4998,8 @@ export const en: Record<string, string> = {
   "oauthClientSecretScanner.title": "Client Secret Scanner",
   "oauthClients.clientInfo": "Client Information",
   "oauthClients.redirectUris": "Redirect URIs",
+  "oauthClients.socialConnectors": "Social connectors",
+  "oauthClients.socialConnectorsHint": "An app can own its social connectors. Its sign-ins use its own entry for a provider and the tenant connector for the others; nothing here changes other apps.",
   "oauthClients.rotateSecret": "Rotate Secret",
   "oauthClients.scopes": "Scopes",
   "oauthClients.title": "OAuth Client Registry",

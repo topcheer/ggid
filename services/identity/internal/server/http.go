@@ -112,11 +112,14 @@ func (h *HTTPHandler) handleTenantOrBranding(w http.ResponseWriter, r *http.Requ
 
 // HTTPHandler is the HTTP handler for the Identity Service REST API.
 type HTTPHandler struct {
-	svc                     *service.IdentityService
-	mux                     *http.ServeMux
-	brandingStore           *service.BrandingStore
-	accessRequestSvc        *service.AccessRequestService
-	idpConfigSvc            *idpconfig.Service
+	svc              *service.IdentityService
+	mux              *http.ServeMux
+	brandingStore    *service.BrandingStore
+	accessRequestSvc *service.AccessRequestService
+	idpConfigSvc     *idpconfig.Service
+	// clientIdpConfigSvc manages the social sign-in connectors an OAuth
+	// client owns (client_idp_configs).
+	clientIdpConfigSvc      *idpconfig.ClientService
 	auditPublisher          *audit.Publisher
 	scimRepo                *scimTokenRepo
 	rebacRepo               *relationTupleRepo
@@ -161,10 +164,11 @@ func NewHTTPHandler(svc *service.IdentityService) *HTTPHandler {
 		pool = svc.Pool()
 	}
 	h := &HTTPHandler{
-		svc:              svc,
-		brandingStore:    service.NewBrandingStore(pool),
-		accessRequestSvc: service.NewAccessRequestService(service.NewMemoryAccessRequestStore()),
-		idpConfigSvc:     idpconfig.NewService(newIdPConfigStore(pool)),
+		svc:                svc,
+		brandingStore:      service.NewBrandingStore(pool),
+		accessRequestSvc:   service.NewAccessRequestService(service.NewMemoryAccessRequestStore()),
+		idpConfigSvc:       idpconfig.NewService(newIdPConfigStore(pool)),
+		clientIdpConfigSvc: idpconfig.NewClientService(newClientIdPConfigStore(pool)),
 	}
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		if pub, err := audit.NewPublisher(context.Background(), natsURL); err == nil {

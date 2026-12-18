@@ -42,6 +42,10 @@ type socialState struct {
 	// yet attached to a user, because the person has not chosen between a
 	// new account and an existing one.
 	PendingIdentity *social.UserInfo
+	// ConfigScope is the level whose connector the sign-in started with: the
+	// app's own when it has one for the provider, else the tenant's (the zero
+	// value). The callback reloads that one (social_client_config.go).
+	ConfigScope socialConfigScope
 }
 
 // socialOAuthParams are the authorize parameters of an OAuth-mode social
@@ -60,12 +64,16 @@ type socialOAuthParams struct {
 
 // Test seams for the social flow; nil in production.
 type (
-	socialConfigLoader      func(ctx context.Context, tenantID uuid.UUID, provider string) (*socialLoginConfig, error)
-	socialConnectorFactory  func(provider string, cfg *socialLoginConfig) (social.Connector, error)
-	socialUserProvisioner   func(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, error)
-	socialTicketIssuer      func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
-	socialLegacyTokenIssuer func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
-	socialLinkAuthenticator func(ctx context.Context, tenantID uuid.UUID, username, password, mfaCode string) (uuid.UUID, int, string)
+	socialConfigLoader func(ctx context.Context, tenantID uuid.UUID, provider string) (*socialLoginConfig, error)
+	// clientSocialConfigLoader reads the connector an app owns for a
+	// provider: found is false when the app owns none, found with a nil config
+	// is one that is switched off (see loadClientSocialConfig).
+	clientSocialConfigLoader func(ctx context.Context, tenantID uuid.UUID, clientID, provider string) (*socialLoginConfig, bool, error)
+	socialConnectorFactory   func(provider string, cfg *socialLoginConfig) (social.Connector, error)
+	socialUserProvisioner    func(ctx context.Context, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, error)
+	socialTicketIssuer       func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
+	socialLegacyTokenIssuer  func(ctx context.Context, tenantID, userID uuid.UUID, provider string) (string, error)
+	socialLinkAuthenticator  func(ctx context.Context, tenantID uuid.UUID, username, password, mfaCode string) (uuid.UUID, int, string)
 	// socialPasswordlessAccount reports whether the tenant has a live account
 	// by this identifier that has no enabled password (bindAccountHasNoPassword).
 	socialPasswordlessAccount func(ctx context.Context, tenantID uuid.UUID, identifier string) bool
@@ -84,20 +92,39 @@ type socialConnectorRow struct {
 	ID     string
 	Slug   string
 	Native bool
+	// Scope says where the row comes from for the client named: the connector
+	// the app owns for the provider (socialScopeClient), else the tenant's.
+	Scope socialConfigScope
 }
 
-// listSocialConnectorRows is the connector listing from tenant_idp_configs.
+// listSocialConnectorRows is the connector listing for one client: per
+// provider, the connector the app owns when it has one (client_idp_configs,
+// docs/design/social-connectors-per-app.md), else the tenant's
+// (tenant_idp_configs), which is what it always was for an app that owns
+// none. An entry the app owns that is switched off takes the provider off
+// the app's list; with no client named only the tenant's are listed.
 // Native sign-in is registered per OAuth client in the apple connector's
 // config (config_json.native_apps), so Native is answered for the one client
 // the request names; with no client named it is false for every row.
 func (h *Handler) listSocialConnectorRows(ctx context.Context, tenantID uuid.UUID, clientID string) ([]socialConnectorRow, error) {
 	rows, err := h.pool.Query(ctx,
-		`SELECT DISTINCT ON (lower(name)) id, lower(name),
-		        COALESCE(lower(name) = 'apple' AND (config_json -> 'native_apps') ? $3, false)
-		   FROM tenant_idp_configs
-		  WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
-		    AND lower(name) = ANY($2)
-		  ORDER BY lower(name), created_at DESC`,
+		`SELECT slug, id, native, scope FROM (
+		        SELECT DISTINCT ON (slug) slug, id, native, on_off, scope FROM (
+		                SELECT lower(name) AS slug, id::text AS id,
+		                       COALESCE(lower(name) = 'apple' AND (config_json -> 'native_apps') ? $3, false) AS native,
+		                       COALESCE(enabled, true) AS on_off, 'client'::text AS scope, created_at
+		                  FROM client_idp_configs
+		                 WHERE tenant_id = $1 AND client_id = $3 AND idp_type = 'oidc'
+		                   AND lower(name) = ANY($2)
+		                UNION ALL
+		                SELECT lower(name), id::text,
+		                       COALESCE(lower(name) = 'apple' AND (config_json -> 'native_apps') ? $3, false),
+		                       enabled, 'tenant', created_at
+		                  FROM tenant_idp_configs
+		                 WHERE tenant_id = $1 AND idp_type = 'oidc' AND enabled = true
+		                   AND lower(name) = ANY($2)
+		        ) AS candidates ORDER BY slug, scope = 'tenant', created_at DESC
+		) AS effective WHERE on_off ORDER BY slug`,
 		tenantID, socialProviderSlugs, clientID)
 	if err != nil {
 		return nil, err
@@ -106,8 +133,12 @@ func (h *Handler) listSocialConnectorRows(ctx context.Context, tenantID uuid.UUI
 	var out []socialConnectorRow
 	for rows.Next() {
 		var row socialConnectorRow
-		if err := rows.Scan(&row.ID, &row.Slug, &row.Native); err != nil {
+		var scope string
+		if err := rows.Scan(&row.Slug, &row.ID, &row.Native, &scope); err != nil {
 			return nil, err
+		}
+		if scope == "client" {
+			row.Scope = socialScopeClient
 		}
 		out = append(out, row)
 	}
@@ -416,10 +447,13 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load connector config from DB.
-	cfg, err := h.loadSocialConfig(r.Context(), tenantID, provider)
+	// Load the connector: the app's own for the provider when the sign-in names
+	// an app that has one, else the tenant's (social_client_config.go). Only
+	// the client's presence and bound are read here; the authorize parameters
+	// are validated below, as before.
+	cfg, scope, err := h.resolveSocialConfig(r.Context(), tenantID, nativeListingClient(r), provider)
 	if err != nil {
-		writeSocialConfigError(w, provider, err)
+		writeSocialConfigErrorAt(w, provider, err, scope)
 		return
 	}
 
@@ -479,6 +513,7 @@ func (h *Handler) handleSocialLogin(w http.ResponseWriter, r *http.Request) {
 		Provider:    provider,
 		RedirectURI: redirectURI,
 		OAuth:       oauthParams,
+		ConfigScope: scope,
 		CreatedAt:   time.Now(),
 	}, 5*time.Minute)
 
@@ -545,10 +580,12 @@ func (h *Handler) handleSocialCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load connector config.
-	cfg, err := h.loadSocialConfig(r.Context(), st.TenantID, provider)
+	// Load the connector the sign-in started with: the app's own when the
+	// state says so, else the tenant's. An app's entry deleted in between is
+	// "not configured", not a switch to other credentials.
+	cfg, err := h.loadSocialConfigAt(r.Context(), st.TenantID, st.oauthClientID(), provider, st.ConfigScope)
 	if err != nil {
-		writeSocialConfigError(w, provider, err)
+		writeSocialConfigErrorAt(w, provider, err, st.ConfigScope)
 		return
 	}
 

@@ -4602,6 +4602,8 @@
   "oauthClients.clientInfo": "Client Information",
   "oauthClients.scopes": "Scopes",
   "oauthClients.redirectUris": "Redirect URIs",
+  "oauthClients.socialConnectors": "Social connectors",
+  "oauthClients.socialConnectorsHint": "An app can own its social connectors. Its sign-ins use its own entry for a provider and the tenant connector for the others; nothing here changes other apps.",
   "saml.tags": "Tags",
   "saml.attributes": "Attributes",
   "saml.values": "Values",

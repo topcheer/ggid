@@ -6,6 +6,7 @@ import { useApi } from "@/lib/api";
 import { ArrowLeft, Trash2, Plus, X, KeyRound, Save } from "lucide-react";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useTranslations } from "@/lib/i18n";
+import ClientSocialConnectors from "./client-connectors";
 
 interface Client {
   id: string;
@@ -208,6 +209,9 @@ export default function OAuthClientDetailPage({ params }: { params: { id: string
             </div>
           )}
         </div>
+
+        {/* Social connectors: the ones this app owns */}
+        <ClientSocialConnectors clientId={client.client_id} />
       </div>
     </div>
   );

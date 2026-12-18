@@ -125,7 +125,9 @@ func (h *Handler) proveAccountDeletionWithApple(ctx context.Context, p appleDele
 			Message: "client_id is required with apple_code"}
 	}
 
-	cfg, err := h.loadSocialConfig(ctx, tenantID, "apple")
+	// The app's own Apple connector when it has one, else the tenant's
+	// (social_client_config.go).
+	cfg, scope, err := h.resolveSocialConfig(ctx, tenantID, p.ClientID, "apple")
 	if err != nil {
 		proof := &accountDeletionProofError{
 			Status: http.StatusServiceUnavailable, Code: "server_error",
@@ -133,7 +135,7 @@ func (h *Handler) proveAccountDeletionWithApple(ctx context.Context, p appleDele
 		}
 		if stderrors.Is(err, errSocialProviderNotConfigured) {
 			proof.Status, proof.Code, proof.Message =
-				http.StatusForbidden, "native_not_enabled", "Sign in with Apple is not configured for this tenant"
+				http.StatusForbidden, "native_not_enabled", appleNotConfiguredMessage(scope)
 		}
 		return nil, proof
 	}
