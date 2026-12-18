@@ -67,6 +67,15 @@ gateway:
   service:
     type: ClusterIP
     port: 8080
+  # The gateway's request log file: one line per request, kept maxAgeDays days on a volume of its own.
+  # Off by default: without it the gateway logs requests to stderr only, as it always did.
+  accessLog:
+    enabled: false
+    size: 5Gi
+    storageClass: ""
+    mountPath: /var/log/ggid
+    maxSizeMB: 100
+    maxAgeDays: 30
   resources:
     limits:
       cpu: 500m

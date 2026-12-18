@@ -305,7 +305,10 @@ type Gateway struct {
 	timeouts       map[string]time.Duration
 	healthChecker  *healthcheck.Checker
 	// (#718 R75) multiDimLimiter field removed with the dead 5-dim endpoints.
-	rateLimiter     *middleware.TenantBucketLimiter
+	rateLimiter *middleware.TenantBucketLimiter
+	// accessLog is the request log file, opened once however often the handler is built.
+	accessLogOnce   sync.Once
+	accessLog       *middleware.AccessLog
 	postureEngine   *posture.Engine
 	postureDropFn   func(ctx context.Context, tenantID, userID string, score int)
 	reloadFunc      ReloadFunc
@@ -371,6 +374,33 @@ func New(cfg *config.Config, jwks *middleware.JWKSClient) *Gateway {
 // StopRateLimiterCleanup gracefully stops the rate limiter cleanup goroutine.
 func (gw *Gateway) StopRateLimiterCleanup() {
 	gw.rateLimiter.StopCleanup()
+}
+
+// CloseAccessLog releases the request log file at shutdown.
+func (gw *Gateway) CloseAccessLog() {
+	gw.accessLog.Close()
+}
+
+// requestLogFile opens the request log file (GATEWAY_ACCESS_LOG) the first time
+// a handler is built. It is nil when no file is configured, or when the file
+// could not be opened; then the reason is printed and requests go to stderr only,
+// which is what the gateway did before the file existed.
+func (gw *Gateway) requestLogFile() *middleware.AccessLog {
+	gw.accessLogOnce.Do(func() {
+		cfg := middleware.AccessLogConfigFromEnv()
+		a, err := middleware.NewAccessLog(cfg)
+		if err != nil {
+			middleware.GatewayLogger().Error("request log file not opened; requests are logged to stderr only",
+				"path", cfg.Path, "error", err)
+			return
+		}
+		if a != nil {
+			middleware.GatewayLogger().Info("request log file enabled",
+				"path", cfg.Path, "max_size_mb", cfg.MaxSizeMB, "max_age_days", cfg.MaxAgeDays, "compress", cfg.Compress)
+		}
+		gw.accessLog = a
+	})
+	return gw.accessLog
 }
 
 // SetHealthChecker allows injecting a pre-configured health checker.
@@ -1138,6 +1168,8 @@ func (gw *Gateway) Handler() http.Handler {
 	// Apply outer middleware: PanicRecovery → RequestID → SecurityHeaders → CORS → RateLimit → StructuredLogging → BotDetect → TenantResolver → Timeout → MaxBodySize → RouteBodySize → InputValidation → Metering → inner
 	// RequestID must be first (after recovery) so all downstream middleware have request_id in logs.
 	logger := middleware.NewStructuredLogger("ggid-gateway")
+	// The request log file keeps every request for the retention period.
+	logger.AttachAccessLog(gw.requestLogFile())
 	// (#162 R65) body-related middleware order: InputValidation used to be
 	// OUTERMOST, fully buffering up to 10MB pre-auth BEFORE RouteBodySize
 	// (1KB/2KB route limits) and MaxBodySize enforced - the configured tight

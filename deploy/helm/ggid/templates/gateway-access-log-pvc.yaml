@@ -1,0 +1,21 @@
+{{- if and .Values.gateway.enabled (index (default dict .Values.gateway.accessLog) "enabled") }}
+{{- /* The volume behind the gateway's request log file. A claim, not an emptyDir,
+     so the file lives as long as the release and survives a redeploy of the gateway. */}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ggid.fullname" . }}-gateway-access-log
+  labels:
+    {{- include "ggid.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.gateway.accessLog.size | default "5Gi" }}
+  {{- $class := .Values.gateway.accessLog.storageClass | default .Values.global.storageClass }}
+  {{- if $class }}
+  storageClassName: {{ $class | quote }}
+  {{- end }}
+{{- end }}

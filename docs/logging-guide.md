@@ -220,7 +220,25 @@ spec:
           memory: 256Mi
 ```
 
-Kubernetes automatically rotates container logs via `kubelet`.
+Kubernetes automatically rotates container logs via `kubelet`. That rotation keeps a few 10 Mi files, which on a busy gateway is a matter of hours: the standard output cannot answer "who called what, three weeks ago".
+
+### The gateway's request log file
+
+The gateway can keep every request in a file of its own, for a fixed number of days:
+
+- `GATEWAY_ACCESS_LOG` names the file. Without it there is no file and the gateway logs to stderr only, as before.
+- The file is started anew at every UTC midnight, and whenever it grows past `GATEWAY_ACCESS_LOG_MAX_SIZE_MB` (100). Rolled files are gzipped (`GATEWAY_ACCESS_LOG_COMPRESS`, on) and deleted once they are older than `GATEWAY_ACCESS_LOG_MAX_AGE_DAYS` (30).
+- Put the file on a persistent volume, so it survives a redeploy of the gateway. The Helm chart does so with `gateway.accessLog.enabled`: a `5Gi` claim mounted at `/var/log/ggid`.
+- A record is one JSON line. Next to what the stderr record has (method, path, status, bytes out, duration, request id, tenant, user, remote address) it carries the client address as the trusted-proxy rule sees it, `X-Forwarded-For`, scheme, host, protocol, the request's content type and length, User-Agent, Accept, Origin, the referring page without its query, the trace id, and the query with the values of secret-looking parameters (token, code, state, secret, password, key, ...) replaced by `[redacted]`. The `Authorization` and `Cookie` headers and the body are never written. Free-text fields are cut at 512 characters, the query at 2048.
+- `GATEWAY_ACCESS_LOG_SKIP_PATHS` (comma-separated) leaves paths out. By default every request is written, the probes included.
+- To read it on the production cluster:
+
+```bash
+kubectl -n ggid exec deploy/ggid-ggid-gateway -- sh -c 'tail -n 20 /var/log/ggid/gateway-access.log'
+# a rolled day: /var/log/ggid/gateway-access-<time>.log.gz
+```
+
+With the probes (one line every five seconds) the file grows by about 20 MB a day, under 1 GB compressed for thirty days.
 
 ---
 

@@ -33,12 +33,28 @@ spec:
         - name: rsa-keys
           secret:
             secretName: ggid-rsa-keys
+        {{- range $v := ($svc.extraVolumes | default list) }}
+        - {{- toYaml $v | nindent 10 }}
+        {{- end }}
+        {{- if and (eq $name "gateway") (index (default dict $svc.accessLog) "enabled") }}
+        {{- /* The volume behind the gateway's request log file; the chart creates the claim (gateway-access-log-pvc.yaml). */}}
+        - name: gateway-access-log
+          persistentVolumeClaim:
+            claimName: {{ include "ggid.fullname" $ }}-gateway-access-log
+        {{- end }}
       containers:
         - name: {{ $name }}
           volumeMounts:
             - name: rsa-keys
               mountPath: /configs
               readOnly: true
+            {{- range $m := ($svc.extraVolumeMounts | default list) }}
+            - {{- toYaml $m | nindent 14 }}
+            {{- end }}
+            {{- if and (eq $name "gateway") (index (default dict $svc.accessLog) "enabled") }}
+            - name: gateway-access-log
+              mountPath: {{ $svc.accessLog.mountPath | default "/var/log/ggid" | quote }}
+            {{- end }}
           image: "{{ if $.Values.global.imageRegistry }}{{ $.Values.global.imageRegistry }}/{{ end }}{{ $svc.image.repository }}:{{ $svc.image.tag | default $.Chart.AppVersion }}"
           imagePullPolicy: {{ $svc.image.pullPolicy | default "IfNotPresent" }}
           ports:
@@ -164,6 +180,15 @@ spec:
                 secretKeyRef:
                   name: {{ $e.secretRef.name | quote }}
                   key: {{ $e.secretRef.key | quote }}
+            {{- end }}
+            {{- if and (eq $name "gateway") (index (default dict $svc.accessLog) "enabled") }}
+            {{- /* The gateway's request log file: every request, kept maxAgeDays days on the volume. */}}
+            - name: GATEWAY_ACCESS_LOG
+              value: {{ printf "%s/gateway-access.log" ($svc.accessLog.mountPath | default "/var/log/ggid") | quote }}
+            - name: GATEWAY_ACCESS_LOG_MAX_SIZE_MB
+              value: {{ $svc.accessLog.maxSizeMB | default 100 | quote }}
+            - name: GATEWAY_ACCESS_LOG_MAX_AGE_DAYS
+              value: {{ $svc.accessLog.maxAgeDays | default 30 | quote }}
             {{- end }}
           livenessProbe:
             httpGet:

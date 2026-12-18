@@ -28,6 +28,12 @@ Complete reference for all environment variables across every GGID service.
 | `GATEWAY_JWKS_URL` | No | _(empty)_ | JWKS endpoint URL. If set, overrides local key file |
 | `GATEWAY_JWT_ISSUER` | No | `ggid-auth` | Expected `iss` claim in JWT |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | _(empty)_ | OTLP HTTP endpoint for OpenTelemetry tracing |
+| `GATEWAY_ACCESS_LOG` | No | _(empty)_ | Request log file: one JSON line per request, rolled daily and kept `GATEWAY_ACCESS_LOG_MAX_AGE_DAYS` days. Unset: requests are logged to stderr only |
+| `GATEWAY_ACCESS_LOG_MAX_SIZE_MB` | No | `100` | Megabytes per request log file before a roll |
+| `GATEWAY_ACCESS_LOG_MAX_AGE_DAYS` | No | `30` | Days to keep rolled request log files |
+| `GATEWAY_ACCESS_LOG_MAX_BACKUPS` | No | `0` | Rolled request log files to keep by count; 0 is no such limit |
+| `GATEWAY_ACCESS_LOG_COMPRESS` | No | `true` | Gzip rolled request log files |
+| `GATEWAY_ACCESS_LOG_SKIP_PATHS` | No | _(empty)_ | Comma-separated paths the request log file does not take |
 | `AUTH_SERVICE_URL` | No | `http://auth:9001` | Auth service backend URL |
 | `IDENTITY_SERVICE_URL` | No | `http://identity:8080` | Identity service backend URL |
 | `ROLES_SERVICE_URL` | No | `http://policy:8070` | Policy service URL (roles route) |
