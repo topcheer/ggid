@@ -221,7 +221,8 @@ curl -X DELETE "$GW/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID
 curl "$GW/api/v1/auth/social/connectors?tenant_id=$TENANT&client_id=$CLIENT"
 ```
 
-In the console the same is **OAuth Clients → the app → Social connectors**.
+In the console the same is **OAuth Clients → the shield button on the app's row →
+Social connectors**.
 Design and guarantees: [design/social-connectors-per-app.md](design/social-connectors-per-app.md).
 
 
