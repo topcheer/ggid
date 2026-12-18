@@ -192,14 +192,25 @@ the signed client secret), and for an entry the app already owns offers
 "Switch off for this app" and "Remove - use the tenant connector". Without an
 `appClientId` the tenant's page renders exactly what it did.
 
-The heading and the introduction of the section are translated (English,
-Simplified and Traditional Chinese; the other languages fall back to English
 at runtime); the dialog's texts are the component's existing English ones.
+
+The page is reached from the applications list: the shield button on an app's row
+(in both layouts) opens it. Until r276 that page could not be opened, and nothing
+linked to it: it read its route parameter off the page's `params` prop, a promise
+since the move to Next.js 16, so its own guard saw no id and sent every visit
+back to the list. It reads the parameter with `useParams()` now, as the other
+dynamic pages do. Found in production while verifying r275: the page bounced
+back instead of showing the section.
 
 ## 9. Rollout, rollback
 
 1. Migration 085 in production first: additive, idempotent, read by nobody yet.
 2. Identity (the management API), then auth (sign-in and listing), then the console.
+   The console image is built with `--build-arg
+   GATEWAY_URL=http://ggid-ggid-gateway:8080`: the address is baked into the
+   Next.js configuration, the Dockerfile's default is the compose service's
+   name, and with it the pod never passes its startup probe (it proxies
+   `/healthz` to the gateway).
    Each is a rolling update with the old pod serving until the new one is ready.
 3. Rollback is the previous images, in any order; the table stays and is harmless.
 

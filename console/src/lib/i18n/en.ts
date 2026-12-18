@@ -5000,6 +5000,7 @@ export const en: Record<string, string> = {
   "oauthClients.redirectUris": "Redirect URIs",
   "oauthClients.socialConnectors": "Social connectors",
   "oauthClients.socialConnectorsHint": "An app can own its social connectors. Its sign-ins use its own entry for a provider and the tenant connector for the others; nothing here changes other apps.",
+  "oauthClients.openApp": "App page and social connectors",
   "oauthClients.rotateSecret": "Rotate Secret",
   "oauthClients.scopes": "Scopes",
   "oauthClients.title": "OAuth Client Registry",

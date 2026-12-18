@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useApi } from "@/lib/api";
 import { ArrowLeft, Trash2, Plus, X, KeyRound, Save } from "lucide-react";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -20,15 +20,21 @@ interface Client {
   created_at: string;
 }
 
-export default function OAuthClientDetailPage({ params }: { params: { id: string } }) {
+export default function OAuthClientDetailPage() {
   const t = useTranslations();
   const { apiFetch } = useApi();
   const router = useRouter();
 
+  // The route parameter is read with the hook, as the other dynamic pages do:
+  // a page's params prop is a promise here, so reading .id off it on the first
+  // render gave undefined and sent every visit back to the list.
+  const route = useParams<{ id?: string }>();
+  const id = typeof route?.id === "string" ? route.id : "";
+
   // Guard: redirect if ID is missing or literal "[id]"
   useEffect(() => {
-    if (!params.id || params.id === "[id]") router.replace("/oauth-clients");
-  }, [params.id, router]);
+    if (!id || id === "[id]") router.replace("/oauth-clients");
+  }, [id, router]);
 
   const [client, setClient] = useState<Client | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,7 +47,7 @@ export default function OAuthClientDetailPage({ params }: { params: { id: string
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await apiFetch<Client>(`/api/v1/oauth/clients/${params.id}`);
+      const data = await apiFetch<Client>(`/api/v1/oauth/clients/${id}`);
       setClient(data);
       setUriText((data.redirect_uris || []).join("\n"));
     } catch (err) {
@@ -49,7 +55,7 @@ export default function OAuthClientDetailPage({ params }: { params: { id: string
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, params.id]);
+  }, [apiFetch, id]);
 
   useEffect(() => {
     load();

@@ -3450,6 +3450,7 @@ export const zh: Record<string, string> = {
   "oauthClients.redirectUris": "回调地址",
   "oauthClients.socialConnectors": "社交登录连接器",
   "oauthClients.socialConnectorsHint": "应用可以拥有自己的社交登录连接器：登录时，该应用在某提供商上有自己的条目就用它，其余沿用租户的连接器；这里不影响其他应用。",
+  "oauthClients.openApp": "应用页面与社交登录连接器",
   "oauthClients.rotateSecret": "轮换密钥",
   "oauthClients.scopes": "权限范围",
   "oauthClients.title": "OAuth 客户端注册",
