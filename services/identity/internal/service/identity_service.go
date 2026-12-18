@@ -57,7 +57,14 @@ func NewIdentityService(repo repository.UserRepository) *IdentityService {
 }
 
 // Pool returns the underlying connection pool for direct queries.
-func (s *IdentityService) Pool() *pgxpool.Pool { return s.repo.Pool() }
+// Nil-receiver safe: handlers built without a service (tests, degraded
+// startup) must get a nil pool - and answer 503 - rather than panic.
+func (s *IdentityService) Pool() *pgxpool.Pool {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	return s.repo.Pool()
+}
 
 // --- User CRUD ---
 
@@ -203,15 +210,19 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 				// Rows this function may have written after the users row
 				// (the users table has no FK cascade - DeleteUser does its
 				// own 15-table sweep, mirror the touched subset here).
-				// One statement per Exec: pgx's default extended protocol
-				// REJECTS multi-statement Execs that carry bind args
-				// ("cannot insert multiple commands into a prepared
-				// statement") - a combined sweep would silently fail at
-				// every production invocation (sa-171).
-				sweep := []string{
-					`DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2`,
-					`DELETE FROM user_emails WHERE user_id = $1 AND tenant_id = $2`,
-					`DELETE FROM users WHERE id = $1 AND tenant_id = $2`,
+				//
+				// All three tables are under row-level security, so the sweep
+				// runs in one transaction that names the tenant: a bare pooled
+				// statement sees none of the rows, removes nothing and reports
+				// no error for it. user_emails has no tenant_id column - an
+				// address belongs to its user.
+				sweep := []struct {
+					sql  string
+					args []any
+				}{
+					{`DELETE FROM credentials WHERE user_id = $1 AND tenant_id = $2`, []any{user.ID, tc.TenantID}},
+					{`DELETE FROM user_emails WHERE user_id = $1`, []any{user.ID}},
+					{`DELETE FROM users WHERE id = $1 AND tenant_id = $2`, []any{user.ID, tc.TenantID}},
 				}
 				// (#289 R118) compensating writes must outlive the
 				// request they compensate: the request ctx is often the
@@ -219,10 +230,33 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 				// 15s deadline) - reusing it guarantees the rollback
 				// fails too (pgx rejects any Exec on a canceled ctx).
 				cctx := context.WithoutCancel(ctx)
-				for _, q := range sweep {
-					if _, delErr := pool.Exec(cctx, q, user.ID, tc.TenantID); delErr != nil {
-						slog.Error("CreateUser: ghost-user rollback step failed (quota released but row remains)",
-							"query", q, "user_id", user.ID, "tenant_id", tc.TenantID, "error", delErr)
+				tx, err := rls.BeginTxWithTenant(cctx, pool)
+				if err != nil {
+					slog.Error("CreateUser: ghost-user rollback could not start (quota released but row remains)",
+						"user_id", user.ID, "tenant_id", tc.TenantID, "error", err)
+				} else {
+					// One statement per Exec: pgx's default extended protocol
+					// REJECTS multi-statement Execs that carry bind args
+					// ("cannot insert multiple commands into a prepared
+					// statement") - a combined sweep would silently fail at
+					// every production invocation (sa-171).
+					//
+					// All or nothing: removing the users row but leaving its
+					// address behind would trade one ghost for another, since
+					// user_emails.email is unique across tenants.
+					failed := false
+					for _, q := range sweep {
+						if _, err := tx.Exec(cctx, q.sql, q.args...); err != nil {
+							failed = true
+							slog.Error("CreateUser: ghost-user rollback step failed (quota released but row remains)",
+								"query", q.sql, "user_id", user.ID, "tenant_id", tc.TenantID, "error", err)
+						}
+					}
+					if failed {
+						_ = tx.Rollback(cctx)
+					} else if err := tx.Commit(cctx); err != nil {
+						slog.Error("CreateUser: ghost-user rollback commit failed (quota released but row remains)",
+							"user_id", user.ID, "tenant_id", tc.TenantID, "error", err)
 					}
 				}
 			}
@@ -242,8 +276,12 @@ func (s *IdentityService) CreateUser(ctx context.Context, input *domain.CreateUs
 
 	// Also create a credential record in the credentials table so the auth
 	// service can authenticate this user (auth queries credentials, not users).
+	// credentials is under row-level security (mig 047): like repo.CreateUser,
+	// the statement has to run in a transaction that names the tenant, or the
+	// application role is refused (42501) and every creation path - REST, SCIM,
+	// import, self-registration - fails after the users row is already there.
 	if pool := s.Pool(); pool != nil {
-		if _, err := pool.Exec(ctx, `
+		if _, err := rls.WithTenantExec(ctx, pool, `
 			INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
 			VALUES ($1, $2, 'password', $3, $4, true)
 			ON CONFLICT DO NOTHING
@@ -538,10 +576,101 @@ func (s *IdentityService) VerifyEmail(ctx context.Context, token string) (*uuid.
 		return nil, err
 	}
 
-	// Mark email as verified via a direct SQL update.
-	// This is handled at the repo level in a real implementation.
-	// For now, we return the user ID so the caller can take action.
+	// (#MEDIUM-2) consumption used to be a no-op beyond the token row: the
+	// email never got verified_at and - with self-registration now creating
+	// DISABLED credentials - the admin could never log in. Mark the email
+	// verified and flip ONLY the credentials that self-registration gated
+	// (tagged in credentials.metadata) back on. A credential an admin
+	// disabled for any other reason must not be revived by this path.
+	pool := s.Pool()
+	if pool == nil {
+		return &vToken.UserID, nil
+	}
+	// The three statements write users, user_emails and credentials, all under
+	// row-level security: they reach the tenant's rows only when the
+	// transaction names the tenant. The token row carries none, so the
+	// tenant has to come from the caller's context (rls.WithTenantExec falls
+	// back to the plain statement when there is none, as before).
+	if _, err := rls.WithTenantExec(ctx, pool,
+		`UPDATE user_emails SET verified_at = NOW() WHERE id = $1 AND verified_at IS NULL`,
+		vToken.EmailID); err != nil {
+		return nil, gerr.Internal("mark email verified", err)
+	}
+	// users.email_verified is what the login check reads when the deployment
+	// requires verified emails. It stayed FALSE after this flow, so an
+	// address verified here still could not sign in.
+	if _, err := rls.WithTenantExec(ctx, pool,
+		`UPDATE users SET email_verified = TRUE, updated_at = NOW() WHERE id = $1`,
+		vToken.UserID); err != nil {
+		return nil, gerr.Internal("mark user email verified", err)
+	}
+	if _, err := rls.WithTenantExec(ctx, pool,
+		`UPDATE credentials SET enabled = TRUE, updated_at = NOW()
+		 WHERE user_id = $1 AND type = 'password' AND enabled = FALSE
+		   AND metadata->>'email_verification_gated' = 'true'`,
+		vToken.UserID); err != nil {
+		return nil, gerr.Internal("enable verified credentials", err)
+	}
 	return &vToken.UserID, nil
+}
+
+// MarkEmailVerified records a user's email as verified on the caller's word:
+// no token is consumed here. The auth service calls it when a user opens a
+// verification link it issued, and a tenant administrator may call it to
+// confirm an address by hand. email, when given, is the address that was
+// proven; it has to be one of the user's, because a link sent to an old
+// address says nothing about a new one.
+func (s *IdentityService) MarkEmailVerified(ctx context.Context, userID uuid.UUID, email string) (*domain.User, error) {
+	tc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, gerr.New(gerr.ErrFailedPrecondition, "missing tenant context")
+	}
+	pool := s.Pool()
+	if pool == nil {
+		return nil, gerr.Internal("mark email verified", fmt.Errorf("database not configured"))
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	// users and user_emails are under row-level security: their rows are
+	// visible only inside a transaction that names the tenant. On a bare
+	// pooled connection the ownership check below finds no address and the
+	// update touches nothing, without any error.
+	tx, err := rls.BeginTxWithTenant(ctx, pool)
+	if err != nil {
+		return nil, gerr.Internal("mark email verified", err)
+	}
+	defer tx.Rollback(ctx)
+	if email != "" {
+		var owned bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM user_emails WHERE user_id = $1 AND lower(email) = $2)`,
+			userID, email).Scan(&owned); err != nil {
+			return nil, gerr.Internal("check email ownership", err)
+		}
+		if !owned {
+			return nil, gerr.InvalidArgument("email does not belong to the user")
+		}
+	}
+	tag, err := tx.Exec(ctx,
+		`UPDATE users SET email_verified = TRUE, updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+		userID, tc.TenantID)
+	if err != nil {
+		return nil, gerr.Internal("mark email verified", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, gerr.NotFound("user", userID.String())
+	}
+	if email != "" {
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_emails SET verified_at = NOW()
+			 WHERE user_id = $1 AND lower(email) = $2 AND verified_at IS NULL`,
+			userID, email); err != nil {
+			return nil, gerr.Internal("mark email address verified", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, gerr.Internal("mark email verified", err)
+	}
+	return s.GetUser(ctx, userID)
 }
 
 // --- Multi-Email Management ---

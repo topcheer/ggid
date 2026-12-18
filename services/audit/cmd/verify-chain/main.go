@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/ggid/ggid/services/audit/internal/domain"
+	"github.com/ggid/ggid/services/audit/internal/repository"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"log"
@@ -48,12 +49,7 @@ func main() {
 
 	totalBroken := 0
 	for _, tid := range tenants {
-		evRows, err := pool.Query(context.Background(), `
-			SELECT id, tenant_id, actor_type, actor_id, action,
-			       COALESCE(resource_type,''), COALESCE(resource_id::text,''), result,
-			       COALESCE(ip_address::text,''), COALESCE(prev_hash,''), COALESCE(hash,''), created_at
-			FROM audit_events WHERE tenant_id = $1 ORDER BY created_at ASC, id ASC
-		`, tid)
+		evRows, err := pool.Query(context.Background(), repository.ChainVerifyQuery, tid)
 		if err != nil {
 			log.Fatalf("query events for tenant %s: %v", tid, err)
 		}
@@ -69,8 +65,8 @@ func main() {
 				log.Fatalf("scan audit event (tenant %s): %v", tid, err)
 			}
 			e.CreatedAt = e.CreatedAt.UTC().Truncate(time.Microsecond)
-			computed := e.ComputeHash(prevHash)
-			if e.Hash != computed || e.PrevHash != prevHash {
+			computed, verified := e.LinkHash(prevHash)
+			if !verified || e.PrevHash != prevHash {
 				tenantBroken++
 			}
 			prevHash = computed

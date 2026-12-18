@@ -11,25 +11,25 @@ import (
 )
 
 type VerifiableCredential struct {
-	Context        []string         `json:"@context"`
-	ID             string           `json:"id"`
-	Type           []string         `json:"type"`
-	Issuer         string           `json:"issuer"`
-	Subject        string           `json:"credentialSubject"`
-	IssuanceDate   time.Time        `json:"issuanceDate"`
-	ExpirationDate time.Time        `json:"expirationDate"`
-	Claims         map[string]any   `json:"claims"`
-	Proof          *VCProof         `json:"proof,omitempty"`
-	Revoked        bool             `json:"revoked,omitempty"`
-	RevokedReason  string           `json:"revokedReason,omitempty"`
+	Context        []string       `json:"@context"`
+	ID             string         `json:"id"`
+	Type           []string       `json:"type"`
+	Issuer         string         `json:"issuer"`
+	Subject        string         `json:"credentialSubject"`
+	IssuanceDate   time.Time      `json:"issuanceDate"`
+	ExpirationDate time.Time      `json:"expirationDate"`
+	Claims         map[string]any `json:"claims"`
+	Proof          *VCProof       `json:"proof,omitempty"`
+	Revoked        bool           `json:"revoked,omitempty"`
+	RevokedReason  string         `json:"revokedReason,omitempty"`
 }
 
 type VCProof struct {
-	Type         string    `json:"type"`
-	Created      time.Time `json:"created"`
-	VerificationMethod string `json:"verificationMethod"`
-	ProofValue   string    `json:"proofValue"`
-	ProofPurpose string    `json:"proofPurpose"`
+	Type               string    `json:"type"`
+	Created            time.Time `json:"created"`
+	VerificationMethod string    `json:"verificationMethod"`
+	ProofValue         string    `json:"proofValue"`
+	ProofPurpose       string    `json:"proofPurpose"`
 }
 
 type VCIssuer struct {

@@ -53,7 +53,7 @@ func TestCreateUser_EmailUniqueness_EnforcedPerTenant(t *testing.T) {
 
 // BUG 2: ProvisionFromLDAP doesn't check for duplicate username/email
 func TestProvisionFromLDAP_DuplicateUsername_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -88,7 +88,7 @@ t.Skip("known bug — see test name")
 }
 
 func TestProvisionFromLDAP_DuplicateEmail_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -124,7 +124,7 @@ t.Skip("known bug — see test name")
 
 // BUG 3: Race condition in CreateUser (demonstrated with concurrent access)
 func TestCreateUser_RaceCondition_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -167,7 +167,7 @@ t.Skip("known bug — see test name")
 
 // BUG 4: Mock repository doesn't filter by tenantID
 func TestMockRepository_TenantIsolation_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenant1 := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 	tenant2 := uuid.MustParse("22222222-2222-2222-2222-222222222222")
 
@@ -194,7 +194,7 @@ t.Skip("known bug — see test name")
 
 // BUG 5: DeleteUser doesn't cascade to credentials or external identities
 func TestDeleteUser_Cascade_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -253,7 +253,7 @@ t.Skip("known bug — see test name")
 
 // BUG 6: VerifyEmail doesn't actually mark email as verified
 func TestVerifyEmail_MarksEmailVerified_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -296,7 +296,7 @@ t.Skip("known bug — see test name")
 
 // BUG 7: User can be created with empty password
 func TestCreateUser_EmptyPassword_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()
@@ -316,7 +316,7 @@ t.Skip("known bug — see test name")
 
 // BUG 8: AddUserEmail doesn't check for duplicate emails
 func TestAddUserEmail_Duplicate_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	tenantID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
 	repo := newMockRepo()

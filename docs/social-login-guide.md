@@ -13,6 +13,7 @@ GitHub, Microsoft, Apple, GitLab, Discord, Slack, LinkedIn, and generic OIDC.
 
 - [Supported Providers](#supported-providers)
 - [Configuration Overview](#configuration-overview)
+  - [Connectors per App](#connectors-per-app)
 - [Provider Setup](#provider-setup)
 - [Account Linking](#account-linking)
 - [Attribute Mapping](#attribute-mapping)
@@ -69,6 +70,56 @@ curl -X POST https://iam.example.com/api/v1/admin/social/providers \
   }'
 ```
 
+### Connectors per App
+
+The connectors above are the tenant's: every app of the tenant signs in with
+them. An app can also own connectors. The sign-ins of an app use its own entry
+for a provider when it has one, and the tenant's for every other provider, so
+an app that owns nothing behaves exactly as before, and nothing set for one
+app changes another.
+
+In the console: **OAuth Clients → the app → Social connectors**. Pick a
+provider, give its Client ID and secret, and save. *Switch off for this app*
+keeps the entry but takes the provider off the app's list; *Remove* deletes the
+entry, and the app goes back to the tenant's connector.
+
+Through the API (`$CLIENT` is the app's public client id, `gcid_...`; the body
+and the answers are those of the tenant's IdP config API, with `client_id`
+added):
+
+```bash
+# List the connectors the app owns (only its own: empty until it has some)
+curl https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT"
+
+# Give the app its own Google connector
+curl -X POST https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" \
+  -d '{"idp_type": "oidc", "name": "google", "config_json": {"client_id": "...", "client_secret": "..."}}'
+
+# Switch it off for this app (the provider is then not offered to the app)
+curl -X PUT https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" -d '{"enabled": false}'
+
+# Remove it: the app goes back to the tenant's connector
+curl -X DELETE https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT"
+```
+
+- One entry per provider per app; a second is 409. An app the tenant does not
+  have is 404.
+- The tenant's connector for the same provider is not touched. Deleting the app
+  deletes its entries.
+- Apple's native sign-in (`native_apps`, below) is given to an app's own entry
+  the same way as to the tenant's; the console form covers the Client ID and
+  secret.
+- A sign-in that names the app (the OAuth `client_id` parameter) resolves the
+  connector by this rule when it starts and keeps it through the callback. A
+  sign-in that names no app always uses the tenant's.
+- Design and guarantees: [design/social-connectors-per-app.md](design/social-connectors-per-app.md).
+
 ### List Configured Providers
 
 ```bash
@@ -76,6 +127,17 @@ curl https://iam.example.com/api/v1/admin/social/providers \
   -H "Authorization: Bearer $TOKEN" \
   -H "X-Tenant-ID: $TENANT"
 ```
+
+What an app would actually use, provider by provider:
+
+```bash
+curl "https://iam.example.com/api/v1/auth/social/connectors?tenant_id=$TENANT&client_id=gcid_xxx"
+```
+
+every connector carries `"scope"`: `client` for one the app owns, `tenant` for
+the tenant's, `static` for one registered in the environment. A provider the
+app switched off is absent from the app's list. Without `client_id` the answer
+is the tenant's, as before.
 
 ---
 
@@ -150,12 +212,49 @@ social:
     private_key: "${APPLE_PRIVATE_KEY}"     # .p8 file contents
     scopes: ["email", "name"]
     redirect_url: "https://iam.example.com/oauth/callback/apple"
+    native_apps:                            # apps that sign in from the system sheet
+      "gcid_xxx": "com.example.app"         # OAuth client id -> App ID (Bundle ID)
 ```
 
 **Apple-specific notes**:
 - Apple provides `email` and `name` **only on the first login**. Store them immediately.
 - Apple may provide a relay email (`xxx@privaterelay.appleid.com`).
 - Private key is used for JWT client authentication (not client_secret).
+- **Apps**: an iOS or macOS app can sign in from the system's own "Sign in with
+  Apple" sheet instead of the browser. Register it with `native_apps`, which maps
+  the app's OAuth client id to its App ID (Bundle ID). A client that is not
+  registered is refused with `native_not_enabled` (HTTP 403). The app side is
+  `signInWithApple` in the Swift SDK (see `sdk/swift/README.md`).
+- **Asking whether an app may use it**: `GET /api/v1/auth/social/connectors?client_id=gcid_xxx`
+  adds `"native": true` or `"native": false` to every connector for that client,
+  `true` only for `apple` with `gcid_xxx` in `native_apps`. A client that is not
+  registered is answered `false` and still gets the connector, which stays valid
+  for the browser flow. Without `client_id` the field is absent, and nothing is
+  said about any other client. The app side is `socialConnectors(clientID:)` in
+  the Swift SDK; an app shows the button only when its `apple` connector reads `true`.
+- The system sheet needs `team_id`, `key_id` and `private_key`: the client secret
+  for an App ID is signed on demand. A pre-signed `client_secret` is bound to the
+  Services ID and cannot be used for it.
+
+The Social Login settings page has no field for `native_apps`; set it through the
+IdP config API. `config_json` is replaced, so send every key. A sealed field sent
+as `__GGID_KEEP__` keeps its stored value. `$APPLE_CONFIG_ID` is the `id` of the
+tenant's `apple` entry of `GET /api/v1/tenants/$TENANT/idp-config`.
+
+```bash
+curl -X PUT https://iam.example.com/api/v1/tenants/$TENANT/idp-config/$APPLE_CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "config_json": {
+      "client_id": "com.example.signin",
+      "team_id": "TEAMXXXXXX",
+      "key_id": "KEYXXXXXXX",
+      "private_key": "__GGID_KEEP__",
+      "native_apps": {"gcid_xxx": "com.example.app"}
+    }
+  }'
+```
 
 ### GitLab
 

@@ -6,7 +6,7 @@ import (
 
 // BUG 1: StartDeprovisioning doesn't actually execute steps
 func TestStartDeprovisioning_NoActualExecution_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	req := svc.StartDeprovisioning("user123", "user left", "admin1")
@@ -33,7 +33,7 @@ t.Skip("known bug — see test name")
 
 // BUG 2: CancelDeprovisioning after completion is prevented but steps remain completed
 func TestCancelDeprovisioning_AfterCompletion_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	req := svc.StartDeprovisioning("user123", "test", "admin1")
@@ -55,7 +55,7 @@ t.Skip("known bug — see test name")
 
 // BUG 3: Rollback doesn't actually undo anything
 func TestRollback_NoActualRollback_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	req := svc.StartDeprovisioning("user123", "test", "admin1")
@@ -87,7 +87,7 @@ t.Skip("known bug — see test name")
 
 // BUG 4: Concurrent deprovisioning requests for same user
 func TestStartDeprovisioning_Concurrent_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	// Start multiple deprovisioning requests for the same user
@@ -113,7 +113,7 @@ t.Skip("known bug — see test name")
 
 // BUG 5: CancelDeprovisioning doesn't prevent in-progress steps
 func TestCancelDeprovisioning_DuringExecution_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	// Note: In the current implementation, all steps complete immediately
@@ -132,7 +132,7 @@ t.Skip("known bug — see test name")
 
 // BUG 6: GetDeprovisionStatus doesn't validate request ID
 func TestGetDeprovisionStatus_InvalidID_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	// Try to get status of non-existent request
@@ -146,7 +146,7 @@ t.Skip("known bug — see test name")
 
 // BUG 7: No timestamp tracking for step execution
 func TestDeprovisioning_NoStepTimestamps_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	req := svc.StartDeprovisioning("user123", "test", "admin1")
@@ -170,7 +170,7 @@ t.Skip("known bug — see test name")
 
 // BUG 8: Rollback doesn't validate current status
 func TestRollback_StatusValidation_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	req := svc.StartDeprovisioning("user123", "test", "admin1")
@@ -194,7 +194,7 @@ t.Skip("known bug — see test name")
 
 // BUG 9: No validation of user existence
 func TestStartDeprovisioning_UserNotValidated_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	// Use a user ID that clearly doesn't exist
@@ -212,7 +212,7 @@ t.Skip("known bug — see test name")
 
 // BUG 10: No authorization check for requestedBy
 func TestStartDeprovisioning_NoAuthCheck_Bug(t *testing.T) {
-t.Skip("known bug — see test name")
+	t.Skip("known bug — see test name")
 	svc := NewDeprovisioningService()
 
 	// Anyone can request deprovisioning with any requestedBy value

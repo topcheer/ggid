@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"sync"
 	"time"
 
+	"github.com/ggid/ggid/services/audit/internal/alerting"
 	"github.com/ggid/ggid/services/audit/internal/detection"
 	"github.com/ggid/ggid/services/audit/internal/domain"
 	"github.com/ggid/ggid/services/audit/internal/repository"
@@ -37,15 +40,36 @@ type Config struct {
 	BatchSize  int
 }
 
+// eventStore writes an audit event. *repository.AuditRepository is the one.
+type eventStore interface {
+	Insert(ctx context.Context, e *domain.AuditEvent) error
+}
+
+// deadLetterStore keeps an event that no delivery could store, and says how
+// many are waiting. *repository.DeadLetterRepository is the one.
+type deadLetterStore interface {
+	Store(ctx context.Context, dl *repository.DeadLetter) error
+	CountPending(ctx context.Context) (int64, error)
+}
+
 // EventConsumer subscribes to audit events from NATS JetStream and persists them.
 type EventConsumer struct {
 	nc     *nats.Conn
 	js     jetstream.JetStream
-	repo   *repository.AuditRepository
+	repo   eventStore
 	engine *detection.Engine
 	cfg    Config
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// deadLetters keeps an event that no delivery could store; nil means
+	// such an event is left unacknowledged instead of being dropped.
+	deadLetters deadLetterStore
+	notifier    alerting.Notifier
+
+	mu         sync.Mutex
+	stats      IngestStats
+	lastNotify time.Time
 }
 
 // New creates a new NATS consumer.
@@ -162,12 +186,7 @@ func (c *EventConsumer) Start() error {
 								slog.Error("Audit Consumer: panic processing message", "panic", p)
 							}
 						}()
-						if err := c.processMessage(ctx, msg); err != nil {
-							slog.Error("Audit Consumer: process error", "error", err)
-							_ = msg.Nak()
-						} else {
-							_ = msg.Ack()
-						}
+						c.handle(ctx, msg)
 					}()
 				}
 			}()
@@ -177,13 +196,224 @@ func (c *EventConsumer) Start() error {
 	return nil
 }
 
-// processMessage decodes a NATS message into an AuditEvent and persists it.
-func (c *EventConsumer) processMessage(ctx context.Context, msg jetstream.Msg) error {
+var (
+	// errUndecodable marks bytes that are not an audit event: no delivery
+	// can store them.
+	errUndecodable = errors.New("not an audit event")
+	// errNoDeadLetterStore is returned when there is nowhere to keep an event.
+	errNoDeadLetterStore = errors.New("no dead letter store configured")
+)
+
+// handle stores one event and settles its message.
+//
+// An event that fails to store is not given up on at once: it is redelivered
+// after a growing delay, so a short database blip costs attempts but not
+// events. When no delivery left can store it, or its bytes are not an event at
+// all, it is kept in audit_dead_letters and the message is acknowledged, so it
+// is neither retried forever nor dropped in silence. Until now a failed event
+// was redelivered immediately, spent its deliveries in about a second, and was
+// never seen again.
+func (c *EventConsumer) handle(ctx context.Context, msg jetstream.Msg) {
+	attempt := deliveryNumber(msg)
+	err := c.processMessage(ctx, msg)
+	switch {
+	case err == nil:
+		_ = msg.Ack()
+		c.tally(func(s *IngestStats) {
+			s.StoredTotal++
+			now := time.Now()
+			s.LastStoredAt = &now
+		})
+	case errors.Is(err, errUndecodable) || c.exhausted(attempt):
+		if keepErr := c.keep(ctx, msg, attempt, err); keepErr != nil {
+			// Not kept. Leave the message unacknowledged: it is redelivered
+			// while its budget lasts, and after that it stays visible in the
+			// consumer as awaiting acknowledgement.
+			slog.Error("Audit Consumer: event not stored and not kept - left for redelivery",
+				"error", err, "keep_error", keepErr)
+			c.tally(func(s *IngestStats) {
+				s.UnkeptTotal++
+				s.LastError = err.Error()
+				now := time.Now()
+				s.LastErrorAt = &now
+			})
+			_ = msg.Nak()
+			return
+		}
+		_ = msg.Ack()
+	default:
+		slog.Warn("Audit Consumer: event not stored, will be retried",
+			"error", err, "attempt", attempt, "in", retryDelay(attempt).String())
+		c.tally(func(s *IngestStats) {
+			s.RetriedTotal++
+			s.LastError = err.Error()
+			now := time.Now()
+			s.LastErrorAt = &now
+		})
+		_ = msg.NakWithDelay(retryDelay(attempt))
+	}
+}
+
+// deliveryNumber is the 1-based number of this delivery.
+func deliveryNumber(msg jetstream.Msg) int {
+	meta, err := msg.Metadata()
+	if err != nil || meta.NumDelivered < 1 {
+		return 1
+	}
+	return int(meta.NumDelivered)
+}
+
+// exhausted reports whether this was the last delivery the configuration
+// allows. A MaxDeliver of 0 or less means no limit: nothing is given up on.
+func (c *EventConsumer) exhausted(attempt int) bool {
+	return c.cfg.MaxDeliver > 0 && attempt >= c.cfg.MaxDeliver
+}
+
+// retryDelay is how long to wait before the next attempt: 2s, 10s, 50s, 250s,
+// then five minutes.
+func retryDelay(attempt int) time.Duration {
+	const capDelay = 5 * time.Minute
+	d := 2 * time.Second
+	for i := 1; i < attempt && d < capDelay; i++ {
+		d *= 5
+	}
+	if d > capDelay {
+		return capDelay
+	}
+	return d
+}
+
+// keep stores the event where it is not lost, and says so.
+func (c *EventConsumer) keep(ctx context.Context, msg jetstream.Msg, attempt int, cause error) error {
+	if c.deadLetters == nil {
+		return errNoDeadLetterStore
+	}
+	dl := &repository.DeadLetter{
+		Subject:  msg.Subject(),
+		Error:    cause.Error(),
+		Attempts: attempt,
+		Payload:  msg.Data(),
+	}
+	// What is kept is what would have been stored: masked the same way.
+	// Bytes that are not an event are kept as they are.
+	if event, err := c.decode(msg); err == nil {
+		if raw, err := json.Marshal(event); err == nil {
+			dl.Payload = raw
+			if event.TenantID != uuid.Nil {
+				id := event.TenantID
+				dl.TenantID = &id
+			}
+		}
+	}
+	if meta, err := msg.Metadata(); err == nil && meta.Sequence.Stream <= math.MaxInt64 {
+		dl.StreamSequence = int64(meta.Sequence.Stream)
+	}
+	if err := c.deadLetters.Store(ctx, dl); err != nil {
+		return err
+	}
+	c.tally(func(s *IngestStats) {
+		s.DeadLetteredTotal++
+		s.LastError = cause.Error()
+		now := time.Now()
+		s.LastErrorAt = &now
+	})
+	slog.Error("Audit Consumer: event could not be stored and is kept in audit_dead_letters",
+		"error", cause, "attempts", attempt, "stream_sequence", dl.StreamSequence, "tenant_id", dl.TenantID)
+	c.notifyKept(attempt, cause)
+	return nil
+}
+
+// notifyKept tells whoever is configured to listen, at most once a minute: a
+// run of events that cannot be stored is one piece of news, not a thousand.
+func (c *EventConsumer) notifyKept(attempt int, cause error) {
+	if c.notifier == nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.lastNotify.IsZero() && time.Since(c.lastNotify) < time.Minute {
+		c.mu.Unlock()
+		return
+	}
+	c.lastNotify = time.Now()
+	total := c.stats.DeadLetteredTotal
+	c.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		alert := &alerting.Alert{
+			RuleID:   "audit.event_not_stored",
+			RuleName: "An audit event could not be stored and is kept in audit_dead_letters",
+			Trigger:  fmt.Sprintf("attempt %d: %s", attempt, cause.Error()),
+			Count:    int(total),
+			FiredAt:  time.Now(),
+		}
+		if err := c.notifier.Notify(ctx, alert, nil); err != nil {
+			slog.Error("Audit Consumer: could not deliver the alert about a kept event", "error", err)
+		}
+	}()
+}
+
+// IngestStats counts what the consumer did with the events it received, since
+// it started.
+type IngestStats struct {
+	StoredTotal       int64      `json:"stored_total"`
+	RetriedTotal      int64      `json:"retried_total"`
+	DeadLetteredTotal int64      `json:"dead_lettered_total"`
+	UnkeptTotal       int64      `json:"unkept_total"`
+	LastError         string     `json:"last_error,omitempty"`
+	LastErrorAt       *time.Time `json:"last_error_at,omitempty"`
+	LastStoredAt      *time.Time `json:"last_stored_at,omitempty"`
+}
+
+// IngestStatus is what the service reports about storing events: the tally
+// since it started, and how many kept events are still waiting to be put into
+// the audit log. It is in the body of /readyz, which keeps answering 200: the
+// query API is up whether or not events are being stored, and an operator has
+// to be able to tell the two apart.
+type IngestStatus struct {
+	IngestStats
+	PendingDeadLetters int64 `json:"pending_dead_letters"` // kept and not replayed; -1 when it could not be read
+}
+
+// IngestStatus returns the tally, and how many kept events are still waiting.
+func (c *EventConsumer) IngestStatus(ctx context.Context) IngestStatus {
+	c.mu.Lock()
+	s := c.stats
+	c.mu.Unlock()
+	status := IngestStatus{IngestStats: s, PendingDeadLetters: -1}
+	if c.deadLetters != nil {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if n, err := c.deadLetters.CountPending(ctx); err == nil {
+			status.PendingDeadLetters = n
+		}
+	}
+	return status
+}
+
+func (c *EventConsumer) tally(f func(*IngestStats)) {
+	c.mu.Lock()
+	f(&c.stats)
+	c.mu.Unlock()
+}
+
+// SetDeadLetterStore is where an event that no delivery could store is kept.
+// Without one, such an event is left unacknowledged instead of being dropped.
+func (c *EventConsumer) SetDeadLetterStore(dl *repository.DeadLetterRepository) {
+	c.deadLetters = dl
+}
+
+// SetNotifier is told when an event is kept. It may be nil.
+func (c *EventConsumer) SetNotifier(n alerting.Notifier) {
+	c.notifier = n
+}
+
+// decode returns the event as it is stored, or an error wrapping errUndecodable.
+func (c *EventConsumer) decode(msg jetstream.Msg) (*domain.AuditEvent, error) {
 	var event domain.AuditEvent
 	if err := json.Unmarshal(msg.Data(), &event); err != nil {
-		// If we can't decode, ack and drop — don't retry forever.
-		slog.Error("Audit Consumer: failed to decode event", "error", err)
-		return nil // returning nil so _ = msg.Ack() is called
+		return nil, fmt.Errorf("%w: %w", errUndecodable, err)
 	}
 
 	// Defensive: default ActorType to "user" if empty — DB enum rejects "".
@@ -198,13 +428,23 @@ func (c *EventConsumer) processMessage(ctx context.Context, msg jetstream.Msg) e
 	// SECURITY: Obfuscate PII before persistence (same as AuditService.InsertEvent).
 	service.ObfuscateEventPII(&event)
 
-	if err := c.repo.Insert(ctx, &event); err != nil {
+	return &event, nil
+}
+
+// processMessage decodes a NATS message into an AuditEvent and persists it.
+func (c *EventConsumer) processMessage(ctx context.Context, msg jetstream.Msg) error {
+	event, err := c.decode(msg)
+	if err != nil {
+		return err
+	}
+
+	if err := c.repo.Insert(ctx, event); err != nil {
 		return fmt.Errorf("persist event: %w", err)
 	}
 
 	// Run ITDR detection engine on the persisted event.
 	if c.engine != nil {
-		c.engine.Evaluate(ctx, &event)
+		c.engine.Evaluate(ctx, event)
 	}
 
 	return nil

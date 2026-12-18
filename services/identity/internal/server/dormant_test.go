@@ -34,11 +34,19 @@ func TestEvaluateDormantState(t *testing.T) {
 func TestDormantRepo_NilPool(t *testing.T) {
 	repo := newDormantRepo(nil)
 	dormant, err := repo.ListDormant(nil)
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if len(dormant) != 0 { t.Error("nil pool should return empty") }
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if len(dormant) != 0 {
+		t.Error("nil pool should return empty")
+	}
 	ghosts, err := repo.ListGhosts(nil)
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if len(ghosts) != 0 { t.Error("nil pool should return empty") }
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if len(ghosts) != 0 {
+		t.Error("nil pool should return empty")
+	}
 }
 
 func TestProcessHREventJML(t *testing.T) {
@@ -68,8 +76,12 @@ func TestDormantRepo_RunDormantScan_NilPool(t *testing.T) {
 		return []UserLoginInfo{{UserID: "u1", LastLoginAt: &now}}, nil
 	})
 	// nil pool → 0 updates, no error
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if count != 0 { t.Error("nil pool should update 0") }
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if count != 0 {
+		t.Error("nil pool should update 0")
+	}
 }
 
 func TestGhostReconciliation_NilPool(t *testing.T) {
@@ -77,6 +89,10 @@ func TestGhostReconciliation_NilPool(t *testing.T) {
 	users := []UserInfo{{UserID: "u1", Email: "a@b.com", EmployeeID: "emp-1", Status: "active"}}
 	hrActive := map[string]bool{"emp-2": true} // emp-1 not in HR → ghost
 	ghosts, err := repo.RunGhostReconciliation(nil, users, hrActive)
-	if err != nil { t.Fatalf("nil pool should not error: %v", err) }
-	if len(ghosts) != 0 { t.Error("nil pool should return empty ghosts") }
+	if err != nil {
+		t.Fatalf("nil pool should not error: %v", err)
+	}
+	if len(ghosts) != 0 {
+		t.Error("nil pool should return empty ghosts")
+	}
 }

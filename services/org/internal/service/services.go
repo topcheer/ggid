@@ -255,7 +255,7 @@ func (s *DeptService) Create(ctx context.Context, dept *domain.Department, tenan
 		// (#906 R39) the repo maps a missing parent to NotFound via mapErr -
 		// preserve the 404 semantics instead of flattening it into a 500
 		// (#849 Invite-family fix; the dept arm was missed).
-		if ne, ok := err.(*errors.GGIDError); ok && ne.Code == errors.ErrNotFound {
+		if ne, ok := errors.AsGGIDError(err); ok && ne.Code == errors.ErrNotFound {
 			return nil, ne
 		}
 		return nil, errors.Wrap(errors.ErrInternal, "create department", err)
@@ -381,7 +381,7 @@ func (s *MembershipService) Invite(ctx context.Context, m *domain.Membership) (*
 		// (#849 R57) the repo maps the unique-index conflict to
 		// AlreadyExists - preserve the 409 semantics instead of wrapping
 		// the race loser into a 500.
-		if ae, ok := err.(*errors.GGIDError); ok && ae.Code == errors.ErrAlreadyExists {
+		if ae, ok := errors.AsGGIDError(err); ok && ae.Code == errors.ErrAlreadyExists {
 			return nil, ae
 		}
 		return nil, errors.Wrap(errors.ErrInternal, "invite member", err)

@@ -9,10 +9,10 @@ import (
 
 // RetryConfig configures the retry middleware.
 type RetryConfig struct {
-	MaxAttempts   int           // max retry attempts (default 3)
-	InitialDelay  time.Duration // initial backoff delay (default 100ms)
-	MaxDelay      time.Duration // max backoff delay (default 2s)
-	RetryableStatus []int       // status codes to retry (default 502,503,504)
+	MaxAttempts     int           // max retry attempts (default 3)
+	InitialDelay    time.Duration // initial backoff delay (default 100ms)
+	MaxDelay        time.Duration // max backoff delay (default 2s)
+	RetryableStatus []int         // status codes to retry (default 502,503,504)
 }
 
 // DefaultRetryConfig returns sensible defaults.
@@ -66,7 +66,7 @@ func newRetryResponseWriter() *retryResponseWriter {
 	return &retryResponseWriter{header: make(http.Header), status: http.StatusOK}
 }
 
-func (w *retryResponseWriter) Header() http.Header { return w.header }
+func (w *retryResponseWriter) Header() http.Header  { return w.header }
 func (w *retryResponseWriter) WriteHeader(code int) { w.status = code }
 func (w *retryResponseWriter) Write(b []byte) (int, error) {
 	w.body = append(w.body, b...)

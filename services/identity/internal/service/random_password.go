@@ -2,7 +2,7 @@ package service
 
 import (
 	"crypto/rand"
-	
+
 	"math/big"
 )
 
@@ -43,4 +43,3 @@ func GenerateRandomPassword() string {
 }
 
 // avoid extra import
-

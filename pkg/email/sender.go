@@ -113,7 +113,13 @@ func (s *SMTPSender) send(ctx context.Context, msg *Message) error {
 
 	host := s.cfg.Host
 	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
-	auth := smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
+	// Without a username there is nothing to authenticate with. A nil auth
+	// lets smtp.SendMail skip AUTH; a PLAIN login with empty credentials is
+	// refused by servers that advertise AUTH yet accept unauthenticated relay.
+	var auth smtp.Auth
+	if s.cfg.Username != "" {
+		auth = smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
+	}
 
 	headers := s.buildHeaders(from, msg)
 	body := s.buildBody(msg)

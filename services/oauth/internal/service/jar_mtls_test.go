@@ -89,12 +89,12 @@ func TestJAR_ValidRequest(t *testing.T) {
 	svc, _, _, _ := newTestOAuthService()
 
 	claims := jwt.MapClaims{
-		"iss":          "client-123",
-		"aud":          "https://test.ggid.dev",
-		"redirect_uri": "https://app.example.com/callback",
+		"iss":           "client-123",
+		"aud":           "https://test.ggid.dev",
+		"redirect_uri":  "https://app.example.com/callback",
 		"response_type": "code",
-		"state":        "xyz",
-		"scope":        "openid profile",
+		"state":         "xyz",
+		"scope":         "openid profile",
 	}
 
 	tokenStr := makeSimpleJARJWT(claims)

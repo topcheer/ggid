@@ -496,6 +496,7 @@ func (r *RBACResolver) CheckAccess(ctx context.Context, path, method string, cla
 var routePermissionResource = map[string]string{
 	"/api/v1/users":              "users",
 	"/api/v1/roles":              "roles",
+	"/api/v1/audit":              "audit", // bare alias mount (audit http.go handleEvents) - pentest 2026-12-02 S2-1-A
 	"/api/v1/audit/":             "audit",
 	"/api/v1/policies":           "policies",
 	"/api/v1/webhooks":           "webhooks",

@@ -102,6 +102,7 @@ export function Sidebar() {
         { href: "/api-keys", label: "API Keys", icon: KeyRound },
         { href: "/settings/scim", label: "SCIM", icon: BookOpen },
         { href: "/settings/ldap-config", label: "LDAP", icon: Network },
+        { href: "/settings/social-login", label: "Social Login", icon: Share2 },
         { href: "/settings/rate-limits", label: "Rate Limits", icon: Gauge },
         { href: "/api-explorer", label: "API Explorer", icon: Terminal },
         { href: "/settings/branding", label: "Branding", icon: Globe },
@@ -135,7 +136,11 @@ export function Sidebar() {
     const hasScope = (required?: string) => {
       if (!required) return true;
       if (required === "platform") return isPlatformAdmin;
-      if (required === "manager") return isTenantAdmin;
+      // Platform admins hold every tenant-admin capability, so "manager"
+      // groups (Identity/Security/Audit/Applications) must open to them too;
+      // keying this on isTenantAdmin alone hid those groups for a platform
+      // admin signed in without a tenant-admin grant.
+      if (required === "manager") return isPlatformAdmin || isTenantAdmin;
       if (required === "admin") return isPlatformAdmin || isTenantAdmin;
       return scopes.includes(required);
     };

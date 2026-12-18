@@ -2,11 +2,11 @@ package middleware
 
 import (
 	"context"
-	"github.com/golang-jwt/jwt/v5"
-	"encoding/pem"
-	"crypto/x509"
-	"crypto/rsa"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"github.com/golang-jwt/jwt/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"

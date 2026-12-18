@@ -19,7 +19,30 @@ export default function SetupPage() {
     adminPassword: "",
     confirmPassword: "",
     orgName: "",
+    bootstrapToken: "",
   });
+  const [checking, setChecking] = useState(true);
+
+  // The wizard is only for a fresh instance. If a tenant + admin already exist
+  // (/api/v1/system/initialized), the backend bootstrap returns 409 and the
+  // right place for the operator is the login page — mirror the /login →
+  // /setup redirect that fires when the system is NOT initialized.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch("/api/v1/system/initialized");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!cancelled && data.initialized) {
+          router.replace("/login");
+          return;
+        }
+      } catch {}
+      if (!cancelled) setChecking(false);
+    })();
+    return () => { cancelled = true; };
+  }, [router]);
 
   // Real-time password strength check via backend zxcvbn API
   useEffect(() => {
@@ -46,9 +69,18 @@ export default function SetupPage() {
     setLoading(true);
     setError("");
     try {
+      const token = form.bootstrapToken.trim();
       const resp = await fetch("/api/v1/system/bootstrap", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          // The gateway gates remote bootstrap on GGID_BOOTSTRAP_TOKEN
+          // (X-Bootstrap-Token, constant-time compare). Without this header a
+          // deployment that sets the token answers 403 "bootstrap token required"
+          // no matter how the form is filled in — the wizard was never able to
+          // complete against such a deployment.
+          ...(token ? { "X-Bootstrap-Token": token } : {}),
+        },
         body: JSON.stringify({
           admin_username: form.adminUsername,
           admin_email: form.adminEmail,
@@ -56,7 +88,19 @@ export default function SetupPage() {
           tenant_name: form.orgName,
         }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 409) {
+        // Already initialized by someone else (or a retry) — nothing to do here.
+        router.replace("/login");
+        return;
+      }
+      if (resp.status === 403) {
+        throw new Error(
+          token
+            ? "Bootstrap token rejected. Copy the GGID_BOOTSTRAP_TOKEN value from this deployment's helm values / environment."
+            : "This deployment requires a bootstrap token (GGID_BOOTSTRAP_TOKEN). Enter it in step 1.",
+        );
+      }
       if (!resp.ok && resp.status !== 200) {
         throw new Error(data.error?.message || data.error || data.detail || "Setup failed");
       }
@@ -105,6 +149,9 @@ export default function SetupPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800 flex items-center justify-center p-4">
+      {checking ? (
+        <p className="text-sm text-slate-500 dark:text-slate-400" role="status">Checking installation status…</p>
+      ) : (
       <div className="w-full max-w-lg">
         {/* Logo */}
         <div className="text-center mb-8">
@@ -142,6 +189,22 @@ export default function SetupPage() {
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-500 focus:border-transparent"
                   autoFocus
                 />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Bootstrap Token</label>
+                <input
+                  aria-label="Bootstrap token"
+                  type="password"
+                  value={form.bootstrapToken}
+                  onChange={(e) => update("bootstrapToken", e.target.value)}
+                  placeholder="GGID_BOOTSTRAP_TOKEN"
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-500 focus:border-transparent"
+                />
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  From this deployment&apos;s configuration (helm value <code>GGID_BOOTSTRAP_TOKEN</code>).
+                  Required when the gateway enforces a token; leave empty only if bootstrap is allowed from loopback.
+                </p>
               </div>
             </div>
           )}
@@ -280,6 +343,7 @@ export default function SetupPage() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

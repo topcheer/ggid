@@ -8,9 +8,9 @@ import (
 
 // GeoRegion represents a geographic data center.
 type GeoRegion struct {
-	Name       string // e.g. "us-east", "eu-west", "ap-southeast"
-	BackendURL string // e.g. "http://identity-us-east:8080"
-	Countries  []string // ISO 3166-1 alpha-2 codes, e.g. ["US", "CA"]
+	Name       string         // e.g. "us-east", "eu-west", "ap-southeast"
+	BackendURL string         // e.g. "http://identity-us-east:8080"
+	Countries  []string       // ISO 3166-1 alpha-2 codes, e.g. ["US", "CA"]
 	Latencies  map[string]int // country code → typical latency in ms (for sorting)
 }
 

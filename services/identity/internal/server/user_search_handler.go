@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -90,6 +91,10 @@ func (h *HTTPHandler) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.svc.ListUsers(ctx, searchFilter)
 	if err != nil {
+		// The cause used to be swallowed here: a malformed search predicate
+		// (misplaced ESCAPE) answered 500 on every q=... for days with no log
+		// line and no request id to correlate.
+		slog.Error("user search failed", "error", err, "path", r.URL.Path)
 		writeJSONError(w, http.StatusInternalServerError, "failed to search users")
 		return
 	}

@@ -20,11 +20,11 @@ const (
 
 // PasswordDeprecationConfig represents the tenant-wide password deprecation policy.
 type PasswordDeprecationConfig struct {
-	TenantID          uuid.UUID  `json:"tenant_id"`
-	Level             string     `json:"level"`
-	EnforcementDate   *time.Time `json:"enforcement_date,omitempty"`
-	GracePeriodDays   int        `json:"grace_period_days"`
-	UpdatedAt         time.Time  `json:"updated_at"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	Level           string     `json:"level"`
+	EnforcementDate *time.Time `json:"enforcement_date,omitempty"`
+	GracePeriodDays int        `json:"grace_period_days"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // PasswordDeprecationRepository manages password deprecation config in PostgreSQL.

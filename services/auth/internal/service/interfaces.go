@@ -38,6 +38,9 @@ type SessionRepo interface {
 	UpdateJTI(ctx context.Context, sessionID uuid.UUID, jti string, tokenExp time.Time) error
 	// ListActiveJTIForUser returns JTI + token expiry for all active sessions of a user.
 	ListActiveJTIForUser(ctx context.Context, tenantID, userID uuid.UUID) ([]domain.SessionJTI, error)
+	// FindByJTI resolves an access token's jti to its session (#175 R71 Bearer logout).
+	// Returns domain.ErrSessionNotFound when no session carries that jti.
+	FindByJTI(ctx context.Context, jti string) (*domain.Session, error)
 }
 
 // RefreshTokenRepo is the interface for refresh-token persistence.

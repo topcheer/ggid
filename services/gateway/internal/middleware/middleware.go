@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -745,10 +746,31 @@ func (c *JWKSClient) ETag() string {
 	return "\"" + fmt.Sprintf("%x", h) + "\""
 }
 
+// UserInfoPath / UserInfoMethod name the userinfo request shape (the first
+// route the client-audience rule was enabled on, before it became global).
+const (
+	UserInfoPath   = "/api/v1/oauth/userinfo"
+	UserInfoMethod = http.MethodGet
+)
+
 // JWTAuth returns middleware that validates JWT Bearer tokens.
 // If required is true, requests without a valid token get 401.
 // If required is false, requests without a token pass through.
+//
+// Audience rule: when an audience is configured, a token is accepted when its
+// aud contains that audience OR when it is an access token minted by the
+// configured issuer for an OAuth client audience (aud = client_id), see
+// isClientAudienceAccessToken. Access tokens handed to native apps and other
+// OAuth clients carry aud = client_id, and those clients must be able to call
+// their own end-user routes (/api/v1/auth/me, account deletion). Signature
+// (JWKS kid + static fallback), algorithm allow-list, issuer, exp/nbf/iat and
+// every fail-closed branch are unchanged; ID tokens are rejected. Which
+// routes a caller may use is decided separately by RequireAdminScope.
 func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
+	return jwtAuth(jwks, required, issuer, audience)
+}
+
+func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If API key already authenticated the request, skip JWT requirement.
@@ -822,16 +844,17 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			}
 
 			tokenStr := strings.TrimSpace(parts[1])
+			// With a configured audience the parser's own audience validator is
+			// replaced by audienceAcceptable below (configured audience OR a
+			// client-audience access token). Key lookup, alg allow-list, issuer
+			// and exp/nbf/iat validation are unchanged.
 			// Build validation options: jwt/v5 validates exp/nbf/iat by default
-			// when claims are present. We add issuer, audience, and method restrictions.
+			// when claims are present. We add issuer and method restrictions.
 			parseOpts := []jwt.ParserOption{
 				jwt.WithValidMethods(crypto.SupportedAlgs()),
 			}
 			if issuer != "" {
 				parseOpts = append(parseOpts, jwt.WithIssuer(issuer))
-			}
-			if audience != "" {
-				parseOpts = append(parseOpts, jwt.WithAudience(audience))
 			}
 			token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (any, error) {
 				if !crypto.IsSupportedAlg(token.Method.Alg()) {
@@ -857,6 +880,32 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 				// of returning a nil key (which panics in jwt.Parse).
 				return nil, fmt.Errorf("no verification key configured")
 			}, parseOpts...)
+
+			// Audience rule (every route): the token must contain the configured
+			// audience or be a client-audience access token. The parser ran
+			// without jwt.WithAudience, so the check is made here. Outside the
+			// userinfo request the client-audience alternative is for user
+			// access tokens only (isUserAccessToken): a client_credentials token
+			// keeps the stock rule there, as before this rule left userinfo. A
+			// miss is reported as the same error class jwt.WithAudience produces
+			// and flows into the IDENTICAL fail-closed branch below (required ->
+			// 401; otherwise strip Authorization and clear claims/tenant/user
+			// context).
+			if err == nil && token.Valid && audience != "" {
+				if claims, ok := token.Claims.(jwt.MapClaims); ok {
+					// Outside the userinfo request, a token that qualifies only
+					// through the client-audience alternative must be a user
+					// access token (isUserAccessToken). A token that carries the
+					// configured audience is stock-valid whatever its subject.
+					isUserInfoRequest := r.URL.Path == UserInfoPath && r.Method == UserInfoMethod
+					if !audienceAcceptable(claims, audience) ||
+						(!isUserInfoRequest && !hasConfiguredAudience(claims, audience) && !isUserAccessToken(claims)) {
+						err = jwt.ErrTokenInvalidAudience
+					}
+				} else {
+					err = errors.New("invalid token claims")
+				}
+			}
 
 			if err != nil || !token.Valid {
 				// (#R199 V2, sa-172/sa-174 P2) the client response stays
@@ -987,6 +1036,121 @@ func JWTAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// audienceAcceptable is the audience rule of JWTAuth: the stock rule (aud
+// contains the configured audience, hasConfiguredAudience) OR the token is a
+// client-audience access token (isClientAudienceAccessToken). This is what
+// the userinfo request accepted before the rule applied to every route;
+// outside it the client-audience alternative is additionally limited to user
+// access tokens (see the audience check in JWTAuth).
+func audienceAcceptable(claims jwt.MapClaims, audience string) bool {
+	return hasConfiguredAudience(claims, audience) ||
+		isClientAudienceAccessToken(claims, audienceClaim(claims))
+}
+
+// hasConfiguredAudience is the stock jwt.WithAudience comparison: "any token
+// audience equals the configured one" (jwt/v5 verifyAudience with
+// expectAllAud=false). With no configured audience stock JWTAuth performs no
+// aud check at all (pre-existing behaviour, unchanged).
+func hasConfiguredAudience(claims jwt.MapClaims, audience string) bool {
+	if audience == "" {
+		return true
+	}
+	for _, a := range audienceClaim(claims) {
+		if a == audience {
+			return true
+		}
+	}
+	return false
+}
+
+// audienceClaim returns the token's non-empty audience list (RFC 7519
+// §4.1.3: a string or an array of strings). Any other shape yields no
+// audiences, which is fail-closed for the relaxed rule (the stock validator
+// rejects such tokens outright).
+func audienceClaim(claims jwt.MapClaims) []string {
+	var raw []any
+	switch v := claims["aud"].(type) {
+	case string:
+		raw = []any{v}
+	case []string:
+		raw = make([]any, 0, len(v))
+		for _, s := range v {
+			raw = append(raw, s)
+		}
+	case []any:
+		raw = v
+	default:
+		return nil
+	}
+	aud := make([]string, 0, len(raw))
+	for _, e := range raw {
+		if s, ok := e.(string); ok && s != "" {
+			aud = append(aud, s)
+		}
+	}
+	return aud
+}
+
+// isClientAudienceAccessToken reports whether a signature-verified token whose
+// aud does NOT contain the configured audience may still be used as a BEARER
+// token on the gateway's authenticated routes.
+//
+// Our oauth service mints access tokens with iss/sub/aud/iat/exp/jti/
+// tenant_id/scope (issueAccessTokenWithAMR in oauth_service.go,
+// grant_password.go, grant_client_credentials.go, grant_jwt_bearer.go, the
+// RFC 8693 exchange) and for public clients aud IS the client_id - there is
+// no client_id claim to bind against (only the device grant sets one). What
+// tells them apart from ID tokens (issueIDToken):
+//
+//   - every access token carries `jti` (revocation / introspection key);
+//     ID tokens never do;
+//   - ID tokens always carry `nonce` (present even when the RP sent none,
+//     i.e. empty string) and optionally at_hash / c_hash; access tokens
+//     never do.
+//
+// So the token qualifies iff it names an audience, carries `jti`, carries no
+// ID-token marker (nonce / at_hash / c_hash, or a token_use other than
+// "access_token"), and - when it does self-identify a client - that client
+// is among its audiences (the device-grant binding). Outside the userinfo request
+// JWTAuth additionally requires a user subject (isUserAccessToken), which
+// leaves client_credentials tokens to the stock audience rule.
+// isUserAccessToken reports whether a signature-verified access token
+// identifies a user. The oauth service signs client_credentials (M2M) tokens
+// with the same claims as a user's access token except that `sub` is the nil
+// UUID (issueClientAccessToken); those are not user tokens.
+func isUserAccessToken(claims jwt.MapClaims) bool {
+	sub, _ := claims["sub"].(string)
+	return sub != "" && sub != uuid.Nil.String()
+}
+
+func isClientAudienceAccessToken(claims jwt.MapClaims, aud []string) bool {
+	if len(aud) == 0 || hasIDTokenMarker(claims) {
+		return false
+	}
+	if jti, _ := claims["jti"].(string); jti == "" {
+		return false
+	}
+	// Device-grant binding: a token that self-identifies its client must name
+	// that client among its audiences (rule 2a, applied where the claim exists).
+	clientID, _ := claims["client_id"].(string)
+	return clientID == "" || slices.Contains(aud, clientID)
+}
+
+// hasIDTokenMarker reports whether the claims carry a marker that identifies
+// the token as an OIDC ID token - or at least as NOT an access token.
+func hasIDTokenMarker(claims jwt.MapClaims) bool {
+	for _, marker := range []string{"nonce", "at_hash", "c_hash"} {
+		if _, ok := claims[marker]; ok {
+			return true
+		}
+	}
+	if use, exists := claims["token_use"]; exists {
+		s, ok := use.(string)
+		return !ok || s != "access_token"
+	}
+	return false
 }
 
 // JTIFromRequest extracts the JWT ID from the request context.

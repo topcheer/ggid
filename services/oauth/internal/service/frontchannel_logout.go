@@ -10,12 +10,12 @@ import (
 
 // FrontChannelSession tracks an OIDC session for front-channel logout.
 type FrontChannelSession struct {
-	ID                uuid.UUID
-	ClientID          string
-	UserID            string
-	FrontChannelURI   string // client's registered front_channel_logout_uri
-	CreatedAt         time.Time
-	LoggedOut         bool
+	ID              uuid.UUID
+	ClientID        string
+	UserID          string
+	FrontChannelURI string // client's registered front_channel_logout_uri
+	CreatedAt       time.Time
+	LoggedOut       bool
 }
 
 var (

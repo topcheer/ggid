@@ -12,14 +12,14 @@ package middleware
 
 // SchemaRef is either an inline schema or a $ref string.
 type SchemaRef struct {
-	Ref         string             `json:"$ref,omitempty"`
-	Type        string             `json:"type,omitempty"`
-	Format      string             `json:"format,omitempty"`
-	Description string             `json:"description,omitempty"`
+	Ref         string               `json:"$ref,omitempty"`
+	Type        string               `json:"type,omitempty"`
+	Format      string               `json:"format,omitempty"`
+	Description string               `json:"description,omitempty"`
 	Properties  map[string]SchemaRef `json:"properties,omitempty"`
-	Items       *SchemaRef         `json:"items,omitempty"`
-	Required    []string           `json:"required,omitempty"`
-	Example     any                `json:"example,omitempty"`
+	Items       *SchemaRef           `json:"items,omitempty"`
+	Required    []string             `json:"required,omitempty"`
+	Example     any                  `json:"example,omitempty"`
 }
 
 // RequestBody describes the body of a POST/PUT/PATCH request.
@@ -52,12 +52,12 @@ type EnhancedResponse struct {
 // EnhancedOperation extends OpenAPIOperation with request bodies, parameters,
 // and schema-rich responses. Only used for top 50 endpoints that need schemas.
 type EnhancedOperation struct {
-	Tags        []string               `json:"tags"`
-	Summary     string                 `json:"summary"`
-	Description string                 `json:"description,omitempty"`
-	Security    []map[string][]string  `json:"security,omitempty"`
-	Parameters  []Parameter            `json:"parameters,omitempty"`
-	RequestBody *RequestBody           `json:"requestBody,omitempty"`
+	Tags        []string                    `json:"tags"`
+	Summary     string                      `json:"summary"`
+	Description string                      `json:"description,omitempty"`
+	Security    []map[string][]string       `json:"security,omitempty"`
+	Parameters  []Parameter                 `json:"parameters,omitempty"`
+	RequestBody *RequestBody                `json:"requestBody,omitempty"`
 	Responses   map[string]EnhancedResponse `json:"responses"`
 }
 
@@ -72,9 +72,9 @@ func coreSchemas() map[string]SchemaRef {
 		"LoginRequest": {
 			Type: "object",
 			Properties: map[string]SchemaRef{
-				"username":   {Type: "string", Description: "Username or email", Example: "admin"},
-				"password":   {Type: "string", Format: "password", Description: "User password", Example: "secret123"},
-				"tenant_id":  {Type: "string", Format: "uuid", Description: "Tenant UUID (optional if header provided)"},
+				"username":    {Type: "string", Description: "Username or email", Example: "admin"},
+				"password":    {Type: "string", Format: "password", Description: "User password", Example: "secret123"},
+				"tenant_id":   {Type: "string", Format: "uuid", Description: "Tenant UUID (optional if header provided)"},
 				"tenant_slug": {Type: "string", Description: "Tenant slug for tenant resolution"},
 			},
 			Required: []string{"username", "password"},
@@ -82,10 +82,10 @@ func coreSchemas() map[string]SchemaRef {
 		"TokenResponse": {
 			Type: "object",
 			Properties: map[string]SchemaRef{
-				"access_token":      {Type: "string", Description: "JWT access token"},
-				"refresh_token":     {Type: "string", Description: "JWT refresh token"},
-				"token_type":        {Type: "string", Example: "Bearer"},
-				"expires_in":        {Type: "integer", Description: "Access token TTL in seconds", Example: 3600},
+				"access_token":       {Type: "string", Description: "JWT access token"},
+				"refresh_token":      {Type: "string", Description: "JWT refresh token"},
+				"token_type":         {Type: "string", Example: "Bearer"},
+				"expires_in":         {Type: "integer", Description: "Access token TTL in seconds", Example: 3600},
 				"refresh_expires_in": {Type: "integer", Description: "Refresh token TTL in seconds", Example: 86400},
 			},
 			Required: []string{"access_token", "token_type", "expires_in"},
@@ -146,8 +146,8 @@ func coreSchemas() map[string]SchemaRef {
 		"MFAEnrollResponse": {
 			Type: "object",
 			Properties: map[string]SchemaRef{
-				"secret":     {Type: "string", Description: "TOTP shared secret (base32)"},
-				"qr_url":     {Type: "string", Format: "uri", Description: "OTPAuth URL for QR code"},
+				"secret":       {Type: "string", Description: "TOTP shared secret (base32)"},
+				"qr_url":       {Type: "string", Format: "uri", Description: "OTPAuth URL for QR code"},
 				"backup_codes": {Type: "array", Items: &SchemaRef{Type: "string"}},
 			},
 		},
@@ -228,7 +228,7 @@ func coreSchemas() map[string]SchemaRef {
 					Items: &SchemaRef{
 						Type: "object",
 						Properties: map[string]SchemaRef{
-							"value": {Type: "string", Description: "User UUID"},
+							"value":   {Type: "string", Description: "User UUID"},
 							"display": {Type: "string"},
 						},
 					},

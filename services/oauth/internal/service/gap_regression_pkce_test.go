@@ -9,9 +9,9 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"strings"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/ggid/ggid/pkg/crypto"

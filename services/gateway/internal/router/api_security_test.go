@@ -447,14 +447,14 @@ func TestAPISecurity_AuthVariations_AllBlocked(t *testing.T) {
 	path := "/api/v1/users"
 
 	invalidAuthHeaders := []string{
-		"Bearer ",                          // empty
-		"Bearer null",                      // literal null
-		"Bearer undefined",                 // literal undefined
+		"Bearer ",                         // empty
+		"Bearer null",                     // literal null
+		"Bearer undefined",                // literal undefined
 		"Bearer 00000000.000000.00000000", // zeros
 		"Basic dXNlcjpwYXNz",              // basic auth instead of bearer
 		"bearer lowercase.prefix",         // lowercase bearer
 		"Digest username=admin",           // digest auth
-		"",                                 // empty header
+		"",                                // empty header
 	}
 
 	for _, authHeader := range invalidAuthHeaders {

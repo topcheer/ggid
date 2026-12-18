@@ -17,8 +17,8 @@ type IPFilterConfig struct {
 
 // IPFilterStore manages per-tenant IP filter configs.
 type IPFilterStore struct {
-	mu      sync.RWMutex
-	configs map[string]*IPFilterConfig
+	mu       sync.RWMutex
+	configs  map[string]*IPFilterConfig
 	fallback *IPFilterConfig
 }
 

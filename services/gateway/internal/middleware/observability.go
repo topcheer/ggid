@@ -41,12 +41,12 @@ func ObservabilityHandler() http.HandlerFunc {
 				return
 			}
 			writeJSONResp(w, http.StatusOK, map[string]any{
-				"status":       "healthy",
-				"exporter":     "otel-otlp",
-				"collector":    "jaeger",
-				"sampling":     getSampleRate(),
+				"status":        "healthy",
+				"exporter":      "otel-otlp",
+				"collector":     "jaeger",
+				"sampling":      getSampleRate(),
 				"traces_stored": len(traceStore),
-				"w3c_format":   true,
+				"w3c_format":    true,
 			})
 
 		default:

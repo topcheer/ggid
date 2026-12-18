@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -313,6 +314,11 @@ func (c *HTTPIdentityClient) LinkExternalIdentity(ctx context.Context, tenantID,
 	return nil
 }
 
+// ErrIdentityConflict is returned when the identity service answers 409 to a
+// user creation: the username or the address already belongs to an account of
+// the tenant. Its text keeps the status, which the registration path reads.
+var ErrIdentityConflict = errors.New("identity service returned 409")
+
 func (c *HTTPIdentityClient) CreateUserFromSocial(ctx context.Context, tenantID uuid.UUID, username, email, displayName, provider, externalID string, metadata map[string]any) (*UserInfo, error) {
 	// Generate a random password — LDAP users authenticate via LDAP, not local password
 	// Generate a password that satisfies all common password policy requirements
@@ -351,6 +357,9 @@ func (c *HTTPIdentityClient) CreateUserFromSocial(ctx context.Context, tenantID 
 		return nil, fmt.Errorf("identity service unreachable: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return nil, ErrIdentityConflict
+	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("identity service returned %d", resp.StatusCode)
 	}
@@ -394,6 +403,36 @@ func (c *HTTPIdentityClient) ResolveTenantBySlug(ctx context.Context, slug strin
 	}
 	return uuid.Parse(t.TenantID)
 } // validScopeToken reports whether s is a safe single scope token
+// MarkEmailVerified records the user's email as verified through the
+// identity service's admin endpoint for it.
+func (c *HTTPIdentityClient) MarkEmailVerified(ctx context.Context, tenantID, userID uuid.UUID, email string) error {
+	body, _ := json.Marshal(map[string]string{"email": email})
+	u := fmt.Sprintf("%s/api/v1/users/%s/verify-email", c.baseURL, userID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", tenantID.String())
+	// Recording a verified email is an admin operation at the identity
+	// service. This caller has already validated its own token, so it
+	// asserts that authority; the header is covered by the R163 HMAC
+	// payload, as in CreateUserFromSocial.
+	req.Header.Set("X-Scopes", "tenant:admin")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("identity service unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("user not found")
+	}
+	return fmt.Errorf("identity service returned %d", resp.StatusCode)
+}
+
 // (#440 R229): lowercase alphanumerics plus : _ - only. Commas and
 // whitespace would let a crafted role name split into multiple backend
 // scope tokens after the gateway's comma-join.

@@ -64,7 +64,7 @@ func (u *webAuthnUser) WebAuthnCredentials() []webauthn.Credential { return u.cr
 // The ticket is exchanged at the OAuth token endpoint for a JWT.
 // This is the standard pattern for all passwordless flows (passkey, SMS OTP, email OTP).
 // Ticket format: opaque string stored in Redis with key auth_ticket:{ticket}.
-// Value: {tenant_id, user_id, scopes}. TTL: 30 seconds (single-use).
+// Value: {tenant_id, user_id, scopes}. TTL: service.AuthTicketTTL (single-use).
 type AuthTicketIssuer func(ctx context.Context, tenantID, userID uuid.UUID, scopes []string) (string, error)
 
 // SessionBackend abstracts session storage (memory or Redis).
@@ -192,7 +192,15 @@ type Handler struct {
 	ticketIssuer   AuthTicketIssuer // Creates auth ticket after passkey verification
 	sessionBackend SessionBackend   // Redis-backed session persistence
 	aaguidGate     AAGUIDGate       // (#383 R188 dead-hook audit, wired R189) allowlist enforcement
+	accountChecker AccountChecker   // refuses the sign-in of an account that may not sign in
 }
+
+// AccountChecker reports whether the account that owns a passkey may sign in
+// with it now: a nil error says it may, any error refuses the sign-in. A
+// passkey lives in its own table and outlives the account it was made for, so
+// a deleted account that still had one signed in again - a thing its password
+// could no longer do. The server wires the password login's own rule here.
+type AccountChecker func(ctx context.Context, tenantID, userID uuid.UUID) error
 
 // AAGUIDGate (#383 R188 sa-134 dead-hook audit, wired R189): enforces the
 // WebAuthn authenticator allowlist at registration finish. The admin allowlist
@@ -231,6 +239,30 @@ func (h *Handler) aaguidApproved(ctx context.Context, credential *webauthn.Crede
 	}
 	return h.aaguidGate.IsApproved(ctx, credentialAAGUID(credential.Authenticator.AAGUID))
 }
+
+// ApplyRPConfig updates the Relying Party ID, display name and allowed origins
+// on an already-constructed handler. The auth server builds this handler before
+// the DB pool is injected, so the admin-managed `webauthn_config` row is applied
+// once the pool arrives (server.Handler.SetPool). Call before serving traffic;
+// empty values keep the current setting.
+func (h *Handler) ApplyRPConfig(rpID, rpName string, origins []string) {
+	if rpID != "" {
+		h.wbn.Config.RPID = rpID
+	}
+	if rpName != "" {
+		h.wbn.Config.RPDisplayName = rpName
+	}
+	if len(origins) > 0 {
+		h.wbn.Config.RPOrigins = origins
+		h.origins = origins
+	}
+}
+
+// RPID returns the effective Relying Party ID.
+func (h *Handler) RPID() string { return h.wbn.Config.RPID }
+
+// RPOrigins returns the origins accepted for WebAuthn ceremonies.
+func (h *Handler) RPOrigins() []string { return h.wbn.Config.RPOrigins }
 
 // HandlerOption configures a Handler at construction time.
 type HandlerOption func(*handlerConfig)
@@ -327,6 +359,12 @@ func (h *Handler) SetCredentialStore(store CredentialStore) {
 // Used when Redis is wired after handler creation.
 func (h *Handler) SetTicketIssuer(fn AuthTicketIssuer) {
 	h.ticketIssuer = fn
+}
+
+// SetAccountChecker allows late injection of the account rule.
+// Without one nothing is asked: the assertion alone signs the account in.
+func (h *Handler) SetAccountChecker(fn AccountChecker) {
+	h.accountChecker = fn
 }
 
 // generateCredentialName derives a human-readable credential name from the
@@ -531,9 +569,12 @@ func classifyError(err error) (code, message string) {
 	}
 }
 
-// writeClassifiedError writes a structured WebAuthn error response.
+// writeClassifiedError writes a structured WebAuthn error response. The raw
+// library error is logged server-side: clients only see the classified code,
+// which hid root causes such as an origin/RP-ID mismatch (SECURITY_ERROR).
 func writeClassifiedError(w http.ResponseWriter, status int, err error) {
 	code, msg := classifyError(err)
+	slog.Warn("webauthn ceremony failed", "code", code, "status", status, "err", err)
 	writeJSON(w, status, map[string]string{
 		"error":      msg,
 		"error_code": code,
@@ -988,6 +1029,19 @@ func (h *Handler) finishAuthentication(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeClassifiedError(w, http.StatusUnauthorized, fmt.Errorf("verify assertion: %w", err))
 		return
+	}
+
+	// The assertion is proven, so this is the account's own passkey. Now ask
+	// whether the account itself may sign in - after the proof, so the answer
+	// tells nothing to anyone who does not hold the passkey. It is asked before
+	// the counter is advanced and before a ticket exists: a refused sign-in
+	// leaves no trace and gives nothing.
+	if h.accountChecker != nil {
+		if chkErr := h.accountChecker(ctx, tenantID, user.id); chkErr != nil {
+			slog.Warn("webauthn: passkey sign-in refused, the account may not sign in", "user_id", user.id, "error", chkErr)
+			writeError(w, http.StatusUnauthorized, "authentication failed")
+			return
+		}
 	}
 
 	// WA-2: Clone detection — signCount monotonicity, enforced ATOMICALLY

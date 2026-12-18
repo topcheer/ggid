@@ -83,6 +83,7 @@ func TestBuildHealthChecker_NormalPrefix(t *testing.T) {
 func TestServeHTTP_MetricsPath(t *testing.T) {
 	gw := testGatewayNoJWKS(t)
 	req := httptest.NewRequest("GET", "/metrics", nil)
+	req.RemoteAddr = "10.42.0.5:54321" // in-cluster scraper; public peers get 404
 	w := httptest.NewRecorder()
 	gw.ServeHTTP(w, req)
 	// Metrics endpoint returns 200 or 405

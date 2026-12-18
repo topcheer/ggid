@@ -102,25 +102,25 @@ func TestScanUser_Success(t *testing.T) {
 	addr, _ := netip.ParseAddr(lastLoginIP)
 
 	s := mockScanner{vals: []any{
-		userID,                 // id
-		tenantID,               // tenant_id
-		"testuser",             // username
-		"test@example.com",     // email
-		"+1234567890",          // phone
-		"active",               // status (string)
-		true,                   // email_verified
-		false,                  // phone_verified
-		primaryEmailID,        // primary_email_id (value, not pointer)
-		"Test User",            // display_name
-		"https://avatar.url",   // avatar_url
-		"en_US",                // locale
-		"UTC",                  // timezone
-		&lastLoginAt,          // last_login_at
-		&lastLoginIP,          // last_login_ip
-		"passwordhash",        // password_hash
-		now,                   // created_at
-		now,                    // updated_at
-		&deletedAt,             // deleted_at
+		userID,               // id
+		tenantID,             // tenant_id
+		"testuser",           // username
+		"test@example.com",   // email
+		"+1234567890",        // phone
+		"active",             // status (string)
+		true,                 // email_verified
+		false,                // phone_verified
+		primaryEmailID,       // primary_email_id (value, not pointer)
+		"Test User",          // display_name
+		"https://avatar.url", // avatar_url
+		"en_US",              // locale
+		"UTC",                // timezone
+		&lastLoginAt,         // last_login_at
+		&lastLoginIP,         // last_login_ip
+		"passwordhash",       // password_hash
+		now,                  // created_at
+		now,                  // updated_at
+		&deletedAt,           // deleted_at
 	}}
 
 	user, err := scanUser(s)
@@ -203,25 +203,25 @@ func TestScanUser_WithNullValues(t *testing.T) {
 	now := time.Now()
 
 	s := mockScanner{vals: []any{
-		userID,            // id
-		tenantID,          // tenant_id
-		"testuser",        // username
+		userID,             // id
+		tenantID,           // tenant_id
+		"testuser",         // username
 		"test@example.com", // email
-		sql.NullString{},  // phone (NULL)
-		"active",          // status (string)
-		false,             // email_verified
-		false,             // phone_verified
-		(*uuid.UUID)(nil), // primary_email_id (NULL)
-		sql.NullString{},  // display_name (NULL)
-		sql.NullString{},  // avatar_url (NULL)
-		sql.NullString{},  // locale (NULL)
-		sql.NullString{},  // timezone (NULL)
-		(*time.Time)(nil), // last_login_at (NULL)
-		(*string)(nil),    // last_login_ip (NULL)
-		"hash",            // password_hash
-		now,               // created_at
-		now,               // updated_at
-		(*time.Time)(nil), // deleted_at (NULL)
+		sql.NullString{},   // phone (NULL)
+		"active",           // status (string)
+		false,              // email_verified
+		false,              // phone_verified
+		(*uuid.UUID)(nil),  // primary_email_id (NULL)
+		sql.NullString{},   // display_name (NULL)
+		sql.NullString{},   // avatar_url (NULL)
+		sql.NullString{},   // locale (NULL)
+		sql.NullString{},   // timezone (NULL)
+		(*time.Time)(nil),  // last_login_at (NULL)
+		(*string)(nil),     // last_login_ip (NULL)
+		"hash",             // password_hash
+		now,                // created_at
+		now,                // updated_at
+		(*time.Time)(nil),  // deleted_at (NULL)
 	}}
 
 	user, err := scanUser(s)
@@ -398,12 +398,12 @@ func TestScanExternalIdentity_Success(t *testing.T) {
 	metaJSON, _ := json.Marshal(metadata)
 
 	s := mockScanner{vals: []any{
-		id,                  // id
-		userID,              // user_id
-		"google",            // provider
-		"google-user-123",   // external_id
-		metaJSON,            // metadata (JSON as []byte)
-		now,                 // linked_at
+		id,                // id
+		userID,            // user_id
+		"google",          // provider
+		"google-user-123", // external_id
+		metaJSON,          // metadata (JSON as []byte)
+		now,               // linked_at
 	}}
 
 	ei, err := scanExternalIdentity(s)
@@ -475,12 +475,12 @@ func TestScanExternalIdentity_WithNullMetadata(t *testing.T) {
 	now := time.Now()
 
 	s := mockScanner{vals: []any{
-		id,                // id
-		userID,            // user_id
-		"azure",           // provider
-		"azure-user-789",  // external_id
-		nil,               // metadata (NULL)
-		now,               // linked_at
+		id,               // id
+		userID,           // user_id
+		"azure",          // provider
+		"azure-user-789", // external_id
+		nil,              // metadata (NULL)
+		now,              // linked_at
 	}}
 
 	ei, err := scanExternalIdentity(s)
@@ -515,12 +515,12 @@ func TestScanExternalIdentity_InvalidJSON(t *testing.T) {
 	now := time.Now()
 
 	s := mockScanner{vals: []any{
-		id,               // id
-		userID,           // user_id
-		"test",           // provider
-		"test-id",        // external_id
-		[]byte("{bad}"),  // metadata (invalid JSON)
-		now,              // linked_at
+		id,              // id
+		userID,          // user_id
+		"test",          // provider
+		"test-id",       // external_id
+		[]byte("{bad}"), // metadata (invalid JSON)
+		now,             // linked_at
 	}}
 
 	ei, err := scanExternalIdentity(s)

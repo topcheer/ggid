@@ -17,13 +17,13 @@ import (
 
 // GraphQL complexity limits.
 const (
-	MaxQueryDepth     = 10
+	MaxQueryDepth      = 10
 	MaxQueryComplexity = 1000
 )
 
 // fieldCosts assigns complexity costs per field.
 var fieldCosts = map[string]int{
-	"users":      10,
+	"users":       10,
 	"groups":      5,
 	"roles":       5,
 	"sessions":    3,

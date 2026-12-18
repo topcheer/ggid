@@ -35,22 +35,23 @@ var keyboardRows = []string{
 
 // StrengthResult holds the estimated password strength.
 type StrengthResult struct {
-	Score       int      `json:"score"`        // 0-4
-	CrackTime   string   `json:"crack_time"`   // human-readable
+	Score        int      `json:"score"`      // 0-4
+	CrackTime    string   `json:"crack_time"` // human-readable
 	CrackSeconds float64  `json:"crack_seconds"`
-	Guesses     float64  `json:"guesses"`      // estimated guess count
-	Patterns    []string `json:"patterns"`     // detected patterns
-	Suggestions []string `json:"suggestions"`
-	Warning     string   `json:"warning"`
+	Guesses      float64  `json:"guesses"`  // estimated guess count
+	Patterns     []string `json:"patterns"` // detected patterns
+	Suggestions  []string `json:"suggestions"`
+	Warning      string   `json:"warning"`
 }
 
 // EstimateStrength analyzes a password and returns a strength estimate.
 // The scoring is:
-//   0 = extremely weak (instant crack)
-//   1 = weak (seconds to minutes)
-//   2 = fair (hours to days)
-//   3 = strong (months to years)
-//   4 = very strong (centuries+)
+//
+//	0 = extremely weak (instant crack)
+//	1 = weak (seconds to minutes)
+//	2 = fair (hours to days)
+//	3 = strong (months to years)
+//	4 = very strong (centuries+)
 func EstimateStrength(password string) StrengthResult {
 	if len(password) == 0 {
 		return StrengthResult{
@@ -214,7 +215,7 @@ func EstimateStrength(password string) StrengthResult {
 }
 
 var (
-	reDate   = regexp.MustCompile(`(19|20)\d{2}`)     // 2024, 1999
+	reDate = regexp.MustCompile(`(19|20)\d{2}`) // 2024, 1999
 )
 
 // hasRepeats checks for 3+ consecutive repeated characters.
@@ -281,15 +282,15 @@ func calcCharsetSize(password string) int {
 // scoreFromCrackTime converts crack time (seconds) to a 0-4 score.
 func scoreFromCrackTime(seconds float64) int {
 	switch {
-	case seconds < 1:           // instant
+	case seconds < 1: // instant
 		return 0
-	case seconds < 600:         // < 10 minutes
+	case seconds < 600: // < 10 minutes
 		return 1
-	case seconds < 86400:       // < 1 day
+	case seconds < 86400: // < 1 day
 		return 2
-	case seconds < 86400*365:   // < 1 year
+	case seconds < 86400*365: // < 1 year
 		return 3
-	default:                    // > 1 year
+	default: // > 1 year
 		return 4
 	}
 }

@@ -1,9 +1,9 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"context"
 	"sync/atomic"
 	"testing"
 	"time"

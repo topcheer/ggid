@@ -93,6 +93,28 @@ func (c *Checker) ReadyHandler() http.HandlerFunc {
 	}
 }
 
+// SummaryHandler returns a readiness probe that reports ONLY the aggregate
+// status ("healthy"/"unhealthy") under the same status code ReadyHandler
+// would use. SECURITY (external pentest 2026-12 S2-6): the full readiness and
+// deep bodies enumerate every backend the gateway proxies to, which is an
+// internal inventory leak when served to the public internet. kubelet and
+// external load balancers only need the status code, so the summarised body
+// keeps probes working while withholding the per-service detail.
+func (c *Checker) SummaryHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status := c.CheckAll(r.Context())
+		code := http.StatusOK
+		state := "healthy"
+		if status.Unhealthy > 0 {
+			code = http.StatusServiceUnavailable
+			state = "unhealthy"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": state})
+	}
+}
+
 // DeepHandler returns a deep health check that pings ALL backends with a
 // configurable timeout (default 5s). Returns 503 if any backend is down.
 // Unlike ReadyHandler, this includes per-service latency and error detail.

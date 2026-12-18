@@ -19,10 +19,10 @@ func TestDynamicClientRegister_Success(t *testing.T) {
 
 	req := &DynamicRegistrationRequest{
 		ClientName:    "My Dynamic App",
-		RedirectURIs: []string{"https://app.example.com/callback"},
-		GrantTypes:   []string{"authorization_code", "refresh_token"},
+		RedirectURIs:  []string{"https://app.example.com/callback"},
+		GrantTypes:    []string{"authorization_code", "refresh_token"},
 		ResponseTypes: []string{"code"},
-		Scope:        "openid profile email",
+		Scope:         "openid profile email",
 	}
 
 	resp, err := svc.DynamicClientRegister(ctx, req)

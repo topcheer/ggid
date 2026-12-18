@@ -222,6 +222,8 @@ const hostedRegisterHTML = `<!DOCTYPE html>
 <div class="footer">Already have an account? <a href="/login">Sign in</a></div>
 </div><script>
 const T="__TENANT_ID__";
+// NEXT is the same-origin /oauth/authorize request to resume after sign-up (server-validated).
+const NEXT=__NEXT__;
 function showErr(m){const e=document.getElementById("err");e.textContent=m;e.style.display="block";setTimeout(()=>e.style.display="none",5000)}
 function showOk(m){const e=document.getElementById("ok");e.textContent=m;e.style.display="block"}
 async function doRegister(){
@@ -232,8 +234,8 @@ async function doRegister(){
     const r=await fetch("/api/v1/auth/register",{method:"POST",headers:{"Content-Type":"application/json","X-Tenant-ID":T},body:JSON.stringify({username:u,email:e,password:p,name:n})});
     const d=await r.json();
     if(!r.ok){showErr(d.error||"Registration failed");return}
-    showOk("Account created! Redirecting to login...");
-    setTimeout(()=>window.location.href="/login",1500);
+    showOk("Account created! Redirecting...");
+    setTimeout(()=>{window.location.href=NEXT||"/login"},1500);
   }catch(err){showErr("Network error")}
   finally{btn.disabled=false;btn.textContent="Create Account"}
 }
@@ -330,6 +332,8 @@ const hostedDeviceApproveHTML = `<!DOCTYPE html>
     .code-input{text-align:center;font-size:28px;letter-spacing:4px;font-weight:700;text-transform:uppercase}
     .hint{background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;padding:8px 12px;border-radius:8px;font-size:12px;margin-top:16px;text-align:center}
     .mfa{display:none}
+    .btn-ghost{background:#fff;color:#374151;border:1px solid #d1d5db}
+    .btn-ghost:disabled{opacity:.5;cursor:not-allowed}
   </style>
 </head>
 <body>
@@ -372,6 +376,8 @@ const hostedDeviceApproveHTML = `<!DOCTYPE html>
       <input type="text" id="user-code" class="code-input" placeholder="XXXX-XXXX" maxlength="9" onkeyup="if(event.keyCode===13)doApprove()">
     </div>
     <button class="btn btn-primary" id="approve-btn" onclick="doApprove()">Authorize Device</button>
+    <div style="height:8px"></div>
+    <button class="btn btn-ghost" id="deny-btn" onclick="doDeny()">Deny</button>
   </div>
 </div>
 
@@ -381,6 +387,9 @@ const params=new URLSearchParams(location.search);
 
 function showErr(m){const e=document.getElementById("err");e.textContent=m;e.style.display="block";setTimeout(()=>e.style.display="none",5000)}
 function showOk(m){const e=document.getElementById("ok");e.textContent=m;e.style.display="block"}
+
+// The access token of the sign-in below; the approve and deny calls carry it.
+let token="";
 
 // Pre-fill code from URL param (verification_uri_complete)
 if(params.get("user_code")){
@@ -410,8 +419,6 @@ async function doLogin(){
       showErr("MFA required — use the admin console to log in.");
       return;
     }
-    // Store user identity for device approval
-    window._userId=d.user_id;
     token=d.access_token;
     localStorage.setItem("ggid_access_token",d.access_token);
     showApproveForm();
@@ -431,25 +438,52 @@ async function doMfa(){
   }catch(e){showErr("Network error")}
 }
 
-async function doApprove(){
-  const code=document.getElementById("user-code").value.trim();
+// The approve and deny calls identify the user with the access token of the
+// sign-in above; the gateway derives X-User-ID from it. This page used to
+// name a user in a header and send no token at all, so the gateway answered
+// 401 and no code could ever be approved here.
+function messageOf(d,fallback){
+  const e=d&&d.error;
+  if(typeof e==="string")return e;
+  if(e&&e.message)return e.message;
+  return (d&&d.detail)||fallback;
+}
+
+async function decide(action){
+  const code=document.getElementById("user-code").value.trim().toUpperCase();
   if(!code){showErr("Please enter the device code");return}
-  const btn=document.getElementById("approve-btn");
-  btn.disabled=true;btn.textContent="Authorizing...";
+  if(!token){showErr("Sign in first");return}
+  const approve=action==="approve";
+  const btn=document.getElementById(approve?"approve-btn":"deny-btn");
+  const label=btn.textContent;
+  btn.disabled=true;btn.textContent="Working...";
   try{
-    var userId=window._userId||"";
-    const r=await fetch("/api/v1/oauth/device/approve",{
-      method:"POST",
-      headers:{"Content-Type":"application/x-www-form-urlencoded","X-Tenant-ID":T,"X-User-ID":userId},
-      body:"user_code="+encodeURIComponent(code)+"&user_id="+encodeURIComponent(userId)
-    });
+    let r;
+    if(approve){
+      r=await fetch("/api/v1/oauth/device/approve",{
+        method:"POST",
+        headers:{"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token,"X-Tenant-ID":T},
+        body:"user_code="+encodeURIComponent(code)
+      });
+    }else{
+      r=await fetch("/api/v1/oauth/device/verify",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,"X-Tenant-ID":T},
+        body:JSON.stringify({user_code:code,action:"deny"})
+      });
+    }
     const d=await r.json();
-    if(!r.ok){showErr(d.error||d.detail||"Approval failed");return}
-    showOk("Device authorized! You can close this page.");
+    if(!r.ok){showErr(messageOf(d,approve?"Approval failed":"Deny failed"));return}
+    // The token has done its job; do not leave it in storage.
+    localStorage.removeItem("ggid_access_token");token="";
+    showOk(approve?"Device authorized! You can close this page.":"Device request denied. You can close this page.");
     document.getElementById("approve-form").style.display="none";
   }catch(e){showErr("Network error")}
-  finally{btn.disabled=false;btn.textContent="Authorize Device"}
+  finally{btn.disabled=false;btn.textContent=label}
 }
+
+function doApprove(){return decide("approve")}
+function doDeny(){return decide("deny")}
 </script>
 </body>
 </html>`

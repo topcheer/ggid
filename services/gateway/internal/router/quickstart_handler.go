@@ -223,14 +223,14 @@ func (gw *Gateway) bootstrapDBState(ctx context.Context) (tenantCount, grantedAd
 
 	conn, err := pgx.Connect(ctx, dbURL)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: %v", errBootstrapDBUnreachable, err)
+		return 0, 0, fmt.Errorf("%w: %w", errBootstrapDBUnreachable, err)
 	}
 	defer conn.Close(ctx)
 	if err := conn.QueryRow(ctx,
 		`SELECT (SELECT count(*) FROM tenants),
 		        (SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
 		          WHERE r.key IN ('platform:admin','tenant:admin'))`).Scan(&tenantCount, &grantedAdmins); err != nil {
-		return 0, 0, fmt.Errorf("%w: %v", errBootstrapDBUnreadable, err)
+		return 0, 0, fmt.Errorf("%w: %w", errBootstrapDBUnreadable, err)
 	}
 	return tenantCount, grantedAdmins, nil
 }

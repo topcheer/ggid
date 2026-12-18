@@ -12,14 +12,14 @@ import (
 // EnhancedMetrics holds optimized Prometheus metrics with per-API histograms.
 type EnhancedMetrics struct {
 	requestDuration *prometheus.HistogramVec
-	requestSize    *prometheus.HistogramVec
-	responseSize   *prometheus.HistogramVec
-	runtimeMetrics *RuntimeCollector
+	requestSize     *prometheus.HistogramVec
+	responseSize    *prometheus.HistogramVec
+	runtimeMetrics  *RuntimeCollector
 }
 
 // RuntimeCollector collects Go runtime metrics.
 type RuntimeCollector struct {
-	goroutines prometheus.GaugeFunc
+	goroutines  prometheus.GaugeFunc
 	memoryAlloc prometheus.GaugeFunc
 	gcDuration  prometheus.GaugeFunc
 	numGC       prometheus.CounterFunc
@@ -108,8 +108,8 @@ func init() {
 		}),
 		// Go version info
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "ggid_go_info",
-			Help: "Go version info (value=1)",
+			Name:        "ggid_go_info",
+			Help:        "Go version info (value=1)",
 			ConstLabels: prometheus.Labels{"version": runtime.Version()},
 		}, func() float64 { return 1 }),
 	)

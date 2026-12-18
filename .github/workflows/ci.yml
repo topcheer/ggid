@@ -34,11 +34,12 @@ jobs:
         run: go vet ./...
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        # golangci-lint v2 needs golangci-lint-action v7 or newer (v6 rejects it
+        # whatever the install mode). Default install-mode = release binary.
+        uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
           args: --timeout=5m
-          install-mode: goinstall
 
   mod-tidy:
     name: Go Mod Tidy Check

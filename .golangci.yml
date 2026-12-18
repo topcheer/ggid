@@ -18,11 +18,14 @@ linters:
       check-type-assertions: false
       check-blank: false
   exclusions:
-    dirs:
-      - examples
-      - test
-      - console/node_modules
-      - scripts
+    # Directories that are not part of the shipped code. `paths` entries are
+    # regular expressions matched against the file path, so each entry is
+    # anchored to a whole directory name (`test` must not match `_test.go`).
+    paths:
+      - (^|/)examples(/|$)
+      - (^|/)test(/|$)
+      - console/node_modules/
+      - (^|/)scripts(/|$)
     rules:
       # Exclude node_modules
       - path: console/node_modules/

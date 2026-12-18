@@ -39,7 +39,11 @@ func FromEnv() *Config {
 			StreamName: getEnv("NATS_STREAM", "AUDIT"),
 			Subject:    getEnv("NATS_SUBJECT", "audit.events"),
 			Consumer:   getEnv("NATS_CONSUMER", "audit-db-writer"),
-			MaxDeliver: getEnvInt("NATS_MAX_DELIVER", 3),
+			// Five deliveries with the consumer's growing delay (2s, 10s, 50s,
+			// 250s) span about five minutes: a short database blip costs attempts,
+			// not events. After the last one the event is kept in
+			// audit_dead_letters.
+			MaxDeliver: getEnvInt("NATS_MAX_DELIVER", 5),
 			BatchSize:  getEnvInt("NATS_BATCH_SIZE", 10),
 		},
 	}

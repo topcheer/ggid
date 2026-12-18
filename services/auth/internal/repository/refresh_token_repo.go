@@ -2,8 +2,8 @@ package repository
 
 import (
 	"context"
-	stderrors "errors"
 	"database/sql"
+	stderrors "errors"
 	"log/slog"
 
 	"github.com/ggid/ggid/pkg/rls"

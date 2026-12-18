@@ -36,10 +36,10 @@ func TestPluginRepo_NilPool(t *testing.T) {
 
 func TestPluginRecord_Defaults(t *testing.T) {
 	p := &PluginRecord{
-		Name: "rate-limiter",
-		Hooks: []string{"on_request"},
+		Name:        "rate-limiter",
+		Hooks:       []string{"on_request"},
 		MaxMemoryMB: 8,
-		TimeoutMs: 50,
+		TimeoutMs:   50,
 	}
 	if p.Name != "rate-limiter" {
 		t.Error("name mismatch")

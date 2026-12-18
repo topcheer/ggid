@@ -8,10 +8,10 @@ import (
 
 // HealthCheckConfig configures the backend health check middleware.
 type HealthCheckConfig struct {
-	Interval        time.Duration // probe interval (default 10s)
-	Timeout         time.Duration // probe timeout (default 2s)
-	FailureThreshold int          // consecutive failures to mark unhealthy (default 3)
-	SuccessThreshold int          // consecutive successes to mark healthy (default 2)
+	Interval         time.Duration // probe interval (default 10s)
+	Timeout          time.Duration // probe timeout (default 2s)
+	FailureThreshold int           // consecutive failures to mark unhealthy (default 3)
+	SuccessThreshold int           // consecutive successes to mark healthy (default 2)
 }
 
 // DefaultHealthCheckConfig returns sensible defaults.
@@ -26,11 +26,11 @@ func DefaultHealthCheckConfig() *HealthCheckConfig {
 
 // BackendHealth tracks the health state of a single backend.
 type BackendHealth struct {
-	Healthy           bool
-	ConsecutiveFails  int
-	ConsecutiveOKs    int
-	LastChecked       time.Time
-	LastError         string
+	Healthy          bool
+	ConsecutiveFails int
+	ConsecutiveOKs   int
+	LastChecked      time.Time
+	LastError        string
 }
 
 // HealthChecker tracks per-backend health via probing.

@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ggid/ggid/pkg/crypto"
+	"github.com/ggid/ggid/pkg/email"
 	"github.com/ggid/ggid/pkg/pii"
 	"github.com/ggid/ggid/pkg/tenant"
 	"github.com/ggid/ggid/services/identity/internal/domain"
@@ -90,7 +93,38 @@ func tenantBrandingStoreLen() int {
 // permissions → OAuth client → email verification token.
 // All DB writes are best-effort with ON CONFLICT DO NOTHING to be
 // idempotent — duplicate requests won't corrupt data.
+// SelfRegisterEnabledEnv is the env var that opts the anonymous B2B
+// self-registration route in. Default OFF (#MEDIUM-2): the route used to
+// be reachable by anyone on the internet and minted a fully enabled admin
+// credential for the new tenant - a free tenant-farming primitive (resource
+// exhaustion, slug squatting, phishing domain onboarding).
+const SelfRegisterEnabledEnv = "IDENTITY_SELF_REGISTER_ENABLED"
+
+// selfRegisterEnabled reads SelfRegisterEnabledEnv (default false). Only
+// explicit truthy values enable the route.
+func selfRegisterEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(SelfRegisterEnabledEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// handleSelfRegister handles B2B tenant self-registration.
+// POST /api/v1/identity/tenants/self-register
+//
+// Disabled unless IDENTITY_SELF_REGISTER_ENABLED is truthy (default off);
+// when disabled the route answers 404 with a generic body so its existence
+// is not disclosed. When enabled, both password credentials of the new
+// admin user are created DISABLED and only flipped on when the email
+// verification token is consumed (see IdentityService.VerifyEmail).
 func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request) {
+	if !selfRegisterEnabled() {
+		// Same shape as the mux's own 404 ("404 page not found") so the
+		// disabled route is indistinguishable from a non-existent one.
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -154,7 +188,11 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 	// breaking every B2B self-registration with a swallowed error and an
 	// orphan tenant.
 	adminUsername := deriveUsernameFromEmail(req.Admin.Email)
-	user, err := h.svc.CreateUser(ctx, &domain.CreateUserInput{
+	// (#MEDIUM-2) RegisterUser = CreateUser + email verification token; the
+	// plaintext token is mailed to the admin (never returned in the body),
+	// and no password login is possible until it is consumed.
+	var verificationToken string
+	user, verificationToken, err := h.svc.RegisterUser(ctx, &domain.CreateUserInput{
 		TenantID:    tenantID,
 		Username:    adminUsername,
 		Email:       req.Admin.Email,
@@ -179,10 +217,29 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// 2b. (#MEDIUM-2) disable the username-keyed credential CreateUser just
+	// made (CreateUser inserts it enabled) BEFORE any further tenant wiring,
+	// so there is no window in which a not-yet-verified admin can log in.
+	// Gated rows are tagged in credentials.metadata so VerifyEmail revives
+	// exactly these and never an admin-disabled credential.
+	// The email-keyed credential in step 3 is inserted disabled outright.
+	if _, err := pool.Exec(ctx,
+		`UPDATE credentials
+		 SET enabled = FALSE, updated_at = NOW(),
+		     metadata = COALESCE(metadata, '{}'::jsonb) || '{"email_verification_gated": true}'::jsonb
+		 WHERE tenant_id = $1 AND user_id = $2 AND type = 'password'`,
+		tenantID, user.ID); err != nil {
+		slog.Error("B2B register: disable admin credential failed - compensating tenant", "error", err, "tenant", tenantIDStr)
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusInternalServerError, "failed to store admin credential; please retry")
+		return
+	}
+
 	// 3. Insert email-keyed credential (username-keyed one comes from
 	// CreateUser). (#365) both failure modes used to be swallowed into a
 	// 201; hash failure is now fatal (the admin asked for a password we
 	// cannot store), Exec error propagates.
+	// (#MEDIUM-2) inserted DISABLED - see 2b.
 	hash, err := crypto.HashPassword(req.Admin.Password)
 	if err != nil {
 		slog.Error("B2B register: hash password failed", "error", err)
@@ -193,8 +250,8 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, enabled)
-		 VALUES ($1, $2, 'password', $3, $4, true)
+		`INSERT INTO credentials (tenant_id, user_id, type, identifier, secret, metadata, enabled)
+		 VALUES ($1, $2, 'password', $3, $4, '{"email_verification_gated": true}'::jsonb, false)
 		 ON CONFLICT DO NOTHING`,
 		tenantID, user.ID, req.Admin.Email, hash); err != nil {
 		slog.Error("B2B register: credential insert failed", "error", err, "tenant", tenantIDStr)
@@ -243,6 +300,32 @@ func (h *HTTPHandler) handleSelfRegister(w http.ResponseWriter, r *http.Request)
 		uuid.New(), tenantID, clientID); err != nil {
 		slog.Error("B2B register: oauth client seed failed (tenant usable but console client missing - reseed via admin)", "error", err, "tenant", tenantIDStr)
 		writeJSONError(w, http.StatusInternalServerError, "tenant created but console client seeding failed - contact administrator")
+		return
+	}
+
+	// 5b. (#MEDIUM-2) deliver the verification token. Without a mailer the
+	// admin could never verify, so the registration is refused (and the
+	// tenant compensated) instead of leaving an unusable, locked tenant.
+	if h.emailSender == nil {
+		slog.Error("B2B register: no email sender configured - compensating tenant", "tenant", tenantIDStr)
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusServiceUnavailable, "self-registration is not configured")
+		return
+	}
+	verifyURL := os.Getenv("IDENTITY_VERIFY_URL")
+	if verifyURL == "" {
+		verifyURL = "https://ggid.dev/verify-email"
+	}
+	if err := h.emailSender.Send(ctx, &email.Message{
+		From:     os.Getenv("IDENTITY_EMAIL_FROM"),
+		To:       []string{req.Admin.Email},
+		Subject:  "Verify your email",
+		TextBody: "Welcome to " + req.OrgName + ".\n\nVerify your email to activate your administrator account:\n\n" + verifyURL + "?token=" + verificationToken + "\n\nThe link expires in 24 hours. Until verified, password login is disabled.",
+		HTMLBody: "<p>Welcome to " + html.EscapeString(req.OrgName) + ".</p><p>Verify your email to activate your administrator account:</p><p><a href=\"" + html.EscapeString(verifyURL) + "?token=" + verificationToken + "\">Verify email</a></p><p>The link expires in 24 hours. Until verified, password login is disabled.</p>",
+	}); err != nil {
+		slog.Error("B2B register: send verification email failed - compensating tenant", "error", err, "tenant", tenantIDStr)
+		compensateTenant(ctx, pool, tenantID, tenantIDStr)
+		writeJSONError(w, http.StatusBadGateway, "failed to send verification email; please retry")
 		return
 	}
 

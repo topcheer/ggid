@@ -10,10 +10,10 @@ import (
 // The score is based on success rate, average latency, and error rate.
 // Higher score = healthier backend. Range: 0.0 to 100.0.
 type HealthScore struct {
-	mu              sync.RWMutex
-	backends        map[string]*backendHealth
-	successWindow   time.Duration
-	decayFactor     float64
+	mu            sync.RWMutex
+	backends      map[string]*backendHealth
+	successWindow time.Duration
+	decayFactor   float64
 }
 
 type backendHealth struct {

@@ -65,6 +65,15 @@ func (c *OAuthClient) GetAuthMethods() []string {
 	return c.AuthMethods
 }
 
+// validAuthMethods is the closed set a tenant admin may put in OAuthClient.AuthMethods.
+// It mirrors the tabs the hosted login page knows how to render (login_page.go).
+var validAuthMethods = map[string]bool{
+	"password": true, "passkey": true, "sms_otp": true, "email_otp": true,
+}
+
+// IsValidAuthMethod reports whether m is a recognised client auth method.
+func IsValidAuthMethod(m string) bool { return validAuthMethods[m] }
+
 // FAPI2_0 returns true if the client is configured for FAPI 2.0 profile.
 // The value is stored in client Metadata["fapi_2_0"].
 func (c *OAuthClient) FAPI2_0() bool {

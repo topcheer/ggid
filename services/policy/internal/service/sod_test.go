@@ -75,8 +75,8 @@ type AccessReview struct {
 }
 
 var (
-	reviewMu  sync.RWMutex
-	reviews   = make(map[uuid.UUID]*AccessReview)
+	reviewMu sync.RWMutex
+	reviews  = make(map[uuid.UUID]*AccessReview)
 )
 
 // CreateAccessReview creates a pending review for manager to certify user access.

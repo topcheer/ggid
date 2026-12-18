@@ -102,6 +102,13 @@ func main() {
 		return
 	}
 
+	// Who is told when something has to be looked at: the webhook the alert
+	// engine uses too. There is none unless ALERT_WEBHOOK_URL is set.
+	var notifier alerting.Notifier
+	if webhookURL := os.Getenv("ALERT_WEBHOOK_URL"); webhookURL != "" {
+		notifier = alerting.NewWebhookNotifier(webhookURL, os.Getenv("ALERT_WEBHOOK_SECRET"))
+	}
+
 	// Start NATS consumer (unless disabled)
 	var natsConsumer *consumer.EventConsumer
 	if !*noConsumer {
@@ -134,6 +141,20 @@ func main() {
 			nc.SetEngine(detEngine)
 			log.Println("Audit Service: ITDR detection engine enabled")
 		}
+
+		// An event that no delivery can store is kept, not dropped.
+		if db != nil {
+			kept := repository.NewDeadLetterRepository(db)
+			if err := kept.EnsureSchema(ctx); err != nil {
+				// Not fatal: such an event is then left unacknowledged, and
+				// /readyz reports it as not kept.
+				log.Printf("Warning: DeadLetter EnsureSchema failed: %v", err)
+			} else {
+				nc.SetDeadLetterStore(kept)
+				log.Println("Audit Service: events that cannot be stored are kept in audit_dead_letters")
+			}
+		}
+		nc.SetNotifier(notifier)
 
 		if err := nc.Start(); err != nil {
 			log.Fatalf("failed to start NATS consumer: %v", err)
@@ -185,6 +206,17 @@ func main() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte("not ready"))
 			return
+		}
+		if natsConsumer != nil {
+			// Ready, and saying what became of the events: the query API is
+			// up whether or not they are being stored.
+			body, err := json.Marshal(map[string]any{"status": "ready", "ingest": natsConsumer.IngestStatus(r.Context())})
+			if err == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				w.Write(body)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ready"))
@@ -341,10 +373,6 @@ func main() {
 			} else {
 				allRules = append(allRules, rules...)
 				log.Printf("Audit Service: loaded %d alert rules from file", len(rules))
-				var notifier alerting.Notifier
-				if webhookURL := os.Getenv("ALERT_WEBHOOK_URL"); webhookURL != "" {
-					notifier = alerting.NewWebhookNotifier(webhookURL, os.Getenv("ALERT_WEBHOOK_SECRET"))
-				}
 				alertEngine = alerting.NewAlertEngine(notifier)
 				for _, rule := range allRules {
 					// (#885 R75) reject misconfigured rules at the load

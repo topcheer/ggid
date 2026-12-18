@@ -27,11 +27,13 @@ func TestProxyErrorHandler_502(t *testing.T) {
 	}
 }
 
-// Test metrics endpoint
+// Test metrics endpoint (in-cluster scraper; public callers must get 404,
+// see TestMetrics_OnlyInClusterCallers)
 func TestGateway_MetricsEndpoint(t *testing.T) {
 	gw := newTestGateway(t)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/metrics", nil)
+	r.RemoteAddr = "10.42.0.5:54321"
 	gw.ServeHTTP(w, r)
 
 	if w.Code != http.StatusOK {
@@ -210,6 +212,7 @@ func newTestGateway(t *testing.T) *Gateway {
 	t.Cleanup(mockBackend.Close)
 
 	cfg := config.Default()
+	cfg.MetricsExpose = true // /metrics is opt-in (S2-5 retest); these tests model an in-cluster scrape
 	cfg.Routes = map[string]string{
 		"/api/v1/users": mockBackend.URL,
 		"/api/v1/roles": mockBackend.URL,

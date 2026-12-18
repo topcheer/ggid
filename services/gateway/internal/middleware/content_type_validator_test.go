@@ -239,3 +239,41 @@ func TestContentTypeValidator_MultipartNonUploadRejected(t *testing.T) {
 		t.Fatalf("expected 415 for multipart on non-upload route, got %d", rr.Code)
 	}
 }
+
+// Sign in with Apple answers an authorisation with a form POST to the social
+// callback: before this allowance the callback was 415-dead through the
+// gateway. Only that route takes a form; everywhere else under /api/v1 a
+// body must still be JSON.
+func TestContentTypeValidator_SocialCallbackTakesAFormPost(t *testing.T) {
+	cases := []struct {
+		name        string
+		path        string
+		contentType string
+		want        int
+	}{
+		{"apple callback form", "/api/v1/auth/social/apple/callback", "application/x-www-form-urlencoded", http.StatusOK},
+		{"apple callback form with charset", "/api/v1/auth/social/apple/callback", "application/x-www-form-urlencoded; charset=utf-8", http.StatusOK},
+		{"callback json is not a form", "/api/v1/auth/social/apple/callback", "application/json", http.StatusUnsupportedMediaType},
+		{"callback multipart is not a form", "/api/v1/auth/social/apple/callback", "multipart/form-data; boundary=x", http.StatusUnsupportedMediaType},
+		{"account choice takes json only", "/api/v1/auth/social/provision", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"sign-in start is not a callback", "/api/v1/auth/social/apple", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"callback outside social", "/api/v1/auth/apple/callback", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"ordinary api route", "/api/v1/auth/verify", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			called := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+			mw := ContentTypeValidator(next)
+
+			req := httptest.NewRequest(http.MethodPost, c.path, strings.NewReader("code=c&state=s"))
+			req.Header.Set("Content-Type", c.contentType)
+			rr := httptest.NewRecorder()
+			mw.ServeHTTP(rr, req)
+
+			if rr.Code != c.want || called != (c.want == http.StatusOK) {
+				t.Fatalf("got %d (handler called: %v), want %d", rr.Code, called, c.want)
+			}
+		})
+	}
+}
