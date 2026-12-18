@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { useApi } from "@/lib/api";
+import { DEFAULT_TENANT_ID } from "@/lib/api-config";
 import { useTranslations } from "@/lib/i18n";
 import SocialQuickSetup, { type IdPConfigSummary } from "@/app/settings/social-login/quick-setup";
 
@@ -24,19 +25,28 @@ function listOf(answer: unknown): IdPConfigSummary[] {
 
 export default function ClientSocialConnectors({ clientId }: { clientId: string }) {
   const t = useTranslations();
-  const { apiFetch, TENANT_ID } = useApi();
+  const { apiFetch } = useApi();
+  // The tenant is read here, where it is used. The API layer's value is fixed
+  // when its module loads, which on a sign-in without a reload is before the
+  // sign-in has stored the tenant: every request then names the default tenant.
+  const [tenantId, setTenantId] = useState("");
+  useEffect(() => {
+    setTenantId(localStorage.getItem("ggid_tenant_id") || DEFAULT_TENANT_ID);
+  }, []);
   const [own, setOwn] = useState<IdPConfigSummary[]>([]);
   const [tenantConfigs, setTenantConfigs] = useState<IdPConfigSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    if (!tenantId) return;
     setLoading(true);
     setError("");
     try {
+      const headers = { "X-Tenant-ID": tenantId };
       const [ownAnswer, tenantAnswer] = await Promise.all([
-        apiFetch(`/api/v1/tenants/${TENANT_ID}/clients/${clientId}/idp-config`),
-        apiFetch(`/api/v1/tenants/${TENANT_ID}/idp-config`),
+        apiFetch(`/api/v1/tenants/${tenantId}/clients/${clientId}/idp-config`, { headers }),
+        apiFetch(`/api/v1/tenants/${tenantId}/idp-config`, { headers }),
       ]);
       setOwn(listOf(ownAnswer));
       setTenantConfigs(listOf(tenantAnswer));
@@ -45,7 +55,7 @@ export default function ClientSocialConnectors({ clientId }: { clientId: string 
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, TENANT_ID, clientId]);
+  }, [apiFetch, tenantId, clientId]);
 
   useEffect(() => {
     load();
@@ -62,7 +72,7 @@ export default function ClientSocialConnectors({ clientId }: { clientId: string 
         </div>
       )}
       <SocialQuickSetup
-        tenantId={TENANT_ID}
+        tenantId={tenantId}
         appClientId={clientId}
         configs={own}
         tenantConfigs={tenantConfigs}
