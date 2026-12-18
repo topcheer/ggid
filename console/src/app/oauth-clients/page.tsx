@@ -289,7 +289,7 @@ export default function OAuthClientsPage() {
                     <td className="px-4 py-3 text-gray-500">{new Date(c.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1">
-                        <button onClick={() => router.push(`/oauth-clients/${c.id}`)} aria-label={t("oauthClients.openApp")} title={t("oauthClients.openApp")} className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <button onClick={() => router.push(`/oauth-clients/${encodeURIComponent(c.client_id)}`)} aria-label={t("oauthClients.openApp")} title={t("oauthClients.openApp")} className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
                           <Shield className="h-4 w-4" />
                         </button>
                         <button onClick={() => { setEditClient(c); setEditUris(c.redirect_uris.join("\n")); }} className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -335,7 +335,7 @@ export default function OAuthClientsPage() {
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-gray-800 dark:text-gray-200">{c.client_name}</span>
                   <div className="flex gap-1">
-                    <button onClick={() => router.push(`/oauth-clients/${c.id}`)} aria-label={t("oauthClients.openApp")} title={t("oauthClients.openApp")} className="p-1 text-gray-400"><Shield className="h-4 w-4" /></button>
+                    <button onClick={() => router.push(`/oauth-clients/${encodeURIComponent(c.client_id)}`)} aria-label={t("oauthClients.openApp")} title={t("oauthClients.openApp")} className="p-1 text-gray-400"><Shield className="h-4 w-4" /></button>
                     <button onClick={() => { setEditClient(c); setEditUris(c.redirect_uris.join("\n")); }} className="p-1 text-gray-400"><ExternalLink className="h-4 w-4" /></button>
                     <button onClick={() => setConfirmDelete(c)} aria-label="Delete client" className="p-1 text-red-500"><Trash2 className="h-4 w-4" /></button>
                   </div>
