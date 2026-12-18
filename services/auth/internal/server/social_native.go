@@ -71,9 +71,11 @@ func (h *Handler) handleSocialNative(w http.ResponseWriter, r *http.Request) {
 			"tenant context required: set X-Tenant-ID header or ?tenant_id= param")
 		return
 	}
-	cfg, err := h.loadSocialConfig(r.Context(), tenantID, provider)
+	// The app's own connector for the provider when it has one, else the
+	// tenant's (social_client_config.go).
+	cfg, scope, err := h.resolveSocialConfig(r.Context(), tenantID, oauthParams.ClientID, provider)
 	if err != nil {
-		writeSocialConfigError(w, provider, err)
+		writeSocialConfigErrorAt(w, provider, err, scope)
 		return
 	}
 	connector, err := h.newSocialConnector(provider, cfg)

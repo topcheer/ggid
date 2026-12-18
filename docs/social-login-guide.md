@@ -13,6 +13,7 @@ GitHub, Microsoft, Apple, GitLab, Discord, Slack, LinkedIn, and generic OIDC.
 
 - [Supported Providers](#supported-providers)
 - [Configuration Overview](#configuration-overview)
+  - [Connectors per App](#connectors-per-app)
 - [Provider Setup](#provider-setup)
 - [Account Linking](#account-linking)
 - [Attribute Mapping](#attribute-mapping)
@@ -69,6 +70,56 @@ curl -X POST https://iam.example.com/api/v1/admin/social/providers \
   }'
 ```
 
+### Connectors per App
+
+The connectors above are the tenant's: every app of the tenant signs in with
+them. An app can also own connectors. The sign-ins of an app use its own entry
+for a provider when it has one, and the tenant's for every other provider, so
+an app that owns nothing behaves exactly as before, and nothing set for one
+app changes another.
+
+In the console: **OAuth Clients → the app → Social connectors**. Pick a
+provider, give its Client ID and secret, and save. *Switch off for this app*
+keeps the entry but takes the provider off the app's list; *Remove* deletes the
+entry, and the app goes back to the tenant's connector.
+
+Through the API (`$CLIENT` is the app's public client id, `gcid_...`; the body
+and the answers are those of the tenant's IdP config API, with `client_id`
+added):
+
+```bash
+# List the connectors the app owns (only its own: empty until it has some)
+curl https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT"
+
+# Give the app its own Google connector
+curl -X POST https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" \
+  -d '{"idp_type": "oidc", "name": "google", "config_json": {"client_id": "...", "client_secret": "..."}}'
+
+# Switch it off for this app (the provider is then not offered to the app)
+curl -X PUT https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" -d '{"enabled": false}'
+
+# Remove it: the app goes back to the tenant's connector
+curl -X DELETE https://iam.example.com/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Tenant-ID: $TENANT"
+```
+
+- One entry per provider per app; a second is 409. An app the tenant does not
+  have is 404.
+- The tenant's connector for the same provider is not touched. Deleting the app
+  deletes its entries.
+- Apple's native sign-in (`native_apps`, below) is given to an app's own entry
+  the same way as to the tenant's; the console form covers the Client ID and
+  secret.
+- A sign-in that names the app (the OAuth `client_id` parameter) resolves the
+  connector by this rule when it starts and keeps it through the callback. A
+  sign-in that names no app always uses the tenant's.
+- Design and guarantees: [design/social-connectors-per-app.md](design/social-connectors-per-app.md).
+
 ### List Configured Providers
 
 ```bash
@@ -76,6 +127,17 @@ curl https://iam.example.com/api/v1/admin/social/providers \
   -H "Authorization: Bearer $TOKEN" \
   -H "X-Tenant-ID: $TENANT"
 ```
+
+What an app would actually use, provider by provider:
+
+```bash
+curl "https://iam.example.com/api/v1/auth/social/connectors?tenant_id=$TENANT&client_id=gcid_xxx"
+```
+
+every connector carries `"scope"`: `client` for one the app owns, `tenant` for
+the tenant's, `static` for one registered in the environment. A provider the
+app switched off is absent from the app's list. Without `client_id` the answer
+is the tenant's, as before.
 
 ---
 

@@ -19,6 +19,11 @@ func (h *HTTPHandler) handleBranding(w http.ResponseWriter, r *http.Request) {
 	// /api/v1/tenants/{id}/idp-config → dispatch to IdP config handler
 	path := strings.Trim(r.URL.Path, "/")
 	parts := strings.Split(path, "/")
+	// /api/v1/tenants/{id}/clients/{clientId}/idp-config → the connectors an app owns
+	if len(parts) >= 7 && parts[4] == "clients" && parts[6] == "idp-config" {
+		h.handleClientIdPConfig(w, r)
+		return
+	}
 	if len(parts) >= 5 && parts[4] == "idp-config" {
 		h.handleIdPConfig(w, r)
 		return

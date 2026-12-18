@@ -314,12 +314,18 @@ export function SocialBrandIcon({ slug, className = "w-5 h-5" }: { slug: string;
 
 interface Props {
   tenantId: string;
+  // appClientId: manage the connectors this app owns (client_idp_configs) rather
+  // than the tenant's. An app's entry is what its sign-ins use for the
+  // provider, in place of the tenant's (docs/design/social-connectors-per-app.md).
+  appClientId?: string;
   configs: IdPConfigSummary[];
+  // tenantConfigs: the tenant's own, to say when an app inherits a provider.
+  tenantConfigs?: IdPConfigSummary[];
   loading: boolean;
   onChanged: () => void | Promise<void>;
 }
 
-export default function SocialQuickSetup({ tenantId, configs, loading, onChanged }: Props) {
+export default function SocialQuickSetup({ tenantId, appClientId, configs, tenantConfigs, loading, onChanged }: Props) {
   const configured = useMemo(() => {
     const m = new Map<string, IdPConfigSummary>();
     for (const c of configs) {
@@ -327,6 +333,15 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
     }
     return m;
   }, [configs]);
+
+  // The providers an app with no entry of its own takes from the tenant.
+  const inherited = useMemo(
+    () => new Set((tenantConfigs ?? []).filter((c) => c.idp_type === "oidc" && c.enabled && SOCIAL_SLUGS.has(c.name.toLowerCase())).map((c) => c.name.toLowerCase())),
+    [tenantConfigs],
+  );
+  const base = appClientId
+    ? `${API_BASE}/api/v1/tenants/${tenantId}/clients/${appClientId}/idp-config`
+    : `${API_BASE}/api/v1/tenants/${tenantId}/idp-config`;
 
   const [active, setActive] = useState<ProviderDef | null>(null);
   const [clientId, setClientId] = useState("");
@@ -393,9 +408,7 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
       // keeps the stored sealed secret.
       const config_json: Record<string, string> = { client_id: clientId.trim() };
       if (clientSecret.trim()) config_json.client_secret = clientSecret.trim();
-      const url = existing
-        ? `${API_BASE}/api/v1/tenants/${tenantId}/idp-config/${existing.id}`
-        : `${API_BASE}/api/v1/tenants/${tenantId}/idp-config`;
+      const url = existing ? `${base}/${existing.id}` : base;
       const res = await fetch(url, {
         method: existing ? "PUT" : "POST",
         headers: { "Content-Type": "application/json", ...authHeader() },
@@ -405,7 +418,11 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
         const d = await res.json().catch(() => ({}));
         throw new Error(d?.error?.message || `Failed to save ${active.label} (${res.status})`);
       }
-      setSuccess(`${active.label} is ready - the sign-in button now appears on the login page.`);
+      setSuccess(
+        appClientId
+          ? `${active.label} is set for this app - its sign-ins use these credentials from now on.`
+          : `${active.label} is ready - the sign-in button now appears on the login page.`,
+      );
       setActive(null);
       await onChanged();
     } catch (e) {
@@ -421,15 +438,49 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
     return () => clearTimeout(t);
   }, [success]);
 
+  // An app's entry can be switched off (the provider is then not offered to
+  // the app) or removed (the app goes back to the tenant's connector).
+  const changeEntry = async (p: ProviderDef, off: boolean) => {
+    const existing = configured.get(p.slug);
+    if (!existing) return;
+    setSaving(true);
+    setError("");
+    try {
+      const res = await fetch(`${base}/${existing.id}`, {
+        method: off ? "PUT" : "DELETE",
+        headers: { "Content-Type": "application/json", ...authHeader() },
+        body: off ? JSON.stringify({ enabled: false }) : undefined,
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d?.error?.message || d?.error || `Failed to update ${p.label} (${res.status})`);
+      }
+      setActive(null);
+      await onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to update provider");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const enabledCount = [...configured.values()].filter((c) => c.enabled).length;
 
   return (
     <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
       <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-800">
-        <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Quick setup - common providers</h2>
+        <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+          {appClientId ? "Social connectors of this app" : "Quick setup - common providers"}
+        </h2>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          All you need is the Client ID and Client Secret from the provider. Provider-specific endpoints are built in.
-          {enabledCount > 0 && <> {enabledCount} provider{enabledCount > 1 ? "s" : ""} live on the login page.</>}
+          {appClientId ? (
+            <>An entry here is what sign-ins of this app use for the provider, instead of the tenant connector. A provider without an entry keeps using the tenant connector; other apps are not affected.</>
+          ) : (
+            <>
+              All you need is the Client ID and Client Secret from the provider. Provider-specific endpoints are built in.
+              {enabledCount > 0 && <> {enabledCount} provider{enabledCount > 1 ? "s" : ""} live on the login page.</>}
+            </>
+          )}
         </p>
       </div>
 
@@ -460,7 +511,7 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{p.label}</span>
                 <span className={`block text-xs ${live ? "text-green-700 dark:text-green-400" : cfg ? "text-gray-500 dark:text-gray-400" : "text-gray-400 dark:text-gray-500"}`}>
-                  {live ? "Enabled" : cfg ? "Disabled" : "Not configured"}
+                  {live ? "Enabled" : cfg ? (appClientId ? "Off for this app" : "Disabled") : inherited.has(p.slug) ? "Tenant settings" : "Not configured"}
                 </span>
               </span>
               {live ? (
@@ -593,6 +644,18 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
             </div>
 
             <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-gray-200 dark:border-gray-800">
+              {appClientId && configured.get(active.slug) && (
+                <div className="flex flex-1 flex-wrap gap-3 text-xs">
+                  {configured.get(active.slug)!.enabled && (
+                    <button type="button" disabled={saving} onClick={() => changeEntry(active, true)} className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 disabled:opacity-40">
+                      Switch off for this app
+                    </button>
+                  )}
+                  <button type="button" disabled={saving} onClick={() => changeEntry(active, false)} className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 disabled:opacity-40">
+                    Remove - use the tenant connector
+                  </button>
+                </div>
+              )}
               <button type="button" onClick={() => setActive(null)} disabled={saving} className="rounded-md px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800">
                 Cancel
               </button>
@@ -603,7 +666,7 @@ export default function SocialQuickSetup({ tenantId, configs, loading, onChanged
                 className="inline-flex items-center gap-2 rounded-md bg-blue-600 hover:bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
               >
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                {configured.get(active.slug) ? "Update" : "Save & enable"}
+                {configured.get(active.slug)?.enabled ? "Update" : "Save & enable"}
               </button>
             </div>
           </div>

@@ -84,6 +84,7 @@ type Handler struct {
 	// the DB-backed implementations below run; unit tests substitute them to
 	// exercise the handlers without a database or a live provider.
 	socialConfigLoader        socialConfigLoader
+	clientSocialConfigLoader  clientSocialConfigLoader
 	socialConnectorFactory    socialConnectorFactory
 	socialUserProvisioner     socialUserProvisioner
 	socialTicketIssuer        socialTicketIssuer
@@ -4105,6 +4106,10 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 		// nothing about any other. Without the parameter the field is
 		// absent and the listing is what it has always been.
 		Native *bool `json:"native,omitempty"`
+		// Scope says where the connector comes from for the client named:
+		// "client" for one the app owns, "tenant" for the tenant's, "static"
+		// for one registered in the environment.
+		Scope string `json:"scope"`
 	}
 	// The OAuth client the request names for itself, if any (see Native).
 	clientID := nativeListingClient(r)
@@ -4118,6 +4123,7 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 		bySlug[conn.ID()] = len(connectors)
 		item := connectorInfo{
 			ID: conn.ID(), Name: conn.DisplayName(), Provider: conn.ID(), Icon: conn.ID(),
+			Scope: "static",
 		}
 		if clientID != "" {
 			no := false
@@ -4150,6 +4156,7 @@ func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
 					bySlug[row.Slug] = len(connectors)
 					item := connectorInfo{
 						ID: row.ID, Name: socialProviderDisplayName(row.Slug), Provider: row.Slug, Icon: row.Slug,
+						Scope: row.Scope.String(),
 					}
 					if clientID != "" {
 						yes := row.Native
