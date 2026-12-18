@@ -206,6 +206,7 @@ func main() {
 	}
 	// Stop rate limiter cleanup goroutine
 	gw.StopRateLimiterCleanup()
+	gw.CloseAccessLog()
 	log.Println("API Gateway stopped gracefully")
 }
 

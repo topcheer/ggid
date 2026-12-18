@@ -69,6 +69,8 @@ gateway:
   image: {repository: ggid/gateway, tag: "r265-socialauth-d6740413", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: NodePort, port: 8080}
+  # Every gateway request is kept 30 days in a file on a local volume (the chart creates the claim).
+  accessLog: {enabled: true, size: 5Gi, storageClass: local-path}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
   autoscaling: {enabled: false}
   podDisruptionBudget: {enabled: false}
