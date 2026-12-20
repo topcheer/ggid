@@ -38,6 +38,35 @@ func acceptsHTML(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
+// responseModeJSON is the one response mode this endpoint adds to OAuth's
+// query / fragment / form_post: the redirect target in a JSON body, for an
+// app that cannot follow a redirect to its own URL scheme (a React Native
+// app, whose HTTP layer follows every redirect and cannot read a Location).
+const responseModeJSON = "json"
+
+// wantsJSONRedirect reports whether the authorize request asked for
+// response_mode=json.
+func wantsJSONRedirect(r *http.Request) bool {
+	return r.FormValue("response_mode") == responseModeJSON
+}
+
+// writeAuthorizeSuccess answers a successful authorization: the 302 to the
+// client's redirect_uri, or - when the request asked for response_mode=json -
+// the same target in a JSON body. On request only, never inferred from
+// Accept: released SDKs read the code out of the 302's Location header and
+// take a 200 for a rejected ticket. The caller has set the no-store headers.
+func writeAuthorizeSuccess(w http.ResponseWriter, r *http.Request, redirectURL, state string) {
+	if wantsJSONRedirect(r) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "authorized",
+			"redirect": redirectURL,
+			"state":    state,
+		})
+		return
+	}
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
 // consentDenyURL builds the client return URL for a denied request:
 // redirect_uri with error=access_denied and the original state (RFC 6749
 // section 4.1.2.1). redirectURI must already be validated against the
