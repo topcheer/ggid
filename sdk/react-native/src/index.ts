@@ -23,6 +23,8 @@ export {
   SDK_VERSION,
   USER_AGENT,
   DEFAULT_FETCH_TIMEOUT_MS,
+  DEFAULT_REFRESH_TIMEOUT_MS,
+  SIGN_OUT_WAIT_CEILING_MS,
 } from './types';
 export type {
   GGIDAccountChoice,

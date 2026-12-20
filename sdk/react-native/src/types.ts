@@ -27,6 +27,12 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 /** Default of `GGIDConfig.refreshTimeoutMs`: the token refresh has no timeout. */
 export const DEFAULT_REFRESH_TIMEOUT_MS = 0;
 
+/**
+ * How long `signOut()` waits for a refresh that is in flight when `fetchTimeoutMs` is `0` (requests
+ * have no timeout): a refresh that hangs is left behind rather than holding the sign-out for good.
+ */
+export const SIGN_OUT_WAIT_CEILING_MS = 60_000;
+
 /** What a first Sign in with Apple does when the Apple Account belongs to no account yet (`GGIDConfig.accountChoice`). */
 export type GGIDAccountChoiceMode = 'prompt' | 'create';
 

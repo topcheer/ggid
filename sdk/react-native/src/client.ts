@@ -45,6 +45,7 @@ import {
   GGIDWebAuthSession,
   REFRESH_SKEW_SECONDS,
   ResolvedGGIDConfig,
+  SIGN_OUT_WAIT_CEILING_MS,
   USER_AGENT,
 } from './types';
 
@@ -749,12 +750,20 @@ export class GGIDClient {
     const flights = refreshesPerClient.get(this.clientKey());
     if (!flights || flights.size === 0) return;
     const waiting = Promise.allSettled([...flights]);
-    const limit = this.config.fetchTimeoutMs;
-    if (!(limit > 0)) {
-      await waiting;
-      return;
+    // The wait is bounded even when requests have no timeout: a refresh that hangs must not hold the
+    // sign-out (and every session call of this instance behind it) for good.
+    const configured = this.config.fetchTimeoutMs;
+    const limit = configured > 0 ? configured : SIGN_OUT_WAIT_CEILING_MS;
+    let cancelTimer: (() => void) | undefined;
+    try {
+      const timeout = new Promise<void>((resolve) => {
+        cancelTimer = afterMilliseconds(limit, () => resolve());
+      });
+      await Promise.race([waiting, timeout]);
+    } finally {
+      // The refresh answered first: the timer is not left to fire after the sign-out (jest: open handle).
+      cancelTimer?.();
     }
-    await Promise.race([waiting, new Promise<void>((resolve) => afterMilliseconds(limit, () => resolve()))]);
   }
 
   /**
