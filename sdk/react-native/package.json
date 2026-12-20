@@ -1,25 +1,53 @@
 {
-  "name": "@ggid/react-native-sdk",
-  "version": "1.0.0",
-  "description": "GGID IAM SDK for React Native — OAuth login, JWT verification, RBAC",
+  "name": "@ggid/react-native",
+  "version": "0.1.0",
+  "description": "GGID sign-in SDK for bare React Native (no Expo): hosted / social / Apple sign-in with PKCE, rotating refresh tokens and Keychain-backed sessions.",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "files": [
+    "src",
+    "README.md"
+  ],
   "scripts": {
-    "build": "tsc",
-    "test": "jest"
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "build": "tsc -p tsconfig.json"
   },
+  "keywords": [
+    "ggid",
+    "react-native",
+    "oauth",
+    "oidc",
+    "pkce",
+    "sign-in"
+  ],
+  "license": "Apache-2.0",
   "peerDependencies": {
-    "react-native": ">=0.72",
-    "expo-auth-session": "*",
-    "expo-web-browser": "*",
-    "expo-secure-store": "*"
+    "react-native": ">=0.72"
+  },
+  "peerDependenciesMeta": {
+    "react-native-keychain": {
+      "optional": true
+    },
+    "react-native-app-auth": {
+      "optional": true
+    },
+    "@invertase/react-native-apple-authentication": {
+      "optional": true
+    },
+    "react-native-inappbrowser-reborn": {
+      "optional": true
+    }
   },
   "dependencies": {
-    "zustand": "^4.5"
+    "js-sha256": "^0.11.1"
   },
   "devDependencies": {
-    "typescript": "^5",
-    "@types/react": "^18",
-    "jest": "^29"
+    "@types/jest": "^29.5.14",
+    "@types/react": "^19.0.0",
+    "@types/react-native": "^0.73.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.2.5",
+    "typescript": "^5.6.0"
   }
 }
