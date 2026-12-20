@@ -106,8 +106,16 @@ type graceRig struct {
 
 func newGraceRig(t *testing.T, grace time.Duration) *graceRig {
 	t.Helper()
-	clients := repository.NewMemoryClientRepository()
 	repo := repository.NewMemoryIDTokenRepository()
+	return newGraceRigOver(t, grace, repo, repo)
+}
+
+// newGraceRigOver builds the rig over a given token repository and the
+// in-memory repository it reads tokens back through - the same one, unless the
+// service got a wrapper that injects events into it.
+func newGraceRigOver(t *testing.T, grace time.Duration, repo repository.IDTokenRepository, inner *repository.MemoryIDTokenRepository) *graceRig {
+	t.Helper()
+	clients := repository.NewMemoryClientRepository()
 	svc := NewOAuthService(clients, repository.NewMemoryCodeRepository(), repo, newMockKeyProvider(), "https://test.ggid.dev")
 	fam := newRegistryFamilyStore()
 	svc.SetTokenFamilyStore(fam)
@@ -124,7 +132,7 @@ func newGraceRig(t *testing.T, grace time.Duration) *graceRig {
 	if err := clients.CreateClient(context.Background(), c); err != nil {
 		t.Fatalf("create client: %v", err)
 	}
-	return &graceRig{svc: svc, clients: clients, repo: repo, fam: fam, client: c}
+	return &graceRig{svc: svc, clients: clients, repo: inner, fam: fam, client: c}
 }
 
 // addClient registers one more client on the rig.
@@ -445,6 +453,71 @@ func TestRefreshReplay_OnlyForTheClientTheTokenWasIssuedTo(t *testing.T) {
 		t.Errorf("another client's replay marked the family stolen (%d time(s))", rig.fam.marks)
 	}
 	rig.rotate(t, t1) // the rightful client is unaffected
+}
+
+// lateStoreRepo is the in-memory repository with one injected event: right
+// after a family sweep it stores one more live token of that family - what a
+// rotation of the successor looks like whose consume landed between the
+// replay's claim and its sweep and whose token was stored after it.
+type lateStoreRepo struct {
+	*repository.MemoryIDTokenRepository
+	late   *domain.RefreshTokenRecord
+	stored int
+}
+
+func (r *lateStoreRepo) RevokeRefreshTokensByFamily(ctx context.Context, tenantID uuid.UUID, familyID string) error {
+	if err := r.MemoryIDTokenRepository.RevokeRefreshTokensByFamily(ctx, tenantID, familyID); err != nil {
+		return err
+	}
+	if r.late == nil {
+		return nil
+	}
+	r.late.FamilyID = familyID
+	late := r.late
+	r.late = nil // injected once: the sweep that answers the theft finds nothing to add
+	if err := r.StoreRefreshToken(ctx, late); err != nil {
+		return err
+	}
+	r.stored++
+	return nil
+}
+
+// A chain that split beside the replay: a rotation of the successor stored
+// its token after the replay's sweep, so two live tokens sit in one family.
+// The replay does not let that stand - it is answered as theft, and both
+// chains are taken.
+func TestRefreshReplay_AChainThatSplitBesideTheReplayIsTheft(t *testing.T) {
+	lateHash := "hash-late-" + uuid.NewString()
+	wrapped := &lateStoreRepo{
+		MemoryIDTokenRepository: repository.NewMemoryIDTokenRepository(),
+		late: &domain.RefreshTokenRecord{
+			ID: uuid.New(), TenantID: testTenantID, TokenHash: lateHash, Scope: []string{"openid"},
+			ExpiresAt: time.Now().Add(24 * time.Hour),
+		},
+	}
+	rig := newGraceRigOver(t, 30*time.Second, wrapped, wrapped.MemoryIDTokenRepository)
+	t0 := rig.seed(t, "t0")
+	t1 := rig.rotate(t, t0)
+	family := rig.record(t, t1).FamilyID
+
+	resp, err := rig.refresh(t0)
+	if err == nil {
+		t.Fatalf("a replay beside a split chain got a pair (%d chars of access token)", len(resp.AccessToken))
+	} else if !refused(err) || !strings.Contains(err.Error(), "reuse detected") {
+		t.Errorf("want the theft response, got %v", err)
+	}
+	if wrapped.stored != 1 {
+		t.Fatalf("the late token was injected %d time(s), want exactly 1", wrapped.stored)
+	}
+	if rec, _ := wrapped.GetRefreshToken(context.Background(), testTenantID, lateHash); rec == nil || !rec.Revoked {
+		t.Error("the chain that split off outlived the theft response")
+	}
+	if !rig.fam.flagged(family) {
+		t.Error("the family is not flagged stolen after a split chain")
+	}
+	if n, _ := wrapped.CountLiveRefreshTokensByFamily(context.Background(), testTenantID, family); n != 0 {
+		t.Errorf("the family still holds %d live token(s), want 0", n)
+	}
 }
 
 // Zero keeps every replay the theft response it was.
