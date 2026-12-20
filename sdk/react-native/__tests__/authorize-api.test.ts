@@ -154,6 +154,35 @@ describe("authorizeRedirect: 'api' - the Sign in with Apple redirect is followed
     expect(h.transport.callsTo(AUTHORIZE)).toHaveLength(0);
   });
 
+  it('an answer that redirects elsewhere than the registered redirectUri is refused before any code is read', async () => {
+    const h = apiHarness();
+    h.transport.respondTo({ urlIncludes: AUTHORIZE }, () =>
+      jsonResponse(200, { status: 'authorized', redirect: `https://elsewhere.example/callback?code=the-code&state=${stateOf(h)}` }),
+    );
+
+    const error = await rejectCode(h.client.signInWithApple());
+    expect(error.code).toBe('invalid_request');
+    expect(error.message).toMatch(/registered redirectUri/);
+    expect(h.transport.callsTo('/oauth/token')).toHaveLength(0);
+    expect(h.webAuth.opened).toHaveLength(0);
+  });
+
+  it('a code with characters that are percent-encoded comes through decoded - from the JSON body and from a Location', async () => {
+    const code = 'c+de=/x';
+    for (const answer of [
+      (state: string) => jsonResponse(200, { status: 'authorized', redirect: `${REDIRECT_URI}?code=${encodeURIComponent(code)}&state=${state}`, state }),
+      (state: string) => redirectResponse(`${REDIRECT_URI}?code=${encodeURIComponent(code)}&state=${state}`),
+    ]) {
+      const h = apiHarness();
+      h.transport.respondTo({ urlIncludes: AUTHORIZE }, () => answer(stateOf(h)));
+
+      await h.client.signInWithApple();
+
+      expect(formOf(h.transport.callsTo('/oauth/token')[0]).code).toBe(code);
+      expect(h.webAuth.opened).toHaveLength(0);
+    }
+  });
+
   it('the mode is checked with the rest of the configuration', () => {
     expect(() => new GGIDClient({ ...CONFIG, authorizeRedirect: 'sideways' as 'api' })).toThrow(/authorizeRedirect must be one of browser, api/);
   });
