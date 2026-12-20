@@ -4,7 +4,7 @@
  * the account-choice codes below are the auth service's own `error_code` strings.
  */
 
-import type { GGIDAccountChoice } from './types';
+import type { GGIDAccountChoice, GGIDConsentRequest } from './types';
 
 export type GGIDErrorCode =
   | 'invalid_configuration'
@@ -49,6 +49,8 @@ export interface GGIDErrorDetails {
   cause?: unknown;
   /** The pending account choice behind `account_choice_required` / `mfa_required` (same object as `cause`). */
   accountChoice?: GGIDAccountChoice;
+  /** The consent behind `consent_required` (same object as `cause`). */
+  consent?: GGIDConsentRequest;
 }
 
 export class GGIDError extends Error {
@@ -59,6 +61,8 @@ export class GGIDError extends Error {
   readonly cause?: unknown;
   /** The pending account choice of an `account_choice_required` / `mfa_required` error. */
   readonly accountChoice?: GGIDAccountChoice;
+  /** The consent a `consent_required` error asks the app to settle (`approveConsent`). */
+  readonly consent?: GGIDConsentRequest;
 
   constructor(code: GGIDErrorCode, message?: string, details: GGIDErrorDetails = {}) {
     super(message ?? defaultMessage(code));
@@ -69,6 +73,7 @@ export class GGIDError extends Error {
     this.requestId = details.requestId;
     this.cause = details.cause;
     this.accountChoice = details.accountChoice;
+    this.consent = details.consent;
     Object.setPrototypeOf(this, GGIDError.prototype);
   }
 

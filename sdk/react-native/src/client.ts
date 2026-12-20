@@ -212,7 +212,7 @@ export type AuthorizeOutcome =
  */
 export function parseAuthorizeResponse(
   response: GGIDHttpResponse,
-  context: { fallbackState: string; issuer: string; defaultScopes: readonly string[] },
+  context: { fallbackState: string; issuer: string; defaultScopes: readonly string[]; attempt?: SignInAttempt },
 ): AuthorizeOutcome {
   if (response.status >= 300 && response.status <= 399) {
     // The redirect carries the registered redirect URI; iOS may hand it back in any slash spelling.
@@ -242,8 +242,17 @@ export function parseAuthorizeResponse(
           clientName: typeof json.client_name === 'string' ? json.client_name : undefined,
           requestedScopes,
           state,
+          attempt: context.attempt,
         },
       };
+    }
+    if (json.status === 'authorized') {
+      // The service followed its own redirect for an API client (React Native cannot read a 3xx Location):
+      // the client's callback URL with the code, as JSON.
+      const redirect = typeof json.redirect === 'string' ? json.redirect : undefined;
+      const query = redirect ? parseQuery(normaliseCallback(redirect)) : {};
+      if (!nonEmpty(query.code)) throw new GGIDError('decoding_error', 'authorized without a redirect carrying the code.', { status: 200 });
+      return { kind: 'code', code: query.code as string, state: query.state };
     }
     throw new GGIDError('invalid_request', info.text || 'HTTP 200', { status: 200, requestId: info.requestId });
   }
@@ -269,6 +278,16 @@ export function absoluteUrl(value: string, issuer: string): string {
   if (/^[A-Za-z][A-Za-z0-9+.\-]*:\/\//.test(value)) return value;
   if (value.startsWith('/')) return `${issuer}${value}`;
   return `${issuer}/${value}`;
+}
+
+/**
+ * `response_mode=json` on an authorize URL: the service then answers a success as
+ * `{"status":"authorized","redirect":...}` instead of a 302 - for a runtime that cannot read
+ * a 3xx `Location` (React Native). Already present on a `consent_url` the service hands out.
+ */
+export function withResponseModeJson(url: string): string {
+  if (/[?&]response_mode=/.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}response_mode=json`;
 }
 
 // ---------------------------------------------------------------------------
@@ -594,11 +613,14 @@ export class GGIDClient {
    * records the approval and redirects with the code) and exchange the code.
    * The attempt that produced the consent is required - it holds the verifier.
    */
-  async approveConsent(consent: GGIDConsentRequest, attempt: SignInAttempt): Promise<GGIDSession> {
-    if (consent.state !== attempt.state) throw new GGIDError('invalid_state');
+  async approveConsent(consent: GGIDConsentRequest, attempt?: SignInAttempt): Promise<GGIDSession> {
+    const current = attempt ?? consent.attempt ?? this.pendingAttempt;
+    if (!current) throw new GGIDError('invalid_request', 'The consent has no sign-in attempt; pass the attempt that produced it.');
+    if (consent.state !== current.state) throw new GGIDError('invalid_state');
+    if (this.config.authorizeRedirect === 'api') return this.followAuthorizeAsApi(consent.consentUrl, current, false);
     const callback = await this.webAuth.open(consent.consentUrl, this.config.redirectUri);
     if (callback === null) throw new GGIDError('social_sign_in_cancelled');
-    return this.completeSignIn(callback, attempt);
+    return this.completeSignIn(callback, current);
   }
 
   // -------------------------------------------------------------------------
@@ -986,14 +1008,45 @@ export class GGIDClient {
 
   /**
    * `followAppleRedirect`: the authorize endpoint's redirect carries the code.
-   * React Native's `fetch` follows redirects itself and fails on a custom
-   * scheme, so the hop goes through the browser session, which hands the
-   * callback URL back - and renders a consent page where one is needed.
+   * `authorizeRedirect: 'api'` asks for it without a browser (`followAuthorizeAsApi`).
+   * `'browser'` (default): React Native's `fetch` follows redirects itself and
+   * fails on a custom scheme, so the hop goes through the browser session, which
+   * hands the callback URL back - and renders a consent page where one is needed.
    */
   private async followAppleRedirect(redirect: string, attempt: SignInAttempt): Promise<GGIDSession> {
-    const callback = await this.webAuth.open(absoluteUrl(redirect, this.config.issuer), this.config.redirectUri);
+    const url = absoluteUrl(redirect, this.config.issuer);
+    if (this.config.authorizeRedirect === 'api') return this.followAuthorizeAsApi(url, attempt, true);
+    const callback = await this.webAuth.open(url, this.config.redirectUri);
     if (callback === null) throw new GGIDError('social_sign_in_cancelled');
     return this.completeSignIn(callback, attempt);
+  }
+
+  /**
+   * `followAuthorizeAsApi`: the authorize redirect - or a consent approval - followed as an API
+   * client: `GET` with `response_mode=json` and `Accept: application/json`, no browser. The service
+   * answers the client's callback URL in JSON (`{"status":"authorized","redirect":...}`), a
+   * `consent_required` it still needs, or - where the runtime honours `redirect: 'manual'` - the 3xx
+   * itself. React Native cannot read a 3xx `Location`, which is why `'api'` asks for the JSON answer.
+   * A consent the account
+   * has not given yet is followed when `automaticallyApproveConsent`; otherwise it is thrown as
+   * `consent_required`, with the request on the error, for the app to settle (`approveConsent`).
+   */
+  private async followAuthorizeAsApi(url: string, attempt: SignInAttempt, consentAllowed: boolean): Promise<GGIDSession> {
+    const response = await this.send({ method: 'GET', url: withResponseModeJson(url) });
+    const outcome = parseAuthorizeResponse(response, { fallbackState: attempt.state, issuer: this.config.issuer, defaultScopes: this.config.scopes, attempt });
+    switch (outcome.kind) {
+      case 'ticket_rejected':
+        throw new GGIDError('auth_ticket_rejected', undefined, { status: response.status });
+      case 'consent':
+        if (!consentAllowed) throw new GGIDError('decoding_error', 'The consent approval asks for a consent again.', { status: response.status });
+        if (!this.config.automaticallyApproveConsent) {
+          throw new GGIDError('consent_required', undefined, { status: response.status, cause: outcome.consent, consent: outcome.consent });
+        }
+        return this.followAuthorizeAsApi(outcome.consent.consentUrl, attempt, false);
+      case 'code':
+        if (outcome.state !== attempt.state) throw new GGIDError('invalid_state');
+        return this.exchangeCode(outcome.code, attempt, attempt.nonce);
+    }
   }
 
   /** `exchangeCode`: `POST /oauth/token` with the code and the PKCE verifier, then the nonce check. */

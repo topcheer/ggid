@@ -51,6 +51,7 @@ describe('resolveConfig', () => {
       scopes: [...DEFAULT_SCOPES],
       locale: 'en',
       automaticallyApproveConsent: true,
+      authorizeRedirect: 'browser',
       accountChoice: 'prompt',
       fetchTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
       refreshTimeoutMs: DEFAULT_REFRESH_TIMEOUT_MS,

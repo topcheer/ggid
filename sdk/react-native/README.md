@@ -59,7 +59,8 @@ export const ggid = new GGIDClient({
 | `redirectScheme` | derived from `redirectUri` | What the browser comes back to. |
 | `scopes` | `openid profile email offline_access` | Space-free tokens. |
 | `locale` | `en` | `Accept-Language` for server-side messages. |
-| `automaticallyApproveConsent` | `true` | See "Consent" below. Consent only - not the Apple account choice. |
+| `automaticallyApproveConsent` | `true` | See "Consent and account choice". Consent only - not the Apple account choice. |
+| `authorizeRedirect` | `'browser'` | How the authorize redirect after the Sign in with Apple sheet (and a consent approval) is followed. `'api'`: asked of the authorize endpoint with `response_mode=json`, JSON answer, no browser - the service has to know the mode. See "Consent and account choice". |
 | `accountChoice` | `'prompt'` | A first Sign in with Apple for an unknown Apple Account: `'prompt'` throws `account_choice_required` for the app to settle; `'create'` creates the account without asking. See "Consent and account choice". |
 | `fetchTimeoutMs` | `20000` | Timeout of every request. `0` disables it. |
 | `refreshTimeoutMs` | `0` | Timeout of the token refresh alone. `0` - none (the default): a refresh that gives up is not safely retryable - see "Configure". |
@@ -259,11 +260,25 @@ Notes:
 
 ## Consent and account choice
 
-- A connector sign-in that needs consent renders the consent page in the browser session;
-  the person approves and the redirect carries the code. `automaticallyApproveConsent`
-  is kept for parity with the Swift SDK and is a no-op in 0.1.0 (React Native `fetch`
-  cannot observe a 302 to a custom scheme, so the SDK never follows `consent_url`
-  server-side). `approveConsent(consent, attempt)` exists for transports that do.
+- **Following the authorize redirect.** After the Sign in with Apple sheet the service answers
+  `{redirect: /oauth/authorize?...&auth_ticket=...}`, whose redirect carries the code. By default
+  (`authorizeRedirect: 'browser'`) the browser session opens it: a consent page renders where one
+  is needed, and the browser shows on every sign-in. With `authorizeRedirect: 'api'` the SDK asks
+  the authorize endpoint as an API client instead - `GET` with `Accept: application/json`, no
+  browser at all - and the service answers the client's callback URL in JSON
+  (`{"status":"authorized","redirect":"<redirectUri>?code=...&state=..."}`) when the request asks
+  for it with `response_mode=json`, which the SDK adds; a 3xx `Location` is read as well where the
+  runtime honours `redirect: 'manual'` (Node, browsers). React Native needs the JSON answer: its
+  `fetch` follows every redirect and fails on a custom scheme.
+- **Consent.** A connector sign-in that needs consent (`offline_access` is an extended scope)
+  renders the consent page in the browser session; the person approves and the redirect carries
+  the code. In `'api'` mode the endpoint answers `consent_required` instead, and
+  `automaticallyApproveConsent` (default `true`) follows the `consent_url` the same way - the
+  Sign in with Apple sheet was the person's consent to this app. With it `off` the call throws
+  `GGIDError('consent_required')`, `error.consent` carries `{ consentUrl, clientId?, clientName?,
+  requestedScopes, state, attempt }`, and `approveConsent(consent)` finishes after the app's own
+  consent screen. A consent approval that is asked for consent again is `decoding_error`; a page
+  instead of JSON is the hosted login page - `auth_ticket_rejected`.
 - Sign in with Apple for an Apple Account that belongs to no account yet: by default
   (`accountChoice: 'prompt'`) the call throws `GGIDError('account_choice_required')` and
   `error.accountChoice` carries `{ state, email?, name?, expiresIn, attempt }`. The app
