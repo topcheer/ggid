@@ -1,6 +1,7 @@
 # @ggid/react-native
 
-GGID sign-in SDK for **bare React Native** (RN 0.72+, tested against 0.88, no Expo).
+GGID sign-in SDK for **bare React Native** (peer `react-native >= 0.72`, written for
+RN 0.88 / Hermes, no Expo).
 Hosted sign-in, social connectors and Sign in with Apple over the authorization-code
 flow with PKCE, a Keychain-backed session with rotating refresh tokens, profile
 lookup, sign-out with token revocation and account deletion.
