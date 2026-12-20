@@ -19,6 +19,11 @@ package service
 //   - a replay outside the window (the database's clock decides),
 //   - a token no rotation consumed - revoked on logout (RFC 7009 sets used
 //     too, but never used_at) or swept with its family,
+//   - a family that holds no live token any more: whatever revoked the
+//     successor (a logout of every session, a sweep, the theft response)
+//     happened after the rotation, so there is no lost answer to make good,
+//   - a successor that was rotated since - the client went on; it did not
+//     lose the answer,
 //   - a family already flagged as stolen, or a registry that cannot say,
 //   - a record without an ID to root a family, or a repository without the
 //     claim.
@@ -38,19 +43,19 @@ import (
 	"github.com/google/uuid"
 )
 
-// replayFamily reports whether the spent token may be replayed at all and,
-// if so, the family the replay acts on; the empty family means no.
-func (s *OAuthService) replayFamily(ctx context.Context, record *domain.RefreshTokenRecord) string {
-	familyID, ok := s.replayCandidate(record)
-	if !ok || !s.familyNotStolen(ctx, familyID) {
-		return ""
-	}
-	return familyID
+// acceptedReplay is what step 5 hands the rest of the grant when a replay
+// was accepted.
+type acceptedReplay struct {
+	// familyID is the family the replay acts in - the one the rotation acts in.
+	familyID string
+	// lostSuccessor is the successor of the lost rotation as the family
+	// registry knows it; empty when the registry has no entry for it.
+	lostSuccessor string
 }
 
 // replayCandidate is the family a replay would act on, when the token may be
 // replayed at all: the grace is on, a rotation consumed the token, and the
-// repository can both claim and revoke. The family is resolved the way the
+// repository can claim, revoke and count. The family is resolved the way the
 // rotation resolves it (grant_refresh.go, step 7a): a token without a family
 // - every token the authorization-code grant issues - roots one at its own ID
 // when it first rotates, and that is the family its successor belongs to.
@@ -61,47 +66,82 @@ func (s *OAuthService) replayCandidate(record *domain.RefreshTokenRecord) (strin
 	}
 	_, canClaim := s.tokenRepo.(RefreshReplayClaimer)
 	_, canRevoke := s.tokenRepo.(FamilyRevoker)
-	if s.refreshReuseGrace <= 0 || !record.Used || familyID == "" || !canClaim || !canRevoke {
+	_, canCount := s.tokenRepo.(FamilyLiveness)
+	if s.refreshReuseGrace <= 0 || !record.Used || familyID == "" || !canClaim || !canRevoke || !canCount {
 		return "", false
 	}
 	return familyID, true
 }
 
-// familyNotStolen: a family already judged stolen gets no second chance, and
-// a registry that cannot answer decides against the replay.
-func (s *OAuthService) familyNotStolen(ctx context.Context, familyID string) bool {
+// familyRecord reads the family's registry record. ok is false when there is
+// no registry or it cannot answer - and a registry that cannot answer
+// decides against the replay.
+func (s *OAuthService) familyRecord(ctx context.Context, familyID string) (map[string]any, bool) {
 	if s.tokenFamilyStore == nil {
-		return true
+		return nil, true
 	}
 	family, err := s.tokenFamilyStore.GetFamily(ctx, familyID)
 	if err != nil {
 		slog.Warn("oauth: refresh replay refused - family registry unreadable",
 			"family_id", familyID, "err", err)
-		return false
+		return nil, false
 	}
-	stolen, _ := family["theft_detected"].(bool)
-	return !stolen
+	return family, true
+}
+
+// tokenEntry is the registry's entry for one token of a family, or nil.
+func tokenEntry(family map[string]any, tokenID string) map[string]any {
+	if tokenID == "" {
+		return nil
+	}
+	tokens, _ := family["tokens"].([]any)
+	for _, t := range tokens {
+		if entry, ok := t.(map[string]any); ok {
+			if id, _ := entry["token_id"].(string); id == tokenID {
+				return entry
+			}
+		}
+	}
+	return nil
 }
 
 // acceptRefreshReplay decides the one exception of step 5 of RefreshToken
 // and performs it: it claims the token for exactly one replay and revokes the
-// successor of the rotation whose answer was lost. It answers true when the
-// caller must go on issuing; false when the caller must answer theft as it
-// always did; an error only for a failure the client may retry.
-func (s *OAuthService) acceptRefreshReplay(ctx context.Context, tenantID uuid.UUID, record *domain.RefreshTokenRecord, tokenHash string) (bool, error) {
-	familyID := s.replayFamily(ctx, record)
-	if familyID == "" {
-		return false, nil
+// successor of the rotation whose answer was lost. It answers an
+// acceptedReplay when the caller must go on issuing; nil when the caller must
+// answer theft as it always did; an error only for a failure the client may
+// retry.
+func (s *OAuthService) acceptRefreshReplay(ctx context.Context, tenantID uuid.UUID, record *domain.RefreshTokenRecord, tokenHash string) (*acceptedReplay, error) {
+	familyID, ok := s.replayCandidate(record)
+	if !ok {
+		return nil, nil
+	}
+	family, ok := s.familyRecord(ctx, familyID)
+	if !ok {
+		return nil, nil
+	}
+	if stolen, _ := family["theft_detected"].(bool); stolen {
+		return nil, nil
 	}
 	// The claim is the window: one statement, the database's clock, exactly
-	// one winner.
+	// one winner, and only while the family still holds the lost successor.
 	claimed, usedAt, err := s.tokenRepo.(RefreshReplayClaimer).
-		ClaimRefreshReplay(ctx, tenantID, tokenHash, s.refreshReuseGrace)
+		ClaimRefreshReplay(ctx, tenantID, tokenHash, familyID, s.refreshReuseGrace)
 	if err != nil {
-		return false, errors.Internal("refresh replay claim failed", err)
+		slog.Error("oauth: refresh replay - the claim failed, answering as before the grace",
+			"tenant_id", tenantID, "family_id", familyID, "err", err)
+		return nil, errors.Internal("refresh replay claim failed", err)
 	}
 	if !claimed {
-		return false, nil
+		return nil, nil
+	}
+	// The chain must not have gone on: a successor the registry shows as
+	// rotated was used by a client that did receive the rotation's answer.
+	lost, _ := tokenEntry(family, record.ID.String())["rotated_to"].(string)
+	if status, _ := tokenEntry(family, lost)["status"].(string); status == "rotated" {
+		slog.Warn("oauth: refresh replay refused after the claim - the rotation's successor was rotated since",
+			"tenant_id", tenantID, "user_id", record.UserID, "family_id", familyID, "successor", lost)
+		return nil, nil
 	}
 	// The successor of the lost rotation must not live next to the pair this
 	// replay issues. Narrow on purpose: revokeFamily's ladder would escalate
@@ -109,11 +149,21 @@ func (s *OAuthService) acceptRefreshReplay(ctx context.Context, tenantID uuid.UU
 	if err := s.tokenRepo.(FamilyRevoker).RevokeRefreshTokensByFamily(ctx, tenantID, familyID); err != nil {
 		slog.Error("oauth: refresh replay - revoking the lost rotation's successor failed, no pair issued",
 			"tenant_id", tenantID, "family_id", familyID, "err", err)
-		return false, errors.Internal("refresh replay handling failed", err)
+		return nil, errors.Internal("refresh replay handling failed", err)
 	}
 	slog.Warn("oauth: refresh token replay accepted - the answer to its rotation never reached the client",
 		"tenant_id", tenantID, "user_id", record.UserID, "family_id", familyID,
 		"session_id", record.SessionID, "age_ms", time.Since(usedAt).Milliseconds(),
 		"grace_ms", s.refreshReuseGrace.Milliseconds())
-	return true, nil
+	return &acceptedReplay{familyID: familyID, lostSuccessor: lost}, nil
+}
+
+// liveTokensInFamily is how many live refresh tokens the family holds - the
+// repository was asked whether it can count before the replay was accepted.
+func (s *OAuthService) liveTokensInFamily(ctx context.Context, tenantID uuid.UUID, familyID string) (int, error) {
+	counter, ok := s.tokenRepo.(FamilyLiveness)
+	if !ok {
+		return 0, errors.Internal("token repository cannot count the family's live tokens", nil)
+	}
+	return counter.CountLiveRefreshTokensByFamily(ctx, tenantID, familyID)
 }

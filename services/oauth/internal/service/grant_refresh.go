@@ -126,14 +126,14 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// here while its answer never reached it. That request goes on to a fresh
 	// pair (step 7 skips the consume: the replay claimed the token instead).
 	// Everything else is theft as before.
-	replay := false
+	var replay *acceptedReplay
 	if record.Used || record.Revoked {
 		accepted, aerr := s.acceptRefreshReplay(ctx, req.TenantID, record, tokenHash)
 		if aerr != nil {
 			return nil, aerr
 		}
-		if accepted {
-			replay = true
+		if accepted != nil {
+			replay = accepted
 		} else {
 			slog.Warn("oauth: refresh token reuse detected - revoking family", // (#26) theft signal must be observable
 				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", record.FamilyID)
@@ -181,8 +181,8 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 	// the Auth service).
 	// consumed: an accepted replay claimed the token at step 5 instead, so only
 	// an ordinary rotation consumes it here.
-	consumed := replay
-	if !replay {
+	consumed := replay != nil
+	if replay == nil {
 		consumed, err = s.tokenRepo.ConsumeRefreshToken(ctx, req.TenantID, tokenHash)
 		if err != nil {
 			slog.Error("oauth: failed to consume (rotate) refresh token", "err", err)
@@ -306,7 +306,19 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 
 	// 9a. Register the rotation in the family registry (best-effort).
 	if s.tokenFamilyStore != nil {
-		_ = s.tokenFamilyStore.RegisterRotation(ctx, familyID, record.ID.String(), newRecord.ID.String())
+		rotated := record.ID.String()
+		if replay != nil {
+			// A replay does not rotate the spent token a second time: the registry
+			// reads a second rotation of one token as theft and would kill the pair
+			// just issued. It continues the line of the successor that was lost.
+			rotated = replay.lostSuccessor
+		}
+		if rotated != "" {
+			_ = s.tokenFamilyStore.RegisterRotation(ctx, familyID, rotated, newRecord.ID.String())
+		} else {
+			slog.Warn("oauth: refresh replay - the family registry has no entry for the lost successor; rotation not registered",
+				"tenant_id", req.TenantID, "family_id", familyID)
+		}
 	}
 
 	// 9b. (#336 R147) post-insert family-liveness guard: the revocation
@@ -357,6 +369,32 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 				}
 			}
 			return nil, errors.Unauthenticated("session has been revoked")
+		}
+	}
+
+	// 9c. The refresh replay grace: a family holds one live refresh token,
+	// and after a replay that is the pair just issued. A second one means a
+	// rotation of the lost successor slipped in beside the replay - its
+	// consume landed between the replay's claim and its sweep and its token
+	// was stored after it. A split chain is theft: flag the family, take
+	// both, and answer as the reuse response does.
+	if replay != nil {
+		live, lerr := s.liveTokensInFamily(ctx, req.TenantID, familyID)
+		if lerr != nil {
+			slog.Error("oauth: refresh replay - cannot tell whether the family holds a second live token, no pair issued",
+				"tenant_id", req.TenantID, "family_id", familyID, "err", lerr)
+			_ = s.tokenRepo.(FamilyRevoker).RevokeRefreshTokensByFamily(ctx, req.TenantID, familyID)
+			return nil, errors.Internal("refresh replay handling failed", lerr)
+		}
+		if live != 1 {
+			slog.Warn("oauth: refresh replay - the family holds more than one live token, answering as theft",
+				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", familyID, "live", live)
+			if s.tokenFamilyStore != nil {
+				_ = s.tokenFamilyStore.MarkTheft(ctx, familyID)
+			}
+			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, familyID)
+			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "refresh replay split the chain")
+			return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 		}
 	}
 

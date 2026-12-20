@@ -520,6 +520,7 @@ func (r *pgIDTokenRepo) ConsumeRefreshToken(ctx context.Context, tenantID uuid.U
 	// statement; such a token has no UsedAt and simply gets no grace.
 	tag, err := r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true, used = true, used_at = now() WHERE tenant_id = $1 AND token_hash = $2 AND used = false AND revoked = false`, tenantID, tokenHash)
 	if err != nil && isUndefinedColumn(err) {
+		log.Printf("oauth: oidc_refresh_tokens has no used_at column yet (migration 086) - rotating without the refresh replay grace")
 		tag, err = r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE tenant_id = $1 AND token_hash = $2 AND used = false AND revoked = false`, tenantID, tokenHash)
 	}
 	if err != nil {
@@ -536,14 +537,18 @@ func (r *pgIDTokenRepo) ConsumeRefreshToken(ctx context.Context, tenantID uuid.U
 // application clock is involved. used_at IS NOT NULL keeps out every token
 // that no rotation consumed (revoked by RFC 7009 or a family sweep) and every
 // row consumed before the column existed; replayed_at IS NULL keeps out a
-// second replay.
-func (r *pgIDTokenRepo) ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (bool, time.Time, error) {
+// second replay; and the family must still hold a live token - the successor
+// of the lost rotation. Once anything revoked it (a logout of every session,
+// a family sweep, the theft response), there is no lost answer to make good.
+func (r *pgIDTokenRepo) ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash, familyID string, grace time.Duration) (bool, time.Time, error) {
 	var usedAt time.Time
 	err := r.pool.QueryRow(ctx, `
 		UPDATE oidc_refresh_tokens SET replayed_at = now()
 		WHERE tenant_id = $1 AND token_hash = $2 AND used = true AND replayed_at IS NULL
 		  AND used_at IS NOT NULL AND used_at >= now() - make_interval(secs => $3)
-		RETURNING used_at`, tenantID, tokenHash, grace.Seconds()).Scan(&usedAt)
+		  AND EXISTS (SELECT 1 FROM oidc_refresh_tokens s
+		              WHERE s.tenant_id = $1 AND s.family_id = $4 AND s.revoked = false)
+		RETURNING used_at`, tenantID, tokenHash, grace.Seconds(), familyID).Scan(&usedAt)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return false, time.Time{}, nil
 	}
@@ -551,11 +556,22 @@ func (r *pgIDTokenRepo) ClaimRefreshReplay(ctx context.Context, tenantID uuid.UU
 		// Without the columns there is no grace to give: not a claim, so the
 		// caller answers theft as it did before the grace existed.
 		if isUndefinedColumn(err) {
+			log.Printf("oauth: oidc_refresh_tokens has no used_at / replayed_at columns yet (migration 086) - no refresh replay grace")
 			return false, time.Time{}, nil
 		}
 		return false, time.Time{}, ggiderrors.Wrap(ggiderrors.ErrInternal, "claim refresh replay", err)
 	}
 	return true, usedAt, nil
+}
+
+// CountLiveRefreshTokensByFamily reports how many refresh tokens of the
+// family are not revoked (the service's FamilyLiveness capability).
+func (r *pgIDTokenRepo) CountLiveRefreshTokensByFamily(ctx context.Context, tenantID uuid.UUID, familyID string) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM oidc_refresh_tokens WHERE tenant_id = $1 AND family_id = $2 AND revoked = false`, tenantID, familyID).Scan(&n); err != nil {
+		return 0, ggiderrors.Wrap(ggiderrors.ErrInternal, "count live refresh tokens of family", err)
+	}
+	return n, nil
 }
 
 // isUndefinedColumn reports PostgreSQL's 42703 (undefined_column).

@@ -55,10 +55,16 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 
 	repo := NewPGIDTokenRepository(pool)
 	claimer, ok := repo.(interface {
-		ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (bool, time.Time, error)
+		ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash, familyID string, grace time.Duration) (bool, time.Time, error)
 	})
 	if !ok {
 		t.Fatal("the PostgreSQL repository does not offer ClaimRefreshReplay")
+	}
+	counter, ok := repo.(interface {
+		CountLiveRefreshTokensByFamily(ctx context.Context, tenantID uuid.UUID, familyID string) (int, error)
+	})
+	if !ok {
+		t.Fatal("the PostgreSQL repository does not offer CountLiveRefreshTokensByFamily")
 	}
 	tenant := uuid.New()
 	seed := func(name string) string {
@@ -84,6 +90,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 
 	// 1. A rotation records when it consumed the token.
 	a := seed("a")
+	seed("a") // the live successor of that rotation
 	consumed, err := repo.ConsumeRefreshToken(ctx, tenant, a)
 	if err != nil || !consumed {
 		t.Fatalf("consume a: consumed=%v err=%v", consumed, err)
@@ -97,7 +104,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	}
 
 	// 2. The first replay inside the window is claimed; the second is not.
-	claimed, got, err := claimer.ClaimRefreshReplay(ctx, tenant, a, grace)
+	claimed, got, err := claimer.ClaimRefreshReplay(ctx, tenant, a, "fam-a", grace)
 	if err != nil || !claimed {
 		t.Fatalf("first claim: claimed=%v err=%v", claimed, err)
 	}
@@ -108,23 +115,24 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if replayedAt == nil {
 		t.Error("the accepted replay left replayed_at NULL")
 	}
-	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, a, grace); err != nil || claimed {
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, a, "fam-a", grace); err != nil || claimed {
 		t.Errorf("second claim: claimed=%v err=%v, want false <nil>", claimed, err)
 	}
 
 	// 3. Outside the window: the database's clock decides.
 	b := seed("b")
+	seed("b") // the live successor
 	if _, err := repo.ConsumeRefreshToken(ctx, tenant, b); err != nil {
 		t.Fatalf("consume b: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET used_at = now() - interval '90 seconds' WHERE tenant_id = $1 AND token_hash = $2`, tenant, b); err != nil {
 		t.Fatalf("age b: %v", err)
 	}
-	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, b, grace); err != nil || claimed {
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, b, "fam-b", grace); err != nil || claimed {
 		t.Errorf("a replay 90s after the rotation with a 30s window: claimed=%v err=%v, want false <nil>", claimed, err)
 	}
 	// And a wider window would have taken it: the window is the only difference.
-	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, b, 5*time.Minute); err != nil || !claimed {
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, b, "fam-b", 5*time.Minute); err != nil || !claimed {
 		t.Errorf("the same replay inside a wider window: claimed=%v err=%v, want true <nil>", claimed, err)
 	}
 
@@ -140,7 +148,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if usedAt != nil {
 		t.Errorf("a logout revocation wrote used_at (used=%v); such a token must get no grace", used)
 	}
-	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, c, grace); err != nil || claimed {
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, c, "fam-c", grace); err != nil || claimed {
 		t.Errorf("a replay of a token revoked on logout: claimed=%v err=%v, want false <nil>", claimed, err)
 	}
 
@@ -149,7 +157,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET used = true, revoked = true WHERE tenant_id = $1 AND token_hash = $2`, tenant, d); err != nil {
 		t.Fatalf("age d: %v", err)
 	}
-	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, d, grace); err != nil || claimed {
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, d, "fam-d", grace); err != nil || claimed {
 		t.Errorf("a replay of a row without used_at: claimed=%v err=%v, want false <nil>", claimed, err)
 	}
 
@@ -161,6 +169,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 		t.Fatal("the PostgreSQL repository does not offer RevokeRefreshTokensByFamily")
 	}
 	e := seed("e")
+	seed("e")      // its sibling
 	x := seed("x") // another family, must stay live
 	if err := revoker.RevokeRefreshTokensByFamily(ctx, tenant, "fam-e"); err != nil {
 		t.Fatalf("revoke family e: %v", err)
@@ -171,9 +180,30 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if _, revoked, _, _ = state(x); revoked {
 		t.Error("the family sweep touched another family's token")
 	}
+	if n, err := counter.CountLiveRefreshTokensByFamily(ctx, tenant, "fam-e"); err != nil || n != 0 {
+		t.Errorf("the swept family reports %d live tokens (err %v), want 0", n, err)
+	}
+	if n, err := counter.CountLiveRefreshTokensByFamily(ctx, tenant, "fam-x"); err != nil || n != 1 {
+		t.Errorf("the untouched family reports %d live tokens (err %v), want 1", n, err)
+	}
+
+	// 6b. A consumed token inside the window whose family was swept since: the
+	// successor is gone, so there is no lost answer to make good.
+	swept := seed("g")
+	seed("g")
+	if _, err := repo.ConsumeRefreshToken(ctx, tenant, swept); err != nil {
+		t.Fatalf("consume g: %v", err)
+	}
+	if err := revoker.RevokeRefreshTokensByFamily(ctx, tenant, "fam-g"); err != nil {
+		t.Fatalf("revoke family g: %v", err)
+	}
+	if claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, swept, "fam-g", grace); err != nil || claimed {
+		t.Errorf("a replay after its family was swept: claimed=%v err=%v, want false <nil>", claimed, err)
+	}
 
 	// 7. Concurrent claims of one freshly consumed token: exactly one wins.
 	f := seed("f")
+	seed("f") // the live successor
 	if _, err := repo.ConsumeRefreshToken(ctx, tenant, f); err != nil {
 		t.Fatalf("consume f: %v", err)
 	}
@@ -184,7 +214,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, f, grace)
+			claimed, _, err := claimer.ClaimRefreshReplay(ctx, tenant, f, "fam-f", grace)
 			if err != nil {
 				t.Errorf("concurrent claim: %v", err)
 				return
@@ -225,7 +255,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	}
 	legacy := NewPGIDTokenRepository(legacyPool)
 	legacyClaimer, ok := legacy.(interface {
-		ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (bool, time.Time, error)
+		ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash, familyID string, grace time.Duration) (bool, time.Time, error)
 	})
 	if !ok {
 		t.Fatal("the PostgreSQL repository does not offer ClaimRefreshReplay (legacy)")
@@ -238,7 +268,7 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if consumed, err := legacy.ConsumeRefreshToken(ctx, tenant, g); err != nil || !consumed {
 		t.Errorf("legacy table, consume: consumed=%v err=%v, want true <nil>", consumed, err)
 	}
-	if claimed, _, err := legacyClaimer.ClaimRefreshReplay(ctx, tenant, g, grace); err != nil || claimed {
+	if claimed, _, err := legacyClaimer.ClaimRefreshReplay(ctx, tenant, g, "fam-legacy", grace); err != nil || claimed {
 		t.Errorf("legacy table, claim: claimed=%v err=%v, want false <nil> (no grace, not an error)", claimed, err)
 	}
 	if _, err := legacyPool.Exec(ctx, `DROP SCHEMA IF EXISTS legacy CASCADE`); err != nil {

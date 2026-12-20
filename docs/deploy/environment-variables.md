@@ -71,7 +71,7 @@
 | `OAUTH_CODE_TTL` | No | `10m` | Authorization code TTL |
 | `OAUTH_ACCESS_TOKEN_TTL` | No | `15m` | Access token TTL |
 | `OAUTH_REFRESH_TOKEN_TTL` | No | `168h` | Refresh token TTL |
-| `OAUTH_REFRESH_REUSE_GRACE_SECONDS` | No | `30` | Refresh replay grace: for this long after a rotation consumed a refresh token, its FIRST presentation again is taken for a client that never got the rotation's answer - exactly one replay, from the same client, gets a fresh pair and the lost rotation's successor is revoked. Every other replay of a used token is theft, as before. `0` turns it off. The window should be at least the client's own request timeout. |
+| `OAUTH_REFRESH_REUSE_GRACE_SECONDS` | No | `30` | Refresh replay grace: for this long after a rotation consumed a refresh token, its FIRST presentation again is taken for a client that never got the rotation's answer - exactly one replay, from the same client, gets a fresh pair and the lost rotation's successor is revoked. No grace once anything revoked that successor (a logout of every session, a family sweep) or once the client rotated it on its own, and none for a family flagged stolen. Every other replay of a used token is theft, as before. `0` turns it off. The window should be at least the client's own request timeout. |
 | `OAUTH_PKCE_REQUIRED` | No | `true` | Require PKCE (OAuth 2.1) |
 | `DPoP_ENABLED` | No | `false` | Enable DPoP (RFC 9449) |
 | `LOG_LEVEL` | No | `info` | Log level |
