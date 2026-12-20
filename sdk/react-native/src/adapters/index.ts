@@ -11,8 +11,8 @@ export { createAppleAuthSession } from './appleAuthSession';
 export { createFetchTransport } from './fetchTransport';
 export { createKeychainStore, hasKeychain, keychainAccount, KEYCHAIN_SERVICE } from './keychainStore';
 export { createMemoryStore } from './memoryStore';
-export { createWebAuthSession } from './webAuthSession';
-export type { AppAuthLike, AppAuthResult, InAppBrowserLike, LinkingLike, WebAuthSessionOptions } from './webAuthSession';
+export { createWebAuthSession, redirectTarget } from './webAuthSession';
+export type { InAppBrowserAuthOptions, InAppBrowserAuthResult, InAppBrowserLike, LinkingLike, WebAuthSessionOptions } from './webAuthSession';
 export { createNodeCrypto } from './nodeCrypto';
 
 let warnedAboutMemoryStore = false;

@@ -1,3 +1,5 @@
+import type { SignInAttempt } from './pkce';
+
 /**
  * Public types of `@ggid/react-native`.
  *
@@ -18,6 +20,12 @@ export const DEFAULT_SCOPES: readonly string[] = ['openid', 'profile', 'email', 
 
 /** Seconds before expiry at which `validSession()` refreshes preemptively (`Session.refreshSkew`). */
 export const REFRESH_SKEW_SECONDS = 60;
+
+/** Default of `GGIDConfig.fetchTimeoutMs`: every request gives up after 20 s. */
+export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+
+/** What a first Sign in with Apple does when the Apple Account belongs to no account yet (`GGIDConfig.accountChoice`). */
+export type GGIDAccountChoiceMode = 'prompt' | 'create';
 
 /** Endpoint paths relative to the issuer (`GGIDConfig.Endpoints.standard(for:)`). */
 export interface GGIDEndpoints {
@@ -65,8 +73,18 @@ export interface GGIDConfig {
   scopes?: string[];
   /** `Accept-Language` for server-side messages. Default `en`. */
   locale?: string;
-  /** Follow a `consent_url` automatically instead of throwing `consent_required`. Default `true`. */
+  /** Follow a `consent_url` automatically instead of throwing `consent_required`. Default `true`. Consent only - see `accountChoice`. */
   automaticallyApproveConsent?: boolean;
+  /**
+   * A first Sign in with Apple whose Apple Account belongs to no account yet.
+   * `'prompt'` (default): the call throws `GGIDError('account_choice_required')`
+   * carrying `accountChoice`, and the app settles it with `resolveAccountChoice()`
+   * (create the account, or bind it to an existing one). `'create'`: the account
+   * is created without asking. Consent has its own switch above.
+   */
+  accountChoice?: GGIDAccountChoiceMode;
+  /** Timeout of every request in milliseconds. Default `20000`; `0` disables it. */
+  fetchTimeoutMs?: number;
   /** Override individual endpoint paths. */
   endpoints?: Partial<GGIDEndpoints>;
 }
@@ -81,6 +99,8 @@ export interface ResolvedGGIDConfig {
   scopes: string[];
   locale: string;
   automaticallyApproveConsent: boolean;
+  accountChoice: GGIDAccountChoiceMode;
+  fetchTimeoutMs: number;
   endpoints: GGIDEndpoints;
 }
 
@@ -128,6 +148,27 @@ export interface GGIDSocialConnector {
   native?: boolean;
 }
 
+/** Pending account choice of a first Sign in with Apple (`GGIDAccountChoice`). */
+export interface GGIDAccountChoice {
+  email?: string;
+  name?: string;
+  /** Seconds the service keeps the choice open. */
+  expiresIn: number;
+  state: string;
+  /** The sign-in attempt the choice belongs to; needed to finish after a `create`/`bind`. */
+  attempt?: SignInAttempt;
+}
+
+/**
+ * How to settle a pending account choice (`GGIDAccountChoiceAction`): create a
+ * fresh account for the Apple Account, or bind it to an existing one by
+ * username + password (and an MFA code where that account requires one - sent
+ * as `mfa_code`, the field the server reads; `mfaCode` is accepted as a synonym).
+ */
+export type GGIDAccountChoiceAction =
+  | { action: 'create' }
+  | { action: 'bind'; username: string; password: string; mfaCode?: string; mfa_code?: string };
+
 /** Consent the account has not given yet (`ConsentRequest`). */
 export interface GGIDConsentRequest {
   consentUrl: string;
@@ -157,6 +198,13 @@ export interface GGIDAppleCredential {
 // Ports
 // ---------------------------------------------------------------------------
 
+/** The subset of `AbortSignal` the SDK uses (the DOM lib is not referenced here). */
+export interface GGIDAbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: 'abort', listener: () => void): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}
+
 export interface GGIDHttpRequest {
   method: string;
   url: string;
@@ -165,6 +213,8 @@ export interface GGIDHttpRequest {
   body?: string | Record<string, unknown>;
   /** `application/x-www-form-urlencoded` fields; encoded by the transport when `body` is absent. */
   form?: Record<string, string>;
+  /** Aborted when the request outlives `fetchTimeoutMs`; a transport that can should abort the underlying call. */
+  signal?: GGIDAbortSignal;
 }
 
 export interface GGIDHttpResponse {
@@ -186,12 +236,18 @@ export interface GGIDSessionStore {
 }
 
 /**
- * Opens a URL in a browser-like UI and resolves with the first URL that uses
- * `redirectScheme` (`GGIDWebAuthenticationSession`). `null` means the person
- * dismissed the browser.
+ * Opens a URL in a browser-like UI and resolves with the callback URL the
+ * browser came back with (`GGIDWebAuthenticationSession`). `null` means the
+ * person dismissed the browser.
+ *
+ * `redirectUri` is the app's registered redirect URI (`config.redirectUri`) -
+ * the full spelling, `gg.ai.chat:/oauth/callback`: Android's in-app browser
+ * matches the callback by prefix, iOS reads its scheme. The callback may carry
+ * any slash spelling (`scheme:/path`, `scheme://path`, `scheme:///path`); the
+ * client normalises it before parsing.
  */
 export interface GGIDWebAuthSession {
-  open(url: string, redirectScheme: string): Promise<string | null>;
+  open(url: string, redirectUri: string): Promise<string | null>;
 }
 
 /** The platform's "Sign in with Apple" sheet (`GGIDNativeAuthorizationSession`). `null` = dismissed. */

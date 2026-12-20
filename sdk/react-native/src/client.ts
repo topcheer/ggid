@@ -18,10 +18,12 @@ import { createAttempt, SignInAttempt } from './pkce';
 import * as adapters from './adapters';
 import { encodeForm, parseFragment, parseQuery } from './form';
 import { decodeIdTokenClaims, decodeJwt } from './jwt';
-import { nonEmpty, resolveConfig } from './config';
+import { nonEmpty, normaliseCallback, resolveConfig } from './config';
 import { createDefaultCrypto } from './crypto';
 import { GGIDError, asNetworkError, isGGIDError } from './errors';
 import {
+  GGIDAccountChoice,
+  GGIDAccountChoiceAction,
   GGIDAppleCredential,
   GGIDClientDeps,
   GGIDConfig,
@@ -38,6 +40,8 @@ import {
   ResolvedGGIDConfig,
   USER_AGENT,
 } from './types';
+
+export type { GGIDAccountChoice, GGIDAccountChoiceAction } from './types';
 
 // ---------------------------------------------------------------------------
 // Response helpers (APIClient.swift / JSON.swift / HTTPTransport.swift)
@@ -147,7 +151,8 @@ export function parseAuthorizeResponse(
   context: { fallbackState: string; issuer: string; defaultScopes: readonly string[] },
 ): AuthorizeOutcome {
   if (response.status >= 300 && response.status <= 399) {
-    const query = parseQuery(headerOf(response.headers, 'Location') ?? '');
+    // The redirect carries the registered redirect URI; iOS may hand it back in any slash spelling.
+    const query = parseQuery(normaliseCallback(headerOf(response.headers, 'Location') ?? ''));
     if (nonEmpty(query.code)) return { kind: 'code', code: query.code as string, state: query.state };
     if (query.error !== undefined) {
       throw new GGIDError('invalid_request', [query.error, query.error_description].filter(Boolean).join(': '), { status: response.status });
@@ -206,26 +211,6 @@ export function absoluteUrl(value: string, issuer: string): string {
 // Sign-in outcomes that are not a session
 // ---------------------------------------------------------------------------
 
-/** Pending account choice of a first Sign in with Apple (`GGIDAccountChoice`). */
-export interface GGIDAccountChoice {
-  email?: string;
-  name?: string;
-  /** Seconds the service keeps the choice open. */
-  expiresIn: number;
-  state: string;
-  /** The sign-in attempt the choice belongs to; needed to finish after a `create`/`bind`. */
-  attempt?: SignInAttempt;
-}
-
-/**
- * How to settle a pending account choice (`GGIDAccountChoiceAction`): create a
- * fresh account for the Apple Account, or bind it to an existing one by
- * username + password (and an MFA code where that account requires one).
- */
-export type GGIDAccountChoiceAction =
-  | { action: 'create' }
-  | { action: 'bind'; username: string; password: string; mfaCode?: string };
-
 const APPLE_NATIVE_UNAVAILABLE = Symbol('appleNativeUnavailable');
 class AppleNativeUnavailable extends Error {
   readonly kind = APPLE_NATIVE_UNAVAILABLE;
@@ -251,7 +236,7 @@ export class GGIDClient {
     this.config = resolveConfig(config);
     this.transport = deps.transport ?? adapters.createFetchTransport();
     this.store = deps.store ?? adapters.createDefaultStore(this.config);
-    this.webAuth = deps.webAuth ?? adapters.createWebAuthSession();
+    this.webAuth = deps.webAuth ?? adapters.createWebAuthSession({ redirectUri: this.config.redirectUri });
     this.appleAuth = deps.appleAuth ?? adapters.createAppleAuthSession();
     this.crypto = deps.crypto ?? createDefaultCrypto();
     this.now = deps.now ?? Date.now;
@@ -424,10 +409,13 @@ export class GGIDClient {
         return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
       }
       // A first Sign in with Apple: the Apple Account belongs to no account yet.
-      // Like the apps' default (`.create`), the account is created without asking.
-      if (isGGIDError(error) && error.code === 'account_choice_required' && this.config.automaticallyApproveConsent) {
-        const choice = error.cause as GGIDAccountChoice;
-        return this.resolveAccountChoice({ ...choice, attempt }, { action: 'create' }, attempt);
+      // `accountChoice: 'create'` settles it without asking; the default 'prompt'
+      // hands the choice to the app (error.accountChoice) for resolveAccountChoice().
+      if (isGGIDError(error) && error.code === 'account_choice_required') {
+        const choice = error.accountChoice ?? (error.cause as GGIDAccountChoice | undefined);
+        if (this.config.accountChoice === 'create' && choice) {
+          return this.resolveAccountChoice({ ...choice, attempt }, { action: 'create' }, attempt);
+        }
       }
       throw error;
     } finally {
@@ -445,7 +433,10 @@ export class GGIDClient {
     if (!current) {
       throw new GGIDError('invalid_request', 'No sign-in attempt is pending; call hostedSignIn() first or pass the attempt.');
     }
-    const query = parseQuery(callbackUrl);
+    // iOS hands the callback back as `scheme:/path`, `scheme://path` or
+    // `scheme:///path`; one spelling before anything is read from it.
+    const callback = normaliseCallback(callbackUrl);
+    const query = parseQuery(callback);
     if (query.error !== undefined) {
       if (query.error === 'access_denied') {
         throw new GGIDError('social_sign_in_cancelled', query.error_description || 'The person refused the sign-in.');
@@ -459,7 +450,7 @@ export class GGIDClient {
     }
     // A callback that carries the tokens itself (a service without the
     // authorization-code flow, or a browser adapter that exchanged the code).
-    const fragment = parseFragment(callbackUrl);
+    const fragment = parseFragment(callback);
     if (fragment.error !== undefined) {
       throw new GGIDError('social_sign_in_failed', fragment.error_description || fragment.error, { cause: fragment.error });
     }
@@ -481,7 +472,7 @@ export class GGIDClient {
    */
   async approveConsent(consent: GGIDConsentRequest, attempt: SignInAttempt): Promise<GGIDSession> {
     if (consent.state !== attempt.state) throw new GGIDError('invalid_state');
-    const callback = await this.webAuth.open(consent.consentUrl, this.config.redirectScheme);
+    const callback = await this.webAuth.open(consent.consentUrl, this.config.redirectUri);
     if (callback === null) throw new GGIDError('social_sign_in_cancelled');
     return this.completeSignIn(callback, attempt);
   }
@@ -708,7 +699,7 @@ export class GGIDClient {
   private async openAndComplete(url: string, attempt: SignInAttempt): Promise<GGIDSession | null> {
     this.pendingAttempt = attempt;
     try {
-      const callback = await this.webAuth.open(url, this.config.redirectScheme);
+      const callback = await this.webAuth.open(url, this.config.redirectUri);
       if (callback === null) return null;
       try {
         return await this.completeSignIn(callback, attempt);
@@ -773,7 +764,7 @@ export class GGIDClient {
         state: record.state as string,
         attempt,
       };
-      throw new GGIDError('account_choice_required', 'The Apple Account belongs to no account yet.', { status: 200, cause: pending });
+      throw new GGIDError('account_choice_required', 'The Apple Account belongs to no account yet.', { status: 200, cause: pending, accountChoice: pending });
     }
     throw new GGIDError('decoding_error', 'The native Sign in with Apple answer carries neither a redirect nor an account choice.');
   }
@@ -782,8 +773,15 @@ export class GGIDClient {
    * `AppleNativeSignIn.resolveAccountChoice`: settle a pending account choice
    * (`account_choice_required`) - create the account, or bind it to an existing
    * one - then follow the redirect the service answers with. The attempt that
-   * produced the choice is required; it is on the choice and on the error's
-   * `cause`.
+   * produced the choice is required; it is on the choice (`error.accountChoice`)
+   * and on the error's `cause`.
+   *
+   * A bind sends `mfa_code` - the field the server reads (`mfaCode` is accepted
+   * as a synonym). The server's answer is mapped by its `error_code`:
+   * `invalid_credentials`, `invalid_mfa`, `account_locked`, `email_taken`,
+   * `email_not_verified`, `mfa_required` (403 + `mfa_required: true`, the choice
+   * to settle again with the code on `error.accountChoice`), `already_linked`,
+   * `password_not_set`, `invalid_state`, `rate_limited`.
    */
   async resolveAccountChoice(
     choice: GGIDAccountChoice,
@@ -791,28 +789,17 @@ export class GGIDClient {
     attempt: SignInAttempt | undefined = choice.attempt ?? this.pendingAttempt ?? undefined,
   ): Promise<GGIDSession> {
     if (!attempt) throw new GGIDError('invalid_request', 'The account choice has no sign-in attempt; pass the attempt that produced it.');
-    const body: Record<string, unknown> = { state: choice.state, ...action };
-    if (action.action === 'bind' && !action.mfaCode) delete body.mfaCode;
+    const body: Record<string, unknown> = { state: choice.state, action: action.action };
+    if (action.action === 'bind') {
+      body.username = action.username;
+      body.password = action.password;
+      const mfaCode = nonEmpty(action.mfa_code) ?? nonEmpty(action.mfaCode);
+      if (mfaCode) body.mfa_code = mfaCode;
+    }
     const response = await this.postJson(this.url(this.config.endpoints.socialProvision), body);
     const json = parseJsonObject(response.body);
-    if (response.status === 403 && json?.mfa_required === true) {
-      throw new GGIDError('reauthentication_required', 'Binding needs the account\'s MFA code.', { status: 403, cause: choice });
-    }
     if (response.status !== 200 || !isJsonResponse(response) || !json) {
-      const common = commonError(response);
-      if (common) throw common;
-      const info = errorInfo(response.body);
-      if (info.errorCode === 'already_linked') {
-        throw new GGIDError('social_sign_in_failed', info.text || 'already_linked', { status: response.status, requestId: info.requestId, cause: 'already_linked' });
-      }
-      if (info.errorCode === 'password_not_set') {
-        throw new GGIDError('password_not_set', info.text || 'password_not_set', { status: response.status, requestId: info.requestId });
-      }
-      if (response.status === 400 || response.status === 404) {
-        // The choice expired: the sheet has to be shown again.
-        throw new GGIDError('invalid_state', info.text || 'The account choice is no longer open.', { status: response.status, requestId: info.requestId });
-      }
-      throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
+      throw provisionError(response, choice);
     }
     const redirect = nonEmpty(typeof json.redirect === 'string' ? json.redirect : undefined);
     if (!redirect) throw new GGIDError('decoding_error', 'The account choice answer carries no redirect.', { status: 200 });
@@ -826,7 +813,7 @@ export class GGIDClient {
    * callback URL back - and renders a consent page where one is needed.
    */
   private async followAppleRedirect(redirect: string, attempt: SignInAttempt): Promise<GGIDSession> {
-    const callback = await this.webAuth.open(absoluteUrl(redirect, this.config.issuer), this.config.redirectScheme);
+    const callback = await this.webAuth.open(absoluteUrl(redirect, this.config.issuer), this.config.redirectUri);
     if (callback === null) throw new GGIDError('social_sign_in_cancelled');
     return this.completeSignIn(callback, attempt);
   }
@@ -1042,6 +1029,47 @@ export function appleNativeUnavailable(response: GGIDHttpResponse, json: Record<
     default:
       return false;
   }
+}
+
+/**
+ * The provision endpoint's answer, as a `GGIDError` named by the server's
+ * `error_code` (`AppleNativeSignIn.accountChoiceError`): the body is
+ * `{"error": message, "error_code": code}` (+ `mfa_required`). The pending
+ * choice rides along as `accountChoice`, so the app can settle it again.
+ */
+export function provisionError(response: GGIDHttpResponse, choice: GGIDAccountChoice): GGIDError {
+  const common = commonError(response);
+  if (common) return common;
+  const json = parseJsonObject(response.body);
+  const info = errorInfo(response.body);
+  // `error` carries the server's sentence here, `error_code` the stable code.
+  const text = (typeof json?.error === 'string' && json.error ? json.error : info.text) || `HTTP ${response.status}`;
+  const details = { status: response.status, requestId: info.requestId, retryAfterSeconds: retryAfterSeconds(response.headers), accountChoice: choice };
+  if (response.status === 403 && json?.mfa_required === true) {
+    return new GGIDError('mfa_required', text, { ...details, cause: choice });
+  }
+  switch (info.errorCode) {
+    case 'mfa_required':
+      return new GGIDError('mfa_required', text, { ...details, cause: choice });
+    case 'invalid_credentials':
+    case 'invalid_mfa':
+    case 'account_locked':
+    case 'email_taken':
+    case 'email_not_verified':
+    case 'password_not_set':
+      return new GGIDError(info.errorCode, text, details);
+    case 'already_linked':
+      return new GGIDError('social_sign_in_failed', text, { ...details, cause: 'already_linked' });
+    case 'invalid_state':
+      return new GGIDError('invalid_state', text, details);
+    default:
+      break;
+  }
+  if (response.status === 400 || response.status === 404) {
+    // Without a stable code: the choice expired, the sheet has to be shown again.
+    return new GGIDError('invalid_state', text, details);
+  }
+  return new GGIDError('invalid_request', text, details);
 }
 
 /** `AccountDeletion.accountDeletionError`. */

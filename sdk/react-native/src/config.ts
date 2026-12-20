@@ -3,7 +3,7 @@
  * `Endpoints.standard(for:)`, `socialRedirectScheme`).
  */
 
-import { GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_ISSUER, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
+import { GGIDAccountChoiceMode, GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
 import { GGIDError } from './errors';
 
 /** `String.nonEmpty`: trimmed when non-blank, else `undefined`. */
@@ -37,6 +37,39 @@ export function schemeOf(uri: string): string | undefined {
 
 export function deriveRedirectScheme(redirectUri: string): string {
   return schemeOf(redirectUri) ?? '';
+}
+
+const ACCOUNT_CHOICE_MODES: readonly GGIDAccountChoiceMode[] = ['prompt', 'create'];
+
+const CALLBACK = /^([A-Za-z][A-Za-z0-9+.\-]*):(\/*)([^?#]*)([?#].*)?$/;
+
+/**
+ * One spelling for a callback URL: the slashes after the scheme collapsed to
+ * one, so `gg.ai.chat:/oauth/callback`, `gg.ai.chat://oauth/callback` and
+ * `gg.ai.chat:///oauth/callback` - which iOS hands back interchangeably for
+ * the registered `gg.ai.chat:/oauth/callback` - compare equal. The scheme is
+ * lowercased; path, query and fragment stay as they are. A string without a
+ * scheme is returned trimmed.
+ */
+export function normaliseCallback(url: string): string {
+  const trimmed = url.trim();
+  const match = CALLBACK.exec(trimmed);
+  if (!match) return trimmed;
+  return `${match[1].toLowerCase()}:/${match[3]}${match[4] ?? ''}`;
+}
+
+/**
+ * Whether `url` is a callback for the registered `redirectUri`: the same
+ * scheme and the same path, whatever the slash spelling (`normaliseCallback`),
+ * followed by nothing, a query or a fragment. A bare scheme matches by scheme only.
+ */
+export function isCallbackFor(url: string, redirectUri: string): boolean {
+  const target = normaliseCallback(redirectUri).split(/[?#]/)[0];
+  if (!target.includes(':')) return schemeOf(url)?.toLowerCase() === target.toLowerCase();
+  const candidate = normaliseCallback(url);
+  if (!candidate.startsWith(target)) return false;
+  const rest = candidate.slice(target.length);
+  return rest.length === 0 || rest[0] === '?' || rest[0] === '#';
 }
 
 /** `validate()` of `GGIDConfig.swift`, plus the redirect-scheme checks the RN flows rely on. */
@@ -75,6 +108,13 @@ export function validateConfig(input: GGIDConfig): string[] {
       problems.push('redirectUri must not contain a fragment (the callback code arrives in the query)');
     }
   }
+  if (input.accountChoice !== undefined && !ACCOUNT_CHOICE_MODES.includes(input.accountChoice)) {
+    problems.push(`accountChoice must be one of ${ACCOUNT_CHOICE_MODES.join(', ')}`);
+  }
+  const timeout = input.fetchTimeoutMs;
+  if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout < 0)) {
+    problems.push('fetchTimeoutMs must be a non-negative number of milliseconds');
+  }
   return problems;
 }
 
@@ -95,6 +135,8 @@ export function resolveConfig(input: GGIDConfig): ResolvedGGIDConfig {
     scopes: (input.scopes ?? [...DEFAULT_SCOPES]).map((s) => s.trim()),
     locale: nonEmpty(input.locale) ?? 'en',
     automaticallyApproveConsent: input.automaticallyApproveConsent ?? true,
+    accountChoice: input.accountChoice ?? 'prompt',
+    fetchTimeoutMs: input.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
     endpoints: { ...DEFAULT_ENDPOINTS, ...(input.endpoints ?? {}) },
   };
 }

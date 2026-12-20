@@ -104,18 +104,19 @@ export function headersOf(req: { headers?: Record<string, string> }): Record<str
   return req.headers ?? {};
 }
 
-type WebAuthAnswer = string | null | ((url: string, scheme: string) => string | null);
+type WebAuthAnswer = string | null | ((url: string, redirectUri: string) => string | null);
 
 /** Opens record; answers come from a script, in order. */
 export class ScriptedWebAuth implements GGIDWebAuthSession {
-  readonly opened: Array<{ url: string; scheme: string }> = [];
+  /** Each `open(url, redirectUri)`: the URL opened and the redirect URI the session was told to come back to. */
+  readonly opened: Array<{ url: string; redirectUri: string }> = [];
   constructor(private readonly answers: WebAuthAnswer[] = []) {}
 
-  async open(url: string, redirectScheme: string): Promise<string | null> {
-    this.opened.push({ url, scheme: redirectScheme });
+  async open(url: string, redirectUri: string): Promise<string | null> {
+    this.opened.push({ url, redirectUri });
     const answer = this.answers.shift();
     if (answer === undefined) throw new Error('ScriptedWebAuth has no answer left.');
-    return typeof answer === 'function' ? answer(url, redirectScheme) : answer;
+    return typeof answer === 'function' ? answer(url, redirectUri) : answer;
   }
 }
 

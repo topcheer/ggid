@@ -22,8 +22,13 @@ export {
   REFRESH_SKEW_SECONDS,
   SDK_VERSION,
   USER_AGENT,
+  DEFAULT_FETCH_TIMEOUT_MS,
 } from './types';
 export type {
+  GGIDAccountChoice,
+  GGIDAccountChoiceAction,
+  GGIDAccountChoiceMode,
+  GGIDAbortSignal,
   GGIDAppleCredential,
   GGIDClientDeps,
   GGIDConfig,
@@ -54,12 +59,13 @@ export {
   commonError,
   errorInfo,
   headerOf,
+  provisionError,
   retryAfterSeconds,
   absoluteUrl,
 } from './client';
-export type { APIErrorInfo, AuthorizeOutcome, GGIDAccountChoice, GGIDAccountChoiceAction } from './client';
+export type { APIErrorInfo, AuthorizeOutcome } from './client';
 
-export { resolveConfig, validateConfig, deriveRedirectScheme, schemeOf, parseUrl, scopeString, nonEmpty } from './config';
+export { resolveConfig, validateConfig, deriveRedirectScheme, schemeOf, parseUrl, scopeString, nonEmpty, normaliseCallback, isCallbackFor } from './config';
 export { generateVerifier, challengeFor, generateState, generateNonce, createAttempt, VERIFIER_PATTERN } from './pkce';
 export type { SignInAttempt } from './pkce';
 export { encodeForm, formEscape, formDecode, parseForm, parseQuery, parseFragment } from './form';
@@ -76,11 +82,12 @@ export {
   createMemoryStore,
   createNodeCrypto,
   createWebAuthSession,
+  redirectTarget,
   hasKeychain,
   keychainAccount,
   KEYCHAIN_SERVICE,
 } from './adapters';
-export type { AppAuthLike, AppAuthResult, InAppBrowserLike, LinkingLike, WebAuthSessionOptions } from './adapters';
+export type { InAppBrowserAuthOptions, InAppBrowserAuthResult, InAppBrowserLike, LinkingLike, WebAuthSessionOptions } from './adapters';
 
 export { useGGIDAuth } from './react';
 export type { GGIDAuth, GGIDAuthActions, GGIDAuthState } from './react';

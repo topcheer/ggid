@@ -1,7 +1,10 @@
 /**
  * Errors of the SDK. `code` carries the Swift `Code` strings
- * (`GGIDError.swift` raw values) so logs and dashboards line up across SDKs.
+ * (`GGIDError.swift` raw values) so logs and dashboards line up across SDKs;
+ * the account-choice codes below are the auth service's own `error_code` strings.
  */
+
+import type { GGIDAccountChoice } from './types';
 
 export type GGIDErrorCode =
   | 'invalid_configuration'
@@ -28,7 +31,15 @@ export type GGIDErrorCode =
   // Present in the Swift SDK's Code enum as well.
   | 'invalid_credentials'
   | 'reauthentication_required'
-  | 'storage_error';
+  | 'storage_error'
+  // The auth service's `error_code` strings for the account choice
+  // (`POST /api/v1/auth/social/provision`), one `GGIDError.code` each.
+  | 'invalid_mfa'
+  | 'account_locked'
+  | 'email_taken'
+  | 'email_not_verified'
+  // The bind needs the account's MFA code: `error.accountChoice` is the choice to settle again.
+  | 'mfa_required';
 
 export interface GGIDErrorDetails {
   status?: number;
@@ -36,6 +47,8 @@ export interface GGIDErrorDetails {
   requestId?: string;
   /** The underlying error (network / storage) or the pending request a `*_required` code refers to. */
   cause?: unknown;
+  /** The pending account choice behind `account_choice_required` / `mfa_required` (same object as `cause`). */
+  accountChoice?: GGIDAccountChoice;
 }
 
 export class GGIDError extends Error {
@@ -44,6 +57,8 @@ export class GGIDError extends Error {
   readonly retryAfterSeconds?: number;
   readonly requestId?: string;
   readonly cause?: unknown;
+  /** The pending account choice of an `account_choice_required` / `mfa_required` error. */
+  readonly accountChoice?: GGIDAccountChoice;
 
   constructor(code: GGIDErrorCode, message?: string, details: GGIDErrorDetails = {}) {
     super(message ?? defaultMessage(code));
@@ -53,6 +68,7 @@ export class GGIDError extends Error {
     this.retryAfterSeconds = details.retryAfterSeconds;
     this.requestId = details.requestId;
     this.cause = details.cause;
+    this.accountChoice = details.accountChoice;
     Object.setPrototypeOf(this, GGIDError.prototype);
   }
 
@@ -126,6 +142,16 @@ function defaultMessage(code: GGIDErrorCode): string {
       return 'Please prove it is you, then try again.';
     case 'storage_error':
       return 'The session could not be stored on this device.';
+    case 'invalid_mfa':
+      return 'The MFA code was not accepted.';
+    case 'account_locked':
+      return 'This account is locked. Try again later.';
+    case 'email_taken':
+      return 'An account with this email already exists. Sign in to it to link the two.';
+    case 'email_not_verified':
+      return 'This account has not verified its email address yet.';
+    case 'mfa_required':
+      return 'Enter the account\'s MFA code to continue.';
     default:
       return 'Sign-in failed.';
   }
