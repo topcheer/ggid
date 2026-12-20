@@ -24,7 +24,7 @@
 
 import { GGIDError } from '../errors';
 import { encodeForm, parseQuery } from '../form';
-import { lazyRequire } from '../lazy';
+import { loadPeer } from '../lazy';
 import { GGIDWebAuthSession } from '../types';
 
 export interface AppAuthResult {
@@ -61,14 +61,14 @@ export interface WebAuthSessionOptions {
 function unavailable(detail: string): GGIDError {
   return new GGIDError(
     'social_sign_in_unavailable',
-    `${detail} Install react-native-inappbrowser-reborn or react-native-app-auth, or pass deps.webAuth.`,
+    `${detail} Install react-native-inappbrowser-reborn, or pass deps.webAuth (for react-native-app-auth: createWebAuthSession({ appAuth, prefer: 'app-auth' })).`,
   );
 }
 
+/** app-auth only when the app injects it: the SDK never requires react-native-app-auth itself. */
 function loadAppAuth(options: WebAuthSessionOptions): AppAuthLike | undefined {
-  if (options.appAuth) return options.appAuth;
-  const mod: unknown = lazyRequire('react-native-app-auth');
-  if (!mod) return undefined;
+  if (!options.appAuth) return undefined;
+  const mod: unknown = options.appAuth;
   if (typeof mod === 'function') return mod as AppAuthLike;
   const authorize = (mod as { authorize?: unknown }).authorize;
   return typeof authorize === 'function' ? (authorize as AppAuthLike).bind(mod) : undefined;
@@ -76,20 +76,15 @@ function loadAppAuth(options: WebAuthSessionOptions): AppAuthLike | undefined {
 
 function loadInAppBrowser(options: WebAuthSessionOptions): InAppBrowserLike | undefined {
   if (options.inAppBrowser) return options.inAppBrowser;
-  const mod: unknown = lazyRequire('react-native-inappbrowser-reborn');
-  if (!mod || typeof mod !== 'object') return undefined;
-  const def = (mod as { default?: unknown }).default;
-  return def && typeof def === 'object' ? (def as InAppBrowserLike) : (mod as InAppBrowserLike);
+  return loadPeer<InAppBrowserLike>('react-native-inappbrowser-reborn');
 }
 
 function loadLinking(options: WebAuthSessionOptions): LinkingLike | undefined {
   if (options.linking) return options.linking;
-  const mod: unknown = lazyRequire('react-native');
-  if (!mod || typeof mod !== 'object') return undefined;
-  return (mod as { Linking?: LinkingLike }).Linking;
+  return loadPeer<{ Linking?: LinkingLike }>('react-native')?.Linking;
 }
 
-/** The SDK's default browser session: in-app browser when installed, else app-auth, else Linking. */
+/** The SDK's default browser session: the in-app browser (a peer), else React Native's Linking; app-auth when injected. */
 export function createWebAuthSession(options: WebAuthSessionOptions = {}): GGIDWebAuthSession {
   const prefer = options.prefer ?? 'in-app-browser';
 

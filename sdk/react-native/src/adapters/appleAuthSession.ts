@@ -9,7 +9,7 @@
  */
 
 import { GGIDError } from '../errors';
-import { lazyRequire } from '../lazy';
+import { loadPeer } from '../lazy';
 import { GGIDAppleAuthSession, GGIDAppleCredential } from '../types';
 
 type AppleAuthLike = {
@@ -29,7 +29,7 @@ type AppleAuthLike = {
 };
 
 function appleAuth(): AppleAuthLike['appleAuth'] | undefined {
-  return lazyRequire<AppleAuthLike>('@invertase/react-native-apple-authentication')?.appleAuth;
+  return loadPeer<AppleAuthLike>('@invertase/react-native-apple-authentication')?.appleAuth;
 }
 
 function isCancel(error: unknown, AppleAuthError: { CANCELED?: string; UNKNOWN?: string } | undefined): boolean {

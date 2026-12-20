@@ -9,7 +9,7 @@
  */
 
 import { GGIDError } from '../errors';
-import { lazyRequire } from '../lazy';
+import { loadPeer } from '../lazy';
 import { GGIDSession, GGIDSessionStore } from '../types';
 
 export const KEYCHAIN_SERVICE = 'dev.ggid.sdk.rn.session';
@@ -22,7 +22,7 @@ type KeychainLike = {
 };
 
 function keychain(): KeychainLike | undefined {
-  return lazyRequire<KeychainLike>('react-native-keychain');
+  return loadPeer<KeychainLike>('react-native-keychain');
 }
 
 export function hasKeychain(): boolean {

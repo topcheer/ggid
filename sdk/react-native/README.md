@@ -12,19 +12,23 @@ The request shapes and error codes mirror the production Swift SDK
 ## Install
 
 ```bash
-npm install @ggid/react-native react-native-keychain react-native-inappbrowser-reborn
+npm install @ggid/react-native react-native-keychain react-native-inappbrowser-reborn @invertase/react-native-apple-authentication react-native-get-random-values
 cd ios && pod install
 ```
 
-Optional peers (every one is required lazily - install only what you use):
+Peers (Metro resolves every literal `require` when it bundles, so the default adapters need
+their packages installed - the four below are the package's `peerDependencies`):
 
 | Package | What it provides |
 | --- | --- |
-| `react-native-keychain` | Persistent session storage (`AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`). Without it the session lives in memory and is lost on restart (the SDK warns once). |
+| `react-native-keychain` | Persistent session storage (`AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`). In Node/jest without it the session lives in memory (the SDK warns once). |
 | `react-native-inappbrowser-reborn` | The browser session for hosted / connector sign-in and the Apple redirect hop (`openAuthSessionAsync`). |
-| `react-native-app-auth` | Alternative browser session (ASWebAuthenticationSession / Custom Tabs) when the in-app browser is not installed. |
 | `@invertase/react-native-apple-authentication` | The native "Sign in with Apple" sheet. |
-| `react-native-get-random-values` | Secure random bytes on Hermes (PKCE verifiers, `state`, `nonce`). Install it, or pass `deps.crypto`. |
+| `react-native-get-random-values` | Secure random bytes on Hermes (PKCE verifiers, `state`, `nonce`). The app imports it once at the top of its entry file (`import 'react-native-get-random-values'`); the SDK reads `globalThis.crypto` and never loads the polyfill itself. Without it: `invalid_configuration`, or pass `deps.crypto`. |
+
+`react-native-app-auth` is not required by the SDK: to use it instead of the in-app browser,
+inject it - `createWebAuthSession({ appAuth: require('react-native-app-auth'), prefer: 'app-auth' })`
+and pass the result as `deps.webAuth`.
 
 ## Configure
 
@@ -146,7 +150,7 @@ reverse-DNS and lowercase (`gg.ai.chat`), exactly as registered for the OAuth cl
   extension must share the session (pass `accessGroup` to `createKeychainStore`).
 - **Sign in with Apple**: enable the capability (`com.apple.developer.applesignin`) for the
   bundle id; the client id the service expects is configured tenant-side, not in the app.
-- **Browser session**: `react-native-inappbrowser-reborn` needs no plist entry;
+- **Browser session**: `react-native-inappbrowser-reborn` needs no plist entry; injected
   `react-native-app-auth` uses `ASWebAuthenticationSession` with the same scheme.
 - App Transport Security: the issuer is `https`; no exception needed.
 

@@ -9,7 +9,6 @@ import { sha256 } from './sha256';
 import { base64urlToBytes, bytesToBase64url, utf8Decode } from './base64url';
 import { GGIDCrypto } from './types';
 import { GGIDError } from './errors';
-import { lazyRequire } from './lazy';
 
 /** SHA-256 of bytes. */
 export function sha256Bytes(input: Uint8Array): Uint8Array {
@@ -38,17 +37,19 @@ function webCryptoRandom(): ((count: number) => Uint8Array) | undefined {
 }
 
 /**
- * The React Native default: `globalThis.crypto.getRandomValues` when the app
- * installed a polyfill (`react-native-get-random-values` is loaded on demand
- * when present), otherwise a clear `invalid_configuration` - never `Math.random`.
+ * The React Native default: `globalThis.crypto.getRandomValues`, which Hermes
+ * has once the app imported `react-native-get-random-values` (once, at the top of
+ * its entry file). The SDK does not load the polyfill itself - Metro resolves
+ * every literal `require` at bundle time. Without a source it is a clear
+ * `invalid_configuration` - never `Math.random`.
  */
 export function createDefaultCrypto(): GGIDCrypto {
-  const webcrypto = webCryptoRandom() ?? (lazyRequire('react-native-get-random-values') ? webCryptoRandom() : undefined);
+  const webcrypto = webCryptoRandom();
   if (webcrypto) return createCrypto(webcrypto);
   return createCrypto(() => {
     throw new GGIDError(
       'invalid_configuration',
-      'No secure random source on this runtime. Install react-native-get-random-values, or pass deps.crypto with randomBytes.',
+      'No secure random source on this runtime. Import react-native-get-random-values once before signing in, or pass deps.crypto with randomBytes.',
     );
   });
 }
