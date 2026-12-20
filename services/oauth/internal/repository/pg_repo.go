@@ -515,9 +515,51 @@ func (r *pgIDTokenRepo) RevokeRefreshToken(ctx context.Context, tenantID uuid.UU
 // race-safe: exactly one concurrent request wins; losers get consumed=false
 // and must be treated as token reuse (RFC 6749 §10.4).
 func (r *pgIDTokenRepo) ConsumeRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (bool, error) {
-	tag, err := r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE tenant_id = $1 AND token_hash = $2 AND used = false AND revoked = false`, tenantID, tokenHash)
+	// used_at starts the refresh replay grace (ClaimRefreshReplay). A database
+	// without the column yet must not stop rotating: fall back to the former
+	// statement; such a token has no UsedAt and simply gets no grace.
+	tag, err := r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true, used = true, used_at = now() WHERE tenant_id = $1 AND token_hash = $2 AND used = false AND revoked = false`, tenantID, tokenHash)
+	if err != nil && isUndefinedColumn(err) {
+		tag, err = r.pool.Exec(ctx, `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE tenant_id = $1 AND token_hash = $2 AND used = false AND revoked = false`, tenantID, tokenHash)
+	}
 	if err != nil {
 		return false, ggiderrors.Wrap(ggiderrors.ErrInternal, "consume refresh token", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// ClaimRefreshReplay is the refresh replay grace's atomic yes
+// (service/grant_refresh.go, step 5): it marks the token replayed - once -
+// when a rotation consumed it at most grace ago, and reports when that
+// happened. One statement decides, with the database's own clock for both
+// the consume and the window, so exactly one concurrent replay wins and no
+// application clock is involved. used_at IS NOT NULL keeps out every token
+// that no rotation consumed (revoked by RFC 7009 or a family sweep) and every
+// row consumed before the column existed; replayed_at IS NULL keeps out a
+// second replay.
+func (r *pgIDTokenRepo) ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (bool, time.Time, error) {
+	var usedAt time.Time
+	err := r.pool.QueryRow(ctx, `
+		UPDATE oidc_refresh_tokens SET replayed_at = now()
+		WHERE tenant_id = $1 AND token_hash = $2 AND used = true AND replayed_at IS NULL
+		  AND used_at IS NOT NULL AND used_at >= now() - make_interval(secs => $3)
+		RETURNING used_at`, tenantID, tokenHash, grace.Seconds()).Scan(&usedAt)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		// Without the columns there is no grace to give: not a claim, so the
+		// caller answers theft as it did before the grace existed.
+		if isUndefinedColumn(err) {
+			return false, time.Time{}, nil
+		}
+		return false, time.Time{}, ggiderrors.Wrap(ggiderrors.ErrInternal, "claim refresh replay", err)
+	}
+	return true, usedAt, nil
+}
+
+// isUndefinedColumn reports PostgreSQL's 42703 (undefined_column).
+func isUndefinedColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return stderrors.As(err, &pgErr) && pgErr.Code == "42703"
 }

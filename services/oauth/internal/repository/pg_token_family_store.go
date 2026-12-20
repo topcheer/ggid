@@ -43,6 +43,10 @@ func (s *PGTokenFamilyStore) EnsureSchema(ctx context.Context) error {
 		);
 		ALTER TABLE oidc_refresh_tokens ADD COLUMN IF NOT EXISTS family_id TEXT;
 		CREATE INDEX IF NOT EXISTS idx_oidc_refresh_tokens_family ON oidc_refresh_tokens(family_id);
+		-- The refresh replay grace (migration 086): when a rotation consumed a
+		-- token, and when its one permitted replay was accepted.
+		ALTER TABLE oidc_refresh_tokens ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+		ALTER TABLE oidc_refresh_tokens ADD COLUMN IF NOT EXISTS replayed_at TIMESTAMPTZ;
 	`)
 	return err
 }

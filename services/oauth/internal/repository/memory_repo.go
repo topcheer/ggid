@@ -230,7 +230,36 @@ func (r *MemoryIDTokenRepository) ConsumeRefreshToken(_ context.Context, tenantI
 	}
 	c.Used = true
 	c.Revoked = true
+	now := time.Now()
+	c.UsedAt = &now // starts the refresh replay grace, as in pgIDTokenRepo
 	return true, nil
+}
+
+// ClaimRefreshReplay mirrors pgIDTokenRepo.ClaimRefreshReplay: the token is
+// marked replayed once, when a rotation consumed it at most grace ago.
+func (r *MemoryIDTokenRepository) ClaimRefreshReplay(_ context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (bool, time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.refresh[tenantID.String()+":"+tokenHash]
+	if !ok || !c.Used || c.UsedAt == nil || c.ReplayedAt != nil || time.Since(*c.UsedAt) > grace {
+		return false, time.Time{}, nil
+	}
+	now := time.Now()
+	c.ReplayedAt = &now
+	return true, *c.UsedAt, nil
+}
+
+// RevokeRefreshTokensByFamily mirrors pgIDTokenRepo: every token of the
+// family is marked revoked (the service's FamilyRevoker capability).
+func (r *MemoryIDTokenRepository) RevokeRefreshTokensByFamily(_ context.Context, tenantID uuid.UUID, familyID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range r.refresh {
+		if rec.TenantID == tenantID && rec.FamilyID == familyID {
+			rec.Revoked = true
+		}
+	}
+	return nil
 }
 
 func (r *MemoryIDTokenRepository) RevokeRefreshTokensByUserClient(_ context.Context, tenantID, userID, clientID uuid.UUID) error {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -74,6 +75,15 @@ func main() {
 	// grant (conf.Config.RequireEmailVerification). Set both together.
 	if v := os.Getenv("OAUTH_REQUIRE_EMAIL_VERIFICATION"); v == "true" || v == "1" {
 		cfg.RequireEmailVerification = true
+	}
+	// The refresh replay grace (conf.Config.RefreshReuseGrace), in seconds.
+	// "0" turns it off: every replay of a refresh token is theft again.
+	if v := os.Getenv("OAUTH_REFRESH_REUSE_GRACE_SECONDS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			log.Fatalf("OAUTH_REFRESH_REUSE_GRACE_SECONDS must be a number of seconds (0 turns it off), got %q", v)
+		}
+		cfg.RefreshReuseGrace = time.Duration(n) * time.Second
 	}
 
 	// Initialize key provider (local default, PKCS#11 via GGID_KEY_PROVIDER env).

@@ -35,6 +35,16 @@ type FamilyRevoker interface {
 	RevokeRefreshTokensByFamily(ctx context.Context, tenantID uuid.UUID, familyID string) error
 }
 
+// RefreshReplayClaimer is an optional capability of the token repository:
+// the refresh replay grace's atomic yes (grant_refresh_replay.go). It
+// accepts exactly one replay of a token that a rotation consumed at most
+// grace ago and reports when that rotation consumed the token. claimed is
+// false for a token outside the window, one already replayed, and one no
+// rotation ever consumed. The PG and the in-memory repository implement it.
+type RefreshReplayClaimer interface {
+	ClaimRefreshReplay(ctx context.Context, tenantID uuid.UUID, tokenHash string, grace time.Duration) (claimed bool, usedAt time.Time, err error)
+}
+
 // revokeFamily revokes all tokens in a family when the repo supports it,
 // otherwise revokes all tokens for the client (legacy behavior).
 func (s *OAuthService) revokeFamily(ctx context.Context, tenantID, userID, clientID uuid.UUID, familyID string) {

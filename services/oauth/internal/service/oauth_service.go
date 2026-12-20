@@ -53,7 +53,11 @@ type OAuthService struct {
 	accessTokenTTL     time.Duration       // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
 	// requireEmailVerification: the password grant refuses an unverified email.
 	requireEmailVerification bool
-	jtiStore                 ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
+	// refreshReuseGrace: how long after a rotation consumed a refresh token its
+	// first presentation again is taken for a lost answer, not for theft
+	// (grant_refresh_replay.go). Zero keeps reuse detection as it was.
+	refreshReuseGrace time.Duration
+	jtiStore          ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -200,6 +204,17 @@ func (s *OAuthService) accessTokenLifetime() time.Duration {
 func (s *OAuthService) SetAccessTokenTTL(d time.Duration) {
 	if d > 0 {
 		s.accessTokenTTL = d
+	}
+}
+
+// SetRefreshReuseGrace wires the refresh replay grace: how long after a
+// rotation consumed a refresh token its FIRST presentation again is taken
+// for a client that never received the rotation's answer, not for theft
+// (grant_refresh_replay.go). Zero (the zero value) keeps every replay the
+// theft response it was.
+func (s *OAuthService) SetRefreshReuseGrace(d time.Duration) {
+	if d > 0 {
+		s.refreshReuseGrace = d
 	}
 }
 

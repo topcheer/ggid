@@ -132,7 +132,16 @@ type RefreshTokenRecord struct {
 	ExpiresAt time.Time
 	Revoked   bool
 	Used      bool
-	CreatedAt time.Time
+	// UsedAt is when a rotation consumed the token. Only the rotation's
+	// consume writes it: a token revoked another way (RFC 7009 on logout,
+	// a family sweep) has Used without UsedAt. It starts the refresh replay
+	// grace (service/grant_refresh.go, step 5). Rows consumed before the
+	// column existed are nil and get no grace.
+	UsedAt *time.Time
+	// ReplayedAt is set when the one permitted replay of the token was
+	// accepted; any later presentation of it is theft as before.
+	ReplayedAt *time.Time
+	CreatedAt  time.Time
 	// SessionID links the refresh token to its session row (#21): enables
 	// revoked-session rejection at refresh time and live-JTI persistence.
 	// uuid.Nil for legacy/machine tokens with no session.

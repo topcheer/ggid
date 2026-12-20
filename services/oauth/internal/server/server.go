@@ -215,6 +215,9 @@ func NewWithKeyProvider(cfg *conf.Config, kp crypto.KeyProvider) (*Server, error
 	// (#591 F1 R31) configurable access-token lifetime - keeps oauth grants
 	// aligned with auth's access_token_ttl instead of a hardcoded 15m fork.
 	oauthSvc.SetAccessTokenTTL(cfg.AccessTokenTTL)
+	// The refresh replay grace: the first replay of a just-rotated refresh
+	// token inside the window gets a fresh pair instead of the theft response.
+	oauthSvc.SetRefreshReuseGrace(cfg.RefreshReuseGrace)
 	// The password grant applies the same email-verification rule as the
 	// auth service's own password login.
 	oauthSvc.SetRequireEmailVerification(cfg.RequireEmailVerification)

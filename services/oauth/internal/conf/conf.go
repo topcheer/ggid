@@ -34,6 +34,16 @@ type Config struct {
 	// this route. Off by default, like the auth service's switch, so that
 	// turning the feature on stays one deliberate step.
 	RequireEmailVerification bool `yaml:"require_email_verification"`
+
+	// RefreshReuseGrace is how long after a rotation consumed a refresh token
+	// its FIRST presentation again is taken for a client that never got the
+	// rotation's answer, not for theft (the refresh grant's step 5). Exactly
+	// one replay inside the window is accepted, from the same client, in a
+	// live family; the lost rotation's successor is revoked and a fresh pair
+	// is issued. Zero turns it off: every replay revokes the family.
+	// A client only benefits when its retry arrives inside the window, so the
+	// window should be at least the client's own request timeout.
+	RefreshReuseGrace time.Duration `yaml:"refresh_reuse_grace"`
 }
 
 // DBConfig holds database connection parameters.
@@ -55,6 +65,7 @@ func Default() *Config {
 	cfg.PublicKeyPath = "configs/rsa_public.pem"
 	cfg.CodeTTL = 10 * time.Minute
 	cfg.AccessTokenTTL = 15 * time.Minute
+	cfg.RefreshReuseGrace = 30 * time.Second
 	cfg.Database.URL = "postgres://ggid:ggid@localhost:5432/ggid?sslmode=disable"
 	cfg.Database.MaxConns = 20
 	cfg.Database.MinConns = 2

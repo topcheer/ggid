@@ -1,0 +1,347 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	ggiderrors "github.com/ggid/ggid/pkg/errors"
+	"github.com/ggid/ggid/services/oauth/internal/domain"
+	"github.com/ggid/ggid/services/oauth/internal/repository"
+	"github.com/google/uuid"
+)
+
+// The refresh replay grace (grant_refresh_replay.go), end to end through
+// RefreshToken with the real in-memory repositories: exactly one replay of a
+// token a rotation consumed moments ago gets a fresh pair; every other
+// presentation of a used or revoked token is the theft response it always was.
+
+// graceFamilyStore is a TokenFamilyStore that remembers theft per family.
+type graceFamilyStore struct {
+	theft map[string]bool
+	marks int
+}
+
+func (g *graceFamilyStore) RegisterRotation(context.Context, string, string, string) error {
+	return nil
+}
+
+func (g *graceFamilyStore) MarkTheft(_ context.Context, familyID string) error {
+	g.theft[familyID] = true
+	g.marks++
+	return nil
+}
+
+func (g *graceFamilyStore) GetFamily(_ context.Context, familyID string) (map[string]any, error) {
+	if g.theft[familyID] {
+		return map[string]any{"family_id": familyID, "theft_detected": true}, nil
+	}
+	return map[string]any{"family_id": familyID}, nil
+}
+
+// graceRig is a service over the real in-memory repositories, one client.
+type graceRig struct {
+	svc     *OAuthService
+	clients *repository.MemoryClientRepository
+	repo    *repository.MemoryIDTokenRepository
+	fam     *graceFamilyStore
+	client  *domain.OAuthClient
+}
+
+func newGraceRig(t *testing.T, grace time.Duration) *graceRig {
+	t.Helper()
+	clients := repository.NewMemoryClientRepository()
+	repo := repository.NewMemoryIDTokenRepository()
+	svc := NewOAuthService(clients, repository.NewMemoryCodeRepository(), repo, newMockKeyProvider(), "https://test.ggid.dev")
+	fam := &graceFamilyStore{theft: map[string]bool{}}
+	svc.SetTokenFamilyStore(fam)
+	svc.SetRefreshReuseGrace(grace)
+	c := &domain.OAuthClient{
+		ID:         uuid.New(),
+		TenantID:   testTenantID,
+		ClientID:   "gcid-replay-" + uuid.NewString()[:8],
+		Name:       "Replay Grace",
+		Type:       domain.ClientTypePublic,
+		GrantTypes: []string{"authorization_code", "refresh_token"},
+		Enabled:    true,
+	}
+	if err := clients.CreateClient(context.Background(), c); err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	return &graceRig{svc: svc, clients: clients, repo: repo, fam: fam, client: c}
+}
+
+// addClient registers one more client on the rig.
+func (g *graceRig) addClient(t *testing.T) *domain.OAuthClient {
+	t.Helper()
+	c := &domain.OAuthClient{
+		ID: uuid.New(), TenantID: testTenantID, ClientID: "gcid-replay-" + uuid.NewString()[:8],
+		Name: "Replay Grace (other)", Type: domain.ClientTypePublic,
+		GrantTypes: []string{"authorization_code", "refresh_token"}, Enabled: true,
+	}
+	if err := g.clients.CreateClient(context.Background(), c); err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	return c
+}
+
+// seed stores one unused refresh token issued to the rig's client, already
+// in a family of its own - what every token is after its first rotation. It
+// returns the token.
+func (g *graceRig) seed(t *testing.T, name string) string {
+	t.Helper()
+	return g.seedRecord(t, name, "fam-"+uuid.NewString())
+}
+
+// seedRoot stores one unused refresh token WITHOUT a family - what the
+// authorization-code grant issues. Its first rotation roots a family at its ID.
+func (g *graceRig) seedRoot(t *testing.T, name string) string {
+	t.Helper()
+	return g.seedRecord(t, name, "")
+}
+
+func (g *graceRig) seedRecord(t *testing.T, name, familyID string) string {
+	t.Helper()
+	token := "rt-" + name + "-" + uuid.NewString()
+	err := g.repo.StoreRefreshToken(context.Background(), &domain.RefreshTokenRecord{
+		ID: uuid.New(), TenantID: testTenantID, ClientID: g.client.ID, UserID: uuid.New(),
+		TokenHash: hashTokenSHA256(token), Scope: []string{"openid", "profile"}, FamilyID: familyID,
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("store %s: %v", name, err)
+	}
+	return token
+}
+
+func (g *graceRig) refresh(token string) (*TokenResponse, error) {
+	return g.svc.RefreshToken(context.Background(), &RefreshTokenRequest{
+		TenantID: testTenantID, RefreshToken: token, ClientID: g.client.ClientID})
+}
+
+func (g *graceRig) refreshAs(token, clientID string) (*TokenResponse, error) {
+	return g.svc.RefreshToken(context.Background(), &RefreshTokenRequest{
+		TenantID: testTenantID, RefreshToken: token, ClientID: clientID})
+}
+
+// record reads a token's row back.
+func (g *graceRig) record(t *testing.T, token string) *domain.RefreshTokenRecord {
+	t.Helper()
+	rec, err := g.repo.GetRefreshToken(context.Background(), testTenantID, hashTokenSHA256(token))
+	if err != nil || rec == nil {
+		t.Fatalf("token %q... is not in the repository (err %v)", token[:12], err)
+	}
+	return rec
+}
+
+// rotate does one ordinary rotation and returns the successor.
+func (g *graceRig) rotate(t *testing.T, token string) string {
+	t.Helper()
+	resp, err := g.refresh(token)
+	if err != nil {
+		t.Fatalf("rotation of %q...: %v", token[:12], err)
+	}
+	if resp.RefreshToken == "" || resp.RefreshToken == token {
+		t.Fatalf("rotation of %q... did not hand out a new refresh token", token[:12])
+	}
+	return resp.RefreshToken
+}
+
+func refused(err error) bool {
+	gerr, ok := ggiderrors.AsGGIDError(err)
+	return ok && gerr.Code == ggiderrors.ErrUnauthenticated
+}
+
+func theReplayWorks(t *testing.T, token string) {
+	t.Helper()
+	if token == "" {
+		t.Fatal("the replay issued no refresh token")
+	}
+}
+
+// The one exception: the answer to a rotation never reached the client, it
+// presents the spent token again inside the window, and gets a fresh pair.
+// The successor of the lost rotation does not live next to it.
+func TestRefreshReplay_FirstReplayInsideTheWindowGetsAFreshPair(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+	t0 := rig.seed(t, "t0")
+	t1 := rig.rotate(t, t0) // the rotation whose answer is "lost"
+
+	resp, err := rig.refresh(t0) // the client's retry
+	if err != nil {
+		t.Fatalf("the first replay inside the window must get a fresh pair: %v", err)
+	}
+	theReplayWorks(t, resp.RefreshToken)
+	if resp.AccessToken == "" {
+		t.Error("the replay issued no access token")
+	}
+	t2 := resp.RefreshToken
+	if t2 == t1 || t2 == t0 {
+		t.Errorf("the replay must hand out a new token, got one it has seen before")
+	}
+
+	lost, fresh := rig.record(t, t1), rig.record(t, t2)
+	if !lost.Revoked {
+		t.Errorf("the successor of the lost rotation still lives: revoked = false")
+	}
+	if fresh.FamilyID == "" || fresh.FamilyID != lost.FamilyID {
+		t.Errorf("the replay's pair left the family: %q vs %q", fresh.FamilyID, lost.FamilyID)
+	}
+	if fresh.Used || fresh.Revoked || fresh.UsedAt != nil {
+		t.Errorf("the replay's pair is not a live, unused token: used=%v revoked=%v usedAt=%v", fresh.Used, fresh.Revoked, fresh.UsedAt)
+	}
+	if rig.fam.marks != 0 {
+		t.Errorf("a lost answer was treated as theft: MarkTheft called %d time(s)", rig.fam.marks)
+	}
+	// The claimed token says so.
+	if rig.record(t, t0).ReplayedAt == nil {
+		t.Error("the replayed token does not record the accepted replay")
+	}
+	// And the fresh pair is an ordinary one.
+	rig.rotate(t, t2)
+}
+
+// The most common case: the token the authorization-code grant issued, on its
+// FIRST rotation - the one that roots the family at the token's own ID.
+func TestRefreshReplay_RootTokenOfANewFamily(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+	t0 := rig.seedRoot(t, "t0")
+	t1 := rig.rotate(t, t0) // the rotation whose answer is "lost"
+	root := rig.record(t, t0).ID.String()
+	if got := rig.record(t, t1).FamilyID; got != root {
+		t.Fatalf("the first rotation roots the family at the old token's ID: got %q, want %q", got, root)
+	}
+
+	resp, err := rig.refresh(t0) // the client's retry
+	if err != nil {
+		t.Fatalf("the replay of a family's root token must get a fresh pair: %v", err)
+	}
+	theReplayWorks(t, resp.RefreshToken)
+	t2 := resp.RefreshToken
+	if got := rig.record(t, t2).FamilyID; got != root {
+		t.Errorf("the replay's pair is not in the family: %q, want %q", got, root)
+	}
+	if !rig.record(t, t1).Revoked {
+		t.Error("the successor of the lost rotation still lives")
+	}
+	if rig.fam.marks != 0 {
+		t.Errorf("a lost answer was treated as theft: MarkTheft called %d time(s)", rig.fam.marks)
+	}
+	if _, err := rig.refresh(t0); err == nil {
+		t.Error("the root token was replayed twice")
+	}
+}
+
+// Exactly one: the second presentation of the spent token is theft again, and
+// it takes the pair the replay issued with it.
+func TestRefreshReplay_SecondReplayIsTheft(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+	t0 := rig.seed(t, "t0")
+	rig.rotate(t, t0)
+	t2 := rig.rotate(t, t0) // the one permitted replay
+
+	_, err := rig.refresh(t0)
+	if err == nil || !strings.Contains(err.Error(), "reuse detected") || !refused(err) {
+		t.Fatalf("the second replay must be the theft response, got %v", err)
+	}
+	if rig.fam.marks != 1 {
+		t.Errorf("MarkTheft called %d time(s), want exactly 1", rig.fam.marks)
+	}
+	if rec := rig.record(t, t2); !rec.Revoked {
+		t.Error("the pair the replay issued outlived the theft response")
+	}
+	if _, err := rig.refresh(t2); err == nil {
+		t.Error("the replay's pair still refreshes after the family was revoked")
+	}
+}
+
+// The window is measured from the rotation, not from anything the client says.
+func TestRefreshReplay_OutsideTheWindowIsTheft(t *testing.T) {
+	rig := newGraceRig(t, time.Nanosecond)
+	t0 := rig.seed(t, "t0")
+	rig.rotate(t, t0)
+
+	resp, err := rig.refresh(t0)
+	if err == nil {
+		t.Fatalf("a replay outside the window got a pair (%d chars of access token)", len(resp.AccessToken))
+	}
+	if rig.fam.marks != 1 {
+		t.Errorf("MarkTheft called %d time(s), want 1", rig.fam.marks)
+	}
+}
+
+// A token no rotation consumed never gets the grace: one revoked on logout,
+// one swept with its family.
+func TestRefreshReplay_TokensNoRotationConsumedGetNoGrace(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+
+	// Revoked on logout (RFC 7009) before it was ever used.
+	loggedOut := rig.seed(t, "logout")
+	hash := hashTokenSHA256(loggedOut)
+	if err := rig.repo.RevokeRefreshToken(context.Background(), testTenantID, hash); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if resp, err := rig.refresh(loggedOut); err == nil {
+		t.Errorf("a token revoked on logout refreshed again (%d chars of access token)", len(resp.AccessToken))
+	}
+
+	// A live successor whose family was swept (revoked, never consumed).
+	t0 := rig.seed(t, "t0")
+	t1 := rig.rotate(t, t0)
+	family := rig.record(t, t1).FamilyID
+	if err := rig.repo.RevokeRefreshTokensByFamily(context.Background(), testTenantID, family); err != nil {
+		t.Fatalf("revoke family: %v", err)
+	}
+	if resp, err := rig.refresh(t1); err == nil {
+		t.Errorf("a token swept with its family refreshed again (%d chars of access token)", len(resp.AccessToken))
+	}
+	if rec := rig.record(t, t1); rec.UsedAt != nil {
+		t.Error("a family sweep wrote used_at on a token no rotation consumed")
+	}
+}
+
+// A family already judged stolen gets no second chance.
+func TestRefreshReplay_FamilyFlaggedStolenGetsNoGrace(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+	t0 := rig.seed(t, "t0")
+	t1 := rig.rotate(t, t0)
+	rig.fam.theft[rig.record(t, t1).FamilyID] = true
+
+	if resp, err := rig.refresh(t0); err == nil {
+		t.Errorf("a replay in a family flagged stolen got a pair (%d chars of access token)", len(resp.AccessToken))
+	}
+}
+
+// The token still belongs to the client it was issued to: another client's
+// replay is refused before the grace is even considered, and harms nobody.
+func TestRefreshReplay_OnlyForTheClientTheTokenWasIssuedTo(t *testing.T) {
+	rig := newGraceRig(t, 30*time.Second)
+	t0 := rig.seed(t, "t0")
+	t1 := rig.rotate(t, t0)
+	other := rig.addClient(t)
+
+	if resp, err := rig.refreshAs(t0, other.ClientID); err == nil {
+		t.Errorf("another client replayed the token and got a pair (%d chars of access token)", len(resp.AccessToken))
+	} else if !strings.Contains(err.Error(), "different client") {
+		t.Errorf("want the different-client refusal, got %v", err)
+	}
+	if rig.fam.marks != 0 {
+		t.Errorf("another client's replay marked the family stolen (%d time(s))", rig.fam.marks)
+	}
+	rig.rotate(t, t1) // the rightful client is unaffected
+}
+
+// Zero keeps every replay the theft response it was.
+func TestRefreshReplay_OffByDefault(t *testing.T) {
+	rig := newGraceRig(t, 0)
+	t0 := rig.seed(t, "t0")
+	rig.rotate(t, t0)
+
+	if resp, err := rig.refresh(t0); err == nil {
+		t.Errorf("with the grace off a replay got a pair (%d chars of access token)", len(resp.AccessToken))
+	}
+	if rig.fam.marks != 1 {
+		t.Errorf("MarkTheft called %d time(s), want 1", rig.fam.marks)
+	}
+}
