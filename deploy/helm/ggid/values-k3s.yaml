@@ -10,7 +10,7 @@
 # sign-in refused by the per-minute limit of an address answered 429 rate_limited with
 # Retry-After instead of as a wrong password, and a bind to an account without a password
 # answered 400 password_not_set). oauth runs
-# r274-authorizeapi-0e9426a4 (built from commit 0e9426a43 on r266-native; r274 = the r271 image
+# r278-authorizeapi-0e9426a4 (built from commit 0e9426a43 on r266-native; r278 = the r271 image
 # described next, plus - and only when a request asks for it with response_mode=json - the
 # authorize endpoint's success answered as 200 JSON with the redirect target in the body, for an
 # app that cannot follow a redirect to its own URL scheme; without the parameter nothing
@@ -118,7 +118,7 @@ audit:
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r274-authorizeapi-0e9426a4", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r278-authorizeapi-0e9426a4", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
