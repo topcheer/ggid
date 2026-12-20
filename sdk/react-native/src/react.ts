@@ -2,6 +2,8 @@
  * `useGGIDAuth(client)` - React bindings for `GGIDClient` (React hooks only,
  * no React Native imports, so it works with react-native-renderer as well).
  *
+ *   // One client per app is the recommendation: a module-level instance, or one
+ *   // memoised for the component tree that signs people in.
  *   const ggid = useMemo(() => new GGIDClient({ clientId, redirectUri }), []);
  *   const auth = useGGIDAuth(ggid);
  *   auth.signIn();            // hosted sign-in

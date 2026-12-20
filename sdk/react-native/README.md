@@ -17,18 +17,23 @@ cd ios && pod install
 ```
 
 Peers (Metro resolves every literal `require` when it bundles, so the default adapters need
-their packages installed - the four below are the package's `peerDependencies`):
+their packages installed - these are the package's `peerDependencies`):
 
 | Package | What it provides |
 | --- | --- |
+| `react` (>= 17) | The `useGGIDAuth` hook. |
 | `react-native-keychain` | Persistent session storage (`AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`). In Node/jest without it the session lives in memory (the SDK warns once). |
-| `react-native-inappbrowser-reborn` | The browser session for hosted / connector sign-in and the Apple redirect hop (`openAuthSessionAsync`). |
+| `react-native-inappbrowser-reborn` (>= 3.7) | The browser session for hosted / connector sign-in and the Apple redirect hop: `InAppBrowser.openAuth(url, redirectUri, options)` (Android Custom Tabs, iOS `ASWebAuthenticationSession`). |
 | `@invertase/react-native-apple-authentication` | The native "Sign in with Apple" sheet. |
 | `react-native-get-random-values` | Secure random bytes on Hermes (PKCE verifiers, `state`, `nonce`). The app imports it once at the top of its entry file (`import 'react-native-get-random-values'`); the SDK reads `globalThis.crypto` and never loads the polyfill itself. Without it: `invalid_configuration`, or pass `deps.crypto`. |
 
-`react-native-app-auth` is not required by the SDK: to use it instead of the in-app browser,
-inject it - `createWebAuthSession({ appAuth: require('react-native-app-auth'), prefer: 'app-auth' })`
-and pass the result as `deps.webAuth`.
+Without `react-native-inappbrowser-reborn` the SDK falls back to React Native's `Linking`
+(the system browser plus the `url` event, which cannot observe dismissal); without either a
+hosted sign-in is `social_sign_in_unavailable`. `react-native-app-auth` is not supported.
+
+**Use one `GGIDClient` per app** (a module-level `const ggid = new GGIDClient(...)`). Refreshes
+and sign-outs are single-flight across instances as a safety net, but one instance keeps the
+session, the pending sign-in attempt and the hooks in one place.
 
 ## Configure
 
@@ -50,15 +55,19 @@ export const ggid = new GGIDClient({
 | `issuer` | `https://auth.ggid.dev` | `https` only (except `http://localhost`). |
 | `clientId` | - | Required. |
 | `tenantId` | `332f0d75-66df-48c5-8bb7-a50dc04e3962` | Sent as `X-Tenant-ID` on every request. |
-| `redirectUri` | - | Required. Custom schemes must be reverse-DNS, lowercase (`gg.ai.chat:/oauth/callback`). |
+| `redirectUri` | - | Required. Custom schemes must be reverse-DNS, lowercase (`gg.ai.chat:/oauth/callback`). Sent to the server exactly as registered (single slash). |
 | `redirectScheme` | derived from `redirectUri` | What the browser comes back to. |
 | `scopes` | `openid profile email offline_access` | Space-free tokens. |
 | `locale` | `en` | `Accept-Language` for server-side messages. |
-| `automaticallyApproveConsent` | `true` | See "Consent" below. |
+| `automaticallyApproveConsent` | `true` | See "Consent" below. Consent only - not the Apple account choice. |
+| `accountChoice` | `'prompt'` | A first Sign in with Apple for an unknown Apple Account: `'prompt'` throws `account_choice_required` for the app to settle; `'create'` creates the account without asking. See "Consent and account choice". |
+| `fetchTimeoutMs` | `20000` | Timeout of every request. `0` disables it. |
 | `endpoints` | the GGID paths | Override individual paths. |
 
 Every request carries `X-Tenant-ID`, `Accept-Language`, `User-Agent: ggid-react-native-sdk/0.1.0`
 and `Accept: application/json`; authenticated calls add `Authorization: Bearer <access token>`.
+A request that outlives `fetchTimeoutMs` fails as `network_error` ("The request timed out after
+N ms") - the stored session is kept, so the next call can retry.
 
 ## Use
 
@@ -95,7 +104,10 @@ const auth = useGGIDAuth(ggid);
 
 Deep-link callbacks you receive yourself (`Linking.addEventListener('url', ...)`) are
 completed with `ggid.completeSignIn(url)` - it verifies `state`, exchanges the code and
-checks the ID token's `nonce` against the attempt the last `signIn*` opened.
+checks the ID token's `nonce` against the attempt the last `signIn*` opened. iOS may hand the
+callback back as `gg.ai.chat:/oauth/callback`, `gg.ai.chat://oauth/callback` or
+`gg.ai.chat:///oauth/callback`: the SDK always *sends* the registered single-slash spelling and
+*accepts* all three when it parses a callback (as does its own Linking fallback).
 
 ### Token bridge for ggcode services
 
@@ -150,8 +162,12 @@ reverse-DNS and lowercase (`gg.ai.chat`), exactly as registered for the OAuth cl
   extension must share the session (pass `accessGroup` to `createKeychainStore`).
 - **Sign in with Apple**: enable the capability (`com.apple.developer.applesignin`) for the
   bundle id; the client id the service expects is configured tenant-side, not in the app.
-- **Browser session**: `react-native-inappbrowser-reborn` needs no plist entry; injected
-  `react-native-app-auth` uses `ASWebAuthenticationSession` with the same scheme.
+- **Browser session**: `react-native-inappbrowser-reborn` needs no plist entry beyond the URL
+  type above. The SDK calls `InAppBrowser.openAuth(url, redirectUri, { showTitle: false,
+  enableUrlBarHiding: true, enableDefaultShare: false, dismissButtonStyle: 'cancel' })` with the
+  full registered redirect URI, reads the scheme from it (`ASWebAuthenticationSession`), maps
+  `success` to the callback URL and `cancel` / `dismiss` to `null`, and calls `closeAuth()`
+  afterwards (the result resolves when the redirect arrives, but iOS sometimes leaves the sheet up).
 - App Transport Security: the issuer is `https`; no exception needed.
 
 ### Android (`android/app/src/main/AndroidManifest.xml`)
@@ -185,25 +201,29 @@ reverse-DNS and lowercase (`gg.ai.chat`), exactly as registered for the OAuth cl
 | Sign out | `POST /oauth/revoke` form: `token&token_type_hint=refresh_token&client_id`, then the same with `token_type_hint=access_token` |
 | Profile | `GET /api/v1/oauth/userinfo` (Bearer); `GET /api/v1/auth/me` for a social session the former refuses |
 | Connectors | `GET /api/v1/auth/social/connectors?client_id` |
-| Sign in with Apple | `POST /api/v1/auth/social/apple/native` JSON: `{code, client_id, redirect_uri, code_challenge, code_challenge_method: "S256", state, nonce, user?: {first_name, last_name}, scope}`; the `redirect` it answers is opened in the browser session and completes like hosted sign-in |
+| Sign in with Apple | `POST /api/v1/auth/social/apple/native` JSON: `{code, client_id, redirect_uri, code_challenge, code_challenge_method: "S256", state, nonce, user?: {first_name, last_name}, scope}`; the `redirect` it answers is opened in the browser session and completes like hosted sign-in. An unknown Apple Account answers `account_choice` → `account_choice_required` |
+| Account choice | `POST /api/v1/auth/social/provision` JSON: `{state, action: "create"}` or `{state, action: "bind", username, password, mfa_code?}`; the `redirect` it answers completes like hosted sign-in |
 | Account deletion | `POST /api/v1/auth/account/delete` JSON (Bearer): `{confirm: "DELETE", password}` or `{confirm: "DELETE", apple_code, client_id}` |
 
 Tokens: access token RS256 15 min, ID token 1 h, refresh token 30 days rotating (reuse
 invalidates the whole family - `session_expired`). `validSession()` refreshes inside the
 last 60 s of the access token's or the ID token's life; concurrent callers share one
-request.
+request. The in-flight refresh is shared by every `GGIDClient` of the process that holds
+the same refresh token, so two instances never rotate one token concurrently - still, one
+instance per app is the recommendation.
 
 ## Errors
 
 Every failure is a `GGIDError` with a stable `code` (plus `status`, `retryAfterSeconds`,
-`requestId`, `cause`):
+`requestId`, `cause`, and `accountChoice` where a code refers to a pending account choice):
 
 `invalid_configuration` `invalid_client` `invalid_grant` `invalid_request` `invalid_state`
 `invalid_nonce` `auth_ticket_rejected` `session_expired` `consent_required`
 `account_choice_required` `social_sign_in_cancelled` `social_sign_in_failed`
 `social_sign_in_unavailable` `apple_sign_in_unavailable` `network_error` `server_error`
 `rate_limited` `unauthorized` `not_found` `decoding_error` `password_not_set`
-`invalid_credentials` `reauthentication_required` `storage_error`
+`invalid_credentials` `invalid_mfa` `account_locked` `email_taken` `email_not_verified`
+`mfa_required` `reauthentication_required` `storage_error`
 
 Notes:
 
@@ -211,8 +231,15 @@ Notes:
   `redirect_uri` mismatch) is `auth_ticket_rejected` - sign in again.
 - A refresh refused with 400 / 401 is `session_expired` and the stored session is cleared.
 - 429 is `rate_limited` with `retryAfterSeconds` from `Retry-After`; 5xx is `server_error`.
+- A request that outlives `fetchTimeoutMs` is `network_error`; the stored session is kept.
 - The hosted and connector flows resolve `null` when the person cancels (browser dismissed
   or the page answered `access_denied`).
+- The account choice (`POST /api/v1/auth/social/provision`) answers with its own `error_code`;
+  each is a `GGIDError.code` of the same name: `email_taken` (409), `invalid_credentials` (401),
+  `invalid_mfa` (401), `account_locked` (423, with `retryAfterSeconds`), `email_not_verified` (403),
+  `mfa_required` (403 - the bind needs the account's MFA code; `error.accountChoice` is the
+  choice to settle again), plus `already_linked` (`social_sign_in_failed`), `password_not_set`
+  and `invalid_state` (the choice expired).
 
 ## Consent and account choice
 
@@ -222,21 +249,36 @@ Notes:
   cannot observe a 302 to a custom scheme, so the SDK never follows `consent_url`
   server-side). `approveConsent(consent, attempt)` exists for transports that do.
 - Sign in with Apple for an Apple Account that belongs to no account yet: by default
-  the account is created without asking (`POST /api/v1/auth/social/provision`
-  `{state, action: "create"}`), then the redirect is followed and the session stored.
-  With `automaticallyApproveConsent: false` the sign-in throws `account_choice_required`;
-  `error.cause` carries `{ state, email?, name?, expiresIn, attempt }`, and the app settles it
-  with `client.resolveAccountChoice(choice, { action: 'create' })` or
-  `{ action: 'bind', username, password, mfaCode? }` (bind → `reauthentication_required` when
-  the account needs MFA, `social_sign_in_failed`/`already_linked`, `password_not_set`).
+  (`accountChoice: 'prompt'`) the call throws `GGIDError('account_choice_required')` and
+  `error.accountChoice` carries `{ state, email?, name?, expiresIn, attempt }`. The app
+  asks the person and settles it:
+
+  ```ts
+  try {
+    await ggid.signInWithApple();
+  } catch (error) {
+    if (error instanceof GGIDError && error.code === 'account_choice_required') {
+      const choice = error.accountChoice;             // { state, email?, name?, expiresIn, attempt }
+      // "Create an account" - the attempt rides on the choice
+      await ggid.resolveAccountChoice(choice, { action: 'create' });
+      // or "Use my existing account": the server reads mfa_code (mfaCode is accepted as a synonym)
+      await ggid.resolveAccountChoice(choice, { action: 'bind', username: 'ada', password: '...', mfaCode: '123456' });
+    }
+  }
+  ```
+
+  A bind answers `mfa_required` when the account needs an MFA code and none was given -
+  `error.accountChoice` is the same choice, settled again with the code. `invalid_credentials`,
+  `account_locked`, `email_not_verified`, `email_taken`, `already_linked`, `password_not_set`
+  and `invalid_state` (the choice expired: show the sheet again) come back as their own codes.
+  With `accountChoice: 'create'` the SDK creates the account without asking (the 0.1.0 behaviour).
 
 ## Not in 0.1.0
 
 - Password / ticket flow (`POST /auth/verify` + `auth_ticket`), backup codes
-- MFA (TOTP, WebAuthn, LDAP), password reset, `mfa_required` on account choice
+- MFA (TOTP, WebAuthn, LDAP) beyond passing `mfa_code` when a bind asks for it, password reset
 - Sign-up (`POST /auth/register`)
 - PAR / JAR, the device grant
-- Bind with MFA (`mfa_required` on account choice) beyond the error it surfaces
 
 ## Development
 
