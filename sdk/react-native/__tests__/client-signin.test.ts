@@ -1,5 +1,5 @@
 import { GGIDError } from '../src/errors';
-import { parseQuery } from '../src/form';
+import { encodeForm, parseQuery } from '../src/form';
 import { challengeFor, VERIFIER_PATTERN } from '../src/pkce';
 import { parseAuthorizeResponse, parseTokenResponse } from '../src/client';
 import { createNodeCrypto } from '../src/adapters/nodeCrypto';
@@ -100,6 +100,25 @@ describe('hostedSignIn', () => {
   it('an access_denied callback is a cancellation (null)', async () => {
     const h = makeHarness({ answers: [`${REDIRECT_URI}?error=access_denied&error_description=User+refused`] });
     await expect(h.client.hostedSignIn()).resolves.toBeNull();
+    expect(h.transport.calls).toHaveLength(0);
+  });
+
+  it('accepts the callback in every slash spelling iOS may produce, while the authorize URL sends the registered single-slash one', async () => {
+    for (const spelling of ['gg.ai.chat:/oauth/callback', 'gg.ai.chat://oauth/callback', 'gg.ai.chat:///oauth/callback']) {
+      const h = makeHarness({ answers: [(url) => `${spelling}?${encodeForm({ code: 'the-code', state: parseQuery(url).state ?? '' })}`] });
+      h.transport.respondTo({ urlIncludes: '/oauth/token' }, () => jsonResponse(200, tokenResponse()));
+
+      const session = await h.client.hostedSignIn();
+
+      expect(parseQuery(h.webAuth.opened[0].url).redirect_uri).toBe('gg.ai.chat:/oauth/callback');
+      expect(formOf(h.transport.callsTo('/oauth/token')[0])).toMatchObject({ grant_type: 'authorization_code', code: 'the-code', redirect_uri: 'gg.ai.chat:/oauth/callback' });
+      expect(session?.accessToken).toBe('access-1');
+    }
+  });
+
+  it('a token-style callback in a double-slash spelling is read from the fragment', async () => {
+    const h = makeHarness({ answers: [(url) => `gg.ai.chat://oauth/callback#access_token=frag-at&expires_in=3600&state=${parseQuery(url).state}`] });
+    await expect(h.client.hostedSignIn()).resolves.toMatchObject({ accessToken: 'frag-at', expiresAt: h.now() + 3_600_000 });
     expect(h.transport.calls).toHaveLength(0);
   });
 
@@ -434,6 +453,14 @@ describe('parseAuthorizeResponse / parseTokenResponse (shared parsing)', () => {
   it('reads the code from a 3xx Location with form decoding', () => {
     const outcome = parseAuthorizeResponse(redirectResponse(`${REDIRECT_URI}?code=a+b%2Fc&state=s1`), { fallbackState: 'fb', issuer: 'https://auth.ggid.dev', defaultScopes: ['openid'] });
     expect(outcome).toEqual({ kind: 'code', code: 'a b/c', state: 's1' });
+  });
+
+  it('reads the code from a 3xx Location in any slash spelling of the callback', () => {
+    const ctx = { fallbackState: 'fb', issuer: 'https://auth.ggid.dev', defaultScopes: ['openid'] };
+    for (const spelling of ['gg.ai.chat:/oauth/callback', 'gg.ai.chat://oauth/callback', 'gg.ai.chat:///oauth/callback']) {
+      expect(parseAuthorizeResponse(redirectResponse(`${spelling}?code=c1&state=s9`), ctx)).toEqual({ kind: 'code', code: 'c1', state: 's9' });
+      expect(() => parseAuthorizeResponse(redirectResponse(`${spelling}?error=access_denied`), ctx)).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+    }
   });
 
   it('reads consent_required, resolves the consent URL against the issuer and falls back to the state', () => {
