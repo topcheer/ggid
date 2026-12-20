@@ -57,7 +57,7 @@ export {
   retryAfterSeconds,
   absoluteUrl,
 } from './client';
-export type { APIErrorInfo, AuthorizeOutcome, GGIDAccountChoice } from './client';
+export type { APIErrorInfo, AuthorizeOutcome, GGIDAccountChoice, GGIDAccountChoiceAction } from './client';
 
 export { resolveConfig, validateConfig, deriveRedirectScheme, schemeOf, parseUrl, scopeString, nonEmpty } from './config';
 export { generateVerifier, challengeFor, generateState, generateNonce, createAttempt, VERIFIER_PATTERN } from './pkce';

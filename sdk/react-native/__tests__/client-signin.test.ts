@@ -294,6 +294,71 @@ describe('signInWithApple', () => {
     expect(JSON.parse(h.transport.callsTo('/apple/native')[0].body as string)).not.toHaveProperty('user');
   });
 
+  it('creates the account when the Apple Account is new: account_choice → provision {state, action: create} → redirect → exchange', async () => {
+    let attemptState = '';
+    const h = appleHarness(
+      (req) => {
+        attemptState = (JSON.parse(req.body as string) as { state: string }).state;
+        return jsonResponse(200, { account_choice: { state: 'choice-1', email: 'ada@example.com', name: 'Ada Lovelace', expires_in: 300 } });
+      },
+      (url) => callbackFor(url, 'apple-code'),
+    );
+    h.transport.respondTo({ urlIncludes: '/api/v1/auth/social/provision' }, () =>
+      jsonResponse(200, { redirect: `/oauth/authorize?auth_ticket=ticket-2&state=${attemptState}` }),
+    );
+
+    const session = await h.client.signInWithApple();
+
+    // AppleNativeSignIn.resolveAccountChoice(.create): the body is exactly {state, action}.
+    const provision = h.transport.callsTo('/api/v1/auth/social/provision');
+    expect(provision).toHaveLength(1);
+    expect(provision[0].method).toBe('POST');
+    expect(headersOf(provision[0])['Content-Type']).toBe('application/json');
+    expectCommonHeaders(provision[0]);
+    expect(JSON.parse(provision[0].body as string)).toEqual({ state: 'choice-1', action: 'create' });
+
+    // The service's redirect is followed in the browser session and ends in a code exchange bound to the attempt.
+    expect(h.webAuth.opened).toHaveLength(1);
+    expect(h.webAuth.opened[0].url).toBe(`https://auth.ggid.dev/oauth/authorize?auth_ticket=ticket-2&state=${attemptState}`);
+    const form = formOf(h.transport.callsTo('/oauth/token')[0]);
+    expect(form).toMatchObject({ grant_type: 'authorization_code', code: 'apple-code', redirect_uri: REDIRECT_URI, client_id: 'client-123' });
+    expect(session).toMatchObject({ accessToken: 'access-1', signInProvider: 'apple', sub: 'apple-user' });
+  });
+
+  it('surfaces account_choice_required (with the choice and its attempt) when consent is not approved automatically, and resolveAccountChoice finishes it', async () => {
+    let attemptState = '';
+    const h = makeHarness({
+      config: { clientId: 'client-123', redirectUri: REDIRECT_URI, automaticallyApproveConsent: false },
+      apple: [appleCredential()],
+      answers: [(url) => callbackFor(url, 'apple-code')],
+    });
+    h.transport.respondTo({ urlIncludes: '/apple/native' }, (req) => {
+      attemptState = (JSON.parse(req.body as string) as { state: string }).state;
+      return jsonResponse(200, { account_choice: { state: 'choice-9', expires_in: 300 } });
+    });
+    h.transport.respondTo({ urlIncludes: '/oauth/token' }, () => jsonResponse(200, tokenResponse()));
+
+    let caught: unknown;
+    try {
+      await h.client.signInWithApple();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(GGIDError);
+    expect((caught as GGIDError).code).toBe('account_choice_required');
+    const choice = (caught as GGIDError).cause as { state: string; attempt?: { state: string } };
+    expect(choice.state).toBe('choice-9');
+    expect(choice.attempt?.state).toBe(attemptState);
+    expect(h.transport.callsTo('/auth/social/provision')).toHaveLength(0);
+
+    h.transport.respondTo({ urlIncludes: '/auth/social/provision' }, () =>
+      jsonResponse(200, { redirect: `/oauth/authorize?auth_ticket=ticket-3&state=${attemptState}` }),
+    );
+    const session = await h.client.resolveAccountChoice(choice as never, { action: 'create' });
+    expect(JSON.parse(h.transport.callsTo('/auth/social/provision')[0].body as string)).toEqual({ state: 'choice-9', action: 'create' });
+    expect(session).toMatchObject({ accessToken: 'access-1', signInProvider: 'apple' });
+  });
+
   it('falls back to the browser flow of the apple connector when the service has no native sign-in', async () => {
     const h = makeHarness({ apple: [appleCredential()], answers: [(url) => callbackFor(url)] });
     h.transport.respondTo({ urlIncludes: '/apple/native' }, () => jsonResponse(404, { error: 'not found' }));
@@ -323,8 +388,8 @@ describe('signInWithApple', () => {
     expect(h.webAuth.opened).toHaveLength(0);
   });
 
-  it('an account choice surfaces as account_choice_required with the pending state', async () => {
-    const h = makeHarness({ apple: [appleCredential()], answers: [] });
+  it('an account choice surfaces as account_choice_required with the pending state (and its attempt) when accounts are not created automatically', async () => {
+    const h = makeHarness({ config: { clientId: 'client-123', redirectUri: REDIRECT_URI, automaticallyApproveConsent: false }, apple: [appleCredential()], answers: [] });
     h.transport.respondTo({ urlIncludes: '/apple/native' }, () =>
       jsonResponse(200, { account_choice: { state: 'choice-1', email: 'ada@example.com', name: 'Ada Lovelace', expires_in: 600 } }),
     );
@@ -334,7 +399,9 @@ describe('signInWithApple', () => {
     )) as GGIDError | null;
     expect(error).toBeInstanceOf(GGIDError);
     expect(error?.code).toBe('account_choice_required');
-    expect(error?.cause).toEqual({ state: 'choice-1', email: 'ada@example.com', name: 'Ada Lovelace', expiresIn: 600 });
+    expect(error?.cause).toMatchObject({ state: 'choice-1', email: 'ada@example.com', name: 'Ada Lovelace', expiresIn: 600 });
+    expect((error?.cause as { attempt?: { state: string } }).attempt?.state).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(h.transport.callsTo('/auth/social/provision')).toHaveLength(0);
   });
 
   it('a dismissed sheet resolves null without any request', async () => {

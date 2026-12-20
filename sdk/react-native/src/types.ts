@@ -29,6 +29,7 @@ export interface GGIDEndpoints {
   connectors: string;
   socialStart: string;
   socialAppleNative: string;
+  socialProvision: string;
   accountDelete: string;
 }
 
@@ -41,6 +42,7 @@ export const DEFAULT_ENDPOINTS: GGIDEndpoints = {
   connectors: '/api/v1/auth/social/connectors',
   socialStart: '/api/v1/auth/social',
   socialAppleNative: '/api/v1/auth/social/apple/native',
+  socialProvision: '/api/v1/auth/social/provision',
   accountDelete: '/api/v1/auth/account/delete',
 };
 

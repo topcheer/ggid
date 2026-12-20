@@ -217,9 +217,14 @@ Notes:
   is kept for parity with the Swift SDK and is a no-op in 0.1.0 (React Native `fetch`
   cannot observe a 302 to a custom scheme, so the SDK never follows `consent_url`
   server-side). `approveConsent(consent, attempt)` exists for transports that do.
-- Sign in with Apple for an Apple Account that belongs to no account yet throws
-  `account_choice_required`; `error.cause` carries `{ state, email?, name?, expiresIn }`.
-  Resolving the choice (`POST /api/v1/auth/social/provision`) is not part of 0.1.0.
+- Sign in with Apple for an Apple Account that belongs to no account yet: by default
+  the account is created without asking (`POST /api/v1/auth/social/provision`
+  `{state, action: "create"}`), then the redirect is followed and the session stored.
+  With `automaticallyApproveConsent: false` the sign-in throws `account_choice_required`;
+  `error.cause` carries `{ state, email?, name?, expiresIn, attempt }`, and the app settles it
+  with `client.resolveAccountChoice(choice, { action: 'create' })` or
+  `{ action: 'bind', username, password, mfaCode? }` (bind → `reauthentication_required` when
+  the account needs MFA, `social_sign_in_failed`/`already_linked`, `password_not_set`).
 
 ## Not in 0.1.0
 
@@ -227,7 +232,7 @@ Notes:
 - MFA (TOTP, WebAuthn, LDAP), password reset, `mfa_required` on account choice
 - Sign-up (`POST /auth/register`)
 - PAR / JAR, the device grant
-- Resolving an Apple account choice (`/api/v1/auth/social/provision`)
+- Bind with MFA (`mfa_required` on account choice) beyond the error it surfaces
 
 ## Development
 

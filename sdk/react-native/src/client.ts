@@ -213,7 +213,18 @@ export interface GGIDAccountChoice {
   /** Seconds the service keeps the choice open. */
   expiresIn: number;
   state: string;
+  /** The sign-in attempt the choice belongs to; needed to finish after a `create`/`bind`. */
+  attempt?: SignInAttempt;
 }
+
+/**
+ * How to settle a pending account choice (`GGIDAccountChoiceAction`): create a
+ * fresh account for the Apple Account, or bind it to an existing one by
+ * username + password (and an MFA code where that account requires one).
+ */
+export type GGIDAccountChoiceAction =
+  | { action: 'create' }
+  | { action: 'bind'; username: string; password: string; mfaCode?: string };
 
 const APPLE_NATIVE_UNAVAILABLE = Symbol('appleNativeUnavailable');
 class AppleNativeUnavailable extends Error {
@@ -411,6 +422,12 @@ export class GGIDClient {
       if (error instanceof AppleNativeUnavailable) return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
       if (isGGIDError(error) && error.code === 'apple_sign_in_unavailable') {
         return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
+      }
+      // A first Sign in with Apple: the Apple Account belongs to no account yet.
+      // Like the apps' default (`.create`), the account is created without asking.
+      if (isGGIDError(error) && error.code === 'account_choice_required' && this.config.automaticallyApproveConsent) {
+        const choice = error.cause as GGIDAccountChoice;
+        return this.resolveAccountChoice({ ...choice, attempt }, { action: 'create' }, attempt);
       }
       throw error;
     } finally {
@@ -754,10 +771,52 @@ export class GGIDClient {
         name: typeof record.name === 'string' ? record.name : undefined,
         expiresIn: typeof record.expires_in === 'number' ? record.expires_in : 0,
         state: record.state as string,
+        attempt,
       };
       throw new GGIDError('account_choice_required', 'The Apple Account belongs to no account yet.', { status: 200, cause: pending });
     }
     throw new GGIDError('decoding_error', 'The native Sign in with Apple answer carries neither a redirect nor an account choice.');
+  }
+
+  /**
+   * `AppleNativeSignIn.resolveAccountChoice`: settle a pending account choice
+   * (`account_choice_required`) - create the account, or bind it to an existing
+   * one - then follow the redirect the service answers with. The attempt that
+   * produced the choice is required; it is on the choice and on the error's
+   * `cause`.
+   */
+  async resolveAccountChoice(
+    choice: GGIDAccountChoice,
+    action: GGIDAccountChoiceAction,
+    attempt: SignInAttempt | undefined = choice.attempt ?? this.pendingAttempt ?? undefined,
+  ): Promise<GGIDSession> {
+    if (!attempt) throw new GGIDError('invalid_request', 'The account choice has no sign-in attempt; pass the attempt that produced it.');
+    const body: Record<string, unknown> = { state: choice.state, ...action };
+    if (action.action === 'bind' && !action.mfaCode) delete body.mfaCode;
+    const response = await this.postJson(this.url(this.config.endpoints.socialProvision), body);
+    const json = parseJsonObject(response.body);
+    if (response.status === 403 && json?.mfa_required === true) {
+      throw new GGIDError('reauthentication_required', 'Binding needs the account\'s MFA code.', { status: 403, cause: choice });
+    }
+    if (response.status !== 200 || !isJsonResponse(response) || !json) {
+      const common = commonError(response);
+      if (common) throw common;
+      const info = errorInfo(response.body);
+      if (info.errorCode === 'already_linked') {
+        throw new GGIDError('social_sign_in_failed', info.text || 'already_linked', { status: response.status, requestId: info.requestId, cause: 'already_linked' });
+      }
+      if (info.errorCode === 'password_not_set') {
+        throw new GGIDError('password_not_set', info.text || 'password_not_set', { status: response.status, requestId: info.requestId });
+      }
+      if (response.status === 400 || response.status === 404) {
+        // The choice expired: the sheet has to be shown again.
+        throw new GGIDError('invalid_state', info.text || 'The account choice is no longer open.', { status: response.status, requestId: info.requestId });
+      }
+      throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
+    }
+    const redirect = nonEmpty(typeof json.redirect === 'string' ? json.redirect : undefined);
+    if (!redirect) throw new GGIDError('decoding_error', 'The account choice answer carries no redirect.', { status: 200 });
+    return this.followAppleRedirect(redirect, attempt);
   }
 
   /**
