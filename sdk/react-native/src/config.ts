@@ -3,7 +3,7 @@
  * `Endpoints.standard(for:)`, `socialRedirectScheme`).
  */
 
-import { GGIDAccountChoiceMode, GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_REFRESH_TIMEOUT_MS, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
+import { GGIDAccountChoiceMode, GGIDAuthorizeRedirect, GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_REFRESH_TIMEOUT_MS, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
 import { GGIDError } from './errors';
 
 /** `String.nonEmpty`: trimmed when non-blank, else `undefined`. */
@@ -40,6 +40,7 @@ export function deriveRedirectScheme(redirectUri: string): string {
 }
 
 const ACCOUNT_CHOICE_MODES: readonly GGIDAccountChoiceMode[] = ['prompt', 'create'];
+const AUTHORIZE_REDIRECT_MODES: readonly GGIDAuthorizeRedirect[] = ['browser', 'api'];
 
 const CALLBACK = /^([A-Za-z][A-Za-z0-9+.\-]*):(\/*)([^?#]*)([?#].*)?$/;
 
@@ -111,6 +112,9 @@ export function validateConfig(input: GGIDConfig): string[] {
   if (input.accountChoice !== undefined && !ACCOUNT_CHOICE_MODES.includes(input.accountChoice)) {
     problems.push(`accountChoice must be one of ${ACCOUNT_CHOICE_MODES.join(', ')}`);
   }
+  if (input.authorizeRedirect !== undefined && !AUTHORIZE_REDIRECT_MODES.includes(input.authorizeRedirect)) {
+    problems.push(`authorizeRedirect must be one of ${AUTHORIZE_REDIRECT_MODES.join(', ')}`);
+  }
   const timeout = input.fetchTimeoutMs;
   if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout < 0)) {
     problems.push('fetchTimeoutMs must be a non-negative number of milliseconds');
@@ -139,6 +143,7 @@ export function resolveConfig(input: GGIDConfig): ResolvedGGIDConfig {
     scopes: (input.scopes ?? [...DEFAULT_SCOPES]).map((s) => s.trim()),
     locale: nonEmpty(input.locale) ?? 'en',
     automaticallyApproveConsent: input.automaticallyApproveConsent ?? true,
+    authorizeRedirect: input.authorizeRedirect ?? 'browser',
     accountChoice: input.accountChoice ?? 'prompt',
     fetchTimeoutMs: input.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
     refreshTimeoutMs: input.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS,

@@ -30,6 +30,7 @@ export type {
   GGIDAccountChoice,
   GGIDAccountChoiceAction,
   GGIDAccountChoiceMode,
+  GGIDAuthorizeRedirect,
   GGIDAbortSignal,
   GGIDAppleCredential,
   GGIDClientDeps,

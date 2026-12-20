@@ -35,6 +35,8 @@ export const SIGN_OUT_WAIT_CEILING_MS = 60_000;
 
 /** What a first Sign in with Apple does when the Apple Account belongs to no account yet (`GGIDConfig.accountChoice`). */
 export type GGIDAccountChoiceMode = 'prompt' | 'create';
+/** How the SDK follows an authorize redirect: the browser session, or the authorize endpoint asked as an API client. */
+export type GGIDAuthorizeRedirect = 'browser' | 'api';
 
 /** Endpoint paths relative to the issuer (`GGIDConfig.Endpoints.standard(for:)`). */
 export interface GGIDEndpoints {
@@ -85,6 +87,15 @@ export interface GGIDConfig {
   /** Follow a `consent_url` automatically instead of throwing `consent_required`. Default `true`. Consent only - see `accountChoice`. */
   automaticallyApproveConsent?: boolean;
   /**
+   * How the authorize redirect that follows the Sign in with Apple sheet (and a consent approval) is
+   * followed. `'browser'` (default): the browser session opens it - a consent page renders where one is
+   * needed, and the browser shows on every sign-in. `'api'`: the SDK asks the authorize endpoint
+   * with `response_mode=json` and reads its JSON answer - no browser at all. The service then has to
+   * know the mode (`{"status":"authorized","redirect":...}`), which React Native needs because its
+   * `fetch` cannot read a 3xx `Location`.
+   */
+  authorizeRedirect?: GGIDAuthorizeRedirect;
+  /**
    * A first Sign in with Apple whose Apple Account belongs to no account yet.
    * `'prompt'` (default): the call throws `GGIDError('account_choice_required')`
    * carrying `accountChoice`, and the app settles it with `resolveAccountChoice()`
@@ -116,6 +127,7 @@ export interface ResolvedGGIDConfig {
   scopes: string[];
   locale: string;
   automaticallyApproveConsent: boolean;
+  authorizeRedirect: GGIDAuthorizeRedirect;
   accountChoice: GGIDAccountChoiceMode;
   fetchTimeoutMs: number;
   refreshTimeoutMs: number;
@@ -194,6 +206,8 @@ export interface GGIDConsentRequest {
   clientName?: string;
   requestedScopes: string[];
   state: string;
+  /** The sign-in attempt the consent belongs to (holds the PKCE verifier `approveConsent` exchanges the code with). */
+  attempt?: SignInAttempt;
 }
 
 /** Outcome of `signOut()`: what the server confirmed (`SignOutReport`). */
