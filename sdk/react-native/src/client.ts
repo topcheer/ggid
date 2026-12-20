@@ -11,6 +11,12 @@
  *   - `SessionManagement.swift`      (60 s skew, single-flight refresh, sign-out order, revoke)
  *   - `AccountDeletion.swift`        (POST /api/v1/auth/account/delete)
  *   - `APIClient.swift` / `GGIDError.swift` (headers, form coding, error collapse)
+ *
+ * Refreshes and sign-outs are single-flight per instance (`SingleFlight`) and, beyond
+ * that, shared between instances for the same refresh token / client key
+ * (`refreshesInFlight`, `signOutsInFlight`) - two `GGIDClient`s over one session
+ * must never rotate one refresh token twice. One instance per app is still the
+ * recommendation.
  */
 
 import { SingleFlight } from './singleFlight';
@@ -42,6 +48,31 @@ import {
 } from './types';
 
 export type { GGIDAccountChoice, GGIDAccountChoiceAction } from './types';
+
+// ---------------------------------------------------------------------------
+// Flights shared by every GGIDClient of this process
+// ---------------------------------------------------------------------------
+
+/**
+ * Refreshes in flight, keyed by issuer, client id and the refresh token being
+ * rotated. The server treats a second use of the same refresh token as a replay
+ * and revokes the whole token family, so two instances (`useMemo(() => new
+ * GGIDClient(...))` in two components, a background job) must never rotate one
+ * token at the same time: they await the same request, then read the stored
+ * session. One instance per app is still the recommendation; this is the net.
+ */
+const refreshesInFlight = new Map<string, Promise<GGIDSession>>();
+
+/** Sign-outs in flight, keyed by issuer, client id and tenant, so concurrent `signOut()` calls revoke each token once. */
+const signOutsInFlight = new Map<string, Promise<GGIDSignOutReport>>();
+
+/** Forgets a finished flight - only if the map still holds that very promise. */
+function forgetWhenSettled<T>(flights: Map<string, Promise<T>>, key: string, flight: Promise<T>): void {
+  const forget = (): void => {
+    if (flights.get(key) === flight) flights.delete(key);
+  };
+  flight.then(forget, forget);
+}
 
 // ---------------------------------------------------------------------------
 // Response helpers (APIClient.swift / JSON.swift / HTTPTransport.swift)
@@ -262,8 +293,9 @@ export class GGIDClient {
   /**
    * A session with a usable access token - and a usable ID token where it has
    * one: the stored one when both are far enough from expiry, otherwise the
-   * result of a refresh. Refreshes are serialized, so concurrent callers share
-   * one round trip (`SessionManagement.validSession`).
+   * result of a refresh. Refreshes are serialized - per instance, and shared
+   * between instances rotating the same refresh token - so concurrent callers
+   * share one round trip (`SessionManagement.validSession`).
    */
   async validSession(): Promise<GGIDSession> {
     const session = await this.loadMatchingSession();
@@ -277,10 +309,16 @@ export class GGIDClient {
   async refresh(): Promise<GGIDSession>;
   async refresh(force: boolean): Promise<GGIDSession>;
   async refresh(force: boolean = true): Promise<GGIDSession> {
-    return this.flight.run(() => this.refreshLocked(force));
+    return this.flight.run(() => this.refreshOnce(force));
   }
 
-  private async refreshLocked(force: boolean): Promise<GGIDSession> {
+  /**
+   * Inside this instance's flight: read the store, then rotate the refresh token
+   * through the flight every instance shares for that token (`refreshesInFlight`).
+   * A caller that finds a rotation in progress awaits it and reads the session
+   * the rotating instance stored (`SessionManagement.validSession`).
+   */
+  private async refreshOnce(force: boolean): Promise<GGIDSession> {
     // Re-read: a refresh that ran while this caller waited may have replaced the session already.
     const latest = await this.loadMatchingSession();
     if (!latest) throw new GGIDError('session_expired');
@@ -288,17 +326,50 @@ export class GGIDClient {
     if (!force && !this.isExpiring(latest, now) && !this.isIdTokenExpiring(latest, now)) return latest;
 
     const refreshToken = nonEmpty(latest.refreshToken);
-    if (!refreshToken) {
-      // Without `offline_access` the session cannot be extended. Nothing can
-      // mint a fresh ID token either, so a session whose ID token is dead is
-      // over even if the access token is not.
-      if (this.isExpired(latest, now) || this.isIdTokenExpired(latest, now)) {
-        await this.store.clear();
-        throw new GGIDError('session_expired');
-      }
-      return latest;
-    }
+    if (!refreshToken) return this.sessionWithoutRefreshToken(latest, now);
 
+    const key = `${this.config.issuer}|${this.config.clientId}|${refreshToken}`;
+    const joined = refreshesInFlight.get(key);
+    if (joined) {
+      const rotated = await joined;
+      return this.adoptRotatedSession(rotated, refreshToken);
+    }
+    const own = this.rotate(refreshToken, latest);
+    refreshesInFlight.set(key, own);
+    forgetWhenSettled(refreshesInFlight, key, own);
+    return own;
+  }
+
+  /** Without `offline_access` the session cannot be extended. Nothing can mint a fresh ID token either, so a session whose ID token is dead is over even if the access token is not. */
+  private async sessionWithoutRefreshToken(latest: GGIDSession, now: number): Promise<GGIDSession> {
+    if (this.isExpired(latest, now) || this.isIdTokenExpired(latest, now)) {
+      await this.store.clear();
+      throw new GGIDError('session_expired');
+    }
+    return latest;
+  }
+
+  /**
+   * Another instance rotated `spentToken` while this one waited for the shared
+   * flight. When both read the same store (the Keychain item is per client and
+   * tenant) the rotated session is already here. A separate copy of the session
+   * adopts it - otherwise its next refresh would present the spent token again.
+   */
+  private async adoptRotatedSession(rotated: GGIDSession, spentToken: string): Promise<GGIDSession> {
+    const stored = await this.loadMatchingSession();
+    // Signed out meanwhile: the session is over, not resurrected.
+    if (!stored) throw new GGIDError('session_expired');
+    if (stored.refreshToken === rotated.refreshToken && stored.accessToken === rotated.accessToken) return stored;
+    if (stored.refreshToken === spentToken) {
+      await this.store.save(rotated);
+      return rotated;
+    }
+    // Something newer than both is here: that is the truth.
+    return stored;
+  }
+
+  /** `POST /oauth/token` with `grant_type=refresh_token`; the answer becomes the stored session. */
+  private async rotate(refreshToken: string, latest: GGIDSession): Promise<GGIDSession> {
     const form: Record<string, string | undefined> = {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
@@ -576,8 +647,28 @@ export class GGIDClient {
    * Sign out: revoke the refresh token, then the access token (RFC 7009), and
    * drop the stored session. The report says what the server confirmed -
    * `false` means the token may outlive the sign-out, e.g. offline. Never throws.
+   * Single-flight per client key: a second instance signing the same client out
+   * at the same time awaits this revocation instead of sending the tokens again.
    */
   async signOut(): Promise<GGIDSignOutReport> {
+    const key = `${this.config.issuer}|${this.config.clientId}|${this.config.tenantId}`;
+    const joined = signOutsInFlight.get(key);
+    if (joined) {
+      const report = await joined;
+      // Another instance signed this client out. Same store: nothing is left.
+      // A separate copy of the session: sign that one out too.
+      if (!(await this.loadMatchingSession().catch(() => null))) {
+        this.pendingAttempt = null;
+        return report;
+      }
+    }
+    const own = this.signOutLocked();
+    signOutsInFlight.set(key, own);
+    forgetWhenSettled(signOutsInFlight, key, own);
+    return own;
+  }
+
+  private async signOutLocked(): Promise<GGIDSignOutReport> {
     const session = await this.loadMatchingSession().catch(() => null);
     if (!session) return { accessTokenRevoked: false, refreshTokenRevoked: false };
     let refreshTokenRevoked = false;
