@@ -1,76 +1,93 @@
-import { create } from 'zustand';
-import { GGIDClient, GGIDSession, GGIDUser } from './client';
+/**
+ * `@ggid/react-native` - GGID sign-in SDK for bare React Native.
+ *
+ *   import { GGIDClient } from '@ggid/react-native';
+ *
+ *   const ggid = new GGIDClient({
+ *     clientId: '<oauth-client-id>',
+ *     redirectUri: 'gg.ai.chat:/oauth/callback',
+ *   });
+ *
+ *   const session = await ggid.hostedSignIn();        // null when dismissed
+ *   const idToken = await ggid.getIdToken();          // for your backend's token exchange
+ *   const profile = await ggid.userProfile();
+ *   await ggid.signOut();
+ */
 
-interface AuthState {
-  client: GGIDClient | null;
-  session: GGIDSession | null;
-  loading: boolean;
-  error: string | null;
+export {
+  DEFAULT_ENDPOINTS,
+  DEFAULT_ISSUER,
+  DEFAULT_SCOPES,
+  DEFAULT_TENANT_ID,
+  REFRESH_SKEW_SECONDS,
+  SDK_VERSION,
+  USER_AGENT,
+  DEFAULT_FETCH_TIMEOUT_MS,
+} from './types';
+export type {
+  GGIDAccountChoice,
+  GGIDAccountChoiceAction,
+  GGIDAccountChoiceMode,
+  GGIDAbortSignal,
+  GGIDAppleCredential,
+  GGIDClientDeps,
+  GGIDConfig,
+  GGIDConsentRequest,
+  GGIDEndpoints,
+  GGIDHttpRequest,
+  GGIDHttpResponse,
+  GGIDSocialConnector,
+  GGIDSession,
+  GGIDSessionStore,
+  GGIDSignOutReport,
+  GGIDTokenResponse,
+  GGIDTransport,
+  GGIDUserProfile,
+  GGIDWebAuthSession,
+  GGIDCrypto,
+  ResolvedGGIDConfig,
+} from './types';
 
-  init: (config: Parameters<typeof GGIDClient.prototype.constructor>[0]) => void;
-  login: () => Promise<void>;
-  logout: () => Promise<void>;
-  restore: () => Promise<void>;
-  checkPermission: (resource: string, action: string) => Promise<boolean>;
-}
+export { GGIDError, isGGIDError, asNetworkError } from './errors';
+export type { GGIDErrorCode, GGIDErrorDetails } from './errors';
 
-export const useGGIDAuth = create<AuthState>((set, get) => ({
-  client: null,
-  session: null,
-  loading: false,
-  error: null,
+export {
+  GGIDClient,
+  appleNativeUnavailable,
+  parseAuthorizeResponse,
+  parseTokenResponse,
+  commonError,
+  errorInfo,
+  headerOf,
+  provisionError,
+  retryAfterSeconds,
+  absoluteUrl,
+} from './client';
+export type { APIErrorInfo, AuthorizeOutcome } from './client';
 
-  init: (config) => {
-    const client = new GGIDClient(config);
-    set({ client });
-  },
+export { resolveConfig, validateConfig, deriveRedirectScheme, schemeOf, parseUrl, scopeString, nonEmpty, normaliseCallback, isCallbackFor } from './config';
+export { generateVerifier, challengeFor, generateState, generateNonce, createAttempt, VERIFIER_PATTERN } from './pkce';
+export type { SignInAttempt } from './pkce';
+export { encodeForm, formEscape, formDecode, parseForm, parseQuery, parseFragment } from './form';
+export { decodeJwt, decodeIdTokenClaims, idTokenExpiresAtMs } from './jwt';
+export type { JwtParts, IDTokenClaims } from './jwt';
+export { bytesToBase64url, base64urlToBytes, base64urlToString, utf8Encode, utf8Decode } from './base64url';
+export { SingleFlight } from './singleFlight';
+export { createCrypto, createDefaultCrypto, sha256Bytes } from './crypto';
 
-  login: async () => {
-    const { client } = get();
-    if (!client) return;
-    set({ loading: true, error: null });
-    try {
-      const session = await client.login();
-      set({ session, loading: false });
-    } catch (e: any) {
-      set({ error: e.message, loading: false });
-    }
-  },
+export {
+  createAppleAuthSession,
+  createFetchTransport,
+  createKeychainStore,
+  createMemoryStore,
+  createNodeCrypto,
+  createWebAuthSession,
+  redirectTarget,
+  hasKeychain,
+  keychainAccount,
+  KEYCHAIN_SERVICE,
+} from './adapters';
+export type { InAppBrowserAuthOptions, InAppBrowserAuthResult, InAppBrowserLike, LinkingLike, WebAuthSessionOptions } from './adapters';
 
-  logout: async () => {
-    const { client } = get();
-    if (!client) return;
-    await client.logout();
-    set({ session: null });
-  },
-
-  restore: async () => {
-    const { client } = get();
-    if (!client) return;
-    set({ loading: true });
-    const session = await client.getSession();
-    set({ session, loading: false });
-  },
-
-  checkPermission: async (resource, action) => {
-    const { client } = get();
-    if (!client) return false;
-    return client.checkPermission(resource, action);
-  },
-}));
-
-// Convenience hooks
-export function useUser(): GGIDUser | null {
-  return useGGIDAuth((s) => s.session?.user ?? null);
-}
-
-export function useIsAuthenticated(): boolean {
-  return useGGIDAuth((s) => s.session !== null);
-}
-
-export function useToken(): string | null {
-  return useGGIDAuth((s) => s.session?.accessToken ?? null);
-}
-
-export { GGIDClient } from './client';
-export type { GGIDConfig, GGIDSession, GGIDUser, GGIDClaims } from './types';
+export { useGGIDAuth } from './react';
+export type { GGIDAuth, GGIDAuthActions, GGIDAuthState } from './react';
