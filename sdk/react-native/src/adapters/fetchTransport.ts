@@ -5,6 +5,9 @@
  * the runtime honours it (Node, browsers). React Native's XHR follows
  * redirects natively and fails on a custom scheme, which is why the SDK sends
  * the redirect-carrying hops through the browser session instead.
+ *
+ * `req.signal` (the client's request timeout) is passed through as `init.signal`
+ * where the runtime's fetch takes one, so a timed-out call is released.
  */
 
 import { encodeForm } from '../form';
@@ -36,12 +39,15 @@ export function createFetchTransport(fetchImpl?: FetchLike): GGIDTransport {
         if (!headerExists(headers, 'Content-Type')) headers['Content-Type'] = 'application/json';
       }
       try {
-        const response = await fetchFn(req.url, {
+        const init: Record<string, unknown> = {
           method: req.method,
           headers,
           body,
           redirect: 'manual',
-        } as Record<string, unknown>);
+        };
+        // Aborted by the client when the request outlives `fetchTimeoutMs`.
+        if (req.signal) init.signal = req.signal;
+        const response = await fetchFn(req.url, init);
         const responseHeaders: Record<string, string> = {};
         response.headers.forEach((value, key) => {
           responseHeaders[key] = value;

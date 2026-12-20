@@ -26,6 +26,7 @@ import { encodeForm, parseFragment, parseQuery } from './form';
 import { decodeIdTokenClaims, decodeJwt } from './jwt';
 import { nonEmpty, normaliseCallback, resolveConfig } from './config';
 import { createDefaultCrypto } from './crypto';
+import { afterMilliseconds, createAbortController } from './timers';
 import { GGIDError, asNetworkError, isGGIDError } from './errors';
 import {
   GGIDAccountChoice,
@@ -1037,6 +1038,12 @@ export class GGIDClient {
   // Internals: request plumbing (APIClient.send)
   // -------------------------------------------------------------------------
 
+  /**
+   * `APIClient.send`: the common headers, then the transport - with a timeout.
+   * After `config.fetchTimeoutMs` (default 20 s) the request fails as
+   * `network_error`; where the runtime has an `AbortController` the transport
+   * receives the aborted `signal` so the underlying call is released too.
+   */
   private async send(request: GGIDHttpRequest, bearer?: string): Promise<GGIDHttpResponse> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -1046,10 +1053,35 @@ export class GGIDClient {
       'User-Agent': USER_AGENT,
     };
     if (bearer) headers.Authorization = `Bearer ${bearer}`;
+    const controller = createAbortController();
+    const req: GGIDHttpRequest = controller ? { ...request, headers, signal: controller.signal } : { ...request, headers };
+
+    let work: Promise<GGIDHttpResponse>;
     try {
-      return await this.transport.request({ ...request, headers });
+      work = Promise.resolve(this.transport.request(req));
     } catch (error) {
       throw asNetworkError(error);
+    }
+
+    const timeoutMs = this.config.fetchTimeoutMs;
+    if (!(timeoutMs > 0)) return work;
+
+    let timedOut = false;
+    let cancelTimer = (): void => undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      cancelTimer = afterMilliseconds(timeoutMs, () => {
+        timedOut = true;
+        controller?.abort();
+        reject(new GGIDError('network_error', `The request timed out after ${timeoutMs} ms (${request.method} ${request.url.split('?')[0]}).`));
+      });
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } catch (error) {
+      // The timeout's own error passes as is; a late abort rejection of `work` is already handled by the race.
+      throw timedOut && isGGIDError(error) ? error : asNetworkError(error);
+    } finally {
+      cancelTimer();
     }
   }
 
