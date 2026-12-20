@@ -7,7 +7,7 @@
  */
 
 import { GGIDError } from '../src/errors';
-import { appleAuthSessionFor, createAppleAuthSession } from '../src/adapters/appleAuthSession';
+import { appleAuthOf, appleAuthSessionFor, createAppleAuthSession } from '../src/adapters/appleAuthSession';
 
 type Options = Record<string, unknown>;
 
@@ -117,6 +117,19 @@ describe('the Sign in with Apple sheet over @invertase/react-native-apple-authen
     };
     await appleAuthSessionFor(appleAuth as never).requestCredential();
     expect(calls).toEqual([{}]);
+  });
+
+  it('the library is found however Metro hands it over: as the named export, or as the unwrapped default (which is the appleAuth object itself)', () => {
+    const lib = appleAuth251({ answer: credential });
+    // The module as Metro sees it: `{ __esModule, default: appleAuth, appleAuth }`.
+    expect(appleAuthOf({ __esModule: true, default: lib.appleAuth, appleAuth: lib.appleAuth })).toBe(lib.appleAuth);
+    // What `loadPeer` hands back after unwrapping the default: the appleAuth object itself.
+    expect(appleAuthOf(lib.appleAuth)).toBe(lib.appleAuth);
+    // The v1 shape (requestAsync only) is recognised the same way.
+    expect(appleAuthOf({ requestAsync: async () => credential })).toBeDefined();
+    // Not the library, or nothing.
+    expect(appleAuthOf({ someOtherModule: true })).toBeUndefined();
+    expect(appleAuthOf(undefined)).toBeUndefined();
   });
 
   it('without the library the sheet refuses by name: nothing is installed, nothing is shown', async () => {
