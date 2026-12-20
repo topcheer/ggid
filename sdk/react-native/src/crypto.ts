@@ -1,10 +1,11 @@
 /**
- * `GGIDCrypto` implementations. SHA-256 comes from `js-sha256` (pure JS, works
- * on Hermes); base64url is the pure implementation in `base64url.ts`. Random
- * bytes are the platform's: the caller supplies them.
+ * `GGIDCrypto` implementations. SHA-256 is the plain implementation in
+ * `sha256.ts` (no dependency, works on Hermes); base64url is the pure
+ * implementation in `base64url.ts`. Random bytes are the platform's: the
+ * caller supplies them.
  */
 
-import { sha256 } from 'js-sha256';
+import { sha256 } from './sha256';
 import { base64urlToBytes, bytesToBase64url, utf8Decode } from './base64url';
 import { GGIDCrypto } from './types';
 import { GGIDError } from './errors';
@@ -12,7 +13,7 @@ import { lazyRequire } from './lazy';
 
 /** SHA-256 of bytes. */
 export function sha256Bytes(input: Uint8Array): Uint8Array {
-  return Uint8Array.from(sha256.array(input));
+  return sha256(input);
 }
 
 /** Build a `GGIDCrypto` around a secure random source. */
