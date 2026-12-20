@@ -860,6 +860,12 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 			if n := r.URL.Query().Get("nonce"); n != "" {
 				consentURL += "&nonce=" + url.QueryEscape(n)
 			}
+			// The response mode belongs to what the client asked for: an app that
+			// wants the redirect target in a JSON body must get it from the
+			// approval round trip as well.
+			if wantsJSONRedirect(r) {
+				consentURL += "&response_mode=" + responseModeJSON
+			}
 			clientName := client.Name
 			if clientName == "" {
 				clientName = clientID
@@ -964,8 +970,9 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		// HTTP 302 redirect to the client's redirect_uri with code and state
-		http.Redirect(w, r, redirectURL, http.StatusFound)
+		// HTTP 302 redirect to the client's redirect_uri with code and state -
+		// or, on request (response_mode=json), that target in a JSON body.
+		writeAuthorizeSuccess(w, r, redirectURL, state)
 	})
 
 	// Token endpoint (POST)
