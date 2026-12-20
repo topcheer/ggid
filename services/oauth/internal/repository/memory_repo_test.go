@@ -224,13 +224,17 @@ func TestMemoryIDTokenRepo_RefreshTokenLifecycle(t *testing.T) {
 		t.Errorf("expected rt-hash-1, got %s", got.TokenHash)
 	}
 
-	// Revoke single
+	// Revoke single: the row is kept and marked, as PostgreSQL keeps it, so a
+	// later presentation of the token is decided as a used one.
 	if err := repo.RevokeRefreshToken(ctx, tenantID, "rt-hash-1"); err != nil {
 		t.Fatalf("RevokeRefreshToken: %v", err)
 	}
-	_, err = repo.GetRefreshToken(ctx, tenantID, "rt-hash-1")
-	if err == nil {
-		t.Error("expected error after revoke, got nil")
+	revoked, err := repo.GetRefreshToken(ctx, tenantID, "rt-hash-1")
+	if err != nil {
+		t.Fatalf("after RevokeRefreshToken the row is gone (err %v); PostgreSQL keeps it", err)
+	}
+	if !revoked.Revoked || !revoked.Used || revoked.UsedAt != nil {
+		t.Errorf("after RevokeRefreshToken: revoked=%v used=%v usedAt=%v, want true true <nil>", revoked.Revoked, revoked.Used, revoked.UsedAt)
 	}
 }
 

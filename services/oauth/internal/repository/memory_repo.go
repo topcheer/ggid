@@ -201,25 +201,25 @@ func (r *MemoryIDTokenRepository) GetRefreshToken(_ context.Context, tenantID uu
 func (r *MemoryIDTokenRepository) RevokeRefreshToken(_ context.Context, tenantID uuid.UUID, tokenHash string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Nil tenant: mark by hash (record kept so reuse detection and the session
-	// access-token cascade can still resolve it). Mirrors pgIDTokenRepo.
-	if tenantID == uuid.Nil {
-		for _, c := range r.refresh {
-			if c.TokenHash == tokenHash {
-				c.Revoked = true
-			}
+	// The row is kept and marked, as pgIDTokenRepo does: a token revoked on
+	// logout (RFC 7009), by expiry or for an inactive user answers a later
+	// presentation as a used one, which is what the service decides on. A nil
+	// tenant marks by hash alone (RFC 7009 /revoke carries no tenant context;
+	// the hash is of a high-entropy token).
+	for k, c := range r.refresh {
+		if c.TokenHash != tokenHash || (tenantID != uuid.Nil && c.TenantID != tenantID) {
+			continue
 		}
-		return nil
+		c.Revoked, c.Used = true, true
+		r.refresh[k] = c
 	}
-	key := tenantID.String() + ":" + tokenHash
-	delete(r.refresh, key)
 	return nil
 }
 
 // ConsumeRefreshToken atomically marks the token used+revoked if currently
 // unused and unrevoked. consumed=false means already consumed or missing.
-// Unlike RevokeRefreshToken it keeps the record so reuse detection can see
-// the used state.
+// As RevokeRefreshToken it keeps the record so reuse detection can see the
+// used state; only it writes used_at, which starts the replay grace.
 func (r *MemoryIDTokenRepository) ConsumeRefreshToken(_ context.Context, tenantID uuid.UUID, tokenHash string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -230,7 +230,60 @@ func (r *MemoryIDTokenRepository) ConsumeRefreshToken(_ context.Context, tenantI
 	}
 	c.Used = true
 	c.Revoked = true
+	now := time.Now()
+	c.UsedAt = &now // starts the refresh replay grace, as in pgIDTokenRepo
 	return true, nil
+}
+
+// ClaimRefreshReplay mirrors pgIDTokenRepo.ClaimRefreshReplay: the token is
+// marked replayed once, when a rotation consumed it at most grace ago and its
+// family still holds a live token - the successor of the lost rotation.
+func (r *MemoryIDTokenRepository) ClaimRefreshReplay(_ context.Context, tenantID uuid.UUID, tokenHash, familyID string, grace time.Duration) (bool, time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.refresh[tenantID.String()+":"+tokenHash]
+	if !ok || !c.Used || c.UsedAt == nil || c.ReplayedAt != nil || time.Since(*c.UsedAt) > grace {
+		return false, time.Time{}, nil
+	}
+	if r.liveInFamily(tenantID, familyID) == 0 {
+		return false, time.Time{}, nil
+	}
+	now := time.Now()
+	c.ReplayedAt = &now
+	return true, *c.UsedAt, nil
+}
+
+// liveInFamily counts the family's refresh tokens that are not revoked. The
+// caller holds r.mu.
+func (r *MemoryIDTokenRepository) liveInFamily(tenantID uuid.UUID, familyID string) int {
+	n := 0
+	for _, rec := range r.refresh {
+		if rec.TenantID == tenantID && rec.FamilyID == familyID && !rec.Revoked {
+			n++
+		}
+	}
+	return n
+}
+
+// CountLiveRefreshTokensByFamily mirrors pgIDTokenRepo (the service's
+// FamilyLiveness capability).
+func (r *MemoryIDTokenRepository) CountLiveRefreshTokensByFamily(_ context.Context, tenantID uuid.UUID, familyID string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.liveInFamily(tenantID, familyID), nil
+}
+
+// RevokeRefreshTokensByFamily mirrors pgIDTokenRepo: every token of the
+// family is marked revoked (the service's FamilyRevoker capability).
+func (r *MemoryIDTokenRepository) RevokeRefreshTokensByFamily(_ context.Context, tenantID uuid.UUID, familyID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range r.refresh {
+		if rec.TenantID == tenantID && rec.FamilyID == familyID {
+			rec.Revoked = true
+		}
+	}
+	return nil
 }
 
 func (r *MemoryIDTokenRepository) RevokeRefreshTokensByUserClient(_ context.Context, tenantID, userID, clientID uuid.UUID) error {
