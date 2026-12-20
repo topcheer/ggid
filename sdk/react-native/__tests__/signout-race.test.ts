@@ -1,5 +1,5 @@
 import { GGIDError } from '../src/errors';
-import { GGIDHttpResponse, GGIDTokenResponse } from '../src/types';
+import { GGIDHttpResponse, GGIDTokenResponse, SIGN_OUT_WAIT_CEILING_MS } from '../src/types';
 import { CONFIG, FakeTransport, NOW, formOf, jsonResponse, makeHarness, storedSession, tokenResponse } from './helpers';
 
 const TOKEN = '/oauth/token';
@@ -140,5 +140,35 @@ describe('sign-out racing a refresh', () => {
 
     expect((await refreshError).code).toBe('session_expired');
     expect(h.store.value).toBeNull();
+  });
+
+  it('with fetchTimeoutMs 0 a hanging refresh does not hold the sign-out for good: the wait ends at the 60 s ceiling', async () => {
+    const h = makeHarness({ config: { ...CONFIG, fetchTimeoutMs: 0 } });
+    await h.store.save(storedSession({ expiresAt: NOW + 30_000 }));
+    h.transport.respondTo({ urlIncludes: REVOKE }, () => jsonResponse(200, {}));
+    const token = deferredToken(h.transport);
+    const refreshing = h.client.validSession();
+    const refreshError = failure(refreshing);
+    await token.requested;
+
+    jest.useFakeTimers();
+    try {
+      let settled = false;
+      const signingOut = h.client.signOut().then((result) => {
+        settled = true;
+        return result;
+      });
+      // Well inside the ceiling: the refresh hangs, the sign-out keeps waiting.
+      await jest.advanceTimersByTimeAsync(SIGN_OUT_WAIT_CEILING_MS - 1_000);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1_001);
+      await expect(signingOut).resolves.toEqual({ accessTokenRevoked: true, refreshTokenRevoked: true });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(h.store.value).toBeNull();
+    // The hanging refresh still cannot come back.
+    token.answer({ access_token: 'late-access', refresh_token: 'late-refresh' });
+    expect((await refreshError).code).toBe('session_expired');
   });
 });

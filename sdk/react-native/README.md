@@ -102,7 +102,8 @@ await ggid.validSession();                 // refreshes if needed
 await ggid.signOut();                      // revokes refresh + access token, clears the store, never throws
 ```
 
-`signOut()` lets a refresh that is in flight finish first (for at most `fetchTimeoutMs`), so it
+`signOut()` lets a refresh that is in flight finish first (for at most `fetchTimeoutMs`, or 60 s
+`SIGN_OUT_WAIT_CEILING_MS` when `fetchTimeoutMs` is `0`), so it
 revokes the tokens that are current. A refresh that outlives that wait, or starts while the
 sign-out is still revoking, cannot bring the session back: it ends as `session_expired`, its answer
 is not stored, and tokens it minted are revoked. `clearSession()` and `deleteAccount()` end a

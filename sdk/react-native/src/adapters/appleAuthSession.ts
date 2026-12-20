@@ -6,25 +6,42 @@
  * authorization only; the address is asked for as well because the sheet
  * shows it as one consent, but the SDK sends neither - the identity is what
  * Apple answers the service with.
+ *
+ * The library's iOS API is `appleAuth.performRequest(options)` (v2.0 and
+ * later; `requestAsync` before that). Both take the operation and the scopes
+ * as the library's own constants - integers since v2 - and refuse anything
+ * else, so the SDK passes exactly those and nothing it guesses: a constant
+ * the installed version does not have is left out, and the library's default
+ * applies.
  */
 
 import { GGIDError } from '../errors';
 import { loadPeer } from '../lazy';
 import { GGIDAppleAuthSession, GGIDAppleCredential } from '../types';
 
+type AppleResponse = {
+  identityToken?: string | null;
+  authorizationCode?: string | null;
+  user: string;
+  fullName?: { givenName?: string | null; familyName?: string | null } | null;
+  email?: string | null;
+};
+
+type AppleRequestOptions = {
+  requestedOperation?: number | string;
+  requestedScopes?: Array<number | string>;
+};
+
 type AppleAuthLike = {
   appleAuth: {
     AppleAuthError?: { CANCELED?: string; UNKNOWN?: string };
-    Operation?: { LOGIN?: string };
-    Scope?: { FULL_NAME?: string; EMAIL?: string };
+    Operation?: { LOGIN?: number | string };
+    Scope?: { FULL_NAME?: number | string; EMAIL?: number | string };
+    /** v2: `false` when the native module is not in the app (the library is installed, its pod is not). */
+    isSupported?: boolean;
     isSupportedAsync?: () => Promise<boolean>;
-    requestAsync(options: { requestedOperation?: string; requestedScopes?: string[] }): Promise<{
-      identityToken?: string | null;
-      authorizationCode?: string | null;
-      user: string;
-      fullName?: { givenName?: string | null; familyName?: string | null } | null;
-      email?: string | null;
-    }>;
+    requestAsync?: (options: AppleRequestOptions) => Promise<AppleResponse>;
+    performRequest?: (options: AppleRequestOptions) => Promise<AppleResponse>;
   };
 };
 
@@ -38,24 +55,28 @@ function isCancel(error: unknown, AppleAuthError: { CANCELED?: string; UNKNOWN?:
 }
 
 /**
- * The sheet, or `undefined` where the library is not installed. The module is
- * required on first use, so an Android-only app never loads it.
+ * The sheet over a loaded `appleAuth` object. Exported for the tests, so
+ * they can hand in the shape of a specific library version.
  */
-export function createAppleAuthSession(): GGIDAppleAuthSession | undefined {
+export function appleAuthSessionFor(auth: AppleAuthLike['appleAuth']): GGIDAppleAuthSession {
   return {
     async requestCredential(): Promise<GGIDAppleCredential | null> {
-      const auth = appleAuth();
-      if (!auth) {
-        throw new GGIDError('apple_sign_in_unavailable', 'Install @invertase/react-native-apple-authentication to use Sign in with Apple.');
-      }
       try {
+        if (auth.isSupported === false) {
+          throw new GGIDError('apple_sign_in_unavailable', 'Sign in with Apple is not supported on this device.');
+        }
         if (typeof auth.isSupportedAsync === 'function' && !(await auth.isSupportedAsync())) {
           throw new GGIDError('apple_sign_in_unavailable', 'Sign in with Apple is not supported on this device.');
         }
-        const response = await auth.requestAsync({
-          requestedOperation: auth.Operation?.LOGIN,
-          requestedScopes: [auth.Scope?.FULL_NAME ?? 'FULL_NAME', auth.Scope?.EMAIL ?? 'EMAIL'],
-        });
+        const request = auth.performRequest ?? auth.requestAsync;
+        if (!request) {
+          throw new GGIDError('apple_sign_in_unavailable', 'Update @invertase/react-native-apple-authentication to use Sign in with Apple.');
+        }
+        const options: AppleRequestOptions = {};
+        if (auth.Operation?.LOGIN !== undefined) options.requestedOperation = auth.Operation.LOGIN;
+        const scopes = [auth.Scope?.FULL_NAME, auth.Scope?.EMAIL].filter((scope): scope is number | string => scope !== undefined);
+        if (scopes.length > 0) options.requestedScopes = scopes;
+        const response = await request.call(auth, options);
         const identityToken = response.identityToken ?? undefined;
         const authorizationCode = response.authorizationCode ?? undefined;
         if (!identityToken && !authorizationCode) {
@@ -76,6 +97,22 @@ export function createAppleAuthSession(): GGIDAppleAuthSession | undefined {
       }
     },
   };
+}
+
+/**
+ * The sheet, or a sheet that refuses with the library's name where it is not installed (an
+ * Android-only app never loads it; the refusal names what to install).
+ */
+export function createAppleAuthSession(): GGIDAppleAuthSession {
+  const auth = appleAuth();
+  if (!auth) {
+    return {
+      async requestCredential(): Promise<GGIDAppleCredential | null> {
+        throw new GGIDError('apple_sign_in_unavailable', 'Install @invertase/react-native-apple-authentication to use Sign in with Apple.');
+      },
+    };
+  }
+  return appleAuthSessionFor(auth);
 }
 
 function isGGIDErrorCode(error: unknown): error is GGIDError {
