@@ -24,7 +24,7 @@ import { createAttempt, SignInAttempt } from './pkce';
 import * as adapters from './adapters';
 import { encodeForm, parseFragment, parseQuery } from './form';
 import { decodeIdTokenClaims, decodeJwt } from './jwt';
-import { nonEmpty, normaliseCallback, resolveConfig } from './config';
+import { isCallbackFor, nonEmpty, normaliseCallback, resolveConfig } from './config';
 import { createDefaultCrypto } from './crypto';
 import { afterMilliseconds, createAbortController } from './timers';
 import { GGIDError, asNetworkError, isGGIDError } from './errors';
@@ -212,11 +212,19 @@ export type AuthorizeOutcome =
  */
 export function parseAuthorizeResponse(
   response: GGIDHttpResponse,
-  context: { fallbackState: string; issuer: string; defaultScopes: readonly string[]; attempt?: SignInAttempt },
+  context: { fallbackState: string; issuer: string; defaultScopes: readonly string[]; attempt?: SignInAttempt; redirectUri?: string },
 ): AuthorizeOutcome {
+  // The answer's target must be the registered redirect URI - as the browser session checks the
+  // callback it is handed (`isCallbackFor`); the API path reads the target out of the answer itself.
+  const target = (url: string): string => {
+    if (url && context.redirectUri && !isCallbackFor(url, context.redirectUri)) {
+      throw new GGIDError('invalid_request', 'The authorize answer redirects elsewhere than the registered redirectUri.', { status: response.status });
+    }
+    return url;
+  };
   if (response.status >= 300 && response.status <= 399) {
     // The redirect carries the registered redirect URI; iOS may hand it back in any slash spelling.
-    const query = parseQuery(normaliseCallback(headerOf(response.headers, 'Location') ?? ''));
+    const query = parseQuery(normaliseCallback(target(headerOf(response.headers, 'Location') ?? '')));
     if (nonEmpty(query.code)) return { kind: 'code', code: query.code as string, state: query.state };
     if (query.error !== undefined) {
       throw new GGIDError('invalid_request', [query.error, query.error_description].filter(Boolean).join(': '), { status: response.status });
@@ -250,7 +258,7 @@ export function parseAuthorizeResponse(
       // The service followed its own redirect for an API client (React Native cannot read a 3xx Location):
       // the client's callback URL with the code, as JSON.
       const redirect = typeof json.redirect === 'string' ? json.redirect : undefined;
-      const query = redirect ? parseQuery(normaliseCallback(redirect)) : {};
+      const query = redirect ? parseQuery(normaliseCallback(target(redirect))) : {};
       if (!nonEmpty(query.code)) throw new GGIDError('decoding_error', 'authorized without a redirect carrying the code.', { status: 200 });
       return { kind: 'code', code: query.code as string, state: query.state };
     }
@@ -1033,7 +1041,7 @@ export class GGIDClient {
    */
   private async followAuthorizeAsApi(url: string, attempt: SignInAttempt, consentAllowed: boolean): Promise<GGIDSession> {
     const response = await this.send({ method: 'GET', url: withResponseModeJson(url) });
-    const outcome = parseAuthorizeResponse(response, { fallbackState: attempt.state, issuer: this.config.issuer, defaultScopes: this.config.scopes, attempt });
+    const outcome = parseAuthorizeResponse(response, { fallbackState: attempt.state, issuer: this.config.issuer, defaultScopes: this.config.scopes, attempt, redirectUri: this.config.redirectUri });
     switch (outcome.kind) {
       case 'ticket_rejected':
         throw new GGIDError('auth_ticket_rejected', undefined, { status: response.status });
