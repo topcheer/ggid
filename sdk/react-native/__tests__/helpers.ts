@@ -54,7 +54,7 @@ export class FakeTransport {
     return this;
   }
 
-  respondTo(match: { method?: string; urlIncludes?: string; url?: string }, response: GGIDHttpResponse | ((req: GGIDHttpRequest) => GGIDHttpResponse)): this {
+  respondTo(match: { method?: string; urlIncludes?: string; url?: string }, response: GGIDHttpResponse | Promise<GGIDHttpResponse> | ((req: GGIDHttpRequest) => GGIDHttpResponse | Promise<GGIDHttpResponse>)): this {
     return this.respond((req) => {
       if (match.method && req.method !== match.method) return undefined;
       if (match.urlIncludes && !req.url.includes(match.urlIncludes)) return undefined;

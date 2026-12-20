@@ -318,6 +318,9 @@ export class GGIDClient {
     const token = response.status === 200 ? parseTokenResponse(response.body) : null;
     if (!token) {
       const info = errorInfo(response.body);
+      if (response.status === 200) {
+        throw new GGIDError('decoding_error', 'The token endpoint answered HTTP 200 without a token.', { status: 200 });
+      }
       if (info.code === 'invalid_client') {
         throw new GGIDError('invalid_client', info.text || 'invalid_client', { status: response.status, requestId: info.requestId });
       }
