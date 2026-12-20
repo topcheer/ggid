@@ -72,11 +72,14 @@ A request that outlives `fetchTimeoutMs` fails as `network_error` ("The request 
 N ms") - the stored session is kept, so the next call can retry.
 
 The token refresh is the exception and has no timeout by default (`refreshTimeoutMs: 0`). The server
-rotates the refresh token on first use and - with no grace period yet - refuses a second use of the
-old one as a replay, which revokes the whole token family. A refresh that gave up may therefore have
-rotated server-side already, and the next refresh fails as `session_expired`. Set `refreshTimeoutMs`
-only where the network layer needs a bound, and read a `network_error` from `validSession()` /
-`refresh()` as "the session may be lost on the next call", not as a plain retry.
+rotates the refresh token on first use. A server with the refresh replay grace (the oauth release that
+follows r278; 30 seconds by default) accepts the old token ONE more time when the rotation's answer
+never reached the app, and issues a fresh pair; any other second use is refused as a replay, which
+revokes the whole token family. A server without the grace refuses every second use that way, so a
+refresh that gave up may have rotated server-side already and the next refresh fails as
+`session_expired`. Set `refreshTimeoutMs` only where the network layer needs a bound, and read a
+`network_error` from `validSession()` / `refresh()` as "the session may be lost on the next call", not
+as a plain retry.
 
 ## Use
 
