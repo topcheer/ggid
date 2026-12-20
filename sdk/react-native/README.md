@@ -62,12 +62,20 @@ export const ggid = new GGIDClient({
 | `automaticallyApproveConsent` | `true` | See "Consent" below. Consent only - not the Apple account choice. |
 | `accountChoice` | `'prompt'` | A first Sign in with Apple for an unknown Apple Account: `'prompt'` throws `account_choice_required` for the app to settle; `'create'` creates the account without asking. See "Consent and account choice". |
 | `fetchTimeoutMs` | `20000` | Timeout of every request. `0` disables it. |
+| `refreshTimeoutMs` | `0` | Timeout of the token refresh alone. `0` - none (the default): a refresh that gives up is not safely retryable - see "Configure". |
 | `endpoints` | the GGID paths | Override individual paths. |
 
 Every request carries `X-Tenant-ID`, `Accept-Language`, `User-Agent: ggid-react-native-sdk/0.1.0`
 and `Accept: application/json`; authenticated calls add `Authorization: Bearer <access token>`.
 A request that outlives `fetchTimeoutMs` fails as `network_error` ("The request timed out after
 N ms") - the stored session is kept, so the next call can retry.
+
+The token refresh is the exception and has no timeout by default (`refreshTimeoutMs: 0`). The server
+rotates the refresh token on first use and - with no grace period yet - refuses a second use of the
+old one as a replay, which revokes the whole token family. A refresh that gave up may therefore have
+rotated server-side already, and the next refresh fails as `session_expired`. Set `refreshTimeoutMs`
+only where the network layer needs a bound, and read a `network_error` from `validSession()` /
+`refresh()` as "the session may be lost on the next call", not as a plain retry.
 
 ## Use
 
@@ -93,6 +101,12 @@ await ggid.restore();                      // the stored session, without networ
 await ggid.validSession();                 // refreshes if needed
 await ggid.signOut();                      // revokes refresh + access token, clears the store, never throws
 ```
+
+`signOut()` lets a refresh that is in flight finish first (for at most `fetchTimeoutMs`), so it
+revokes the tokens that are current. A refresh that outlives that wait, or starts while the
+sign-out is still revoking, cannot bring the session back: it ends as `session_expired`, its answer
+is not stored, and tokens it minted are revoked. `clearSession()` and `deleteAccount()` end a
+refresh in flight the same way.
 
 React:
 
@@ -231,7 +245,8 @@ Notes:
   `redirect_uri` mismatch) is `auth_ticket_rejected` - sign in again.
 - A refresh refused with 400 / 401 is `session_expired` and the stored session is cleared.
 - 429 is `rate_limited` with `retryAfterSeconds` from `Retry-After`; 5xx is `server_error`.
-- A request that outlives `fetchTimeoutMs` is `network_error`; the stored session is kept.
+- A request that outlives `fetchTimeoutMs` is `network_error`; the stored session is kept. The token
+  refresh follows `refreshTimeoutMs` (none by default) - see "Configure" above.
 - The hosted and connector flows resolve `null` when the person cancels (browser dismissed
   or the page answered `access_denied`).
 - The account choice (`POST /api/v1/auth/social/provision`) answers with its own `error_code`;
@@ -285,7 +300,7 @@ Notes:
 ```bash
 npm run typecheck   # tsc --noEmit
 npm test            # jest + ts-jest
-npm run build       # dist/ with .d.ts
+npm run build       # dist/ - the published entry (package.json main/types point here)
 ```
 
 The client is built from ports (`GGIDTransport`, `GGIDSessionStore`, `GGIDWebAuthSession`,

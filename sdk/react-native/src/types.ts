@@ -24,6 +24,9 @@ export const REFRESH_SKEW_SECONDS = 60;
 /** Default of `GGIDConfig.fetchTimeoutMs`: every request gives up after 20 s. */
 export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 
+/** Default of `GGIDConfig.refreshTimeoutMs`: the token refresh has no timeout. */
+export const DEFAULT_REFRESH_TIMEOUT_MS = 0;
+
 /** What a first Sign in with Apple does when the Apple Account belongs to no account yet (`GGIDConfig.accountChoice`). */
 export type GGIDAccountChoiceMode = 'prompt' | 'create';
 
@@ -85,6 +88,14 @@ export interface GGIDConfig {
   accountChoice?: GGIDAccountChoiceMode;
   /** Timeout of every request in milliseconds. Default `20000`; `0` disables it. */
   fetchTimeoutMs?: number;
+  /**
+   * Timeout of the token refresh alone (`POST /oauth/token`, `grant_type=refresh_token`).
+   * Default `0` - none. A refresh that gives up is not safely retryable: the
+   * server may have rotated the token already, and a second use of the old one
+   * is a replay that revokes the whole family. `fetchTimeoutMs` keeps covering
+   * every other request.
+   */
+  refreshTimeoutMs?: number;
   /** Override individual endpoint paths. */
   endpoints?: Partial<GGIDEndpoints>;
 }
@@ -101,6 +112,7 @@ export interface ResolvedGGIDConfig {
   automaticallyApproveConsent: boolean;
   accountChoice: GGIDAccountChoiceMode;
   fetchTimeoutMs: number;
+  refreshTimeoutMs: number;
   endpoints: GGIDEndpoints;
 }
 
