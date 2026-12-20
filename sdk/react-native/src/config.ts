@@ -4,6 +4,7 @@
  */
 
 import { GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_ISSUER, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
+import { GGIDError } from './errors';
 
 /** `String.nonEmpty`: trimmed when non-blank, else `undefined`. */
 export function nonEmpty(value: string | undefined | null): string | undefined {
@@ -77,7 +78,7 @@ export function validateConfig(input: GGIDConfig): string[] {
 export function resolveConfig(input: GGIDConfig): ResolvedGGIDConfig {
   const problems = validateConfig(input);
   if (problems.length > 0) {
-    throw Object.assign(new Error(problems.join('; ')), { name: 'GGIDConfigError', problems });
+    throw new GGIDError('invalid_configuration', problems.join('; '));
   }
   const issuer = (nonEmpty(input.issuer) ?? DEFAULT_ISSUER).replace(/\/+$/, '');
   const redirectUri = (nonEmpty(input.redirectUri) as string).trim();

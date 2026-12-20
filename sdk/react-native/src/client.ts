@@ -1,259 +1,1066 @@
-import * as SecureStore from 'expo-secure-store';
-import * as AuthSession from 'expo-auth-session';
-import * as WebBrowser from 'expo-web-browser';
-import type { GGIDConfig, GGIDSession, GGIDUser, GGIDClaims } from './types';
+/**
+ * `GGIDClient` - the React Native port of the Swift SDK's `GGIDClient`:
+ * hosted / social / Apple sign-in over the authorization-code flow with PKCE,
+ * a Keychain-backed session with single-flight rotating refresh, userinfo,
+ * sign-out with revocation and account deletion.
+ *
+ * Request shapes mirror, one to one:
+ *   - `AuthorizationCodeFlow.swift`  (authorize URL, token exchange, nonce check, carry-over)
+ *   - `SocialSignIn.swift`           (social start URL, callback parsing, connectors)
+ *   - `AppleNativeSignIn.swift`      (POST /api/v1/auth/social/apple/native, account choice, consent)
+ *   - `SessionManagement.swift`      (60 s skew, single-flight refresh, sign-out order, revoke)
+ *   - `AccountDeletion.swift`        (POST /api/v1/auth/account/delete)
+ *   - `APIClient.swift` / `GGIDError.swift` (headers, form coding, error collapse)
+ */
 
-const SESSION_KEY = 'ggid_session';
+import { SingleFlight } from './singleFlight';
+import { createAttempt, SignInAttempt } from './pkce';
+import * as adapters from './adapters';
+import { encodeForm, parseFragment, parseQuery } from './form';
+import { decodeIdTokenClaims, decodeJwt } from './jwt';
+import { nonEmpty, resolveConfig } from './config';
+import { createDefaultCrypto } from './crypto';
+import { GGIDError, asNetworkError, isGGIDError } from './errors';
+import {
+  GGIDAppleCredential,
+  GGIDClientDeps,
+  GGIDConfig,
+  GGIDConsentRequest,
+  GGIDHttpRequest,
+  GGIDHttpResponse,
+  GGIDSocialConnector,
+  GGIDSignOutReport,
+  GGIDTokenResponse,
+  GGIDSession,
+  GGIDUserProfile,
+  GGIDWebAuthSession,
+  REFRESH_SKEW_SECONDS,
+  ResolvedGGIDConfig,
+  USER_AGENT,
+} from './types';
 
-WebBrowser.maybeCompleteAuthSession();
+// ---------------------------------------------------------------------------
+// Response helpers (APIClient.swift / JSON.swift / HTTPTransport.swift)
+// ---------------------------------------------------------------------------
+
+export function headerOf(headers: Record<string, string> | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) return headers[key];
+  }
+  return undefined;
+}
+
+/** `Retry-After` as seconds: a delta-seconds value as is; an HTTP-date is not parsed here (RN has no Date.parse for IMF-fixdate guarantees). */
+export function retryAfterSeconds(headers: Record<string, string> | undefined): number | undefined {
+  const raw = nonEmpty(headerOf(headers, 'Retry-After'));
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const date = Date.parse(raw);
+  if (!Number.isNaN(date)) return Math.max(0, (date - Date.now()) / 1000);
+  return undefined;
+}
+
+export function parseJsonObject(body: string): Record<string, unknown> | null {
+  if (typeof body !== 'string' || body.length === 0) return null;
+  try {
+    const value: unknown = JSON.parse(body);
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isJsonResponse(response: GGIDHttpResponse): boolean {
+  const contentType = headerOf(response.headers, 'Content-Type')?.toLowerCase() ?? '';
+  if (contentType.length > 0) return contentType.includes('json');
+  // No content type: a body that parses as a JSON object is JSON (tests, minimal transports).
+  return parseJsonObject(response.body) !== null;
+}
+
+/** `APIErrorInfo`: `error` (string or envelope), `error_description`, `request_id`, `error_code`. */
+export interface APIErrorInfo {
+  code?: string;
+  message?: string;
+  description?: string;
+  requestId?: string;
+  errorCode?: string;
+  /** Message and description joined, for `invalid_request`. */
+  text: string;
+}
+
+export function errorInfo(body: string): APIErrorInfo {
+  const json = parseJsonObject(body) ?? {};
+  const info: APIErrorInfo = { text: '' };
+  info.errorCode = typeof json.error_code === 'string' ? json.error_code : undefined;
+  if (typeof json.error === 'string') {
+    info.code = json.error;
+  } else if (json.error && typeof json.error === 'object') {
+    const envelope = json.error as Record<string, unknown>;
+    info.code = typeof envelope.code === 'string' ? envelope.code : undefined;
+    info.message = typeof envelope.message === 'string' ? envelope.message : undefined;
+    if (typeof envelope.request_id === 'string') info.requestId = envelope.request_id;
+  }
+  if (typeof json.error_description === 'string') info.description = json.error_description;
+  if (!info.requestId && typeof json.request_id === 'string') info.requestId = json.request_id;
+  info.text = [info.message, info.description].filter((part): part is string => !!part).join('. ');
+  return info;
+}
+
+/** `GGIDError.common`: status-code driven mapping shared by every endpoint. */
+export function commonError(response: GGIDHttpResponse): GGIDError | undefined {
+  if (response.status === 429) {
+    return new GGIDError('rate_limited', 'The server rate-limited the request.', {
+      status: 429,
+      retryAfterSeconds: retryAfterSeconds(response.headers),
+      requestId: errorInfo(response.body).requestId,
+    });
+  }
+  if (response.status >= 500) {
+    return new GGIDError('server_error', `The server answered HTTP ${response.status}.`, {
+      status: response.status,
+      requestId: errorInfo(response.body).requestId,
+    });
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Authorize-endpoint outcome (AuthorizationCodeFlow.parseAuthorize)
+// ---------------------------------------------------------------------------
+
+export type AuthorizeOutcome =
+  | { kind: 'code'; code: string; state: string | undefined }
+  | { kind: 'consent'; consent: GGIDConsentRequest }
+  | { kind: 'ticket_rejected' };
+
+/**
+ * Read the authorize endpoint's answer (`AuthorizationCodeFlow.parseAuthorize`):
+ * a 3xx `Location` with the code or an error, a 200 JSON `consent_required`,
+ * a 200 without JSON (the hosted login page: the ticket was not honoured), or
+ * an error collapsed to a `GGIDError`.
+ */
+export function parseAuthorizeResponse(
+  response: GGIDHttpResponse,
+  context: { fallbackState: string; issuer: string; defaultScopes: readonly string[] },
+): AuthorizeOutcome {
+  if (response.status >= 300 && response.status <= 399) {
+    const query = parseQuery(headerOf(response.headers, 'Location') ?? '');
+    if (nonEmpty(query.code)) return { kind: 'code', code: query.code as string, state: query.state };
+    if (query.error !== undefined) {
+      throw new GGIDError('invalid_request', [query.error, query.error_description].filter(Boolean).join(': '), { status: response.status });
+    }
+    throw new GGIDError('decoding_error', 'The authorize endpoint redirected without a code.', { status: response.status });
+  }
+  const json = parseJsonObject(response.body);
+  const info = errorInfo(response.body);
+  if (response.status === 200) {
+    if (!isJsonResponse(response) || !json) return { kind: 'ticket_rejected' };
+    if (json.status === 'consent_required') {
+      const relative = typeof json.consent_url === 'string' ? json.consent_url : undefined;
+      if (!relative) throw new GGIDError('decoding_error', 'consent_required without consent_url.');
+      const requestedScopes = Array.isArray(json.requested_scopes)
+        ? json.requested_scopes.filter((s): s is string => typeof s === 'string')
+        : [...context.defaultScopes];
+      const state = typeof json.state === 'string' && json.state.length > 0 ? json.state : context.fallbackState;
+      return {
+        kind: 'consent',
+        consent: {
+          consentUrl: absoluteUrl(relative, context.issuer),
+          clientId: typeof json.client_id === 'string' ? json.client_id : undefined,
+          clientName: typeof json.client_name === 'string' ? json.client_name : undefined,
+          requestedScopes,
+          state,
+        },
+      };
+    }
+    throw new GGIDError('invalid_request', info.text || 'HTTP 200', { status: 200, requestId: info.requestId });
+  }
+  const common = commonError(response);
+  if (common) throw common;
+  switch (info.code) {
+    case 'invalid_client':
+    case 'unauthorized_client':
+      throw new GGIDError('invalid_client', info.text || 'invalid_client', { status: response.status, requestId: info.requestId });
+    case 'invalid_request':
+      if (/redirect[ _]uri/i.test(info.text)) {
+        throw new GGIDError('invalid_configuration', info.text, { status: response.status, requestId: info.requestId });
+      }
+      break;
+    default:
+      break;
+  }
+  throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
+}
+
+/** Resolve a relative `redirect` / `consent_url` against the issuer. */
+export function absoluteUrl(value: string, issuer: string): string {
+  if (/^[A-Za-z][A-Za-z0-9+.\-]*:\/\//.test(value)) return value;
+  if (value.startsWith('/')) return `${issuer}${value}`;
+  return `${issuer}/${value}`;
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in outcomes that are not a session
+// ---------------------------------------------------------------------------
+
+/** Pending account choice of a first Sign in with Apple (`GGIDAccountChoice`). */
+export interface GGIDAccountChoice {
+  email?: string;
+  name?: string;
+  /** Seconds the service keeps the choice open. */
+  expiresIn: number;
+  state: string;
+}
+
+const APPLE_NATIVE_UNAVAILABLE = Symbol('appleNativeUnavailable');
+class AppleNativeUnavailable extends Error {
+  readonly kind = APPLE_NATIVE_UNAVAILABLE;
+}
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
 
 export class GGIDClient {
-  private config: GGIDConfig;
-  private discovery: AuthSession.DiscoveryDocument | null = null;
+  readonly config: ResolvedGGIDConfig;
+  private readonly transport: NonNullable<GGIDClientDeps['transport']>;
+  private readonly store: NonNullable<GGIDClientDeps['store']>;
+  private readonly webAuth: GGIDWebAuthSession;
+  private readonly appleAuth: GGIDClientDeps['appleAuth'];
+  private readonly crypto: NonNullable<GGIDClientDeps['crypto']>;
+  private readonly now: () => number;
+  private readonly flight = new SingleFlight();
+  /** The attempt the last `signIn*` opened; `completeSignIn(url)` without an attempt uses it. */
+  private pendingAttempt: SignInAttempt | null = null;
 
-  constructor(config: GGIDConfig) {
-    this.config = config;
+  constructor(config: GGIDConfig, deps: GGIDClientDeps = {}) {
+    this.config = resolveConfig(config);
+    this.transport = deps.transport ?? adapters.createFetchTransport();
+    this.store = deps.store ?? adapters.createDefaultStore(this.config);
+    this.webAuth = deps.webAuth ?? adapters.createWebAuthSession();
+    this.appleAuth = deps.appleAuth ?? adapters.createAppleAuthSession();
+    this.crypto = deps.crypto ?? createDefaultCrypto();
+    this.now = deps.now ?? Date.now;
   }
 
-  /** Get OAuth discovery document */
-  async getDiscovery(): Promise<AuthSession.DiscoveryDocument> {
-    if (this.discovery) return this.discovery;
-    this.discovery = {
-      authorizationEndpoint: `${this.config.baseUrl}/api/v1/oauth/authorize`,
-      tokenEndpoint: `${this.config.baseUrl}/api/v1/oauth/token`,
-      revocationEndpoint: `${this.config.baseUrl}/api/v1/oauth/revoke`,
-      userInfoEndpoint: `${this.config.baseUrl}/api/v1/oauth/userinfo`,
-    };
-    return this.discovery;
+  // -------------------------------------------------------------------------
+  // Session
+  // -------------------------------------------------------------------------
+
+  /** The stored session when it belongs to this client and tenant. No network. */
+  async currentSession(): Promise<GGIDSession | null> {
+    return this.loadMatchingSession();
   }
 
-  /** Build authorization request */
-  private makeAuthRequest(): AuthSession.AuthRequest {
-    return new AuthSession.AuthRequest({
-      clientId: this.config.clientId,
-      redirectUri: this.config.redirectUri,
-      scopes: (this.config.scopes || 'openid profile email').split(' '),
-      extraParams: {
-        tenant_id: this.config.tenantId,
-      },
-      usePKCE: true,
-    });
-  }
-
-  /** Start OAuth login flow */
-  async login(): Promise<GGIDSession | null> {
-    const discovery = await this.getDiscovery();
-    const request = this.makeAuthRequest();
-
-    const result = await request.promptAsync(discovery, {
-      useProxy: true,
-    });
-
-    if (result.type !== 'success') {
-      return null;
-    }
-
-    const { code } = result.params;
-    if (!code) return null;
-
-    // Exchange code for token
-    const tokenResult = await AuthSession.exchangeCodeAsync(
-      {
-        clientId: this.config.clientId,
-        code,
-        redirectUri: this.config.redirectUri,
-        extraParams: {
-          tenant_id: this.config.tenantId,
-        },
-        codeVerifier: request.codeVerifier,
-      },
-      discovery,
-    );
-
-    if (!tokenResult.accessToken) return null;
-
-    // Get user info
-    const user = await this.getUserInfo(tokenResult.accessToken);
-
-    const session: GGIDSession = {
-      accessToken: tokenResult.accessToken,
-      refreshToken: tokenResult.refreshToken,
-      expiresAt: Date.now() + (tokenResult.expiresIn || 3600) * 1000,
-      user,
-    };
-
-    await this.saveSession(session);
+  /** The stored session when it can still be used - as is or through a refresh. No network. */
+  async restore(): Promise<GGIDSession | null> {
+    const session = await this.loadMatchingSession();
+    if (!session) return null;
+    if (!nonEmpty(session.refreshToken) && this.isExpired(session, this.now())) return null;
     return session;
   }
 
-  /** Get user info from GGID */
-  async getUserInfo(accessToken: string): Promise<GGIDUser | null> {
-    try {
-      const resp = await fetch(
-        `${this.config.baseUrl}/api/v1/oauth/userinfo`,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'X-Tenant-ID': this.config.tenantId,
-          },
-        }
-      );
-      if (!resp.ok) return null;
-      const data = await resp.json();
-      return {
-        sub: data.sub,
-        name: data.name,
-        email: data.email,
-        roles: data.roles || [],
-        picture: data.picture,
-      };
-    } catch {
-      return null;
-    }
+  /**
+   * A session with a usable access token - and a usable ID token where it has
+   * one: the stored one when both are far enough from expiry, otherwise the
+   * result of a refresh. Refreshes are serialized, so concurrent callers share
+   * one round trip (`SessionManagement.validSession`).
+   */
+  async validSession(): Promise<GGIDSession> {
+    const session = await this.loadMatchingSession();
+    if (!session) throw new GGIDError('session_expired');
+    const now = this.now();
+    if (!this.isExpiring(session, now) && !this.isIdTokenExpiring(session, now)) return session;
+    return this.refresh(false);
   }
 
-  /** Decode JWT claims without verification (for local checks) */
-  decodeClaims(token: string): GGIDClaims | null {
-    try {
-      const parts = token.split('.');
-      if (parts.length !== 3) return null;
-      const payload = JSON.parse(atob(parts[1]));
-      return {
-        sub: payload.sub || '',
-        tenant_id: payload.tenant_id || '',
-        roles: payload.roles || [],
-        scope: payload.scope || '',
-        exp: payload.exp || 0,
-        iat: payload.iat || 0,
-        iss: payload.iss || '',
-      };
-    } catch {
-      return null;
-    }
+  /** Exchange the stored refresh token for a new access token (`refresh(force: true)`). */
+  async refresh(): Promise<GGIDSession>;
+  async refresh(force: boolean): Promise<GGIDSession>;
+  async refresh(force: boolean = true): Promise<GGIDSession> {
+    return this.flight.run(() => this.refreshLocked(force));
   }
 
-  /** Check if current session is valid */
-  async getSession(): Promise<GGIDSession | null> {
-    const raw = await SecureStore.getItemAsync(SESSION_KEY);
-    if (!raw) return null;
+  private async refreshLocked(force: boolean): Promise<GGIDSession> {
+    // Re-read: a refresh that ran while this caller waited may have replaced the session already.
+    const latest = await this.loadMatchingSession();
+    if (!latest) throw new GGIDError('session_expired');
+    const now = this.now();
+    if (!force && !this.isExpiring(latest, now) && !this.isIdTokenExpiring(latest, now)) return latest;
 
-    try {
-      const session: GGIDSession = JSON.parse(raw);
-      if (Date.now() > session.expiresAt) {
-        // Try refresh
-        if (session.refreshToken) {
-          const refreshed = await this.refreshToken(session.refreshToken);
-          if (refreshed) return refreshed;
-        }
-        await this.logout();
-        return null;
+    const refreshToken = nonEmpty(latest.refreshToken);
+    if (!refreshToken) {
+      // Without `offline_access` the session cannot be extended. Nothing can
+      // mint a fresh ID token either, so a session whose ID token is dead is
+      // over even if the access token is not.
+      if (this.isExpired(latest, now) || this.isIdTokenExpired(latest, now)) {
+        await this.store.clear();
+        throw new GGIDError('session_expired');
       }
-      return session;
-    } catch {
-      return null;
+      return latest;
     }
-  }
 
-  /** Refresh access token */
-  async refreshToken(refreshToken: string): Promise<GGIDSession | null> {
-    const discovery = await this.getDiscovery();
-    try {
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        client_id: this.config.clientId,
-        tenant_id: this.config.tenantId,
-      });
-      const resp = await fetch(discovery.tokenEndpoint!, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-      if (!resp.ok) return null;
-      const data = await resp.json();
-      const user = await this.getUserInfo(data.access_token);
-      const session: GGIDSession = {
-        accessToken: data.access_token,
-        refreshToken: data.refresh_token || refreshToken,
-        expiresAt: Date.now() + (data.expires_in || 3600) * 1000,
-        user,
-      };
-      await this.saveSession(session);
-      return session;
-    } catch {
-      return null;
-    }
-  }
+    const form: Record<string, string | undefined> = {
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: this.config.clientId,
+    };
+    // The scopes the session was granted, named in the request: a server that
+    // reads a refresh without `scope` as "no scope" drops `openid` and issues
+    // no ID token. Asked for by name the grant stays what it was.
+    const scope = nonEmpty(latest.scope) ?? this.config.scopes.join(' ');
+    if (scope) form.scope = scope;
 
-  /** Check RBAC permission via GGID policy engine */
-  async checkPermission(
-    resource: string,
-    action: string
-  ): Promise<boolean> {
-    const session = await this.getSession();
-    if (!session) return false;
-
-    const claims = this.decodeClaims(session.accessToken);
-    const userId = claims?.sub || '';
-
-    try {
-      const resp = await fetch(
-        `${this.config.baseUrl}/api/v1/policies/check`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.accessToken}`,
-            'Content-Type': 'application/json',
-            'X-Tenant-ID': this.config.tenantId,
-          },
-          body: JSON.stringify({
-            user_id: userId,
-            resource,
-            action,
-          }),
-        }
-      );
-      if (!resp.ok) return false;
-      const data = await resp.json();
-      return data.allowed === true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** Check if user has a specific role */
-  async hasRole(role: string): Promise<boolean> {
-    const session = await this.getSession();
-    if (!session?.user) return false;
-    return session.user.roles.includes(role);
-  }
-
-  /** Get auth header for API calls */
-  async getAuthHeader(): Promise<string | null> {
-    const session = await this.getSession();
-    if (!session) return null;
-    return `Bearer ${session.accessToken}`;
-  }
-
-  /** Logout and clear session */
-  async logout(): Promise<void> {
-    const session = await this.getSession();
-    if (session?.accessToken) {
-      // Best-effort revoke
-      try {
-        const discovery = await this.getDiscovery();
-        await fetch(discovery.revocationEndpoint!, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: `token=${session.accessToken}&client_id=${this.config.clientId}`,
+    const response = await this.postForm(this.config.endpoints.token, form);
+    const token = response.status === 200 ? parseTokenResponse(response.body) : null;
+    if (!token) {
+      const info = errorInfo(response.body);
+      if (info.code === 'invalid_client') {
+        throw new GGIDError('invalid_client', info.text || 'invalid_client', { status: response.status, requestId: info.requestId });
+      }
+      if (response.status === 400 || response.status === 401) {
+        await this.store.clear();
+        throw new GGIDError('session_expired', 'The server refused the refresh token.', {
+          status: response.status,
+          requestId: info.requestId,
+          cause: info.code ? new GGIDError('invalid_grant', info.text || info.code) : undefined,
         });
-      } catch {}
+      }
+      const common = commonError(response);
+      if (common) throw common;
+      throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
     }
-    await SecureStore.deleteItemAsync(SESSION_KEY);
+    const session = this.makeSession(token, latest, latest.signInProvider);
+    await this.store.save(session);
+    return session;
   }
 
-  /** Save session to secure storage */
-  private async saveSession(session: GGIDSession): Promise<void> {
-    await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+  /** The ID token of a valid session. */
+  async getIdToken(): Promise<string> {
+    const session = await this.validSession();
+    const idToken = nonEmpty(session.idToken);
+    if (!idToken) {
+      throw new GGIDError('invalid_request', 'The session has no ID token (the openid scope was not granted).');
+    }
+    return idToken;
   }
+
+  /** The access token of a valid session. */
+  async getAccessToken(): Promise<string> {
+    return (await this.validSession()).accessToken;
+  }
+
+  /** Forget the stored session without touching the server. */
+  async clearSession(): Promise<void> {
+    await this.store.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Sign-in
+  // -------------------------------------------------------------------------
+
+  /**
+   * Hosted sign-in: opens the issuer's login page in the browser session, waits
+   * for the callback to `redirectScheme`, exchanges the code and stores the
+   * session. `null` when the person dismissed the browser (or the page
+   * answered `access_denied`).
+   */
+  async hostedSignIn(): Promise<GGIDSession | null> {
+    const attempt = createAttempt(this.crypto, this.config.redirectUri);
+    const url = this.authorizeUrl(attempt);
+    return this.openAndComplete(url, attempt);
+  }
+
+  /**
+   * Sign in with a connector ("Continue with Apple", Google, ...): the
+   * connector's page in the browser session, then the code exchange. The
+   * session carries a refresh token. `null` when dismissed.
+   */
+  async signInWithConnector(connector: GGIDSocialConnector): Promise<GGIDSession | null> {
+    const provider = nonEmpty(connector.provider);
+    if (!provider) throw new GGIDError('invalid_request', 'The connector has no provider.');
+    const attempt = createAttempt(this.crypto, this.config.redirectUri, provider);
+    const url = this.socialStartUrl(attempt, provider);
+    return this.openAndComplete(url, attempt);
+  }
+
+  /**
+   * Sign in with Apple from the platform's own sheet, finished like the browser
+   * flow (authorization code + PKCE, so the session carries a refresh token).
+   * Where the sheet cannot run or the service has no native sign-in for this
+   * client, the browser flow of the same connector takes over. `null` when
+   * dismissed.
+   */
+  async signInWithApple(): Promise<GGIDSession | null> {
+    if (!this.appleAuth) throw new GGIDError('apple_sign_in_unavailable');
+    const credential = await this.appleAuth.requestCredential();
+    if (!credential) return null;
+    const code = nonEmpty(credential.authorizationCode);
+    if (!code) throw new GGIDError('apple_sign_in_unavailable', 'The Sign in with Apple sheet returned no authorization code.');
+    const attempt = createAttempt(this.crypto, this.config.redirectUri, 'apple');
+    this.pendingAttempt = attempt;
+    try {
+      return await this.appleNativeFinish(credential, code, attempt);
+    } catch (error) {
+      if (error instanceof AppleNativeUnavailable) return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
+      if (isGGIDError(error) && error.code === 'apple_sign_in_unavailable') {
+        return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Complete a sign-in from the callback URL the app received (deep link):
+   * verify `state`, exchange the code, check the ID token's `nonce`, store.
+   * Uses the attempt the last `signIn*` opened unless one is passed.
+   */
+  async completeSignIn(callbackUrl: string, attempt?: SignInAttempt): Promise<GGIDSession> {
+    const current = attempt ?? this.pendingAttempt;
+    if (!current) {
+      throw new GGIDError('invalid_request', 'No sign-in attempt is pending; call hostedSignIn() first or pass the attempt.');
+    }
+    const query = parseQuery(callbackUrl);
+    if (query.error !== undefined) {
+      if (query.error === 'access_denied') {
+        throw new GGIDError('social_sign_in_cancelled', query.error_description || 'The person refused the sign-in.');
+      }
+      throw new GGIDError('invalid_request', [query.error, query.error_description].filter(Boolean).join(': '));
+    }
+    if (nonEmpty(query.code)) {
+      const code = query.code;
+      if (query.state !== current.state) throw new GGIDError('invalid_state', 'The callback does not echo this sign-in attempt.');
+      return this.exchangeCode(code, current, current.nonce);
+    }
+    // A callback that carries the tokens itself (a service without the
+    // authorization-code flow, or a browser adapter that exchanged the code).
+    const fragment = parseFragment(callbackUrl);
+    if (fragment.error !== undefined) {
+      throw new GGIDError('social_sign_in_failed', fragment.error_description || fragment.error, { cause: fragment.error });
+    }
+    if (nonEmpty(fragment.access_token)) {
+      if (fragment.state !== undefined && fragment.state !== current.state) {
+        throw new GGIDError('invalid_state', 'The callback does not echo this sign-in attempt.');
+      }
+      const session = this.sessionFromCallbackValues(fragment, current.provider);
+      await this.store.save(session);
+      return session;
+    }
+    throw new GGIDError('decoding_error', 'The callback carries neither a code nor a token.');
+  }
+
+  /**
+   * Complete a `consent_required` outcome: follow `consentUrl` (the server
+   * records the approval and redirects with the code) and exchange the code.
+   * The attempt that produced the consent is required - it holds the verifier.
+   */
+  async approveConsent(consent: GGIDConsentRequest, attempt: SignInAttempt): Promise<GGIDSession> {
+    if (consent.state !== attempt.state) throw new GGIDError('invalid_state');
+    const callback = await this.webAuth.open(consent.consentUrl, this.config.redirectScheme);
+    if (callback === null) throw new GGIDError('social_sign_in_cancelled');
+    return this.completeSignIn(callback, attempt);
+  }
+
+  // -------------------------------------------------------------------------
+  // Profile, connectors
+  // -------------------------------------------------------------------------
+
+  /**
+   * The signed-in user's profile (`GET /api/v1/oauth/userinfo`), using - and if
+   * necessary refreshing - the stored session. A session created by a social
+   * sign-in may hold an auth-service token the OAuth userinfo endpoint does
+   * not accept; the profile then comes from `GET /api/v1/auth/me`.
+   */
+  async userProfile(): Promise<GGIDUserProfile> {
+    const session = await this.validSession();
+    const response = await this.get(this.url(this.config.endpoints.userInfo), session.accessToken);
+    if (response.status === 200) {
+      const profile = profileFromUserinfo(parseJsonObject(response.body));
+      if (profile) return profile;
+    }
+    if (session.signInProvider && (response.status === 200 || response.status === 401 || response.status === 403)) {
+      return this.authServiceProfile(session.accessToken);
+    }
+    const common = commonError(response);
+    if (common) throw common;
+    if (response.status === 401) {
+      await this.store.clear();
+      throw new GGIDError('session_expired', 'The userinfo endpoint refused the access token.', { status: 401 });
+    }
+    throw new GGIDError('decoding_error', `The userinfo endpoint answered HTTP ${response.status} without a profile.`, {
+      status: response.status,
+      requestId: errorInfo(response.body).requestId,
+    });
+  }
+
+  /** `GET /api/v1/auth/me` - `user_id` / `username` / `email` / `tenant_id`. */
+  private async authServiceProfile(bearer: string): Promise<GGIDUserProfile> {
+    const response = await this.get(this.url(this.config.endpoints.authMe), bearer);
+    const profile = response.status === 200 ? profileFromAuthMe(parseJsonObject(response.body)) : null;
+    if (profile) return profile;
+    const common = commonError(response);
+    if (common) throw common;
+    if (response.status === 401) {
+      await this.store.clear();
+      throw new GGIDError('session_expired', 'The auth service refused the access token.', { status: 401 });
+    }
+    throw new GGIDError('decoding_error', `The auth service answered HTTP ${response.status} without a profile.`, {
+      status: response.status,
+      requestId: errorInfo(response.body).requestId,
+    });
+  }
+
+  /**
+   * The tenant's enabled sign-in connectors (`GET /api/v1/auth/social/connectors?client_id=...`),
+   * each carrying `native` for this client where the service answers it.
+   */
+  async socialConnectors(): Promise<GGIDSocialConnector[]> {
+    const url = `${this.url(this.config.endpoints.connectors)}?${encodeForm({ client_id: this.config.clientId })}`;
+    const response = await this.get(url);
+    if (response.status !== 200) {
+      const common = commonError(response);
+      if (common) throw common;
+      const info = errorInfo(response.body);
+      throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
+    }
+    const json = parseJsonObject(response.body);
+    let list: unknown[] | null = null;
+    if (json && Array.isArray(json.connectors)) list = json.connectors;
+    else if (!json && response.body.trim().startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(response.body);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = null;
+      }
+    }
+    if (!list) throw new GGIDError('decoding_error', 'The connectors answer is neither {"connectors": [...]} nor an array.');
+    const connectors: GGIDSocialConnector[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === 'string' ? record.id : typeof record.provider === 'string' ? record.provider : undefined;
+      if (!id) continue;
+      connectors.push({
+        id,
+        name: typeof record.name === 'string' ? record.name : id,
+        provider: typeof record.provider === 'string' ? record.provider : id,
+        icon: typeof record.icon === 'string' ? record.icon : undefined,
+        native: typeof record.native === 'boolean' ? record.native : undefined,
+      });
+    }
+    return connectors;
+  }
+
+  // -------------------------------------------------------------------------
+  // Sign-out, account deletion
+  // -------------------------------------------------------------------------
+
+  /**
+   * Sign out: revoke the refresh token, then the access token (RFC 7009), and
+   * drop the stored session. The report says what the server confirmed -
+   * `false` means the token may outlive the sign-out, e.g. offline. Never throws.
+   */
+  async signOut(): Promise<GGIDSignOutReport> {
+    const session = await this.loadMatchingSession().catch(() => null);
+    if (!session) return { accessTokenRevoked: false, refreshTokenRevoked: false };
+    let refreshTokenRevoked = false;
+    const refresh = nonEmpty(session.refreshToken);
+    if (refresh) {
+      refreshTokenRevoked = await this.revoke(refresh, 'refresh_token').catch(() => false);
+    }
+    const accessTokenRevoked = await this.revoke(session.accessToken, 'access_token').catch(() => false);
+    await Promise.resolve(this.store.clear()).catch(() => undefined);
+    this.pendingAttempt = null;
+
+    return { accessTokenRevoked, refreshTokenRevoked };
+  }
+
+  /**
+   * Revoke one token at `POST /oauth/revoke`. `true` when the server accepted
+   * the revocation, `false` when the token was already ineffective.
+   * Transport, rate-limit and server errors propagate.
+   */
+  async revoke(token: string, type: 'refresh_token' | 'access_token'): Promise<boolean> {
+    const response = await this.postForm(this.config.endpoints.revoke, {
+      token,
+      token_type_hint: type,
+      client_id: this.config.clientId,
+    });
+    switch (response.status) {
+      case 200:
+        return true;
+      case 400:
+        return false;
+      default: {
+        const common = commonError(response);
+        if (common) throw common;
+        throw new GGIDError('invalid_request', `HTTP ${response.status}`, { status: response.status });
+      }
+    }
+  }
+
+  /**
+   * Deletes the signed-in account after proving ownership, and clears the
+   * stored session once the account is gone.
+   *
+   *   POST /api/v1/auth/account/delete  {"confirm": "DELETE", "password": ...}
+   *   POST /api/v1/auth/account/delete  {"confirm": "DELETE", "apple_code": ..., "client_id": ...}
+   *
+   * With neither `password` nor `appleCode`, the platform's "Sign in with
+   * Apple" sheet is shown once more and its code is the proof.
+   */
+  async deleteAccount(proof: { password?: string; appleCode?: string } = {}): Promise<void> {
+    const body: Record<string, unknown> = { confirm: 'DELETE' };
+    const password = nonEmpty(proof.password);
+    if (password) {
+      body.password = password;
+    } else {
+      const appleCode = nonEmpty(proof.appleCode) ?? (await this.freshAppleCode());
+      body.apple_code = appleCode;
+      body.client_id = this.config.clientId;
+    }
+    const session = await this.validSession();
+    const response = await this.postJson(this.url(this.config.endpoints.accountDelete), body, session.accessToken);
+    if (response.status === 200) {
+      await this.store.clear();
+      return;
+    }
+    const error = accountDeletionError(response);
+    if (error.code === 'session_expired') await Promise.resolve(this.store.clear()).catch(() => undefined);
+    throw error;
+  }
+
+  private async freshAppleCode(): Promise<string> {
+    if (!this.appleAuth) throw new GGIDError('apple_sign_in_unavailable', 'deleteAccount needs proof.password or proof.appleCode.');
+    const credential = await this.appleAuth.requestCredential();
+    if (!credential) throw new GGIDError('social_sign_in_cancelled');
+    const code = nonEmpty(credential.authorizationCode);
+    if (!code) throw new GGIDError('apple_sign_in_unavailable', 'The Sign in with Apple sheet returned no authorization code.');
+    return code;
+  }
+
+  // -------------------------------------------------------------------------
+  // Internals: transport
+  // -------------------------------------------------------------------------
+
+  private url(path: string): string {
+    if (/^[A-Za-z][A-Za-z0-9+.\-]*:\/\//.test(path)) return path;
+    return `${this.config.issuer}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
+  private authorizeUrl(attempt: SignInAttempt): string {
+    // AuthorizationCodeFlow.authorizationCodeSignIn - without auth_ticket: the hosted login page.
+    const params = encodeForm({
+      response_type: 'code',
+      client_id: this.config.clientId,
+      redirect_uri: attempt.redirectUri,
+      scope: this.config.scopes.join(' '),
+      state: attempt.state,
+      nonce: attempt.nonce,
+      code_challenge: attempt.challenge,
+      code_challenge_method: 'S256',
+    });
+    return `${this.url(this.config.endpoints.authorize)}?${params}`;
+  }
+
+  /** `SocialSignIn.socialSignInRequest`: `GET /api/v1/auth/social/{provider}?...`. */
+  private socialStartUrl(attempt: SignInAttempt, provider: string): string {
+    const params = encodeForm({
+      redirect_uri: attempt.redirectUri,
+      tenant_id: this.config.tenantId,
+      client_id: this.config.clientId,
+      code_challenge: attempt.challenge,
+      code_challenge_method: 'S256',
+      scope: this.config.scopes.join(' ') || undefined,
+      state: attempt.state,
+      nonce: attempt.nonce,
+    });
+    return `${this.url(`${this.config.endpoints.socialStart}/${encodeURIComponent(provider)}`)}?${params}`;
+  }
+
+  /** Open the browser session and complete whatever comes back; `null` when dismissed. */
+  private async openAndComplete(url: string, attempt: SignInAttempt): Promise<GGIDSession | null> {
+    this.pendingAttempt = attempt;
+    try {
+      const callback = await this.webAuth.open(url, this.config.redirectScheme);
+      if (callback === null) return null;
+      try {
+        return await this.completeSignIn(callback, attempt);
+      } catch (error) {
+        if (isGGIDError(error) && error.code === 'social_sign_in_cancelled') return null;
+        throw error;
+      }
+    } finally {
+      if (this.pendingAttempt === attempt) this.pendingAttempt = null;
+    }
+  }
+
+  /**
+   * `AppleNativeSignIn.appleNativeFinish`: post the sheet's code and read the
+   * service's answer - a redirect to follow, or a pending account choice.
+   */
+  private async appleNativeFinish(credential: GGIDAppleCredential, code: string, attempt: SignInAttempt): Promise<GGIDSession> {
+    const user: Record<string, string> = {};
+    const fullName = credential.fullName;
+    const givenName = nonEmpty(typeof fullName === 'object' && fullName ? (fullName.givenName ?? undefined) : undefined);
+    const familyName = nonEmpty(typeof fullName === 'object' && fullName ? (fullName.familyName ?? undefined) : undefined);
+    if (givenName) user.first_name = givenName;
+    if (familyName) user.last_name = familyName;
+
+    const body: Record<string, unknown> = {
+      code,
+      client_id: this.config.clientId,
+      redirect_uri: attempt.redirectUri,
+      code_challenge: attempt.challenge,
+      code_challenge_method: 'S256',
+      state: attempt.state,
+      nonce: attempt.nonce,
+    };
+    if (Object.keys(user).length > 0) body.user = user;
+    if (this.config.scopes.length > 0) body.scope = this.config.scopes.join(' ');
+
+    const response = await this.postJson(this.url(this.config.endpoints.socialAppleNative), body);
+    const json = parseJsonObject(response.body);
+    if (appleNativeUnavailable(response, json)) throw new AppleNativeUnavailable('The service has no native Sign in with Apple for this client.');
+
+    if (response.status !== 200 || !isJsonResponse(response) || !json) {
+      const common = commonError(response);
+      if (common) throw common;
+      const info = errorInfo(response.body);
+      if (info.errorCode === 'invalid_code') {
+        // The sheet's code expired or was used: the sheet has to be shown again.
+        throw new GGIDError('social_sign_in_failed', 'The Sign in with Apple code was refused.', { cause: 'invalid_code', status: response.status });
+      }
+      throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
+    }
+
+    if (typeof json.redirect === 'string' && json.redirect.length > 0) {
+      return this.followAppleRedirect(json.redirect, attempt);
+    }
+    const choice = json.account_choice;
+    if (choice && typeof choice === 'object' && typeof (choice as Record<string, unknown>).state === 'string') {
+      const record = choice as Record<string, unknown>;
+      const pending: GGIDAccountChoice = {
+        email: typeof record.email === 'string' ? record.email : undefined,
+        name: typeof record.name === 'string' ? record.name : undefined,
+        expiresIn: typeof record.expires_in === 'number' ? record.expires_in : 0,
+        state: record.state as string,
+      };
+      throw new GGIDError('account_choice_required', 'The Apple Account belongs to no account yet.', { status: 200, cause: pending });
+    }
+    throw new GGIDError('decoding_error', 'The native Sign in with Apple answer carries neither a redirect nor an account choice.');
+  }
+
+  /**
+   * `followAppleRedirect`: the authorize endpoint's redirect carries the code.
+   * React Native's `fetch` follows redirects itself and fails on a custom
+   * scheme, so the hop goes through the browser session, which hands the
+   * callback URL back - and renders a consent page where one is needed.
+   */
+  private async followAppleRedirect(redirect: string, attempt: SignInAttempt): Promise<GGIDSession> {
+    const callback = await this.webAuth.open(absoluteUrl(redirect, this.config.issuer), this.config.redirectScheme);
+    if (callback === null) throw new GGIDError('social_sign_in_cancelled');
+    return this.completeSignIn(callback, attempt);
+  }
+
+  /** `exchangeCode`: `POST /oauth/token` with the code and the PKCE verifier, then the nonce check. */
+  private async exchangeCode(code: string, attempt: SignInAttempt, expectedNonce: string | undefined): Promise<GGIDSession> {
+    const response = await this.postForm(this.config.endpoints.token, {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: attempt.redirectUri,
+      client_id: this.config.clientId,
+      code_verifier: attempt.verifier,
+    });
+    let token: GGIDTokenResponse | null = null;
+    if (response.status === 200) {
+      token = parseTokenResponse(response.body);
+      if (!token) throw new GGIDError('decoding_error', 'The token endpoint answered HTTP 200 without a token.', { status: 200 });
+    }
+    if (!token) {
+      const common = commonError(response);
+      if (common) throw common;
+      const info = errorInfo(response.body);
+      if (info.code === 'invalid_client') {
+        throw new GGIDError('invalid_client', info.text || 'invalid_client', { status: response.status, requestId: info.requestId });
+      }
+      // invalid_grant: the code expired (10 min), was already used, or the PKCE
+      // verifier / redirect_uri did not match. Signing in again is the remedy.
+      throw new GGIDError('auth_ticket_rejected', 'The authorization code was refused.', {
+        status: response.status,
+        requestId: info.requestId,
+        cause: info.code ? new GGIDError('invalid_grant', info.text || info.code) : undefined,
+      });
+    }
+    const session = this.makeSession(token, null, attempt.provider);
+    if (expectedNonce && session.idToken) {
+      const claims = decodeIdTokenClaims(session.idToken);
+      if (claims?.nonce !== undefined && claims.nonce !== expectedNonce) {
+        throw new GGIDError('invalid_nonce', 'The ID token does not echo the sign-in attempt.');
+      }
+    }
+    await this.store.save(session);
+    return session;
+  }
+
+  // -------------------------------------------------------------------------
+  // Internals: session
+  // -------------------------------------------------------------------------
+
+  /** `loadMatchingSession`: only a session of this client and tenant. */
+  private async loadMatchingSession(): Promise<GGIDSession | null> {
+    let session: GGIDSession | null = null;
+    try {
+      session = await this.store.load();
+    } catch (error) {
+      throw new GGIDError('storage_error', 'The stored session could not be read.', { cause: error });
+    }
+    if (!session || !nonEmpty(session.accessToken)) return null;
+    if (session.clientId !== this.config.clientId || session.tenantId !== this.config.tenantId) return null;
+    return session;
+  }
+
+  private isExpired(session: GGIDSession, now: number): boolean {
+    return now >= session.expiresAt;
+  }
+
+  private isExpiring(session: GGIDSession, now: number): boolean {
+    return now + REFRESH_SKEW_SECONDS * 1000 >= session.expiresAt;
+  }
+
+  private isIdTokenExpired(session: GGIDSession, now: number): boolean {
+    return session.idTokenExpiresAt !== undefined && now >= session.idTokenExpiresAt;
+  }
+
+  private isIdTokenExpiring(session: GGIDSession, now: number): boolean {
+    return session.idTokenExpiresAt !== undefined && now + REFRESH_SKEW_SECONDS * 1000 >= session.idTokenExpiresAt;
+  }
+
+  /** `makeSession`: a token response becomes a session; a refresh carries over what the answer omits. */
+  private makeSession(token: GGIDTokenResponse, previous: GGIDSession | null, signInProvider: string | undefined): GGIDSession {
+    const idToken = nonEmpty(token.id_token) ?? previous?.idToken;
+    const claims = idToken ? decodeIdTokenClaims(idToken) : null;
+    const sameIdToken = previous?.idToken !== undefined && previous.idToken === idToken;
+    const session: GGIDSession = {
+      accessToken: token.access_token,
+      expiresAt: this.now() + Math.max(expiresInSeconds(token.expires_in), 0) * 1000,
+      clientId: this.config.clientId,
+      tenantId: this.config.tenantId,
+    };
+    const refreshToken = nonEmpty(token.refresh_token) ?? previous?.refreshToken;
+    if (refreshToken) session.refreshToken = refreshToken;
+    if (idToken) session.idToken = idToken;
+    if (claims?.expiresAt !== undefined) session.idTokenExpiresAt = claims.expiresAt * 1000;
+    else if (sameIdToken && previous?.idTokenExpiresAt !== undefined) session.idTokenExpiresAt = previous.idTokenExpiresAt;
+    const scope = nonEmpty(token.scope) ?? previous?.scope ?? this.config.scopes.join(' ');
+    if (scope) session.scope = scope;
+    const provider = signInProvider ?? previous?.signInProvider;
+    if (provider) session.signInProvider = provider;
+    const sub = claims?.sub ?? (sameIdToken ? previous?.sub : undefined);
+    if (sub) session.sub = sub;
+    return session;
+  }
+
+  /** A callback that carries the tokens itself (`session(fromSocialCallback:)`). */
+  private sessionFromCallbackValues(values: Record<string, string>, provider: string | undefined): GGIDSession {
+    const accessToken = values.access_token as string;
+    const idToken = nonEmpty(values.id_token);
+    const idClaims = idToken ? decodeIdTokenClaims(idToken) : null;
+    const accessClaims = decodeJwt(accessToken) ? decodeIdTokenClaims(accessToken) : null;
+    const expiresAtSeconds = idClaims?.expiresAt ?? accessClaims?.expiresAt;
+    const expiresIn = Number(values.expires_in);
+    const session: GGIDSession = {
+      accessToken,
+      expiresAt: expiresAtSeconds !== undefined ? expiresAtSeconds * 1000 : this.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000,
+      clientId: this.config.clientId,
+      tenantId: this.config.tenantId,
+    };
+    const refreshToken = nonEmpty(values.refresh_token);
+    if (refreshToken) session.refreshToken = refreshToken;
+    if (idToken) session.idToken = idToken;
+    if (idClaims?.expiresAt !== undefined) session.idTokenExpiresAt = idClaims.expiresAt * 1000;
+    const scope = nonEmpty(values.scope);
+    if (scope) session.scope = scope;
+    const signInProvider = nonEmpty(values.provider) ?? provider ?? 'social';
+    session.signInProvider = signInProvider;
+    if (idClaims?.sub ?? accessClaims?.sub) session.sub = (idClaims?.sub ?? accessClaims?.sub) as string;
+    return session;
+  }
+
+  // -------------------------------------------------------------------------
+  // Internals: request plumbing (APIClient.send)
+  // -------------------------------------------------------------------------
+
+  private async send(request: GGIDHttpRequest, bearer?: string): Promise<GGIDHttpResponse> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(request.headers ?? {}),
+      'X-Tenant-ID': this.config.tenantId,
+      'Accept-Language': this.config.locale,
+      'User-Agent': USER_AGENT,
+    };
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
+    try {
+      return await this.transport.request({ ...request, headers });
+    } catch (error) {
+      throw asNetworkError(error);
+    }
+  }
+
+  private get(url: string, bearer?: string): Promise<GGIDHttpResponse> {
+    return this.send({ method: 'GET', url }, bearer);
+  }
+
+  private postForm(url: string, form: Record<string, string | undefined>, bearer?: string): Promise<GGIDHttpResponse> {
+    return this.send(
+      { method: 'POST', url, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: encodeForm(form) },
+      bearer,
+    );
+  }
+
+  private postJson(url: string, json: Record<string, unknown>, bearer?: string): Promise<GGIDHttpResponse> {
+    return this.send({ method: 'POST', url, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(json) }, bearer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+function expiresInSeconds(value: number | string | undefined): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.length > 0) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
+/** `TokenResponse`: `access_token` required, `expires_in` as a number or numeric string. */
+export function parseTokenResponse(body: string): GGIDTokenResponse | null {
+  const json = parseJsonObject(body);
+  if (!json || typeof json.access_token !== 'string' || json.access_token.length === 0) return null;
+  const token: GGIDTokenResponse = { access_token: json.access_token };
+  if (typeof json.token_type === 'string') token.token_type = json.token_type;
+  const expiresIn = json.expires_in;
+  token.expires_in = typeof expiresIn === 'number' || typeof expiresIn === 'string' ? expiresIn : 0;
+  if (typeof json.refresh_token === 'string') token.refresh_token = json.refresh_token;
+  if (typeof json.id_token === 'string') token.id_token = json.id_token;
+  if (typeof json.scope === 'string') token.scope = json.scope;
+  return token;
+}
+
+/** `AppleNativeSignIn.appleNativeUnavailable`: answers that mean "no native Sign in with Apple here". */
+export function appleNativeUnavailable(response: GGIDHttpResponse, json: Record<string, unknown> | null): boolean {
+  const code = json?.error_code;
+  const error = json?.error;
+  switch (response.status) {
+    case 300:
+    case 301:
+    case 302:
+    case 303:
+    case 304:
+    case 305:
+    case 306:
+    case 307:
+    case 308:
+    case 404:
+    case 405:
+      return true;
+    case 403:
+      return code === 'native_not_enabled';
+    case 400:
+      return code === 'invalid_request' && typeof error === 'string' && /no native sign-in/i.test(error);
+    default:
+      return false;
+  }
+}
+
+/** `AccountDeletion.accountDeletionError`. */
+export function accountDeletionError(response: GGIDHttpResponse): GGIDError {
+  const common = commonError(response);
+  if (common) return common;
+  const info = errorInfo(response.body);
+  // Without a stable code a 401 is about the session, not the proof.
+  if (response.status === 401 && !info.errorCode) {
+    return new GGIDError('session_expired', 'The session is no longer valid.', { status: 401, requestId: info.requestId });
+  }
+  const details = { status: response.status, requestId: info.requestId };
+  switch (info.errorCode) {
+    case 'reauthentication_required':
+    case 'reauth_required':
+      return new GGIDError('reauthentication_required', info.text || info.errorCode, details);
+    case 'password_not_set':
+      return new GGIDError('password_not_set', 'This account has no password; prove ownership with Sign in with Apple.', details);
+    case 'password_verification_failed':
+      return new GGIDError('invalid_credentials', 'The password was not accepted.', details);
+    case 'apple_verification_failed':
+      return new GGIDError('social_sign_in_failed', 'The Apple Account is not the account\'s own.', { ...details, cause: 'apple_verification_failed' });
+    case 'invalid_code':
+      return new GGIDError('social_sign_in_failed', 'The Sign in with Apple code was refused.', { ...details, cause: 'invalid_code' });
+    case 'native_not_enabled':
+      return new GGIDError('social_sign_in_unavailable', 'Native Sign in with Apple is not enabled for this client.', details);
+    default:
+      return new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, details);
+  }
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value.filter((v): v is string => typeof v === 'string');
+  return list.length > 0 ? list : undefined;
+}
+
+function boolOrUndefined(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return undefined;
+}
+
+function profileFromUserinfo(json: Record<string, unknown> | null): GGIDUserProfile | null {
+  if (!json || typeof json.sub !== 'string' || json.sub.length === 0) return null;
+  const profile: GGIDUserProfile = { sub: json.sub };
+  const username = nonEmpty(json.preferred_username as string) ?? nonEmpty(json.username as string);
+  if (username) profile.username = username;
+  const name = nonEmpty(json.name as string);
+  if (name) profile.name = name;
+  const email = nonEmpty(json.email as string);
+  if (email) profile.email = email;
+  const emailVerified = boolOrUndefined(json.email_verified);
+  if (emailVerified !== undefined) profile.emailVerified = emailVerified;
+  const roles = stringList(json.roles) ?? stringList(json.role);
+  if (roles) profile.roles = roles;
+  const permissions = stringList(json.permissions);
+  if (permissions) profile.permissions = permissions;
+  const picture = nonEmpty(json.picture as string);
+  if (picture) profile.picture = picture;
+  return profile;
+}
+
+/** `/api/v1/auth/me` answers `user_id` / `username` / `email` / `tenant_id` (`name`, `roles`, `permissions`, `avatar_url` where present). */
+function profileFromAuthMe(json: Record<string, unknown> | null): GGIDUserProfile | null {
+  if (!json) return null;
+  const sub = nonEmpty(json.sub as string) ?? nonEmpty(json.user_id as string) ?? nonEmpty(json.id as string);
+  if (!sub) return null;
+  const profile: GGIDUserProfile = { sub };
+  const username = nonEmpty(json.username as string) ?? nonEmpty(json.preferred_username as string);
+  if (username) profile.username = username;
+  const name = nonEmpty(json.name as string) ?? nonEmpty(json.display_name as string);
+  if (name) profile.name = name;
+  const email = nonEmpty(json.email as string);
+  if (email) profile.email = email;
+  const emailVerified = boolOrUndefined(json.email_verified);
+  if (emailVerified !== undefined) profile.emailVerified = emailVerified;
+  const roles = stringList(json.roles) ?? stringList(json.role);
+  if (roles) profile.roles = roles;
+  const permissions = stringList(json.permissions);
+  if (permissions) profile.permissions = permissions;
+  const picture = nonEmpty(json.picture as string) ?? nonEmpty(json.avatar_url as string);
+  if (picture) profile.picture = picture;
+  return profile;
 }
