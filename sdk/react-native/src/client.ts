@@ -67,6 +67,37 @@ const refreshesInFlight = new Map<string, Promise<GGIDSession>>();
 /** Sign-outs in flight, keyed by issuer, client id and tenant, so concurrent `signOut()` calls revoke each token once. */
 const signOutsInFlight = new Map<string, Promise<GGIDSignOutReport>>();
 
+/**
+ * Sign-out epochs, keyed by issuer, client id and tenant: bumped the moment a
+ * sign-out (or an account deletion) revokes. A refresh that began before the
+ * bump never stores what the server answered - the person left - and revokes
+ * the freshly issued tokens instead, so a refresh finishing late cannot bring
+ * a signed-out session back (`signOut` lets a refresh in flight finish first;
+ * this is the net for a refresh that starts or outlives it).
+ */
+const signOutEpochs = new Map<string, number>();
+
+/** Refresh calls in flight per issuer, client id and tenant: a sign-out lets them finish before it revokes, so it revokes the tokens that are current. */
+const refreshesPerClient = new Map<string, Set<Promise<GGIDSession>>>();
+
+/** Client keys whose sign-out (or account deletion) is under way: a refresh that starts meanwhile is refused outright. */
+const signOutsInProgress = new Set<string>();
+
+function signOutEpoch(key: string): number {
+  return signOutEpochs.get(key) ?? 0;
+}
+
+function trackRefresh(key: string, flight: Promise<GGIDSession>): void {
+  const flights = refreshesPerClient.get(key) ?? new Set<Promise<GGIDSession>>();
+  flights.add(flight);
+  refreshesPerClient.set(key, flights);
+  const forget = (): void => {
+    flights.delete(flight);
+    if (flights.size === 0 && refreshesPerClient.get(key) === flights) refreshesPerClient.delete(key);
+  };
+  flight.then(forget, forget);
+}
+
 /** Forgets a finished flight - only if the map still holds that very promise. */
 function forgetWhenSettled<T>(flights: Map<string, Promise<T>>, key: string, flight: Promise<T>): void {
   const forget = (): void => {
@@ -310,7 +341,14 @@ export class GGIDClient {
   async refresh(): Promise<GGIDSession>;
   async refresh(force: boolean): Promise<GGIDSession>;
   async refresh(force: boolean = true): Promise<GGIDSession> {
-    return this.flight.run(() => this.refreshOnce(force));
+    const flight = this.flight.run(() => this.refreshOnce(force));
+    trackRefresh(this.clientKey(), flight);
+    return flight;
+  }
+
+  /** Issuer, client id and tenant: what the shared flights and the sign-out epoch are keyed by. */
+  private clientKey(): string {
+    return `${this.config.issuer}|${this.config.clientId}|${this.config.tenantId}`;
   }
 
   /**
@@ -320,6 +358,9 @@ export class GGIDClient {
    * the rotating instance stored (`SessionManagement.validSession`).
    */
   private async refreshOnce(force: boolean): Promise<GGIDSession> {
+    // A sign-out is under way: the session is over, and rotating its token now would only mint tokens to revoke.
+    if (signOutsInProgress.has(this.clientKey())) throw new GGIDError('session_expired');
+    const epoch = signOutEpoch(this.clientKey());
     // Re-read: a refresh that ran while this caller waited may have replaced the session already.
     const latest = await this.loadMatchingSession();
     if (!latest) throw new GGIDError('session_expired');
@@ -333,9 +374,9 @@ export class GGIDClient {
     const joined = refreshesInFlight.get(key);
     if (joined) {
       const rotated = await joined;
-      return this.adoptRotatedSession(rotated, refreshToken);
+      return this.adoptRotatedSession(rotated, refreshToken, epoch);
     }
-    const own = this.rotate(refreshToken, latest);
+    const own = this.rotate(refreshToken, latest, epoch);
     refreshesInFlight.set(key, own);
     forgetWhenSettled(refreshesInFlight, key, own);
     return own;
@@ -356,10 +397,10 @@ export class GGIDClient {
    * tenant) the rotated session is already here. A separate copy of the session
    * adopts it - otherwise its next refresh would present the spent token again.
    */
-  private async adoptRotatedSession(rotated: GGIDSession, spentToken: string): Promise<GGIDSession> {
+  private async adoptRotatedSession(rotated: GGIDSession, spentToken: string, epoch: number): Promise<GGIDSession> {
     const stored = await this.loadMatchingSession();
     // Signed out meanwhile: the session is over, not resurrected.
-    if (!stored) throw new GGIDError('session_expired');
+    if (!stored || signOutEpoch(this.clientKey()) !== epoch) throw new GGIDError('session_expired');
     if (stored.refreshToken === rotated.refreshToken && stored.accessToken === rotated.accessToken) return stored;
     if (stored.refreshToken === spentToken) {
       await this.store.save(rotated);
@@ -370,7 +411,7 @@ export class GGIDClient {
   }
 
   /** `POST /oauth/token` with `grant_type=refresh_token`; the answer becomes the stored session. */
-  private async rotate(refreshToken: string, latest: GGIDSession): Promise<GGIDSession> {
+  private async rotate(refreshToken: string, latest: GGIDSession, epoch: number): Promise<GGIDSession> {
     const form: Record<string, string | undefined> = {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
@@ -382,7 +423,9 @@ export class GGIDClient {
     const scope = nonEmpty(latest.scope) ?? this.config.scopes.join(' ');
     if (scope) form.scope = scope;
 
-    const response = await this.postForm(this.url(this.config.endpoints.token), form);
+    // No timeout by default (`refreshTimeoutMs`): a refresh that gives up may have
+    // rotated server-side already, and presenting the old token again is a replay.
+    const response = await this.postForm(this.url(this.config.endpoints.token), form, undefined, this.config.refreshTimeoutMs);
     const token = response.status === 200 ? parseTokenResponse(response.body) : null;
     if (!token) {
       const info = errorInfo(response.body);
@@ -405,6 +448,13 @@ export class GGIDClient {
       throw new GGIDError('invalid_request', info.text || `HTTP ${response.status}`, { status: response.status, requestId: info.requestId });
     }
     const session = this.makeSession(token, latest, latest.signInProvider);
+    if (signOutEpoch(this.clientKey()) !== epoch) {
+      // Signed out while this request was in the air: the person left. The answer
+      // is not stored, and the tokens just issued go back to the server.
+      const rotatedRefresh = nonEmpty(session.refreshToken);
+      await this.revoke(rotatedRefresh ?? session.accessToken, rotatedRefresh ? 'refresh_token' : 'access_token').catch(() => undefined);
+      throw new GGIDError('session_expired', 'Signed out while the refresh was in flight.');
+    }
     await this.store.save(session);
     return session;
   }
@@ -424,8 +474,9 @@ export class GGIDClient {
     return (await this.validSession()).accessToken;
   }
 
-  /** Forget the stored session without touching the server. */
+  /** Forget the stored session without touching the server. A refresh in flight cannot store its answer afterwards. */
   async clearSession(): Promise<void> {
+    signOutEpochs.set(this.clientKey(), signOutEpoch(this.clientKey()) + 1);
     await this.store.clear();
   }
 
@@ -652,7 +703,7 @@ export class GGIDClient {
    * at the same time awaits this revocation instead of sending the tokens again.
    */
   async signOut(): Promise<GGIDSignOutReport> {
-    const key = `${this.config.issuer}|${this.config.clientId}|${this.config.tenantId}`;
+    const key = this.clientKey();
     const joined = signOutsInFlight.get(key);
     if (joined) {
       const report = await joined;
@@ -663,13 +714,22 @@ export class GGIDClient {
         return report;
       }
     }
-    const own = this.signOutLocked();
-    signOutsInFlight.set(key, own);
-    forgetWhenSettled(signOutsInFlight, key, own);
-    return own;
+    signOutsInProgress.add(key);
+    try {
+      const own = this.signOutLocked();
+      signOutsInFlight.set(key, own);
+      forgetWhenSettled(signOutsInFlight, key, own);
+      return await own;
+    } finally {
+      signOutsInProgress.delete(key);
+    }
   }
 
   private async signOutLocked(): Promise<GGIDSignOutReport> {
+    // A refresh in flight rotates the token this sign-out is about to revoke: let
+    // it finish (bounded), so the revocation reaches the tokens that are current.
+    await this.settleRefreshes();
+    signOutEpochs.set(this.clientKey(), signOutEpoch(this.clientKey()) + 1);
     const session = await this.loadMatchingSession().catch(() => null);
     if (!session) return { accessTokenRevoked: false, refreshTokenRevoked: false };
     let refreshTokenRevoked = false;
@@ -682,6 +742,19 @@ export class GGIDClient {
     this.pendingAttempt = null;
 
     return { accessTokenRevoked, refreshTokenRevoked };
+  }
+
+  /** Awaits the refresh calls of this client key - for at most `fetchTimeoutMs` where that is positive. A refresh that outlives this wait is caught by the sign-out epoch: it does not store its answer. */
+  private async settleRefreshes(): Promise<void> {
+    const flights = refreshesPerClient.get(this.clientKey());
+    if (!flights || flights.size === 0) return;
+    const waiting = Promise.allSettled([...flights]);
+    const limit = this.config.fetchTimeoutMs;
+    if (!(limit > 0)) {
+      await waiting;
+      return;
+    }
+    await Promise.race([waiting, new Promise<void>((resolve) => afterMilliseconds(limit, () => resolve()))]);
   }
 
   /**
@@ -731,11 +804,15 @@ export class GGIDClient {
     const session = await this.validSession();
     const response = await this.postJson(this.url(this.config.endpoints.accountDelete), body, session.accessToken);
     if (response.status === 200) {
+      signOutEpochs.set(this.clientKey(), signOutEpoch(this.clientKey()) + 1);
       await this.store.clear();
       return;
     }
     const error = accountDeletionError(response);
-    if (error.code === 'session_expired') await Promise.resolve(this.store.clear()).catch(() => undefined);
+    if (error.code === 'session_expired') {
+      signOutEpochs.set(this.clientKey(), signOutEpoch(this.clientKey()) + 1);
+      await Promise.resolve(this.store.clear()).catch(() => undefined);
+    }
     throw error;
   }
 
@@ -1040,11 +1117,12 @@ export class GGIDClient {
 
   /**
    * `APIClient.send`: the common headers, then the transport - with a timeout.
-   * After `config.fetchTimeoutMs` (default 20 s) the request fails as
-   * `network_error`; where the runtime has an `AbortController` the transport
+   * After `timeoutMs` (`config.fetchTimeoutMs`, default 20 s, unless the caller
+   * names another - the token refresh has `refreshTimeoutMs`) the request fails
+   * as `network_error`; where the runtime has an `AbortController` the transport
    * receives the aborted `signal` so the underlying call is released too.
    */
-  private async send(request: GGIDHttpRequest, bearer?: string): Promise<GGIDHttpResponse> {
+  private async send(request: GGIDHttpRequest, bearer?: string, timeoutMs: number = this.config.fetchTimeoutMs): Promise<GGIDHttpResponse> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...(request.headers ?? {}),
@@ -1063,8 +1141,14 @@ export class GGIDClient {
       throw asNetworkError(error);
     }
 
-    const timeoutMs = this.config.fetchTimeoutMs;
-    if (!(timeoutMs > 0)) return work;
+    if (!(timeoutMs > 0)) {
+      // No timeout: the transport's own failure is still reported as network_error.
+      try {
+        return await work;
+      } catch (error) {
+        throw asNetworkError(error);
+      }
+    }
 
     let timedOut = false;
     let cancelTimer = (): void => undefined;
@@ -1089,10 +1173,11 @@ export class GGIDClient {
     return this.send({ method: 'GET', url }, bearer);
   }
 
-  private postForm(url: string, form: Record<string, string | undefined>, bearer?: string): Promise<GGIDHttpResponse> {
+  private postForm(url: string, form: Record<string, string | undefined>, bearer?: string, timeoutMs?: number): Promise<GGIDHttpResponse> {
     return this.send(
       { method: 'POST', url, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: encodeForm(form) },
       bearer,
+      timeoutMs,
     );
   }
 

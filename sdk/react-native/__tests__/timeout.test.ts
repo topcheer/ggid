@@ -3,7 +3,7 @@ import { GGIDClient } from '../src/client';
 import { createFetchTransport } from '../src/adapters/fetchTransport';
 import { createNodeCrypto } from '../src/adapters/nodeCrypto';
 import { GGIDHttpRequest, GGIDHttpResponse } from '../src/types';
-import { CONFIG, FakeTransport, NOW, jsonResponse, makeHarness, storedSession } from './helpers';
+import { CONFIG, FakeTransport, NOW, jsonResponse, makeHarness, storedSession, tokenResponse } from './helpers';
 
 // The test tsconfig has no DOM / Node lib: the global timer is declared for the slow transports below.
 declare function setTimeout(handler: () => void, ms: number): unknown;
@@ -69,8 +69,8 @@ describe('request timeout (config.fetchTimeoutMs)', () => {
     await expect(unbounded.client.socialConnectors()).resolves.toEqual([]);
   });
 
-  it('a refresh that times out is network_error and leaves the stored session alone (the next call can retry)', async () => {
-    const h = makeHarness({ config: { clientId: 'client-123', redirectUri: 'gg.ai.chat:/oauth/callback', fetchTimeoutMs: 20 }, deps: { transport: hangingTransport() } });
+  it('a refresh that times out (refreshTimeoutMs set) is network_error and leaves the stored session alone - a retry then presents the old token, which the server may refuse as a replay', async () => {
+    const h = makeHarness({ config: { clientId: 'client-123', redirectUri: 'gg.ai.chat:/oauth/callback', fetchTimeoutMs: 20, refreshTimeoutMs: 20 }, deps: { transport: hangingTransport() } });
     await h.store.save({
       accessToken: 'stored-access',
       refreshToken: 'timeout-refresh',
@@ -86,6 +86,17 @@ describe('request timeout (config.fetchTimeoutMs)', () => {
     retry.transport.respondTo({ urlIncludes: '/oauth/token' }, () => jsonResponse(200, { access_token: 'fresh', expires_in: 900 }));
     await expect(retry.client.refresh()).resolves.toMatchObject({ accessToken: 'fresh' });
     expect(retry.transport.count('/oauth/token')).toBe(1);
+  });
+
+  it('by default the token refresh has no timeout: a slow token answer beyond fetchTimeoutMs is used, while other requests give up', async () => {
+    const slow = slowTransport(60, jsonResponse(200, tokenResponse({ access_token: 'slow-access' })));
+    const h = makeHarness({ config: { clientId: 'client-123', redirectUri: 'gg.ai.chat:/oauth/callback', fetchTimeoutMs: 20 }, deps: { transport: slow } });
+    await h.store.save(storedSession({ expiresAt: NOW + 30_000 }));
+
+    await expect(h.client.refresh()).resolves.toMatchObject({ accessToken: 'slow-access' });
+    expect(slow.count('/oauth/token')).toBe(1);
+    // Every other request keeps the 20 ms limit.
+    expect((await failure(h.client.socialConnectors())).code).toBe('network_error');
   });
 
   it('works as a timer race where the runtime has no AbortController: no signal, still network_error', async () => {

@@ -3,7 +3,7 @@
  * `Endpoints.standard(for:)`, `socialRedirectScheme`).
  */
 
-import { GGIDAccountChoiceMode, GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
+import { GGIDAccountChoiceMode, GGIDConfig, DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_REFRESH_TIMEOUT_MS, DEFAULT_SCOPES, DEFAULT_TENANT_ID, ResolvedGGIDConfig } from './types';
 import { GGIDError } from './errors';
 
 /** `String.nonEmpty`: trimmed when non-blank, else `undefined`. */
@@ -115,6 +115,10 @@ export function validateConfig(input: GGIDConfig): string[] {
   if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout < 0)) {
     problems.push('fetchTimeoutMs must be a non-negative number of milliseconds');
   }
+  const refreshTimeout = input.refreshTimeoutMs;
+  if (refreshTimeout !== undefined && (typeof refreshTimeout !== 'number' || !Number.isFinite(refreshTimeout) || refreshTimeout < 0)) {
+    problems.push('refreshTimeoutMs must be a non-negative number of milliseconds');
+  }
   return problems;
 }
 
@@ -137,6 +141,7 @@ export function resolveConfig(input: GGIDConfig): ResolvedGGIDConfig {
     automaticallyApproveConsent: input.automaticallyApproveConsent ?? true,
     accountChoice: input.accountChoice ?? 'prompt',
     fetchTimeoutMs: input.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
+    refreshTimeoutMs: input.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS,
     endpoints: { ...DEFAULT_ENDPOINTS, ...(input.endpoints ?? {}) },
   };
 }

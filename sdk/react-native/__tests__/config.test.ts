@@ -1,6 +1,6 @@
 import { deriveRedirectScheme, isCallbackFor, normaliseCallback, resolveConfig, schemeOf, validateConfig } from '../src/config';
 import { GGIDError } from '../src/errors';
-import { DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_SCOPES, DEFAULT_TENANT_ID } from '../src/types';
+import { DEFAULT_ENDPOINTS, DEFAULT_FETCH_TIMEOUT_MS, DEFAULT_ISSUER, DEFAULT_REFRESH_TIMEOUT_MS, DEFAULT_SCOPES, DEFAULT_TENANT_ID } from '../src/types';
 
 describe('redirect scheme', () => {
   it('is derived from the redirect URI', () => {
@@ -53,6 +53,7 @@ describe('resolveConfig', () => {
       automaticallyApproveConsent: true,
       accountChoice: 'prompt',
       fetchTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+      refreshTimeoutMs: DEFAULT_REFRESH_TIMEOUT_MS,
       endpoints: DEFAULT_ENDPOINTS,
     });
   });
@@ -69,6 +70,7 @@ describe('resolveConfig', () => {
       automaticallyApproveConsent: false,
       accountChoice: 'create',
       fetchTimeoutMs: 0,
+      refreshTimeoutMs: 45000,
       endpoints: { token: '/custom/token' },
     });
     expect(config.issuer).toBe('https://staging.ggid.dev');
@@ -80,6 +82,7 @@ describe('resolveConfig', () => {
     expect(config.automaticallyApproveConsent).toBe(false);
     expect(config.accountChoice).toBe('create');
     expect(config.fetchTimeoutMs).toBe(0);
+    expect(config.refreshTimeoutMs).toBe(45000);
     expect(config.endpoints.token).toBe('/custom/token');
     expect(config.endpoints.authorize).toBe('/oauth/authorize');
   });
@@ -121,7 +124,7 @@ describe('validateConfig (GGIDConfig.validate)', () => {
     expect(validateConfig({ ...base, redirectUri: 'gg.ai.chat:/cb#frag' })).toContain('redirectUri must not contain a fragment (the callback code arrives in the query)');
   });
 
-  it('requires accountChoice to be prompt or create, and fetchTimeoutMs to be a non-negative number of milliseconds', () => {
+  it('requires accountChoice to be prompt or create, and both timeouts to be non-negative numbers of milliseconds', () => {
     expect(validateConfig({ ...base, accountChoice: 'prompt' })).toEqual([]);
     expect(validateConfig({ ...base, accountChoice: 'create' })).toEqual([]);
     expect(validateConfig({ ...base, accountChoice: 'silent' as never })).toContain("accountChoice must be one of prompt, create");
@@ -130,6 +133,11 @@ describe('validateConfig (GGIDConfig.validate)', () => {
     expect(validateConfig({ ...base, fetchTimeoutMs: -1 })).toContain('fetchTimeoutMs must be a non-negative number of milliseconds');
     expect(validateConfig({ ...base, fetchTimeoutMs: Number.POSITIVE_INFINITY })).toContain('fetchTimeoutMs must be a non-negative number of milliseconds');
     expect(validateConfig({ ...base, fetchTimeoutMs: '20000' as never })).toContain('fetchTimeoutMs must be a non-negative number of milliseconds');
+    expect(validateConfig({ ...base, refreshTimeoutMs: 30000 })).toEqual([]);
+    expect(validateConfig({ ...base, refreshTimeoutMs: 0 })).toEqual([]);
+    expect(validateConfig({ ...base, refreshTimeoutMs: -1 })).toContain('refreshTimeoutMs must be a non-negative number of milliseconds');
+    expect(validateConfig({ ...base, refreshTimeoutMs: Number.NaN })).toContain('refreshTimeoutMs must be a non-negative number of milliseconds');
+    expect(validateConfig({ ...base, refreshTimeoutMs: '0' as never })).toContain('refreshTimeoutMs must be a non-negative number of milliseconds');
   });
 
   it('resolveConfig throws one invalid_configuration listing every problem', () => {
