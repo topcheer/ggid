@@ -163,8 +163,9 @@ func (g *graceRig) seedFor(t *testing.T, name, familyID string, userID uuid.UUID
 	return g.seedRecord(t, name, familyID, userID)
 }
 
-// seedRoot stores one unused refresh token WITHOUT a family - what the
-// authorization-code grant issues. Its first rotation roots a family at its ID.
+// seedRoot stores one unused refresh token WITHOUT a family on its row - a
+// row written before families were tracked (every token issued today carries
+// its family from the start). Its first rotation roots a family at its ID.
 func (g *graceRig) seedRoot(t *testing.T, name string) string {
 	t.Helper()
 	return g.seedRecord(t, name, "", uuid.New())
@@ -295,8 +296,9 @@ func TestRefreshReplay_FirstReplayInsideTheWindowGetsAFreshPair(t *testing.T) {
 	rig.rotate(t, t2)
 }
 
-// The most common case: the token the authorization-code grant issued, on its
-// FIRST rotation - the one that roots the family at the token's own ID.
+// A row without a family on its first rotation - the one that roots the
+// family at the token's own ID. Rows written before families were tracked
+// still refresh, so the grace must cover them.
 func TestRefreshReplay_RootTokenOfANewFamily(t *testing.T) {
 	rig := newGraceRig(t, 30*time.Second)
 	t0 := rig.seedRoot(t, "t0")
@@ -538,7 +540,7 @@ func TestRefreshReplay_AChainThatSplitBesideTheReplayIsTheft(t *testing.T) {
 func TestRefreshReplay_SecondReplayOfARootTokenFlagsItsFamily(t *testing.T) {
 	user := uuid.New()
 	rig := newGraceRig(t, 30*time.Second)
-	a0 := rig.seedFor(t, "a0", "", user) // no family yet: an authorization-code root
+	a0 := rig.seedFor(t, "a0", "", user) // no family on its row: written before families were tracked
 	rig.rotate(t, a0)
 	t2 := rig.replayOK(t, a0)
 	root := rig.record(t, a0).ID.String()
@@ -557,6 +559,68 @@ func TestRefreshReplay_SecondReplayOfARootTokenFlagsItsFamily(t *testing.T) {
 		t.Error("the theft response reached another chain of the same user")
 	}
 	rig.rotate(t, b0)
+}
+
+// racingConsumeRepo is the in-memory repository with one injected event: the
+// consume the grant performs at step 7 is lost to another request - the token
+// is consumed for real and that request stores its successor - and false is
+// reported to the grant.
+type racingConsumeRepo struct {
+	*repository.MemoryIDTokenRepository
+	lost int
+}
+
+func (r *racingConsumeRepo) ConsumeRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (bool, error) {
+	rec, err := r.MemoryIDTokenRepository.GetRefreshToken(ctx, tenantID, tokenHash)
+	if err != nil || rec == nil {
+		return false, err
+	}
+	won, err := r.MemoryIDTokenRepository.ConsumeRefreshToken(ctx, tenantID, tokenHash)
+	if err != nil || !won {
+		return won, err
+	}
+	family := rec.FamilyID
+	if family == "" && rec.ID != uuid.Nil {
+		family = rec.ID.String()
+	}
+	if err := r.StoreRefreshToken(ctx, &domain.RefreshTokenRecord{
+		ID: uuid.New(), TenantID: tenantID, ClientID: rec.ClientID, UserID: rec.UserID,
+		TokenHash: "hash-winner-" + uuid.NewString(), Scope: rec.Scope, FamilyID: family,
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	}); err != nil {
+		return false, err
+	}
+	r.lost++
+	return false, nil
+}
+
+// Two refreshes of one row without a family race each other. The loser's
+// theft response reaches the family the winner's rotation roots at the row's
+// ID - it is flagged, the winner's successor is taken - and the user's other
+// chains are left alone, as for a row that carries its family.
+func TestRefreshToken_LoserOfARacingConsumeFlagsTheFamilyOfAFamilylessRow(t *testing.T) {
+	user := uuid.New()
+	wrapped := &racingConsumeRepo{MemoryIDTokenRepository: repository.NewMemoryIDTokenRepository()}
+	rig := newGraceRigOver(t, 30*time.Second, wrapped, wrapped.MemoryIDTokenRepository)
+	t0 := rig.seedFor(t, "t0", "", user)
+	b0 := rig.seedFor(t, "b0", "fam-"+uuid.NewString(), user) // the same user's other chain
+	root := rig.record(t, t0).ID.String()
+
+	if _, err := rig.refresh(t0); err == nil || !refused(err) {
+		t.Fatalf("the loser of a racing consume must get the theft response, got %v", err)
+	}
+	if wrapped.lost != 1 {
+		t.Fatalf("the consume was lost %d time(s), want exactly 1", wrapped.lost)
+	}
+	if !rig.fam.flagged(root) {
+		t.Error("the family the winner's rotation roots at the row's ID is not flagged stolen")
+	}
+	if n, _ := wrapped.CountLiveRefreshTokensByFamily(context.Background(), testTenantID, root); n != 0 {
+		t.Errorf("the winner's chain holds %d live token(s), want 0", n)
+	}
+	if rec := rig.record(t, b0); rec.Revoked {
+		t.Error("the theft response reached another chain of the same user")
+	}
 }
 
 // Zero keeps every replay the theft response it was.

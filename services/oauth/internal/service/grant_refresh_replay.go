@@ -56,9 +56,10 @@ type acceptedReplay struct {
 // replayCandidate is the family a replay would act on, when the token may be
 // replayed at all: the grace is on, a rotation consumed the token, and the
 // repository can claim, revoke and count. The family is resolved the way the
-// rotation resolves it (grant_refresh.go, step 7a): a token without a family
-// - every token the authorization-code grant issues - roots one at its own ID
-// when it first rotates, and that is the family its successor belongs to.
+// rotation resolves it (grant_refresh.go, step 7a): a row without a family -
+// one written before families were tracked; every token issued today carries
+// its family from the start - roots one at its own ID when it rotates, and
+// that is the family its successor belongs to.
 func (s *OAuthService) replayCandidate(record *domain.RefreshTokenRecord) (string, bool) {
 	familyID := record.FamilyID
 	if familyID == "" && record.ID != uuid.Nil {

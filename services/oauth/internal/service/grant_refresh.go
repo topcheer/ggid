@@ -135,20 +135,20 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		if accepted != nil {
 			replay = accepted
 		} else {
-			slog.Warn("oauth: refresh token reuse detected - revoking family", // (#26) theft signal must be observable
-				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", record.FamilyID)
 			// A token that a rotation consumed carries its chain in the family
-			// it roots at its own ID when it was issued without one (7a) -
-			// every authorization-code root. That family is flagged and revoked
-			// like any other, so a second presentation of the same spent token
-			// racing the first is caught by the grant's post-insert guard. A
-			// token that never rotated has no chain to act on: the ladder's
-			// user+client tier (R18) stays its reach. used_at is what a
-			// rotation's consume alone writes.
+			// it roots at its own ID when its row has none (7a) - a row written
+			// before families were tracked; every token issued today carries its
+			// family from the start. That family is flagged and revoked like any
+			// other, so a second presentation of the same spent token racing the
+			// first is caught by the grant's post-insert guard. A token that never
+			// rotated has no chain to act on: the ladder's user+client tier (R18)
+			// stays its reach. used_at is what a rotation's consume alone writes.
 			family := record.FamilyID
 			if family == "" && record.UsedAt != nil && record.ID != uuid.Nil {
 				family = record.ID.String()
 			}
+			slog.Warn("oauth: refresh token reuse detected - revoking family", // (#26) theft signal must be observable
+				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", family)
 			if family != "" && s.tokenFamilyStore != nil {
 				_ = s.tokenFamilyStore.MarkTheft(ctx, family)
 			}
@@ -201,12 +201,24 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 			return nil, errors.Internal("token rotation failed", err)
 		}
 		if !consumed && !fromAuthStore {
-			slog.Warn("oauth: refresh token consumed concurrently - treating as reuse",
-				"tenant", req.TenantID, "family", record.FamilyID)
-			if record.FamilyID != "" && s.tokenFamilyStore != nil {
-				_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
+			// The record was read before the other request's consume. Read it
+			// again to learn whether that was a rotation: its used_at is set
+			// then, and a row without a family keeps the chain at its own ID
+			// (the same resolution as step 5 and 7a), so the winner's post-insert
+			// guard sees the flag. A token that was revoked rather than consumed
+			// has no chain: the ladder's user+client tier stays its reach.
+			family := record.FamilyID
+			if family == "" {
+				if fresh, rerr := s.tokenRepo.GetRefreshToken(ctx, req.TenantID, tokenHash); rerr == nil && fresh != nil && fresh.UsedAt != nil && fresh.ID != uuid.Nil {
+					family = fresh.ID.String()
+				}
 			}
-			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+			slog.Warn("oauth: refresh token consumed concurrently - treating as reuse",
+				"tenant", req.TenantID, "family", family)
+			if family != "" && s.tokenFamilyStore != nil {
+				_ = s.tokenFamilyStore.MarkTheft(ctx, family)
+			}
+			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, family)
 			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "concurrent refresh use")
 			return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 		}
