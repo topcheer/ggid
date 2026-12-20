@@ -10,7 +10,11 @@
 # sign-in refused by the per-minute limit of an address answered 429 rate_limited with
 # Retry-After instead of as a wrong password, and a bind to an account without a password
 # answered 400 password_not_set). oauth runs
-# r271-clientip-a06f46f6f (built from commit a06f46f6f on r266-native; r271 = the image each
+# r274-authorizeapi-0e9426a4 (built from commit 0e9426a43 on r266-native; r274 = the r271 image
+# described next, plus - and only when a request asks for it with response_mode=json - the
+# authorize endpoint's success answered as 200 JSON with the redirect target in the body, for an
+# app that cannot follow a redirect to its own URL scheme; without the parameter nothing
+# changes; r271 = the image each
 # service ran before, plus the address the gateway vouches for read before the forwarded chain,
 # so a request is attributed to its client and not to a cluster pod; for auth, r269 = r268 + a
 # `native` flag on `GET /api/v1/auth/social/connectors` for a request that names its own OAuth
@@ -114,7 +118,7 @@ audit:
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r271-clientip-a06f46f6f", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r274-authorizeapi-0e9426a4", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
