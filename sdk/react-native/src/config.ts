@@ -50,15 +50,19 @@ export function validateConfig(input: GGIDConfig): string[] {
   }
   const issuer = nonEmpty(input.issuer) ?? DEFAULT_ISSUER;
   const parsed = parseUrl(issuer);
-  const scheme = parsed?.scheme.toLowerCase() ?? '';
-  if (scheme !== 'https') {
-    const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed?.host ?? '');
-    if (scheme !== 'http' || !local) {
-      problems.push('issuer must use https (http is allowed for localhost only)');
+  if (!parsed) {
+    problems.push('issuer must be an absolute URL (https://host) without a query or fragment');
+  } else {
+    const scheme = parsed.scheme.toLowerCase();
+    if (scheme !== 'https') {
+      const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.host);
+      if (scheme !== 'http' || !local) {
+        problems.push('issuer must use https (http is allowed for localhost only)');
+      }
     }
-  }
-  if (!parsed || parsed.query !== undefined || parsed.fragment !== undefined) {
-    problems.push('issuer must not contain a query or fragment');
+    if (parsed.query !== undefined || parsed.fragment !== undefined) {
+      problems.push('issuer must not contain a query or fragment');
+    }
   }
   const redirect = nonEmpty(input.redirectUri);
   if (!redirect || /\s/.test(input.redirectUri)) {

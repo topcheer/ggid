@@ -314,7 +314,7 @@ export class GGIDClient {
     const scope = nonEmpty(latest.scope) ?? this.config.scopes.join(' ');
     if (scope) form.scope = scope;
 
-    const response = await this.postForm(this.config.endpoints.token, form);
+    const response = await this.postForm(this.url(this.config.endpoints.token), form);
     const token = response.status === 200 ? parseTokenResponse(response.body) : null;
     if (!token) {
       const info = errorInfo(response.body);
@@ -410,6 +410,8 @@ export class GGIDClient {
         return this.signInWithConnector({ id: 'apple', name: 'Apple', provider: 'apple' });
       }
       throw error;
+    } finally {
+      if (this.pendingAttempt === attempt) this.pendingAttempt = null;
     }
   }
 
@@ -585,7 +587,7 @@ export class GGIDClient {
    * Transport, rate-limit and server errors propagate.
    */
   async revoke(token: string, type: 'refresh_token' | 'access_token'): Promise<boolean> {
-    const response = await this.postForm(this.config.endpoints.revoke, {
+    const response = await this.postForm(this.url(this.config.endpoints.revoke), {
       token,
       token_type_hint: type,
       client_id: this.config.clientId,
@@ -769,7 +771,7 @@ export class GGIDClient {
 
   /** `exchangeCode`: `POST /oauth/token` with the code and the PKCE verifier, then the nonce check. */
   private async exchangeCode(code: string, attempt: SignInAttempt, expectedNonce: string | undefined): Promise<GGIDSession> {
-    const response = await this.postForm(this.config.endpoints.token, {
+    const response = await this.postForm(this.url(this.config.endpoints.token), {
       grant_type: 'authorization_code',
       code,
       redirect_uri: attempt.redirectUri,
