@@ -154,21 +154,27 @@ func (g *graceRig) addClient(t *testing.T) *domain.OAuthClient {
 // returns the token.
 func (g *graceRig) seed(t *testing.T, name string) string {
 	t.Helper()
-	return g.seedRecord(t, name, "fam-"+uuid.NewString())
+	return g.seedRecord(t, name, "fam-"+uuid.NewString(), uuid.New())
+}
+
+// seedFor stores one unused refresh token of a given family for a given user.
+func (g *graceRig) seedFor(t *testing.T, name, familyID string, userID uuid.UUID) string {
+	t.Helper()
+	return g.seedRecord(t, name, familyID, userID)
 }
 
 // seedRoot stores one unused refresh token WITHOUT a family - what the
 // authorization-code grant issues. Its first rotation roots a family at its ID.
 func (g *graceRig) seedRoot(t *testing.T, name string) string {
 	t.Helper()
-	return g.seedRecord(t, name, "")
+	return g.seedRecord(t, name, "", uuid.New())
 }
 
-func (g *graceRig) seedRecord(t *testing.T, name, familyID string) string {
+func (g *graceRig) seedRecord(t *testing.T, name, familyID string, userID uuid.UUID) string {
 	t.Helper()
 	token := "rt-" + name + "-" + uuid.NewString()
 	err := g.repo.StoreRefreshToken(context.Background(), &domain.RefreshTokenRecord{
-		ID: uuid.New(), TenantID: testTenantID, ClientID: g.client.ID, UserID: uuid.New(),
+		ID: uuid.New(), TenantID: testTenantID, ClientID: g.client.ID, UserID: userID,
 		TokenHash: hashTokenSHA256(token), Scope: []string{"openid", "profile"}, FamilyID: familyID,
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	})
@@ -355,13 +361,16 @@ func TestRefreshReplay_OutsideTheWindowIsTheft(t *testing.T) {
 func TestRefreshReplay_TokensNoRotationConsumedGetNoGrace(t *testing.T) {
 	rig := newGraceRig(t, 30*time.Second)
 
-	// Revoked on logout (RFC 7009) before it was ever used.
+	// Revoked on logout (RFC 7009) before it was ever used: the theft response,
+	// as in production, where the row is kept and marked.
 	loggedOut := rig.seed(t, "logout")
 	if err := rig.repo.RevokeRefreshToken(context.Background(), testTenantID, hashTokenSHA256(loggedOut)); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if resp, err := rig.refresh(loggedOut); err == nil {
 		t.Errorf("a token revoked on logout refreshed again (%d chars of access token)", len(resp.AccessToken))
+	} else if !refused(err) || !strings.Contains(err.Error(), "reuse detected") {
+		t.Errorf("a token revoked on logout: want the theft response, got %v", err)
 	}
 
 	// A live successor whose family was swept (revoked, never consumed).
@@ -518,6 +527,36 @@ func TestRefreshReplay_AChainThatSplitBesideTheReplayIsTheft(t *testing.T) {
 	if n, _ := wrapped.CountLiveRefreshTokensByFamily(context.Background(), testTenantID, family); n != 0 {
 		t.Errorf("the family still holds %d live token(s), want 0", n)
 	}
+}
+
+// A second replay of a spent ROOT token is theft, and the response reaches the
+// root's family: the record carries none, its chain is the family it roots at
+// its own ID. It takes the pair the first replay issued, flags the family (so
+// a presentation racing the first replay is caught by the grant's guard), and
+// leaves the user's other chains alone - the narrowest reach, as for every
+// other token.
+func TestRefreshReplay_SecondReplayOfARootTokenFlagsItsFamily(t *testing.T) {
+	user := uuid.New()
+	rig := newGraceRig(t, 30*time.Second)
+	a0 := rig.seedFor(t, "a0", "", user) // no family yet: an authorization-code root
+	rig.rotate(t, a0)
+	t2 := rig.replayOK(t, a0)
+	root := rig.record(t, a0).ID.String()
+	b0 := rig.seedFor(t, "b0", "fam-"+uuid.NewString(), user) // the same user's other chain
+
+	if _, err := rig.refresh(a0); err == nil || !refused(err) {
+		t.Fatalf("the second replay of a spent root must be the theft response, got %v", err)
+	}
+	if !rig.fam.flagged(root) {
+		t.Error("the root's family is not flagged stolen")
+	}
+	if rec := rig.record(t, t2); !rec.Revoked {
+		t.Error("the pair the first replay issued outlived the theft response")
+	}
+	if rec := rig.record(t, b0); rec.Revoked {
+		t.Error("the theft response reached another chain of the same user")
+	}
+	rig.rotate(t, b0)
 }
 
 // Zero keeps every replay the theft response it was.

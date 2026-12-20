@@ -74,8 +74,14 @@ func (s *OAuthService) replayCandidate(record *domain.RefreshTokenRecord) (strin
 }
 
 // familyRecord reads the family's registry record. ok is false when there is
-// no registry or it cannot answer - and a registry that cannot answer
-// decides against the replay.
+// no registry or it cannot answer, and a registry that cannot answer decides
+// against the replay.
+//
+// With no registry at all the replay is decided by the database alone: the
+// window, one claim, a live successor, one live token afterwards. What cannot
+// be told then is that the client already rotated the successor (that is read
+// from the registry below), so such a replay is the one the owner accepted:
+// a pair for whoever presents the spent token inside the window.
 func (s *OAuthService) familyRecord(ctx context.Context, familyID string) (map[string]any, bool) {
 	if s.tokenFamilyStore == nil {
 		return nil, true

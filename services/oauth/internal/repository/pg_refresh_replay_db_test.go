@@ -102,6 +102,14 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if age := time.Since(*usedAt); age < -time.Second || age > time.Minute {
 		t.Errorf("used_at is not the database's now(): %v old", age)
 	}
+	// And the record the service reads carries it: the theft response of a
+	// spent root token depends on telling a rotation's consume from a mere
+	// revocation.
+	if rec, err := repo.GetRefreshToken(ctx, tenant, a); err != nil || rec == nil || rec.UsedAt == nil {
+		t.Errorf("the record handed to the service has no used_at after a rotation (err %v)", err)
+	} else if !rec.UsedAt.Equal(*usedAt) {
+		t.Errorf("the record's used_at %v differs from the row's %v", rec.UsedAt, usedAt)
+	}
 
 	// 2. The first replay inside the window is claimed; the second is not.
 	claimed, got, err := claimer.ClaimRefreshReplay(ctx, tenant, a, "fam-a", grace)
@@ -267,6 +275,9 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	}
 	if consumed, err := legacy.ConsumeRefreshToken(ctx, tenant, g); err != nil || !consumed {
 		t.Errorf("legacy table, consume: consumed=%v err=%v, want true <nil>", consumed, err)
+	}
+	if rec, err := legacy.GetRefreshToken(ctx, tenant, g); err != nil || rec == nil || !rec.Used || rec.UsedAt != nil {
+		t.Errorf("legacy table, read back: err=%v, want a record that is used and has no used_at", err)
 	}
 	if claimed, _, err := legacyClaimer.ClaimRefreshReplay(ctx, tenant, g, "fam-legacy", grace); err != nil || claimed {
 		t.Errorf("legacy table, claim: claimed=%v err=%v, want false <nil> (no grace, not an error)", claimed, err)

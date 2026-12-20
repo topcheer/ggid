@@ -445,14 +445,20 @@ func (r *pgIDTokenRepo) RecordIDToken(ctx context.Context, record *domain.IDToke
 var _ = time.Now
 
 func (r *pgIDTokenRepo) GetRefreshToken(ctx context.Context, tenantID uuid.UUID, tokenHash string) (*domain.RefreshTokenRecord, error) {
-	row := r.pool.QueryRow(ctx, `
-		SELECT id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at, COALESCE(session_id, '00000000-0000-0000-0000-000000000000')
-		FROM oidc_refresh_tokens
-		WHERE (tenant_id = $1 OR $1 = '00000000-0000-0000-0000-000000000000') AND token_hash = $2`,
-		tenantID, tokenHash)
+	const cols = `id, tenant_id, user_id, client_id, token_hash, scope, expires_at, revoked, used, COALESCE(family_id, ''), created_at, COALESCE(session_id, '00000000-0000-0000-0000-000000000000')`
+	const from = ` FROM oidc_refresh_tokens WHERE (tenant_id = $1 OR $1 = '00000000-0000-0000-0000-000000000000') AND token_hash = $2`
+	// used_at tells a token a rotation consumed from one a revocation merely
+	// marked used; the service reads it to tell a spent root token's chain from
+	// a token that never rotated. A database without the column hands out no
+	// UsedAt.
 	var rec domain.RefreshTokenRecord
 	var scopeStr string
-	err := row.Scan(&rec.ID, &rec.TenantID, &rec.UserID, &rec.ClientID, &rec.TokenHash, &scopeStr, &rec.ExpiresAt, &rec.Revoked, &rec.Used, &rec.FamilyID, &rec.CreatedAt, &rec.SessionID)
+	err := r.pool.QueryRow(ctx, `SELECT `+cols+`, used_at`+from, tenantID, tokenHash).
+		Scan(&rec.ID, &rec.TenantID, &rec.UserID, &rec.ClientID, &rec.TokenHash, &scopeStr, &rec.ExpiresAt, &rec.Revoked, &rec.Used, &rec.FamilyID, &rec.CreatedAt, &rec.SessionID, &rec.UsedAt)
+	if err != nil && isUndefinedColumn(err) {
+		err = r.pool.QueryRow(ctx, `SELECT `+cols+from, tenantID, tokenHash).
+			Scan(&rec.ID, &rec.TenantID, &rec.UserID, &rec.ClientID, &rec.TokenHash, &scopeStr, &rec.ExpiresAt, &rec.Revoked, &rec.Used, &rec.FamilyID, &rec.CreatedAt, &rec.SessionID)
+	}
 	if err != nil {
 		return nil, ggiderrors.Wrap(ggiderrors.ErrNotFound, "refresh token not found", err)
 	}

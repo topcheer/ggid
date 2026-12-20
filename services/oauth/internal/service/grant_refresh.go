@@ -137,10 +137,22 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		} else {
 			slog.Warn("oauth: refresh token reuse detected - revoking family", // (#26) theft signal must be observable
 				"tenant_id", req.TenantID, "user_id", record.UserID, "family_id", record.FamilyID)
-			if record.FamilyID != "" && s.tokenFamilyStore != nil {
-				_ = s.tokenFamilyStore.MarkTheft(ctx, record.FamilyID)
+			// A token that a rotation consumed carries its chain in the family
+			// it roots at its own ID when it was issued without one (7a) -
+			// every authorization-code root. That family is flagged and revoked
+			// like any other, so a second presentation of the same spent token
+			// racing the first is caught by the grant's post-insert guard. A
+			// token that never rotated has no chain to act on: the ladder's
+			// user+client tier (R18) stays its reach. used_at is what a
+			// rotation's consume alone writes.
+			family := record.FamilyID
+			if family == "" && record.UsedAt != nil && record.ID != uuid.Nil {
+				family = record.ID.String()
 			}
-			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, record.FamilyID)
+			if family != "" && s.tokenFamilyStore != nil {
+				_ = s.tokenFamilyStore.MarkTheft(ctx, family)
+			}
+			s.revokeFamily(ctx, req.TenantID, record.UserID, client.ID, family)
 			s.killSessionOnTheft(ctx, req.TenantID, record.SessionID, "refresh token reuse")
 			return nil, errors.Unauthenticated("refresh token reuse detected - all tokens revoked")
 		}
