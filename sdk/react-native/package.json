@@ -3,16 +3,17 @@
   "version": "0.1.0",
   "type": "commonjs",
   "description": "GGID sign-in SDK for bare React Native (no Expo): hosted / social / Apple sign-in with PKCE, rotating refresh tokens and Keychain-backed sessions.",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "files": [
-    "src",
+    "dist",
     "README.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "ggid",
