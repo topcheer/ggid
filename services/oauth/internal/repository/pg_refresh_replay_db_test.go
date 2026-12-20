@@ -188,6 +188,13 @@ func TestPGRefreshReplayStatementsRunOnADatabase(t *testing.T) {
 	if _, revoked, _, _ = state(x); revoked {
 		t.Error("the family sweep touched another family's token")
 	}
+	// A token no rotation ever consumed reads back with no used_at (NULL), as
+	// every first refresh of a token does.
+	if rec, err := repo.GetRefreshToken(ctx, tenant, x); err != nil || rec == nil {
+		t.Errorf("read back a token that was never consumed: %v", err)
+	} else if rec.Used || rec.Revoked || rec.UsedAt != nil || rec.FamilyID != "fam-x" {
+		t.Errorf("a token that was never consumed reads back used=%v revoked=%v usedAt=%v family=%q, want false false <nil> fam-x", rec.Used, rec.Revoked, rec.UsedAt, rec.FamilyID)
+	}
 	if n, err := counter.CountLiveRefreshTokensByFamily(ctx, tenant, "fam-e"); err != nil || n != 0 {
 		t.Errorf("the swept family reports %d live tokens (err %v), want 0", n, err)
 	}
