@@ -45,8 +45,21 @@ type AppleAuthLike = {
   };
 };
 
+/**
+ * The `appleAuth` object of the loaded module. Metro hands a module over as `{ default, ...named }`
+ * when it has a default export, and `loadPeer` already unwrapped that default - which, for this
+ * library, is the `appleAuth` object itself. So the object is either the named export or the module
+ * as unwrapped; anything else means the library is not what the SDK expects.
+ */
+export function appleAuthOf(mod: unknown): AppleAuthLike['appleAuth'] | undefined {
+  const loaded = mod as (Partial<AppleAuthLike['appleAuth']> & { appleAuth?: AppleAuthLike['appleAuth'] }) | null | undefined;
+  if (!loaded || typeof loaded !== 'object') return undefined;
+  if (loaded.appleAuth) return loaded.appleAuth;
+  return typeof loaded.performRequest === 'function' || typeof loaded.requestAsync === 'function' ? (loaded as AppleAuthLike['appleAuth']) : undefined;
+}
+
 function appleAuth(): AppleAuthLike['appleAuth'] | undefined {
-  return loadPeer<AppleAuthLike>('@invertase/react-native-apple-authentication')?.appleAuth;
+  return appleAuthOf(loadPeer('@invertase/react-native-apple-authentication'));
 }
 
 function isCancel(error: unknown, AppleAuthError: { CANCELED?: string; UNKNOWN?: string } | undefined): boolean {
