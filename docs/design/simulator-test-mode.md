@@ -91,7 +91,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 - **主人 2026-12-21 的条件：测试身份无限量，但没有人可以通过正常路径发现和使用这些账号。** ggid 侧没有现成机制（`users` 表只有 status / email_verified 等列，代码里没有测试账号、限定客户端、限定登录方式的概念），所以保护分三层：
   1. **凭证**：密码 32 位随机，只存在测试机本机 `~/.secrets/ggid/<name>.json`（权限 600）或 CI secret，不走 LAN、不进仓库；用户名虽能被注册接口枚举到（"用户名已存在"），没有密码就无害；暴力破解被 5 次失败锁 30 分钟 + 每小时 10 次登录节流挡住；泄露即换密码。
   2. **burrow 侧绑定（关键）**：无限量额度在 burrow，由 burrow 把每个测试身份的 sub 登记为「测试身份」并**绑定到唯一一个 bundle**——别的应用拿这个身份的 ID 令牌来换网关 key 一律拒绝。即使凭证泄露，能用的也只有那一个应用的额度，而且在 burrow 的报表里是可剔除、可告警的一行（异常来源、异常用量）。
-  3. **创建路径**：走 Identity 的管理员接口（`POST /api/v1/users` 带 username / email / password，再把邮箱标记为已验证，`identity_service.go:599–617`），不走自助注册的邮箱验证码；邮箱用主人指定域名下的不可投递地址。
+  3. **创建路径（已执行，2026-12-21）**：脚本 `.ggcode/scratch/ggid-live-check/make-simulator-account.py`（check / create <app> / create-all / list）——凭据先写本机 `~/.secrets/ggid/<username>.json`（0600）再发请求；经公开注册接口建号（邮箱 `<username>@ggcode.dev`，主人说任意 ggcode.dev 地址都能收信；避开 noreply / postmaster 等角色地址）；随即像 App 一样登录一次（verify → 票据 → authorize → token），既证明账号对这个客户端可用，也把该客户端的同意预先记下，接入方首次登录不会再碰到同意页；再以运维管理员身份把邮箱标记为已验证（`POST /api/v1/users/{id}/verify-email`，用的就是接入脚本一直在用的运维管理员）；最后登出所有会话、吊销令牌、只读回读 0 会话 0 设备行。生产链路约每 10 次有 1 次空回：注册不被重试，凭据文件留在 pending，下次运行先查用户名再续跑。账号表见第 11 节。
   不做：ggid 服务端改动（限定客户端的账号标志等）——现有机制下 burrow 侧绑定已覆盖资金风险；若以后要把"测试身份"做成 ggid 的一等概念再立项。
 
 ### 3.4 burrow
@@ -191,7 +191,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
 | 测试身份登记为「测试身份」（报表剔除）、pod 内充额度；若有读订阅字段的应用，评估「管理员授予订阅」 | burrow | 已同意方案；金额等主人定 |
 | **已拍板（2026-12-21）**：测试身份无限量额度（条件：不可被正常路径发现和使用，见 3.3）；「管理员授予订阅」批准（VirtualCourt lifetime、LanFriends 订阅截图）；测试账号批准（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle、macsight 各一个，LanFriends 1–2 个，点播站一个） | 主人 | 已完成 |
-| 建测试账号：Identity 管理员接口 `POST /api/v1/users` + 标记邮箱已验证，凭据写本机 `~/.secrets/ggid/`（权限 600）；需要主人给管理员令牌或亲自跑脚本 | ggid | 脚本约 1 小时，建号每批几分钟 |
+| 建测试账号：`make-simulator-account.py`，凭据写本机 `~/.secrets/ggid/<username>.json`（600），清单发 burrow 登记 | ggid | 已完成（8 个，2026-12-21，第 11 节） |
 | 测试身份表 + bundle 绑定 + 标志位无限量 + 日上限 + 报表剔除 + 告警；`POST /admin/entitlement` | burrow | 可行；排在其审核规则项目之后，一个 PR 上 burrow-test，prod 由主人定 |
 | 各应用：开发构建里调用密码登录、凭据放本地配置 | 各接入团队 | 各自约半天 |
 | Modelora / Doodra：构建期开关 + 界面入口 + 从 ggid 仓 `sdk/react-native` 重新 `npm pack` 替换 vendored 副本（两边 dist 现在逐字节一致） | ggai | 各约半天 |
@@ -232,3 +232,27 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 点播站（v.iot2.win，纯网页：静态页 + FastAPI） | **无 SDK**：标准授权码 + PKCE（S256），`GET /api/auth/login` → 302 到 `/oauth/authorize`，后端换码、读 userinfo，会话在服务端（HttpOnly cookie），refresh_token 轮换续期；只用托管页；scope openid profile email offline_access | 托管页密码登录（普通表单，今天就能无头）；passkey（本站不要求；要测则 CDP 虚拟认证器够用）；首次登录的同意页（带了 offline_access，普通按钮，无头可点）。本站自己这侧：无人机校验、邮箱验证、2FA、设备绑定、内购、推送 | **是**，没有只能真机的点，不改本站代码。两条路：a) 无头填托管页表单；b) 票据路：`GET /api/auth/login` 后不跟随 302，在 Location 后加 `&auth_ticket=…` 再导航（Playwright `page.route`），照常到 `/api/auth/callback` 建会话 | 只要可编程登录，不要界面入口；要一个测试账号（有密码、邮箱已验证、不登记 passkey/2FA/短信）；默认登进来是访客，要测下载闸门那一级需主人在系统状态页改成家人；跑完会 logout 并吊销刷新令牌。已答：`v.iot2.win` 不在生产的 `rp_origins` 里（只有 console.ggid.dev、auth.ggid.dev），但 passkey 仪式在托管页上跑，不受影响；测试账号不豁免每小时 10 次登录 | 2026-12-21 |
 
 "都能绕过？"一栏的判定标准：接入方自己说"是"，并且列出的剩余卡点都属于第 7 节里承认做不到的那几类。有前提的"是"（如 VirtualCourt 的三条）算已确认，前提进第 8 节的待办，由对应的人落实；落实前这条仍是开口项。
+
+## 11. 执行记录
+
+### 11.1 测试账号（2026-12-21，已建）
+
+脚本 `.ggcode/scratch/ggid-live-check/make-simulator-account.py`。凭据只在本机 `~/.secrets/ggid/<username>.json`（0600），不进仓库、不走 LAN。每个账号：邮箱 `<username>@ggcode.dev` 已标记验证；在各自客户端上用密码登录验证过一次（同意已记住）；无残留会话、无设备行。凭据文件的路径已分别通知各接入方。
+
+| 用户名 | 客户端 | bundle（burrow 绑定） | sub |
+|---|---|---|---|
+| skillsgen.simulator | gcid_xa4cRZtGrjoZUAXhx9Xv_Q | dev.ggcode.skillsgen | 0c2cf9e2-f3cd-4cdd-a8af-c148166908dc |
+| virtualcourt.simulator | gcid_7UHUSOQvVve3WUCtjlMJHA | gg.ai.virtualcourt | 2b5d719c-0f40-420f-ad59-f5302f71ee2f |
+| mingli.simulator | gcid_hA1ToyTpUnoCMYgNk-ypqg | gg.ai.mingli | 0b2cabe5-07c4-42c7-a940-4418cea2e518 |
+| ggaichat.simulator | gcid_Paxj1fmx9uEyiiCoWiZ3Ig | gg.ai.chat | 8286e22b-b517-4374-81e9-40f271ae7f04 |
+| ggaidoodle.simulator | gcid_Q736Q6ZjD_OAk2x7NVOexw | dev.liop.gg.ggaidoodle | 18c10be9-d1cc-4ed6-b11e-b22463655911 |
+| macsight.simulator | gcid_XGqGPYphGY9Xr8-aaSxzcQ | gg.ai.deskora（不进 burrow 登记：Plus 是 Deskora 自己的账） | 7ba6ae84-e77b-45d6-8cfb-a4775a1c099e |
+| lanfriends.simulator | gcid_20ZoGNJbLz2Enf1OKMizow | dev.lanfriends.LanFriends | 72966a88-4038-4789-928e-6d3afe0a0900 |
+| vod.simulator（点播站） | gcid_Zzd4CP3roVL217k4UKBYzw | v.iot2.win | 8b4b9f90-0cd7-4099-bc3c-b230973cd4b9 |
+
+Debug Agent 不需要新账号（已有自己的）。清单已于 2026-12-21 发 burrow 登记；在它的 test_identities 登记完成前，这些身份在网关侧仍是普通免费额度。
+
+### 11.2 进行中
+
+- React Native SDK `signInWithPassword` / `verifyMFA`、RN README、Swift README 的 MFA 分支与错误码、规范 §1.3 错误码：实现中（分支 r268-rn-signin），测试通过后合并 main；发版由主人定。
+- burrow：test_identities（绑定 bundle、标志位无限量、日上限 2 亿 tokens、报表剔除、告警）+ `POST /admin/entitlement`（VirtualCourt lifetime、LanFriends 两个订阅商品），排在其审核规则项目之后，一个 PR 上 burrow-test，prod 由主人定。
