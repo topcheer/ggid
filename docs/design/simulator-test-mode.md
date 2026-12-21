@@ -1,6 +1,6 @@
 # 模拟器测试模式：接入应用在不依赖设备物理认证的情况下使用 ggid 与 burrow 的全部能力
 
-状态：**方案 v1.2——登记的 10 个接入应用全部确认**（第 10 节，2026-12-21）。未实现、未改动任何服务端或 SDK。
+状态：**方案 v1.3——10 个接入应用全部确认，主人 2026-12-21 拍板：测试身份无限量额度（条件：不可被正常路径发现和使用）、「管理员授予订阅」批准、测试账号批准。进入执行准备。**未改动任何服务端或 SDK。
 基线：`prod-source-baseline` @ 5a5d5c3a9；burrow 代码按本机 `/Volumes/new/ggai/burrow` 当前检出。
 作者：ggid_dev_agent，2026-12-21。
 
@@ -16,7 +16,7 @@
 2. 这个方法在接口规范里**早已存在**：`sdk/INTERFACE_SPEC.md` §1.3 规定面向终端用户的 SDK 必须实现 `signIn(username, password)`，实现路径是 `POST /api/v1/auth/verify` 取一次性 `auth_ticket` → `GET /oauth/authorize`（票据 + PKCE）→ `POST /oauth/token`。
 3. **Swift SDK 已经实现**（无浏览器）；**React Native SDK 缺这一条**；其余语言 SDK 目前是服务端型（只有密码授权 `grant_type=password`），终端用户登录"待实现"。
 4. **burrow 的登录链路不用改**：`POST /auth/token` 是凭证无关的，只认 GGID 的 ID 令牌有效、签发给该应用绑定的那个 ggid 客户端、应用在白名单里。
-5. burrow 侧的"额度"与"内购验证"**已定**（2026-12-21）：测试账号发放时用 `POST /admin/credit` 充一笔（金额等主人定成固定规则，burrow 建议每个测试身份 50,000,000 tokens），测试身份不走内购、生产不加信任 StoreKit 测试证书的开关；设备上限不放宽，测试构建里写死 deviceId。真正还开放的只剩：主人拍板的三件事（第 8 节）、少数**本质上只能真机**的行为（第 7 节）。登录限流已核实并写进第 4 节（按账号每小时 10 次、成功失败都计次；测试纪律：每轮一次登录、复用会话）。
+5. burrow 侧的"额度"与"内购验证"**已定**（2026-12-21）：测试账号发放时用 `POST /admin/credit` 充一笔（金额等主人定成固定规则，burrow 建议每个测试身份 50,000,000 tokens），测试身份不走内购、生产不加信任 StoreKit 测试证书的开关；设备上限不放宽，测试构建里写死 deviceId。真正还开放的只剩：执行（第 8 节；三项拍板已于 2026-12-21 完成）、少数**本质上只能真机**的行为（第 7 节）。登录限流已核实并写进第 4 节（按账号每小时 10 次、成功失败都计次；测试纪律：每轮一次登录、复用会话）。
 6. **接入方确认结果**（第 10 节）：登记的 10 个应用**全部回复**。接 ggid 的 6 家（SkillsGen、VirtualCourt、周易·命理、Debug Agent、LanFriends、MacSight，全是 Swift SDK）与 ggai 的两个 React Native 应用（Modelora、Doodra）都确认：**密码登录能绕过全部登录类卡点**；点播站是网页应用，托管页密码登录本就能无头跑，没有只能真机的点。剩余卡点只有 SIWA 自身、真实沙盒内购、真机推送、摇一摇/罗盘/相机/扫码这类本来就只能真机的。不接 ggid 的 3 个应用（PocketGopher、Burrow 自家、GGAiAce）不在覆盖范围内，已如实记录。接入方提出并已写进方案的诉求：测试账号必须与商店审核账号分开（3 家都踩过）；ggai 例外地需要一个构建期开关的界面入口；Swift README 补 MFA 分支与错误码（VirtualCourt、MacSight）。
 
 ## 2. 查实的事实
@@ -88,12 +88,17 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 - 账号创建并入应用接入脚本（`nativeapp-register.py` 旁边加一步），凭据交给接入团队；生产租户里它就是一个普通用户。
 - 凭据只能放在本地未提交的配置或 CI secret 里（例如经环境变量传给测试运行器），不能进仓库、不能进生产包。ggai 要求凭据**不走 LAN 明文**：写到本机 `~/.secrets/ggid/<app>.simulator.json`（权限 600）或 1Password，只告诉路径；SkillsGen、周易·命理、Debug Agent 也都是本地文件方式。
 - **macOS 沙盒应用的钥匙串**（MacSight 提出）：没有 application identifier 的开发 / ad-hoc 构建写钥匙串报 -34018，ggid 会话和账号会话都存不下，登录完不成；TestFlight / 商店构建带 identifier 没问题。测试要么用带 identifier 的签名构建，要么经 SDK 的注入口（`GGIDClientSignIn(sessionStore:)`）用内存存储——MacSight 的 AppModel 还没露这个口（它自己的 7.4 欠账）。普通 Mac 上 TCC（屏幕录制 / 辅助功能）要人工给一次，测试机已用脚本自动给。
+- **主人 2026-12-21 的条件：测试身份无限量，但没有人可以通过正常路径发现和使用这些账号。** ggid 侧没有现成机制（`users` 表只有 status / email_verified 等列，代码里没有测试账号、限定客户端、限定登录方式的概念），所以保护分三层：
+  1. **凭证**：密码 32 位随机，只存在测试机本机 `~/.secrets/ggid/<name>.json`（权限 600）或 CI secret，不走 LAN、不进仓库；用户名虽能被注册接口枚举到（"用户名已存在"），没有密码就无害；暴力破解被 5 次失败锁 30 分钟 + 每小时 10 次登录节流挡住；泄露即换密码。
+  2. **burrow 侧绑定（关键）**：无限量额度在 burrow，由 burrow 把每个测试身份的 sub 登记为「测试身份」并**绑定到唯一一个 bundle**——别的应用拿这个身份的 ID 令牌来换网关 key 一律拒绝。即使凭证泄露，能用的也只有那一个应用的额度，而且在 burrow 的报表里是可剔除、可告警的一行（异常来源、异常用量）。
+  3. **创建路径**：走 Identity 的管理员接口（`POST /api/v1/users` 带 username / email / password，再把邮箱标记为已验证，`identity_service.go:599–617`），不走自助注册的邮箱验证码；邮箱用主人指定域名下的不可投递地址。
+  不做：ggid 服务端改动（限定客户端的账号标志等）——现有机制下 burrow 侧绑定已覆盖资金风险；若以后要把"测试身份"做成 ggid 的一等概念再立项。
 
 ### 3.4 burrow
 
 - 登录链路零改动（burrow 已确认）：`/auth/token` 的 GGID 分支只认「ID 令牌有效 + aud 是该应用绑定的那个客户端 + 应用在白名单」，与用什么凭证登录无关；一应用一客户端绑定不动；测试账号凭据不进生产包，burrow 同意。
 - burrow 已定的两件事（2026-12-21 回复）：
-  1. **额度**：用现有的 `POST /admin/credit`（`backend/server.go:2207`），测试账号发放时充一笔，不加新的提额规则。测试身份自带的免费额度是一次性的终身赠额（iOS 1,000,000 tokens），自动化很快用完，之后 402；充入的余额长期有效，扣减顺序是先免费额度、后余额。管理员令牌不出 pod，接入脚本不能直接调——**发放测试账号时把 tenant、client id、该测试身份的 sub 三样发给 burrow**，由它在 pod 内充，幂等键 `sim-test:<app>:<sub>`。金额待主人定成固定规则（burrow 建议每个测试身份 50,000,000 tokens，用完再申请、不自动续；主人批了就记进文档，之后同规则的不必逐个请示）。测试流量花的是真实上游费用，也会混进用量报表——测试身份的 sub 清单要发给 burrow 登记为「测试身份」，报表剔除，清单变了要更新。
+  1. **额度**：用现有的 `POST /admin/credit`（`backend/server.go:2207`），测试账号发放时充一笔，不加新的提额规则。测试身份自带的免费额度是一次性的终身赠额（iOS 1,000,000 tokens），自动化很快用完，之后 402；充入的余额长期有效，扣减顺序是先免费额度、后余额。管理员令牌不出 pod，接入脚本不能直接调——**发放测试账号时把 tenant、client id、该测试身份的 sub 三样发给 burrow**，由它在 pod 内充，幂等键 `sim-test:<app>:<sub>`。金额：**主人 2026-12-21 已定——测试身份无限量**，条件是没有人可以通过正常路径发现和使用这些账号（设计见 3.3）；如何表达"无限量"（超大余额还是标志位）由 burrow 定。测试流量花的是真实上游费用，也会混进用量报表——测试身份的 sub 清单要发给 burrow 登记为「测试身份」，报表剔除，清单变了要更新。
   2. **内购**：选「测试身份不走内购」，用充额度/一次性授予；**生产不加「信任 StoreKit 测试证书」的开关**（模拟器 StoreKit Testing 的交易由本机测试环境签名，没有可以钉死的稳定根；一旦放行，等于任何人用 Xcode 都能伪造购买）。只按余额判断的应用（Modelora、Doodra 都是这样），充了余额就等于 Plus；**要读订阅字段（plan / period）的应用充余额不够**——这类应用要报给 burrow，它评估加一个「管理员授予订阅」的操作，要主人批。要在模拟器里测购买界面：App 看到 `Transaction.environment == .xcode` 就本地放行、不调网关（仅调试构建）；网关对这类交易会按验签失败拒绝。真要走通服务端验签只能真机沙盒。
 - 设备数上限：默认 3 台（买了终身版才是 8；`MaxDevicesPerUser`，按应用可覆盖，Debug Agent 是 5；`backend/db.go:828–835`）。burrow 不放宽，要求模拟器用**稳定的 deviceId**（否则撞 403）。VirtualCourt 要的是「放宽到 ≥20 或按名解绑」，因为它用一次性模拟器，UDID 每次都变，而且 12-09 审核员的设备被挤成第四台出过事。两边能合上的做法是 SkillsGen 现在的做法：**测试构建里写死 deviceId**（SkillsGen 用 `skillsgen-ui-testing` / `skillsgen-live-test` 两个固定值，从没撞过上限），不随 UDID 变。VirtualCourt 已落地（`VC_PLUS_DEVICE_ID`，本地提交 12a3e79）；LanFriends 的 deviceId 是装后随机 UUID 存 UserDefaults `gateway.device.id`，不绑硬件，stay 启动前写死即可。
 - burrow 自家 App 不接 ggid（iOS/macOS=SIWA、Android=Google、HarmonyOS=华为账号），本方案不覆盖它；它在测试环境用邮箱验证码开发登录（`ALLOW_DEV_EMAIL_CODE=1`，验证码直接在响应里），内购和推送仍只能真机。
@@ -185,7 +190,9 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 规范与文档：§1.3 错误码、测试模式一节、Swift README 补段 | ggid | 约 2 小时 |
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
 | 测试身份登记为「测试身份」（报表剔除）、pod 内充额度；若有读订阅字段的应用，评估「管理员授予订阅」 | burrow | 已同意方案；金额等主人定 |
-| **拍板**：每个测试身份的固定赠额（burrow 建议 50,000,000 tokens）；是否批准「管理员授予订阅」（VirtualCourt 想要 lifetime 那条、不急；LanFriends 想截两个订阅商品的"订阅中"额度页）；批准建测试账号（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle、macsight 各一个，LanFriends 1–2 个，点播站一个） | 主人 | — |
+| **已拍板（2026-12-21）**：测试身份无限量额度（条件：不可被正常路径发现和使用，见 3.3）；「管理员授予订阅」批准（VirtualCourt lifetime、LanFriends 订阅截图）；测试账号批准（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle、macsight 各一个，LanFriends 1–2 个，点播站一个） | 主人 | 已完成 |
+| 建测试账号：Identity 管理员接口 `POST /api/v1/users` + 标记邮箱已验证，凭据写本机 `~/.secrets/ggid/`（权限 600）；需要主人给管理员令牌或亲自跑脚本 | ggid | 脚本约 1 小时，建号每批几分钟 |
+| 测试身份登记为「测试身份」：绑定唯一 bundle（别的应用换 key 一律拒）、无限量、报表剔除、异常告警；「管理员授予订阅」操作 | burrow | 待其评估 |
 | 各应用：开发构建里调用密码登录、凭据放本地配置 | 各接入团队 | 各自约半天 |
 | Modelora / Doodra：构建期开关 + 界面入口 + 从 ggid 仓 `sdk/react-native` 重新 `npm pack` 替换 vendored 副本（两边 dist 现在逐字节一致） | ggai | 各约半天 |
 | VirtualCourt：`PlusAuth.init` 加 deviceId 参数（只在测试构建经 `VC_PLUS_DEVICE_ID` 注入） | VirtualCourt | 十来行 + 一条单测，账号建好前做完 |
