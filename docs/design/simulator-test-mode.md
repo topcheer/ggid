@@ -248,9 +248,9 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | ggaidoodle.simulator | gcid_Q736Q6ZjD_OAk2x7NVOexw | dev.liop.gg.GGAIDoodle（区分大小写，burrow 核对网关绑定表后更正） | 18c10be9-d1cc-4ed6-b11e-b22463655911 |
 | macsight.simulator | gcid_XGqGPYphGY9Xr8-aaSxzcQ | gg.ai.deskora（不进 burrow 登记：Plus 是 Deskora 自己的账） | 7ba6ae84-e77b-45d6-8cfb-a4775a1c099e |
 | lanfriends.simulator | gcid_20ZoGNJbLz2Enf1OKMizow | dev.lanfriends.LanFriends | 72966a88-4038-4789-928e-6d3afe0a0900 |
-| vod.simulator（点播站） | gcid_Zzd4CP3roVL217k4UKBYzw | v.iot2.win（网关尚不认识：不在应用表，client 也不在签发方 audience 里——待确认它是否用 burrow，是则 burrow 下次发版加 audience 与绑定后再登记） | 8b4b9f90-0cd7-4099-bc3c-b230973cd4b9 |
+| vod.simulator（点播站） | gcid_Zzd4CP3roVL217k4UKBYzw | 不登记：点播站不用 burrow（代码与部署配置里没有任何网关调用），账号只用于 ggid 登录 | 8b4b9f90-0cd7-4099-bc3c-b230973cd4b9 |
 
-Debug Agent 不需要新账号（已有自己的）。清单已于 2026-12-21 发 burrow，它逐条对过网关的绑定表（issuerClients）：5 条一致，Doodra 的 bundle 大小写已更正，点播站在网关侧还是未知应用。登记表（无限量标志 + 绑定 + 报表剔除 + 日上限）上线时随迁移写入，清单是那个项目的种子数据；**在那之前这些账号就是普通用户**：终身免费额度 100 万 tokens、设备上限 3、没有无限量——各团队先别按「无限量」跑重度自动化。
+Debug Agent 不需要新账号（已有自己的）。清单已于 2026-12-21 发 burrow，它逐条对过网关的绑定表（issuerClients）：5 条一致，Doodra 的 bundle 大小写已更正，点播站经确认不用 burrow、不登记（不加 audience、不绑定）。登记表（无限量标志 + 绑定 + 报表剔除 + 日上限）上线时随迁移写入，清单是那个项目的种子数据；**在那之前这些账号就是普通用户**：终身免费额度 100 万 tokens、设备上限 3、没有无限量——各团队先别按「无限量」跑重度自动化。
 
 ### 11.2 进行中
 
