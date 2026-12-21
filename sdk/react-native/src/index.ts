@@ -37,6 +37,8 @@ export type {
   GGIDConfig,
   GGIDConsentRequest,
   GGIDEndpoints,
+  GGIDMFAChallenge,
+  GGIDPasswordCredentials,
   GGIDHttpRequest,
   GGIDHttpResponse,
   GGIDSocialConnector,
@@ -62,11 +64,12 @@ export {
   commonError,
   errorInfo,
   headerOf,
+  parseVerifyResponse,
   provisionError,
   retryAfterSeconds,
   absoluteUrl,
 } from './client';
-export type { APIErrorInfo, AuthorizeOutcome } from './client';
+export type { APIErrorInfo, AuthorizeOutcome, VerifyOutcome } from './client';
 
 export { resolveConfig, validateConfig, deriveRedirectScheme, schemeOf, parseUrl, scopeString, nonEmpty, normaliseCallback, isCallbackFor } from './config';
 export { generateVerifier, challengeFor, generateState, generateNonce, createAttempt, VERIFIER_PATTERN } from './pkce';

@@ -21,7 +21,7 @@ revokeToken(token, clientId, clientSecret) → void
 
 ### 1.3 客户端认证（原生 App 终端用户登录）
 
-面向终端用户的 SDK（目前为 Swift `GGIDClient`，其余语言待实现）必须实现以下接口。
+面向终端用户的 SDK（目前为 Swift `GGIDClient` 与 React Native `@ggid/react-native`，其余语言待实现）必须实现以下接口。
 与 1.2 的区别：这里是以用户身份登录并管理会话，而不是替客户端交换令牌。
 
 ```
@@ -66,6 +66,17 @@ WebAuthenticationSession.start(url, callbackURLScheme) async throws → URL   //
 `authTicketRejected`、`alreadyExists`、`weakPassword`、`registrationDisabled`、`emailDomainNotAllowed`、
 `passwordGrant`（客户端未开通该授权）、`clientRejected`、`sessionExpired`、`invalidState`、`network`、`storage`、
 `invalidResponse`、`serverError(status, requestID)`、`socialSignInUnavailable`、`socialSignInCancelled`、`socialSignInFailed(code, description)`。
+
+`signIn` / `verifyMFA` 的**稳定错误码**（各 SDK 的 `code` 字符串一致，Swift 为对应的类型化 case；"自动化处理"一列是模拟器测试与无人值守登录必须实现的分支）：
+
+| 稳定码 | 服务端答案 | Swift | React Native | 自动化处理 |
+|---|---|---|---|---|
+| `mfa_required` | `403` "MFA required"（密码已正确） | `.mfaRequired(MFAChallenge)` → `verifyMFA(_:code:)`；code 被拒为 `invalidMFACode` | `code: 'mfa_required'`，`mfaChallenge` → `verifyMFA(challenge, code)`；code 被拒再次返回同一码（401） | 收到即向账号要 code，再调 `verifyMFA`（同一 challenge 可重试） |
+| `consent_required` | `200 {status: "consent_required", consent_url}` | `.consentRequired(ConsentRequest)` → `approveConsent` | `code: 'consent_required'`，`consent` → `approveConsent(consent)`；`automaticallyApproveConsent: true` 时 SDK 自动跟进 | 账号在该 client 的首次授权且请求了 `offline_access` 时出现一次：`approveConsent` 一次，服务端记住 |
+| `password_change_required` | `200 {must_change_password: true, user_id}` | `.passwordChangeRequired(userID)` | `code: 'password_change_required'`，`userId` | 转到改密流程，不建立会话 |
+| `auth_ticket_rejected` | authorize 未认票据（回到登录页 / 302 无 code），或 code 在 token 端被拒 | `.ticketRejected` → `GGIDError.authTicketRejected` | `code: 'auth_ticket_rejected'` | 票据过期或被拒：重新 `verify`，不要重试 authorize |
+| `email_not_verified` | `403 {error: "email verification required", code: "email_verification_required"}` | 现为 `invalidRequest(description:)` | `code: 'email_not_verified'` | 邮箱未验证，不能登录 |
+| `invalid_credentials` | `401 {error: "invalid credentials", remaining_attempts}` | `GGIDError.invalidCredentials(remainingAttempts:)` | `code: 'invalid_credentials'`，`remainingAttempts` | 密码错误；锁定后为 `account_locked`（`423 {retry_after}`） |
 
 会话存储必须是可替换的（协议注入），默认 Keychain；同一设备上多个客户端 / 租户的会话互相隔离。
 

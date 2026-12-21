@@ -4,7 +4,7 @@
  * the account-choice codes below are the auth service's own `error_code` strings.
  */
 
-import type { GGIDAccountChoice, GGIDConsentRequest } from './types';
+import type { GGIDAccountChoice, GGIDConsentRequest, GGIDMFAChallenge } from './types';
 
 export type GGIDErrorCode =
   | 'invalid_configuration'
@@ -38,8 +38,11 @@ export type GGIDErrorCode =
   | 'account_locked'
   | 'email_taken'
   | 'email_not_verified'
-  // The bind needs the account's MFA code: `error.accountChoice` is the choice to settle again.
-  | 'mfa_required';
+  // The bind needs the account's MFA code: `error.accountChoice` is the choice to settle again;
+  // a password sign-in that needs one carries `mfaChallenge` for `verifyMFA`.
+  | 'mfa_required'
+  // A password sign-in whose password must be changed first (`must_change_password`): `userId` names the account.
+  | 'password_change_required';
 
 export interface GGIDErrorDetails {
   status?: number;
@@ -51,6 +54,12 @@ export interface GGIDErrorDetails {
   accountChoice?: GGIDAccountChoice;
   /** The consent behind `consent_required` (same object as `cause`). */
   consent?: GGIDConsentRequest;
+  /** The MFA challenge behind a password sign-in's `mfa_required` (same object as `cause`): `verifyMFA(challenge, code)` continues it. */
+  mfaChallenge?: GGIDMFAChallenge;
+  /** The account a `password_change_required` error is about. */
+  userId?: string;
+  /** Sign-in attempts left before the account locks, when the server named it (`invalid_credentials`). */
+  remainingAttempts?: number;
 }
 
 export class GGIDError extends Error {
@@ -63,6 +72,12 @@ export class GGIDError extends Error {
   readonly accountChoice?: GGIDAccountChoice;
   /** The consent a `consent_required` error asks the app to settle (`approveConsent`). */
   readonly consent?: GGIDConsentRequest;
+  /** The MFA challenge a password sign-in's `mfa_required` error carries (`verifyMFA`). */
+  readonly mfaChallenge?: GGIDMFAChallenge;
+  /** The account a `password_change_required` error is about. */
+  readonly userId?: string;
+  /** Sign-in attempts left before the account locks, when the server named it (`invalid_credentials`). */
+  readonly remainingAttempts?: number;
 
   constructor(code: GGIDErrorCode, message?: string, details: GGIDErrorDetails = {}) {
     super(message ?? defaultMessage(code));
@@ -74,6 +89,9 @@ export class GGIDError extends Error {
     this.cause = details.cause;
     this.accountChoice = details.accountChoice;
     this.consent = details.consent;
+    this.mfaChallenge = details.mfaChallenge;
+    this.userId = details.userId;
+    this.remainingAttempts = details.remainingAttempts;
     Object.setPrototypeOf(this, GGIDError.prototype);
   }
 
@@ -157,6 +175,8 @@ function defaultMessage(code: GGIDErrorCode): string {
       return 'This account has not verified its email address yet.';
     case 'mfa_required':
       return 'Enter the account\'s MFA code to continue.';
+    case 'password_change_required':
+      return 'Your password must be changed before you can sign in.';
     default:
       return 'Sign-in failed.';
   }
