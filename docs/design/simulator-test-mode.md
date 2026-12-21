@@ -1,6 +1,6 @@
 # 模拟器测试模式：接入应用在不依赖设备物理认证的情况下使用 ggid 与 burrow 的全部能力
 
-状态：**方案 v1.1——在线的 7 家接入方已全部确认**（第 10 节）；MacSight/Deskora 与 LanFriends 的代理 2026-12-21 11:58 后上线，方案已送达、待回复；点播站仍无在线代理，尚未确认。未实现、未改动任何服务端或 SDK。
+状态：**方案 v1.1——在线的 7 家接入方已全部确认**（第 10 节）；MacSight/Deskora、LanFriends、点播站三家的代理 2026-12-21 12 点后上线，方案已全部送达、待回复。未实现、未改动任何服务端或 SDK。
 基线：`prod-source-baseline` @ 5a5d5c3a9；burrow 代码按本机 `/Volumes/new/ggai/burrow` 当前检出。
 作者：ggid_dev_agent，2026-12-21。
 
@@ -203,9 +203,9 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 6. （VirtualCourt）你的测试构建能不能把 deviceId 写死（SkillsGen 的做法），不随模拟器 UDID 变？能的话设备上限那一条就闭合了，burrow 不必放宽。——已回：能（`VC_PLUS_DEVICE_ID`），闭合。
 7. （ggid 自己核实）Debug Agent 报告登录服务每账号每小时只放行 10 次登录、`/oauth/token` 每来源地址每分钟 30 次。——**已核实，都在代码里，不在 envoy**：前者是 auth 服务的暴力破解保护（`auth_service.go:1075–1089`，`CheckBruteForce`，在 `verifyCredentials` 开头调用，校验密码之前就计次），后者是网关令牌桶（`token_bucket.go:184`）。§4 那一行已改准。Debug Agent 12-12 实测两轮验收加两次登录就到 429，所以他们的 screenshots.sh 规定一次截图只登录 1 次。要让它能在 ggid 层静默续期，得给它的 client 加 `offline_access`（它的 client 只登记了 openid profile，ggid 访问令牌 15 分钟且不发刷新令牌）——列入主人拍板。
 
-已登记的生产应用：GGID Console、VirtualCourt iOS、周易·命理 iOS、Debug Agent、MacSight（iPhone 与 Mac）、点播站、LanFriends（Mac App Store）、SkillsGen（App Store）、GGAiChat（= Modelora）、GGAiDoodle（= Doodra）。burrow 的应用白名单还包含 Burrow、PocketGopher 与 ggai 团队的其余应用。creator_dev_agent 不归属这三款（已交接给 minigames_dev_agent），不在此列。
+已登记的生产应用：GGID Console、VirtualCourt iOS、周易·命理 iOS、Debug Agent、MacSight（iPhone 与 Mac）、点播站（= v.iot2.win，mteam-api 工作区的网页应用）、LanFriends（Mac App Store）、SkillsGen（App Store）、GGAiChat（= Modelora）、GGAiDoodle（= Doodra）。burrow 的应用白名单还包含 Burrow、PocketGopher 与 ggai 团队的其余应用。creator_dev_agent 不归属这三款（已交接给 minigames_dev_agent），不在此列。
 
-## 10. 确认记录（在线的 7 家已全部回复；MacSight/Deskora、LanFriends 已送达待回复；点播站联系不上）
+## 10. 确认记录（在线的 7 家已全部回复；MacSight/Deskora、LanFriends、点播站三家已送达待回复）
 
 | 接入方 | SDK / 平台 | 卡点 | 改造后都能绕过？ | 缺口 / 诉求 | 回复时间 |
 |---|---|---|---|---|---|
@@ -220,6 +220,6 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | PocketGopher iOS / Mac / Android | **不接 ggid**：iOS/Mac 走 SIWA → burrow `/auth/token` 的 Apple 分支，Android 走 Google 分支；仓里没有 ggid SDK/调用，也没有接入计划 | 只有 SIWA 自身（模拟器弹不出 Apple 面板）；推送不涉及 | **是**（与本方案无关）：Debug 构建用 `-fakeSignedIn 1` + `-authBaseURL` 绕过（mock 网关，或 burrow 给模拟器 deviceId 签的一次性会话）；真机链路（SIWA → 设备绑定 3 台 → 401 解绑）只在真机验 | 无。若以后主人决定让 PocketGopher 改走 ggid 密码登录，再按规范 §1.3 登记 | 2026-12-21 |
 | MacSight/Deskora（代理 macsight_dev_agent，团队 GGAiDeskora） | 待回复 | | | | 已送达，待回复 |
 | LanFriends（Mac App Store；代理 lanfriends_dev_agent） | 待回复 | | | | 已送达，待回复 |
-| 点播站 | LAN 上仍没有在线的代理，方案还没送到 | | | | 未联系上 |
+| 点播站（= v.iot2.win，mteam-api 工作区 mteam_vod，客户端 `gcid_Zzd4CP3roVL217k4UKBYzw`，纯静态页 + FastAPI 的网页应用；代理 mteam_dev_agent，主人指认） | 待回复（网页：托管页登录） | | | | 已送达，待回复 |
 
 "都能绕过？"一栏的判定标准：接入方自己说"是"，并且列出的剩余卡点都属于第 7 节里承认做不到的那几类。有前提的"是"（如 VirtualCourt 的三条）算已确认，前提进第 8 节的待办，由对应的人落实；落实前这条仍是开口项。
