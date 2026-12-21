@@ -72,7 +72,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 
 | SDK | 改动 | 复用 |
 |---|---|---|
-| Swift / SwiftUI | **无代码改动**。补一段文档："模拟器与自动化测试用 `signIn(username:password:)`" | 已有 `AuthorizationCodeFlow`、`approveConsent`、`verifyMFA` |
+| Swift / SwiftUI | **无代码改动**。补文档：模拟器与自动化测试用 `signIn(username:password:)`；写清 verify → 票据 → authorize → 换令牌路径上的 **MFA 分支**（`mfaCode`）与错误码（`mfa_required`、`consent_required`、`password_change_required`、`auth_ticket_rejected`）（VirtualCourt 要求） | 已有 `AuthorizationCodeFlow`、`approveConsent`、`verifyMFA` |
 | React Native | **加 `signInWithPassword({username, password}, mfaCode?)`**：verify → `followAuthorizeAsApi(url + auth_ticket)` → `exchangeCode`；MFA 时抛 `mfa_required` 并提供 `verifyMFA(challenge, code)`；授权决定沿用 `automaticallyApproveConsent` / `approveConsent` | `client.ts:1042 followAuthorizeAsApi`、`:1061 exchangeCode`、`:213 parseAuthorizeResponse`、`pkce.ts`、钥匙串存储、刷新 |
 | 服务端型 SDK（go/node/java/csharp/…） | 不改（它们不是终端用户登录） | — |
 | 以后的 Android（Java/Kotlin）、Windows（C#）终端用户 SDK | 实现规范 §1.3 时**必须把密码登录作为第一条路径**（Android 上本来就没有 SIWA；Windows 没有"系统级 Apple 登录"） | 规范 §1.3 |
@@ -82,15 +82,18 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 ### 3.3 测试账号
 
 - 每个接入应用一个**模拟器测试账号**：用户名形如 `<app>.simulator`，有密码、邮箱已验证、**不登记任何 passkey、短信或邮箱二次验证**（需要 MFA 的测试用 TOTP，密钥由测试持有），首次登录的授权决定由 SDK 自动同意或测试里调一次 `approveConsent`。
+- **必须与商店审核用的演示账号分开**（SkillsGen、VirtualCourt 都提出）：同一个账号既给审核员看又给自动化跑，会互相污染——自动化消耗它的额度、占它的设备名额、改它的状态（审核员看得到），密码连续错 5 次的锁定会同时打断审核演示和自动化。
+- 界面上**不加**任何开发用的登录入口（两家都明确不要：商店对隐藏/演示功能敏感，现有的正式密码表单就是测试用的入口）。
 - 账号创建并入应用接入脚本（`nativeapp-register.py` 旁边加一步），凭据交给接入团队；生产租户里它就是一个普通用户。
-- 凭据只能放在本地未提交的配置或 CI secret 里，不能进仓库、不能进生产包。
+- 凭据只能放在本地未提交的配置或 CI secret 里（例如经环境变量传给测试运行器），不能进仓库、不能进生产包。
 
 ### 3.4 burrow
 
 - 登录链路零改动。
 - 需要 burrow 侧决定两件事：
   1. **额度**：自动化会消耗测试身份的每日免费额度——给测试身份一个测试额度池或提额规则。burrow 已有 `POST /admin/credit`（`backend/server.go:2207`）可以给身份充额度，可以作为测试账号发放时的一步。
-  2. **内购**：模拟器的 StoreKit Testing 交易验不过苹果的根证书钉死（`backend/applejws.go:15–80,321–333`）。两条路：让 burrow 在一个开关下信任 StoreKit 测试证书并放行 Sandbox；或者不给测试身份走内购，改用上面那条充额度/一次性授予 Plus（授一次，之后全自动）。
+  2. **内购**：模拟器的 StoreKit Testing 交易验不过苹果的根证书钉死（`backend/applejws.go:15–80,321–333`）。两条路：让 burrow 在一个开关下信任 StoreKit 测试证书并放行 Sandbox；或者不给测试身份走内购，改用上面那条充额度/一次性授予 Plus（授一次，之后全自动）。**staging 上也要能做**（VirtualCourt 的 `--lifetime` 测试打的是 staging 网关）。
+  3. **设备数上限**（VirtualCourt 提出）：burrow 按应用对每个身份限制设备数——默认 3 台（`MaxDevicesPerUser`），可按应用覆盖（Debug Agent 是 5 台；`backend/db.go:828–835`、`policy.MaxDevices`）。一次性模拟器每登录一次占一行，跑完不解绑就会把真机用户挤出去（12-09 审核员的设备被挤成第四台）。三条路：测试跑完解绑（他们现在这么做，DeviceSlotCleanupTests）；给测试身份一个单独的上限（例如 ≥20）；或提供按名字解绑的接口。这是 burrow 侧的一个决定。
 
 ## 4. "所有需要物理认证的点"的绕过矩阵
 
@@ -131,6 +134,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | burrow `/auth/token`（Apple、Google、GGID、邮箱码四个分支） | burrow | GGID 分支：GGID 的 ID 令牌 + 认识的 bundle | 密码登录即绕过 | 走 GGID 分支；其余分支用不到 |
 | burrow 的一应用一客户端绑定、应用白名单 | burrow | 配置 | 密码登录即绕过 | 沿用应用现有客户端与 bundle，不改 |
 | burrow 的设备绑定、会话令牌 | burrow | 客户端自选的 deviceId 字符串 | 密码登录即绕过 | 任意稳定字符串 |
+| burrow 的每账号设备数上限（默认 3 台，按应用可覆盖） | burrow | 不超过上限的设备行 | 测试准备后绕过 | 跑完解绑；或给测试身份放宽上限 / 提供按名解绑（burrow 决定） |
 | burrow 的每日免费额度 | burrow | 按（身份，平台）记账 | 密码登录即绕过 | 模拟器更换设备不影响额度；大流量见 3.4 |
 | burrow 的账号删除 | burrow | 会话令牌 | 密码登录即绕过 | — |
 | burrow 的推送令牌登记 | burrow | 真实 APNs/FCM 令牌才会真的推送 | 测试准备后绕过 | 登记接口接受任意字符串；收不到真实推送 |
@@ -175,7 +179,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | React Native SDK：`signInWithPassword` + MFA + 测试 + README | ggid（我） | 约 1 天 |
 | 规范与文档：§1.3 错误码、测试模式一节、Swift README 补段 | ggid | 约 2 小时 |
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
-| 测试额度、内购验证的两项决定 | burrow | 待其评估 |
+| 测试额度、内购验证、测试账号的设备上限、staging 上充额度 | burrow | 待其评估 |
 | 各应用：开发构建里调用密码登录、凭据放本地配置 | 各接入团队 | 各自约半天 |
 | Android / Windows 终端用户 SDK | 以后立项 | 另估 |
 
@@ -188,8 +192,17 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 
 已登记的生产应用：GGID Console、VirtualCourt iOS、周易·命理 iOS、Debug Agent、MacSight（iPhone 与 Mac）、点播站、LanFriends（Mac App Store）、SkillsGen（App Store）、GGAiChat、GGAiDoodle。burrow 的应用白名单还包含 Burrow、PocketGopher 与 ggai 团队的其余应用。
 
-## 10. 确认记录（待填）
+## 10. 确认记录（进行中：7 家已问，已回 2 家）
 
 | 接入方 | SDK / 平台 | 卡点 | 改造后都能绕过？ | 缺口 / 诉求 | 回复时间 |
 |---|---|---|---|---|---|
-| （待填） | | | | | |
+| VirtualCourt iOS / macOS | Swift `GGIDClient`（经 PlusKit 封装），一个客户端两个平台；用户名密码（含 mfaCode）、注册、SIWA；passkey 与邮箱验证码没在 app 里实现 | SIWA；沙盒内购（StoreKit Testing 验不过，现在要主人手工登录沙盒 Apple ID，模拟器一删就丢）；设备行数（每台新模拟器占一行，跑完必须解绑，12-09 挤过审核员）；沙盒购买表单上的一次点击 | **是**，前提：(i) 测试账号有密码、邮箱预验证、不登记 passkey/2FA；(ii) 内购那步用 `/admin/credit` 或一次性授予 Plus 替代，staging 和生产都要能做；(iii) 测试账号的设备上限放宽（≥20）或有按名字解绑的接口。仍只真机：SIWA 自身、真实沙盒内购、真机推送——接受 | 要一个 VirtualCourt 测试账号（iOS/macOS 共用，不用审核员的 demo 账号）；只要可编程登录；Swift README 写清 MFA 分支与错误码 | 2026-12-21 |
+| SkillsGen（App Store） | Swift `GGIDClient`（vendored），iOS 17+/macOS 14+；SIWA + 用户名密码 + Apple 令牌兜底 | 无：自动化（UI 测试、审核截图三套）今天已全走密码表单 `client.signIn(username:password:)`；SIWA 从不自动化 | **是**，已是现状；Swift 侧零改动。仍只真机：SIWA 自身、真实沙盒内购（购买→加额度的闭环没在模拟器测过）、推送（不用） | 要一个独立的 `skillsgen.simulator` 账号——现在 `skillsgen.test` 同时是商店审核演示账号和自动化账号，额度、状态、锁定互相污染。界面不要开发用登录入口（商店对隐藏/演示功能敏感）；只要可编程登录 | 2026-12-21 |
+| ggai | 待回复 | | | | 待回复 |
+| burrow | 待回复 | | | | 待回复 |
+| 周易·命理 | 待回复 | | | | 待回复 |
+| Debug Agent | 待回复 | | | | 待回复 |
+| PocketGopher | 待回复 | | | | 待回复 |
+| MacSight/Deskora、LanFriends、点播站 | LAN 上没有在线的代理，方案还没送到 | | | | 未联系上 |
+
+"都能绕过？"一栏的判定标准：接入方自己说"是"，并且列出的剩余卡点都属于第 7 节里承认做不到的那几类。有前提的"是"（如 VirtualCourt 的三条）算已确认，前提进第 8 节的待办，由对应的人落实；落实前这条仍是开口项。
