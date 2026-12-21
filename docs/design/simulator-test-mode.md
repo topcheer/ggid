@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | `swift`（GGIDClient，iOS 15+/macOS 13+） | 原生终端用户 SDK | **已实现**：`signIn(username:password:)` `GGIDClient.swift:120`；`verifyMFA` `:146`；`approveConsent` `AuthorizationCodeFlow.swift:199` | Apple 原生面板 `AppleNativeSignIn.swift:86`（有 Web 回退）；连接器登录走 `ASWebAuthenticationSession` `SocialSignIn.swift:162`（人工） | 模拟器里今天就能用密码登录 |
 | `swift-ui`（GGIDClientUI） | SwiftUI 薄层 | 经 `GGIDAuthFlow.swift:112` 调 `client.signIn` | 同上 | 同上 |
-| `react-native`（@ggid/react-native 0.1.0） | 终端用户 SDK | **未实现**：没有 `/api/v1/auth/verify` 调用；密码只用于删除账号的持有证明 `client.ts:837` | Apple 原生 `appleAuthSession.ts:84`（模拟器不可用，`signInWithApple` 会回退到浏览器流程 `client.ts:558`）；托管登录走应用内浏览器 `webAuthSession.ts:121`（人工） | **缺口**：需加 `signInWithPassword` |
+| `react-native`（@ggid/react-native 0.1.0） | 终端用户 SDK | **已补上（2026-12-21，PR #1061 → `prod-source-baseline` d0604998b）**：`signInWithPassword({username,password}, mfaCode?)` + `verifyMFA(challenge, code)`，verify → 票据 → authorize（遵守 `authorizeRedirect`）→ token，类型化错误码；此前密码只用于删除账号的持有证明 | Apple 原生 `appleAuthSession.ts:84`（模拟器不可用，`signInWithApple` 会回退到浏览器流程 `client.ts:558`）；托管登录走应用内浏览器 `webAuthSession.ts:121`（人工） | **缺口**：需加 `signInWithPassword` |
 | `go`/`node`/`csharp`/`dart`/`java`/`python`/`ruby`/`php`/`rust`/`react` | 服务端型 SDK | 未实现（规范写"其余语言待实现"） | 无 | 它们的 `login()` 走密码授权 `grant_type=password`（如 `sdk/go/client.go:297`、`sdk/java/.../GGIDClient.java:58`），要求客户端开启 `password` |
 | `ggid-cli` | 命令行 | 动态注册 + 浏览器 | 人工 | 不涉及 |
 
@@ -186,7 +186,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 
 | 事项 | 谁 | 估算 |
 |---|---|---|
-| React Native SDK：`signInWithPassword` + MFA + 测试 + README | ggid（我） | 约 1 天 |
+| React Native SDK：`signInWithPassword` + MFA + 测试 + README | ggid（我） | **已完成**：PR #1061 合入 `prod-source-baseline`（d0604998b），15 套件 / 197 测试，两个 ggai 测试账号用它对生产实登过；npm 发版由主人定 |
 | 规范与文档：§1.3 错误码、测试模式一节、Swift README 补段 | ggid | 约 2 小时 |
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
 | 测试身份登记为「测试身份」（报表剔除）、pod 内充额度；若有读订阅字段的应用，评估「管理员授予订阅」 | burrow | 已同意方案；金额等主人定 |
@@ -254,5 +254,6 @@ Debug Agent 不需要新账号（已有自己的）。清单已于 2026-12-21 �
 
 ### 11.2 进行中
 
-- React Native SDK `signInWithPassword` / `verifyMFA`、RN README、Swift README 的 MFA 分支与错误码、规范 §1.3 错误码：实现中（分支 r268-rn-signin），测试通过后合并 main；发版由主人定。
+- React Native SDK `signInWithPassword` / `verifyMFA`、RN README、Swift README 的 MFA 分支与错误码、规范 §1.3 错误码：**已合并（2026-12-21）**——PR #1061 → `prod-source-baseline`（d0604998b）。验证：类型检查干净；15 套件 / 197 测试（新增 21）；构建通过；编译后的 SDK 在 Node 里以 `authorizeRedirect: 'api'` 对生产实登 `ggaichat.simulator`、`ggaidoodle.simulator`（各自客户端），拿到三种令牌、密码不进存储与会话、登出吊销并清空。npm 发版由主人定。
+- 仓库事实：`main` 落后 `prod-source-baseline` 77 个提交（PR #1017 待主人定），近期所有 PR 都合在基线上，SDK 的 PR 也一样。
 - burrow：test_identities（绑定 bundle、标志位无限量、日上限 2 亿 tokens、报表剔除、告警）+ `POST /admin/entitlement`（VirtualCourt lifetime、LanFriends 两个订阅商品），排在其审核规则项目之后，一个 PR 上 burrow-test，prod 由主人定。
