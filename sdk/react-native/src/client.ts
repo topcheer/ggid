@@ -5,7 +5,8 @@
  * sign-out with revocation and account deletion.
  *
  * Request shapes mirror, one to one:
- *   - `AuthorizationCodeFlow.swift`  (authorize URL, token exchange, nonce check, carry-over)
+ *   - `AuthorizationCodeFlow.swift`  (authorize URL, token exchange, nonce check, carry-over;
+ *     verify -> auth_ticket -> authorize: `signInWithPassword`)
  *   - `SocialSignIn.swift`           (social start URL, callback parsing, connectors)
  *   - `AppleNativeSignIn.swift`      (POST /api/v1/auth/social/apple/native, account choice, consent)
  *   - `SessionManagement.swift`      (60 s skew, single-flight refresh, sign-out order, revoke)
@@ -37,6 +38,8 @@ import {
   GGIDConsentRequest,
   GGIDHttpRequest,
   GGIDHttpResponse,
+  GGIDMFAChallenge,
+  GGIDPasswordCredentials,
   GGIDSocialConnector,
   GGIDSignOutReport,
   GGIDTokenResponse,
@@ -299,12 +302,105 @@ export function withResponseModeJson(url: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Verify-endpoint outcome (AuthorizationCodeFlow.parseVerify)
+// ---------------------------------------------------------------------------
+
+/** What `POST /api/v1/auth/verify` decided: a ticket to authorize with, or a sign-in that is not finished yet. */
+export type VerifyOutcome =
+  | { kind: 'ticket'; ticket: string }
+  | {
+      kind: 'mfa_required';
+      /** The service's sentence (`MFA required`, `invalid MFA code`). */
+      message: string;
+      status: number;
+      requestId?: string;
+      /** `true` when the service asks for a second factor to be enrolled now. */
+      enrollmentRequired: boolean;
+      /** The methods the service named; `['totp']` where it named none, as the Swift SDK reads it. */
+      methods: string[];
+    }
+  | { kind: 'password_change_required'; userId: string };
+
+/**
+ * Read the verify endpoint's answer (`AuthorizationCodeFlow.parseVerify`). Outcomes: HTTP 200
+ * with `auth_ticket`, 200 with `must_change_password`, and a 403 that says MFA is needed (the
+ * password was right). Everything else is thrown as a `GGIDError`, named by the service's
+ * stable code where it has one and by the status otherwise: `invalid_credentials` (401, with
+ * `remainingAttempts`), `account_locked` (423, with `retryAfterSeconds`), `email_not_verified`
+ * (403 `email_verification_required`), `rate_limited` / `server_error` (`commonError`),
+ * `invalid_request` for the rest. A code that was refused (401 after `mfa_code` was sent) is
+ * `mfa_required` again, so the app asks for the code once more (`verifyMFA`).
+ */
+export function parseVerifyResponse(response: GGIDHttpResponse, context: { mfaCodeSupplied: boolean }): VerifyOutcome {
+  const json = parseJsonObject(response.body);
+  const info = errorInfo(response.body);
+  const requestId = info.requestId ?? (typeof json?.request_id === 'string' ? json.request_id : undefined);
+  // The stable code: `error_code` where the service writes it, or a top-level `code` beside a sentence-shaped `error`.
+  const stableCode = info.errorCode ?? (typeof json?.code === 'string' ? json.code : undefined);
+  const sentence = typeof json?.error === 'string' && json.error ? json.error : '';
+  const text = info.text || sentence || `HTTP ${response.status}`;
+  const mentionsMfa = json?.mfa_required === true || stableCode === 'mfa_required' || /mfa/i.test(text);
+  const details = { status: response.status, requestId, retryAfterSeconds: retryAfterSeconds(response.headers) };
+  const mfaRequired = (): VerifyOutcome => {
+    const named = json?.methods;
+    const methods = Array.isArray(named) ? named.filter((method): method is string => typeof method === 'string') : [];
+    return {
+      kind: 'mfa_required',
+      message: text,
+      status: response.status,
+      requestId,
+      enrollmentRequired: json?.enrollment_required === true,
+      methods: methods.length > 0 ? methods : ['totp'],
+    };
+  };
+
+  if (response.status === 200) {
+    if (json?.must_change_password === true) {
+      return { kind: 'password_change_required', userId: typeof json.user_id === 'string' ? json.user_id : '' };
+    }
+    const ticket = nonEmpty(typeof json?.auth_ticket === 'string' ? json.auth_ticket : undefined);
+    if (ticket) return { kind: 'ticket', ticket };
+    // 200 without a ticket: the service could not mint one. The sign-in cannot continue.
+    throw new GGIDError('server_error', 'The verify endpoint answered HTTP 200 without an auth ticket.', { status: 200, requestId });
+  }
+  if (stableCode === 'email_not_verified' || stableCode === 'email_verification_required') {
+    throw new GGIDError('email_not_verified', text, details);
+  }
+  switch (response.status) {
+    case 401:
+      // A code was sent and refused, or the service says so: the password was right, ask again.
+      if (context.mfaCodeSupplied || mentionsMfa) return mfaRequired();
+      throw new GGIDError('invalid_credentials', text, { ...details, remainingAttempts: finiteNumber(json?.remaining_attempts) });
+    case 403:
+      if (mentionsMfa) return mfaRequired();
+      break;
+    case 423:
+      throw new GGIDError('account_locked', text, { ...details, retryAfterSeconds: details.retryAfterSeconds ?? finiteNumber(json?.retry_after) });
+    default:
+      break;
+  }
+  const common = commonError(response);
+  if (common) throw common;
+  throw new GGIDError('invalid_request', text, details);
+}
+
+// ---------------------------------------------------------------------------
 // Sign-in outcomes that are not a session
 // ---------------------------------------------------------------------------
 
 const APPLE_NATIVE_UNAVAILABLE = Symbol('appleNativeUnavailable');
 class AppleNativeUnavailable extends Error {
   readonly kind = APPLE_NATIVE_UNAVAILABLE;
+}
+
+/**
+ * The credentials of a password sign-in that answered `mfa_required`, kept in memory -
+ * on this instance only - for `verifyMFA(challenge, code)`: never stored, never on an error.
+ */
+interface PendingPasswordSignIn {
+  username: string;
+  password: string;
+  attempt: SignInAttempt;
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +418,8 @@ export class GGIDClient {
   private readonly flight = new SingleFlight();
   /** The attempt the last `signIn*` opened; `completeSignIn(url)` without an attempt uses it. */
   private pendingAttempt: SignInAttempt | null = null;
+  /** The password of a `signInWithPassword` that answered `mfa_required`, for `verifyMFA` alone (`PendingPasswordSignIn`). */
+  private pendingPassword: PendingPasswordSignIn | null = null;
 
   constructor(config: GGIDConfig, deps: GGIDClientDeps = {}) {
     this.config = resolveConfig(config);
@@ -575,6 +673,70 @@ export class GGIDClient {
   }
 
   /**
+   * Sign in with a username (or e-mail address) and a password, without a browser - the
+   * hosted login page's own form, as the Swift SDK's `signIn(username:password:)`:
+   * `POST /api/v1/auth/verify` answers a one-time `auth_ticket` (60 s), the authorize
+   * endpoint is asked with it - `authorizeRedirect: 'api'` as an API client, `'browser'` in
+   * the browser session, exactly as the Apple flow's redirect - and the code is exchanged
+   * and stored like every other sign-in. Consent is handled as everywhere else: followed
+   * with `automaticallyApproveConsent`, otherwise thrown as `consent_required` with the
+   * request on the error (`approveConsent`).
+   *
+   * Not a session: `mfa_required` (the account needs a code - `error.mfaChallenge`, then
+   * `verifyMFA(challenge, code)`; a refused code comes back the same way, so ask again),
+   * `password_change_required` (`error.userId`), `auth_ticket_rejected` (the authorize
+   * endpoint did not honour the ticket: sign in again), `email_not_verified`,
+   * `invalid_credentials` (`error.remainingAttempts`), `account_locked`, `rate_limited`.
+   * The password lives in memory for `verifyMFA` alone and is never stored.
+   */
+  async signInWithPassword(credentials: GGIDPasswordCredentials, mfaCode?: string): Promise<GGIDSession> {
+    const username = nonEmpty(credentials?.username);
+    // The password is sent as typed - not trimmed.
+    const password = credentials?.password;
+    if (!username || typeof password !== 'string' || password.length === 0) {
+      throw new GGIDError('invalid_request', 'signInWithPassword needs a username (or e-mail address) and a password.');
+    }
+    const code = nonEmpty(mfaCode);
+    const attempt = createAttempt(this.crypto, this.config.redirectUri);
+    this.pendingAttempt = attempt;
+    try {
+      const outcome = await this.verifyPassword(username, password, code);
+      if (outcome.kind === 'mfa_required') {
+        // The password stays on this instance for verifyMFA(challenge, code) - never in the store, never on the error.
+        const challenge: GGIDMFAChallenge = { username, enrollmentRequired: outcome.enrollmentRequired, methods: outcome.methods, attempt };
+        this.pendingPassword = { username, password, attempt };
+        throw new GGIDError('mfa_required', outcome.message, { status: outcome.status, requestId: outcome.requestId, cause: challenge, mfaChallenge: challenge });
+      }
+      // Any other outcome ends the pending password: the next try starts with signInWithPassword again.
+      this.pendingPassword = null;
+      if (outcome.kind === 'password_change_required') {
+        throw new GGIDError('password_change_required', undefined, { status: 200, userId: outcome.userId });
+      }
+      return await this.followAuthorizeRedirect(this.authorizeUrl(attempt, { auth_ticket: outcome.ticket }), attempt);
+    } finally {
+      if (this.pendingAttempt === attempt) this.pendingAttempt = null;
+    }
+  }
+
+  /**
+   * Complete a password sign-in that answered `mfa_required` (`verifyMFA(_:code:)`): the
+   * sign-in runs again with the credentials it was started with and `mfa_code`, through the
+   * same authorize step. Takes the challenge the error carried (`error.mfaChallenge`); the
+   * password is the one still pending in memory - it is never stored. A refused code is
+   * `mfa_required` again, so the app asks once more.
+   */
+  async verifyMFA(challenge: GGIDMFAChallenge, code: string): Promise<GGIDSession> {
+    const pending = this.pendingPassword;
+    // The challenge of this very sign-in: the attempt it was issued for, or at least its username.
+    const matches = pending !== null && ((challenge.attempt !== undefined && challenge.attempt === pending.attempt) || nonEmpty(challenge.username) === pending.username);
+    if (!pending || !matches) {
+      throw new GGIDError('invalid_request', 'No password sign-in is waiting for an MFA code; call signInWithPassword() first.');
+    }
+    if (!nonEmpty(code)) throw new GGIDError('invalid_request', 'verifyMFA needs the MFA code.');
+    return this.signInWithPassword({ username: pending.username, password: pending.password }, code);
+  }
+
+  /**
    * Complete a sign-in from the callback URL the app received (deep link):
    * verify `state`, exchange the code, check the ID token's `nonce`, store.
    * Uses the attempt the last `signIn*` opened unless one is passed.
@@ -761,6 +923,8 @@ export class GGIDClient {
     // it finish (bounded), so the revocation reaches the tokens that are current.
     await this.settleRefreshes();
     signOutEpochs.set(this.clientKey(), signOutEpoch(this.clientKey()) + 1);
+    // A password sign-in waiting for its MFA code ends with the sign-out - also when no session is stored yet.
+    this.pendingPassword = null;
     const session = await this.loadMatchingSession().catch(() => null);
     if (!session) return { accessTokenRevoked: false, refreshTokenRevoked: false };
     let refreshTokenRevoked = false;
@@ -873,8 +1037,9 @@ export class GGIDClient {
     return `${this.config.issuer}${path.startsWith('/') ? path : `/${path}`}`;
   }
 
-  private authorizeUrl(attempt: SignInAttempt): string {
-    // AuthorizationCodeFlow.authorizationCodeSignIn - without auth_ticket: the hosted login page.
+  private authorizeUrl(attempt: SignInAttempt, extra: Record<string, string> = {}): string {
+    // AuthorizationCodeFlow.authorizationCodeSignIn - with `auth_ticket` (a password sign-in's
+    // ticket) or without it: the hosted login page.
     const params = encodeForm({
       response_type: 'code',
       client_id: this.config.clientId,
@@ -884,8 +1049,17 @@ export class GGIDClient {
       nonce: attempt.nonce,
       code_challenge: attempt.challenge,
       code_challenge_method: 'S256',
+      ...extra,
     });
     return `${this.url(this.config.endpoints.authorize)}?${params}`;
+  }
+
+  /** `AuthorizationCodeFlow.verify`: `POST /api/v1/auth/verify` - the credential check the hosted login page performs; `tenant_id` beside the header, as the Swift SDK sends it. */
+  private async verifyPassword(username: string, password: string, mfaCode: string | undefined): Promise<VerifyOutcome> {
+    const body: Record<string, unknown> = { username, password, tenant_id: this.config.tenantId };
+    if (mfaCode) body.mfa_code = mfaCode;
+    const response = await this.postJson(this.url(this.config.endpoints.authVerify), body);
+    return parseVerifyResponse(response, { mfaCodeSupplied: !!mfaCode });
   }
 
   /** `SocialSignIn.socialSignInRequest`: `GET /api/v1/auth/social/{provider}?...`. */
@@ -960,7 +1134,7 @@ export class GGIDClient {
     }
 
     if (typeof json.redirect === 'string' && json.redirect.length > 0) {
-      return this.followAppleRedirect(json.redirect, attempt);
+      return this.followAuthorizeRedirect(json.redirect, attempt);
     }
     const choice = json.account_choice;
     if (choice && typeof choice === 'object' && typeof (choice as Record<string, unknown>).state === 'string') {
@@ -1011,20 +1185,21 @@ export class GGIDClient {
     }
     const redirect = nonEmpty(typeof json.redirect === 'string' ? json.redirect : undefined);
     if (!redirect) throw new GGIDError('decoding_error', 'The account choice answer carries no redirect.', { status: 200 });
-    return this.followAppleRedirect(redirect, attempt);
+    return this.followAuthorizeRedirect(redirect, attempt);
   }
 
   /**
-   * `followAppleRedirect`: the authorize endpoint's redirect carries the code.
-   * `authorizeRedirect: 'api'` asks for it without a browser (`followAuthorizeAsApi`).
-   * `'browser'` (default): React Native's `fetch` follows redirects itself and
-   * fails on a custom scheme, so the hop goes through the browser session, which
+   * `followAppleRedirect` / `authorizationCodeSignIn`: the authorize endpoint's redirect
+   * carries the code - after the Sign in with Apple sheet, an account choice, or a password
+   * sign-in's `auth_ticket`. `authorizeRedirect: 'api'` asks for it without a browser
+   * (`followAuthorizeAsApi`). `'browser'` (default): React Native's `fetch` follows redirects
+   * itself and fails on a custom scheme, so the hop goes through the browser session, which
    * hands the callback URL back - and renders a consent page where one is needed.
    */
-  private async followAppleRedirect(redirect: string, attempt: SignInAttempt): Promise<GGIDSession> {
-    const url = absoluteUrl(redirect, this.config.issuer);
-    if (this.config.authorizeRedirect === 'api') return this.followAuthorizeAsApi(url, attempt, true);
-    const callback = await this.webAuth.open(url, this.config.redirectUri);
+  private async followAuthorizeRedirect(url: string, attempt: SignInAttempt): Promise<GGIDSession> {
+    const absolute = absoluteUrl(url, this.config.issuer);
+    if (this.config.authorizeRedirect === 'api') return this.followAuthorizeAsApi(absolute, attempt, true);
+    const callback = await this.webAuth.open(absolute, this.config.redirectUri);
     if (callback === null) throw new GGIDError('social_sign_in_cancelled');
     return this.completeSignIn(callback, attempt);
   }
@@ -1267,6 +1442,16 @@ function expiresInSeconds(value: number | string | undefined): number {
     if (Number.isFinite(n)) return n;
   }
   return 0;
+}
+
+/** A finite number where the body has one (`remaining_attempts`, `retry_after`), as a number or a numeric string. */
+function finiteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.length > 0) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
 }
 
 /** `TokenResponse`: `access_token` required, `expires_in` as a number or numeric string. */

@@ -188,6 +188,56 @@ missing, or the redirect URI of the code flow is malformed.
 The redirect URI is never opened - only the code is read from the `Location`
 header - so a registered `https://` URI works without a custom URL scheme.
 
+#### Password sign-in: the MFA branch and the error codes
+
+`signIn(username:password:)` is also the **simulator and automation** path - it needs
+no Sign in with Apple sheet and no browser, so it runs on the iOS Simulator and in UI
+tests (the test account's credentials belong in test code or a local uncommitted file,
+never in a shipped bundle; the SDK ships no developer login screen). Step by step
+(`AuthorizationCodeFlow`):
+
+1. `POST /api/v1/auth/verify` `{username, password, tenant_id, mfa_code?}` - the credential
+   check the hosted login page performs; `username` is the account's username or its e-mail
+   address. The answer is one of `200 {auth_ticket}` (a one-time ticket, valid for **60 s**),
+   `200 {must_change_password: true, user_id}`, `403` "MFA required", `401` (wrong password,
+   or a refused code) or `423` (locked).
+2. `GET /oauth/authorize` with the ticket beside the PKCE `code_challenge`, `state` and
+   `nonce` - the redirect is read, not followed. `200 {status: "consent_required",
+   consent_url}` is a pending consent; a login page instead of the code means the ticket
+   was not honoured.
+3. `POST /oauth/token` with the code and the `code_verifier` - `.signedIn(Session)` with
+   access, refresh and ID token.
+
+What `signIn(username:password:)` and `verifyMFA(_:code:)` answer (`SignInResult`,
+`GGIDClient.swift`):
+
+| Case | Meaning | The app |
+|---|---|---|
+| `.signedIn(Session)` | done - the session is in the Keychain | nothing |
+| `.mfaRequired(MFAChallenge)` | the password was right; the account has a second factor | ask for the code, then `verifyMFA(challenge, code:)` - the original sign-in again with `mfa_code`, answering the same cases |
+| `.consentRequired(ConsentRequest)` | the account's first authorization of this client (a client that asks for `offline_access`) | `approveConsent(consent)` once; the server remembers the grant |
+| `.passwordChangeRequired(userID)` | the password expired and must be changed | the password-change screen; no session |
+
+`MFAChallenge` carries `username`, `enrollmentRequired` (`true` when the account has no
+second factor yet and the service asks for one now) and `methods` (`["totp"]` where the
+service named none); the password stays inside the challenge, which is what lets
+`verifyMFA(_:code:)` re-run the sign-in without the app holding on to it. A code the service
+refuses is thrown as `invalidMFACode` - ask again and call `verifyMFA` with the same
+challenge. Inside `AuthorizationCodeFlow` the same steps are `VerifyOutcome` (`.ticket`,
+`.mfaRequired`, `.passwordChangeRequired(userID:)`, `.failed(GGIDError)`) and
+`AuthorizeOutcome` (`.code(code:state:)`, `.consentRequired(ConsentRequest)`,
+`.ticketRejected`, `.failed(GGIDError)`).
+
+Thrown rather than returned: `invalidCredentials(remainingAttempts:)` (401 - the attempts
+left before the account locks), `invalidMFACode` (401 for a refused code),
+`accountLocked(retryAfter:)` (423), `rateLimited(retryAfter:)` (429), and
+`authTicketRejected` - `.ticketRejected` from the authorize step, or a code refused at the
+token endpoint. An address the account has not verified yet answers `403` with
+`code: email_verification_required`, which today surfaces as `invalidRequest(description:)`.
+The ticket is **single-use** (the OAuth service deletes it when the code is issued) and lives
+**60 s**: an expired or refused ticket is `authTicketRejected` - verify again rather than
+retrying the authorize call.
+
 ### Social sign-in (Sign in with Apple, Google, enterprise SSO)
 
 Social sign-in happens at the provider. For every connector the SDK opens the

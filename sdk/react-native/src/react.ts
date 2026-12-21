@@ -8,6 +8,8 @@
  *   const auth = useGGIDAuth(ggid);
  *   auth.signIn();            // hosted sign-in
  *   auth.signInWithApple();
+ *   auth.signInWithPassword({ username, password });   // no browser in authorizeRedirect: 'api'
+ *   auth.verifyMFA(error.mfaChallenge, '123456');
  *   auth.signInWith(connector);
  *   auth.signOut();
  */
@@ -15,7 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GGIDClient } from './client';
 import { GGIDError, isGGIDError } from './errors';
-import { GGIDSocialConnector, GGIDSession } from './types';
+import { GGIDMFAChallenge, GGIDPasswordCredentials, GGIDSocialConnector, GGIDSession } from './types';
 
 export interface GGIDAuthState {
   /** The stored session (restored on mount, replaced by every sign-in / refresh). */
@@ -34,6 +36,10 @@ export interface GGIDAuthActions {
   signInWith(connector: GGIDSocialConnector): Promise<GGIDSession | null>;
   /** Sign in with Apple (native sheet, browser fallback). */
   signInWithApple(): Promise<GGIDSession | null>;
+  /** Sign in with a username (or e-mail) and a password - no browser in `authorizeRedirect: 'api'`. `mfa_required` / `consent_required` land in `error` with their request, as everywhere else. */
+  signInWithPassword(credentials: GGIDPasswordCredentials, mfaCode?: string): Promise<GGIDSession>;
+  /** Complete a password sign-in that answered `mfa_required`: the challenge the error carried, and the code. */
+  verifyMFA(challenge: GGIDMFAChallenge, code: string): Promise<GGIDSession>;
   /** Force a refresh and adopt the new session. */
   refresh(): Promise<GGIDSession>;
   /** Revoke the tokens and drop the session. Never throws. */
@@ -78,7 +84,7 @@ export function useGGIDAuth(client: GGIDClient): GGIDAuth {
     };
   }, [client]);
 
-  const run = useCallback(async (work: (ggid: GGIDClient) => Promise<GGIDSession | null>): Promise<GGIDSession | null> => {
+  const run = useCallback(async <T extends GGIDSession | null>(work: (ggid: GGIDClient) => Promise<T>): Promise<T> => {
     setLoading(true);
     setError(null);
     try {
@@ -96,6 +102,8 @@ export function useGGIDAuth(client: GGIDClient): GGIDAuth {
   const signIn = useCallback(() => run((ggid) => ggid.hostedSignIn()), [run]);
   const signInWith = useCallback((connector: GGIDSocialConnector) => run((ggid) => ggid.signInWithConnector(connector)), [run]);
   const signInWithApple = useCallback(() => run((ggid) => ggid.signInWithApple()), [run]);
+  const signInWithPassword = useCallback((credentials: GGIDPasswordCredentials, mfaCode?: string) => run((ggid) => ggid.signInWithPassword(credentials, mfaCode)), [run]);
+  const verifyMFA = useCallback((challenge: GGIDMFAChallenge, code: string) => run((ggid) => ggid.verifyMFA(challenge, code)), [run]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -124,5 +132,5 @@ export function useGGIDAuth(client: GGIDClient): GGIDAuth {
     }
   }, []);
 
-  return { session, loading, error, isAuthenticated: session !== null, signIn, signInWith, signInWithApple, refresh, signOut };
+  return { session, loading, error, isAuthenticated: session !== null, signIn, signInWith, signInWithApple, signInWithPassword, verifyMFA, refresh, signOut };
 }

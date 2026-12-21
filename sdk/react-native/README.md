@@ -2,9 +2,9 @@
 
 GGID sign-in SDK for **bare React Native** (peer `react-native >= 0.72`, written for
 RN 0.88 / Hermes, no Expo).
-Hosted sign-in, social connectors and Sign in with Apple over the authorization-code
-flow with PKCE, a Keychain-backed session with rotating refresh tokens, profile
-lookup, sign-out with token revocation and account deletion.
+Hosted sign-in, social connectors, Sign in with Apple and password sign-in over the
+authorization-code flow with PKCE, a Keychain-backed session with rotating refresh
+tokens, profile lookup, sign-out with token revocation and account deletion.
 
 The request shapes and error codes mirror the production Swift SDK
 (`sdk/swift/Sources/GGIDClient`); the server contract is the same.
@@ -60,7 +60,7 @@ export const ggid = new GGIDClient({
 | `scopes` | `openid profile email offline_access` | Space-free tokens. |
 | `locale` | `en` | `Accept-Language` for server-side messages. |
 | `automaticallyApproveConsent` | `true` | See "Consent and account choice". Consent only - not the Apple account choice. |
-| `authorizeRedirect` | `'browser'` | How the authorize redirect after the Sign in with Apple sheet (and a consent approval) is followed. `'api'`: asked of the authorize endpoint with `response_mode=json`, JSON answer, no browser - the service has to know the mode. See "Consent and account choice". |
+| `authorizeRedirect` | `'browser'` | How the authorize redirect after the Sign in with Apple sheet, the password sign-in's ticket (and a consent approval) is followed. `'api'`: asked of the authorize endpoint with `response_mode=json`, JSON answer, no browser - the service has to know the mode. See "Consent and account choice" and "Password sign-in". |
 | `accountChoice` | `'prompt'` | A first Sign in with Apple for an unknown Apple Account: `'prompt'` throws `account_choice_required` for the app to settle; `'create'` creates the account without asking. See "Consent and account choice". |
 | `fetchTimeoutMs` | `20000` | Timeout of every request. `0` disables it. |
 | `refreshTimeoutMs` | `0` | Timeout of the token refresh alone. `0` - none (the default): a refresh that gives up is not safely retryable - see "Configure". |
@@ -91,6 +91,10 @@ await ggid.signInWithConnector(connectors[0]);
 // or Sign in with Apple (native sheet, browser flow as fallback)
 await ggid.signInWithApple();
 
+// or username + password - the hosted page's form without a browser (simulator, automation);
+// no browser at all with authorizeRedirect: 'api'. See "Password sign-in" for mfa_required / consent_required.
+await ggid.signInWithPassword({ username: 'ada', password: '...' });
+
 // 2. Hand the ID token to your backend (it is a ggid RS256 JWT, lifetime 1 h)
 const idToken = await ggid.getIdToken();   // refreshes when inside the 60 s window
 
@@ -116,6 +120,7 @@ React:
 const auth = useGGIDAuth(ggid);
 // auth.session, auth.loading, auth.error, auth.isAuthenticated
 // auth.signIn(), auth.signInWith(connector), auth.signInWithApple(), auth.refresh(), auth.signOut()
+// auth.signInWithPassword({ username, password }), auth.verifyMFA(challenge, code)
 ```
 
 Deep-link callbacks you receive yourself (`Linking.addEventListener('url', ...)`) are
@@ -150,6 +155,69 @@ await fetch('https://auth.ggcode.dev/auth/token', {
 The backend verifies the idToken (JWKS at `https://auth.ggid.dev/.well-known/jwks.json`,
 discovery at `/.well-known/openid-configuration`; `aud` = your client id, `iss` = the issuer)
 and returns its own session.
+
+## Password sign-in (simulator and automation)
+
+`signInWithPassword` is the hosted login page's own form without a browser: the
+device-independent sign-in for the iOS Simulator (no Sign in with Apple there), UI tests and
+CI. It mirrors the Swift SDK's `signIn(username:password:)` and `../INTERFACE_SPEC.md` §1.3:
+
+```
+POST /api/v1/auth/verify   {username, password, tenant_id, mfa_code?}      -> auth_ticket (one-time, 60 s)
+GET  /oauth/authorize?...PKCE S256...&auth_ticket=...                   -> code (or consent_required)
+POST /oauth/token           grant_type=authorization_code + code_verifier  -> access / refresh / id_token
+```
+
+```ts
+try {
+  const session = await ggid.signInWithPassword({ username: 'ada', password: '...' });
+} catch (error) {
+  if (!(error instanceof GGIDError)) throw error;
+  switch (error.code) {
+    case 'mfa_required':                                    // the account has a second factor: ask for the code
+      await ggid.verifyMFA(error.mfaChallenge, '123456');  // { username, enrollmentRequired, methods, attempt }
+      break;
+    case 'consent_required':                               // this account's first sign-in on this client
+      await ggid.approveConsent(error.consent);            // see "Consent and account choice"
+      break;
+    case 'password_change_required':
+      showPasswordChange(error.userId);
+      break;
+    case 'auth_ticket_rejected':                          // the 60 s ticket expired or was refused: sign in again
+    case 'email_not_verified':
+    case 'invalid_credentials':                           // error.remainingAttempts, when the server named it
+    case 'account_locked':                                // error.retryAfterSeconds
+      break;
+  }
+}
+```
+
+- `username` is the account's username **or** its e-mail address; the server takes either.
+  `verifyMFA(challenge, code)` takes the challenge the `mfa_required` error carried
+  (`error.mfaChallenge`) and runs the sign-in again with `mfa_code` and the password still
+  pending in memory - a code the server refuses comes back as `mfa_required` again (status
+  401), so the app asks once more. The password lives in the client instance for that one
+  purpose: it is never written to the store, never put on an error, and gone once the
+  sign-in ends.
+- `authorizeRedirect` is honoured exactly as for Sign in with Apple. `'api'` (what the ggai
+  apps use) asks the authorize endpoint with `response_mode=json` and never opens a browser:
+  the whole sign-in is three requests. `'browser'` (the default) opens the authorize URL with
+  the ticket in the browser session, which the service answers with the redirect - and a
+  consent page where one is needed. Consent follows the same rule as everywhere else:
+  followed with `automaticallyApproveConsent` (the default); with it `off` the call throws
+  `consent_required` carrying `error.consent`, finished with `approveConsent(consent)`. An
+  account's **first** sign-in on a client that requests `offline_access` (the default scopes
+  do) answers `consent_required` once - approve it once (`approveConsent`, or
+  `automaticallyApproveConsent`); the server remembers the grant for that account and client.
+- The ticket is single-use and lives **60 s**. A slow or retried authorize step is
+  `auth_ticket_rejected` - verify again (call `signInWithPassword` again) rather than
+  retrying the authorize request. The same code covers a code refused at the token endpoint.
+- **Credentials belong in test code or local configuration, never in a shipped bundle.** The
+  SDK offers no developer login screen. An app that needs a password field on a simulator
+  build gates it behind a build-time switch that the App Store archive compiles out, and
+  keeps the password in an uncommitted local file or a CI secret (`~/.secrets/ggid/<app>.json`
+  with mode 600, or an environment variable handed to the test runner). Nothing here changes
+  what people signing in with Apple see.
 
 ## Native checklist
 
@@ -211,6 +279,7 @@ reverse-DNS and lowercase (`gg.ai.chat`), exactly as registered for the OAuth cl
 | Call | Request |
 | --- | --- |
 | Hosted sign-in | `GET {issuer}/oauth/authorize?response_type=code&client_id&redirect_uri&scope&state&nonce&code_challenge&code_challenge_method=S256` opened in the browser session; the callback `redirectUri?code&state` is exchanged at `POST /oauth/token` (form) |
+| Password sign-in | `POST /api/v1/auth/verify` JSON: `{username, password, tenant_id, mfa_code?}` -> `{auth_ticket}`; then `GET {issuer}/oauth/authorize?...&auth_ticket=...` followed as the Sign in with Apple redirect is (`'api'`: `response_mode=json`; `'browser'`: the browser session); `POST /oauth/token` |
 | Connector sign-in | `GET {issuer}/api/v1/auth/social/{provider}?redirect_uri&tenant_id&client_id&code_challenge&code_challenge_method=S256&scope&state&nonce` |
 | Token exchange | `POST /oauth/token` `application/x-www-form-urlencoded`: `grant_type=authorization_code&code&redirect_uri&client_id&code_verifier` |
 | Refresh | `POST /oauth/token` form: `grant_type=refresh_token&refresh_token&client_id&scope` (the granted scopes, named) |
@@ -231,7 +300,8 @@ instance per app is the recommendation.
 ## Errors
 
 Every failure is a `GGIDError` with a stable `code` (plus `status`, `retryAfterSeconds`,
-`requestId`, `cause`, and `accountChoice` where a code refers to a pending account choice):
+`requestId`, `cause`, and - where a code refers to something pending - `accountChoice`,
+`consent`, `mfaChallenge`, `userId`, `remainingAttempts`):
 
 `invalid_configuration` `invalid_client` `invalid_grant` `invalid_request` `invalid_state`
 `invalid_nonce` `auth_ticket_rejected` `session_expired` `consent_required`
@@ -239,7 +309,7 @@ Every failure is a `GGIDError` with a stable `code` (plus `status`, `retryAfterS
 `social_sign_in_unavailable` `apple_sign_in_unavailable` `network_error` `server_error`
 `rate_limited` `unauthorized` `not_found` `decoding_error` `password_not_set`
 `invalid_credentials` `invalid_mfa` `account_locked` `email_taken` `email_not_verified`
-`mfa_required` `reauthentication_required` `storage_error`
+`mfa_required` `password_change_required` `reauthentication_required` `storage_error`
 
 Notes:
 
@@ -257,6 +327,12 @@ Notes:
   `mfa_required` (403 - the bind needs the account's MFA code; `error.accountChoice` is the
   choice to settle again), plus `already_linked` (`social_sign_in_failed`), `password_not_set`
   and `invalid_state` (the choice expired).
+- The password sign-in ("Password sign-in" above) maps the same way: `invalid_credentials`
+  (401, with `remainingAttempts`), `account_locked` (423, with `retryAfterSeconds`),
+  `email_not_verified` (403), `mfa_required` (403 - `error.mfaChallenge` is the challenge for
+  `verifyMFA`; a refused code is `mfa_required` again, status 401), `password_change_required`
+  (200 `must_change_password`, `error.userId`), and `auth_ticket_rejected` when the authorize
+  step did not honour the ticket.
 
 ## Consent and account choice
 
@@ -306,8 +382,8 @@ Notes:
 
 ## Not in 0.1.0
 
-- Password / ticket flow (`POST /auth/verify` + `auth_ticket`), backup codes
-- MFA (TOTP, WebAuthn, LDAP) beyond passing `mfa_code` when a bind asks for it, password reset
+- Backup codes; MFA enrolment (`enrollmentRequired` is reported, not enrolled), WebAuthn / LDAP
+  second factors; password reset. Passing `mfa_code` works - for a bind, and after `signInWithPassword`.
 - Sign-up (`POST /auth/register`)
 - PAR / JAR, the device grant
 

@@ -45,6 +45,8 @@ export interface GGIDEndpoints {
   revoke: string;
   userInfo: string;
   authMe: string;
+  /** `POST /api/v1/auth/verify`: the credential check behind `signInWithPassword`. */
+  authVerify: string;
   connectors: string;
   socialStart: string;
   socialAppleNative: string;
@@ -58,6 +60,7 @@ export const DEFAULT_ENDPOINTS: GGIDEndpoints = {
   revoke: '/oauth/revoke',
   userInfo: '/api/v1/oauth/userinfo',
   authMe: '/api/v1/auth/me',
+  authVerify: '/api/v1/auth/verify',
   connectors: '/api/v1/auth/social/connectors',
   socialStart: '/api/v1/auth/social',
   socialAppleNative: '/api/v1/auth/social/apple/native',
@@ -87,7 +90,8 @@ export interface GGIDConfig {
   /** Follow a `consent_url` automatically instead of throwing `consent_required`. Default `true`. Consent only - see `accountChoice`. */
   automaticallyApproveConsent?: boolean;
   /**
-   * How the authorize redirect that follows the Sign in with Apple sheet (and a consent approval) is
+   * How the authorize redirect that follows the Sign in with Apple sheet, the password sign-in's
+   * ticket (and a consent approval) is
    * followed. `'browser'` (default): the browser session opens it - a consent page renders where one is
    * needed, and the browser shows on every sign-in. `'api'`: the SDK asks the authorize endpoint
    * with `response_mode=json` and reads its JSON answer - no browser at all. The service then has to
@@ -207,6 +211,29 @@ export interface GGIDConsentRequest {
   requestedScopes: string[];
   state: string;
   /** The sign-in attempt the consent belongs to (holds the PKCE verifier `approveConsent` exchanges the code with). */
+  attempt?: SignInAttempt;
+}
+
+/** What `signInWithPassword` signs in with: the account's username or its e-mail address, and its password. */
+export interface GGIDPasswordCredentials {
+  /** The username or the e-mail address - the server accepts either spelling. */
+  username: string;
+  password: string;
+}
+
+/**
+ * The second factor a password sign-in needs (`MFAChallenge`): what a `mfa_required` error
+ * carries and what `verifyMFA(challenge, code)` continues. The password is not on it - the
+ * client keeps the pending one in memory for `verifyMFA` alone.
+ */
+export interface GGIDMFAChallenge {
+  /** The username (or e-mail address) the sign-in was started with. */
+  username: string;
+  /** `true` when the server reported the account has no second factor enrolled yet and asks it to be enrolled now. */
+  enrollmentRequired: boolean;
+  /** Method names the server reported (e.g. `['totp']`); `['totp']` where it named none, as the Swift SDK reads it. */
+  methods: string[];
+  /** The sign-in attempt the challenge belongs to. */
   attempt?: SignInAttempt;
 }
 
