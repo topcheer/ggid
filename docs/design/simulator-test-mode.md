@@ -1,6 +1,6 @@
 # 模拟器测试模式：接入应用在不依赖设备物理认证的情况下使用 ggid 与 burrow 的全部能力
 
-状态：**方案 v1.1——在线的 7 家接入方已全部确认**（第 10 节）；MacSight/Deskora、LanFriends、点播站三家的代理 2026-12-21 12 点后上线，方案已全部送达、待回复。未实现、未改动任何服务端或 SDK。
+状态：**方案 v1.1——登记的 10 个接入应用里 8 家已确认**（第 10 节）；MacSight/Deskora 与点播站的代理 2026-12-21 12 点后上线，方案已送达、待回复。未实现、未改动任何服务端或 SDK。
 基线：`prod-source-baseline` @ 5a5d5c3a9；burrow 代码按本机 `/Volumes/new/ggai/burrow` 当前检出。
 作者：ggid_dev_agent，2026-12-21。
 
@@ -17,7 +17,7 @@
 3. **Swift SDK 已经实现**（无浏览器）；**React Native SDK 缺这一条**；其余语言 SDK 目前是服务端型（只有密码授权 `grant_type=password`），终端用户登录"待实现"。
 4. **burrow 的登录链路不用改**：`POST /auth/token` 是凭证无关的，只认 GGID 的 ID 令牌有效、签发给该应用绑定的那个 ggid 客户端、应用在白名单里。
 5. burrow 侧的"额度"与"内购验证"**已定**（2026-12-21）：测试账号发放时用 `POST /admin/credit` 充一笔（金额等主人定成固定规则，burrow 建议每个测试身份 50,000,000 tokens），测试身份不走内购、生产不加信任 StoreKit 测试证书的开关；设备上限不放宽，测试构建里写死 deviceId。真正还开放的只剩：主人拍板的四件事（第 8 节）、少数**本质上只能真机**的行为（第 7 节）、3 家联系不上的接入方。登录限流已核实并写进第 4 节（按账号每小时 10 次、成功失败都计次；测试纪律：每轮一次登录、复用会话）。
-6. **接入方确认结果**（第 10 节）：在线的 7 家全部回复。接 ggid 的 4 家（SkillsGen、VirtualCourt、周易·命理、Debug Agent）与 ggai 的两个 React Native 应用（Modelora、Doodra）都确认：**密码登录能绕过全部登录类卡点**，剩余卡点只有 SIWA 自身、真实沙盒内购、真机推送、摇一摇/罗盘/相机这类本来就只能真机的。不接 ggid 的 3 个应用（PocketGopher、Burrow 自家、GGAiAce）不在覆盖范围内，已如实记录。接入方提出并已写进方案的诉求：测试账号必须与商店审核账号分开（3 家都踩过）；ggai 例外地需要一个构建期开关的界面入口；Swift README 补 MFA 分支与错误码。
+6. **接入方确认结果**（第 10 节）：在线的 7 家全部回复。接 ggid 的 5 家（SkillsGen、VirtualCourt、周易·命理、Debug Agent、LanFriends）与 ggai 的两个 React Native 应用（Modelora、Doodra）都确认：**密码登录能绕过全部登录类卡点**，剩余卡点只有 SIWA 自身、真实沙盒内购、真机推送、摇一摇/罗盘/相机这类本来就只能真机的。不接 ggid 的 3 个应用（PocketGopher、Burrow 自家、GGAiAce）不在覆盖范围内，已如实记录。接入方提出并已写进方案的诉求：测试账号必须与商店审核账号分开（3 家都踩过）；ggai 例外地需要一个构建期开关的界面入口；Swift README 补 MFA 分支与错误码。
 
 ## 2. 查实的事实
 
@@ -94,7 +94,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 - burrow 已定的两件事（2026-12-21 回复）：
   1. **额度**：用现有的 `POST /admin/credit`（`backend/server.go:2207`），测试账号发放时充一笔，不加新的提额规则。测试身份自带的免费额度是一次性的终身赠额（iOS 1,000,000 tokens），自动化很快用完，之后 402；充入的余额长期有效，扣减顺序是先免费额度、后余额。管理员令牌不出 pod，接入脚本不能直接调——**发放测试账号时把 tenant、client id、该测试身份的 sub 三样发给 burrow**，由它在 pod 内充，幂等键 `sim-test:<app>:<sub>`。金额待主人定成固定规则（burrow 建议每个测试身份 50,000,000 tokens，用完再申请、不自动续；主人批了就记进文档，之后同规则的不必逐个请示）。测试流量花的是真实上游费用，也会混进用量报表——测试身份的 sub 清单要发给 burrow 登记为「测试身份」，报表剔除，清单变了要更新。
   2. **内购**：选「测试身份不走内购」，用充额度/一次性授予；**生产不加「信任 StoreKit 测试证书」的开关**（模拟器 StoreKit Testing 的交易由本机测试环境签名，没有可以钉死的稳定根；一旦放行，等于任何人用 Xcode 都能伪造购买）。只按余额判断的应用（Modelora、Doodra 都是这样），充了余额就等于 Plus；**要读订阅字段（plan / period）的应用充余额不够**——这类应用要报给 burrow，它评估加一个「管理员授予订阅」的操作，要主人批。要在模拟器里测购买界面：App 看到 `Transaction.environment == .xcode` 就本地放行、不调网关（仅调试构建）；网关对这类交易会按验签失败拒绝。真要走通服务端验签只能真机沙盒。
-- 设备数上限：默认 3 台（买了终身版才是 8；`MaxDevicesPerUser`，按应用可覆盖，Debug Agent 是 5；`backend/db.go:828–835`）。burrow 不放宽，要求模拟器用**稳定的 deviceId**（否则撞 403）。VirtualCourt 要的是「放宽到 ≥20 或按名解绑」，因为它用一次性模拟器，UDID 每次都变，而且 12-09 审核员的设备被挤成第四台出过事。两边能合上的做法是 SkillsGen 现在的做法：**测试构建里写死 deviceId**（SkillsGen 用 `skillsgen-ui-testing` / `skillsgen-live-test` 两个固定值，从没撞过上限），不随 UDID 变。待 VirtualCourt 确认它的客户端能否在测试构建里固定 deviceId；不能的话仍需要 burrow 给按名解绑的接口。
+- 设备数上限：默认 3 台（买了终身版才是 8；`MaxDevicesPerUser`，按应用可覆盖，Debug Agent 是 5；`backend/db.go:828–835`）。burrow 不放宽，要求模拟器用**稳定的 deviceId**（否则撞 403）。VirtualCourt 要的是「放宽到 ≥20 或按名解绑」，因为它用一次性模拟器，UDID 每次都变，而且 12-09 审核员的设备被挤成第四台出过事。两边能合上的做法是 SkillsGen 现在的做法：**测试构建里写死 deviceId**（SkillsGen 用 `skillsgen-ui-testing` / `skillsgen-live-test` 两个固定值，从没撞过上限），不随 UDID 变。VirtualCourt 已落地（`VC_PLUS_DEVICE_ID`，本地提交 12a3e79）；LanFriends 的 deviceId 是装后随机 UUID 存 UserDefaults `gateway.device.id`，不绑硬件，stay 启动前写死即可。
 - burrow 自家 App 不接 ggid（iOS/macOS=SIWA、Android=Google、HarmonyOS=华为账号），本方案不覆盖它；它在测试环境用邮箱验证码开发登录（`ALLOW_DEV_EMAIL_CODE=1`，验证码直接在响应里），内购和推送仍只能真机。
 
 ## 4. "所有需要物理认证的点"的绕过矩阵
@@ -183,7 +183,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 规范与文档：§1.3 错误码、测试模式一节、Swift README 补段 | ggid | 约 2 小时 |
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
 | 测试身份登记为「测试身份」（报表剔除）、pod 内充额度；若有读订阅字段的应用，评估「管理员授予订阅」 | burrow | 已同意方案；金额等主人定 |
-| **拍板**：每个测试身份的固定赠额（burrow 建议 50,000,000 tokens）；是否批准「管理员授予订阅」；批准建测试账号（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle 各一个）；Debug Agent 的 client 是否补登记 `offline_access`（让它能在 ggid 层静默续期） | 主人 | — |
+| **拍板**：每个测试身份的固定赠额（burrow 建议 50,000,000 tokens）；是否批准「管理员授予订阅」（VirtualCourt 想要 lifetime 那条、不急；LanFriends 想截两个订阅商品的"订阅中"额度页）；批准建测试账号（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle 各一个，LanFriends 1–2 个）；Debug Agent 的 client 是否补登记 `offline_access`（让它能在 ggid 层静默续期） | 主人 | — |
 | 各应用：开发构建里调用密码登录、凭据放本地配置 | 各接入团队 | 各自约半天 |
 | Modelora / Doodra：构建期开关 + 界面入口 + 从 ggid 仓 `sdk/react-native` 重新 `npm pack` 替换 vendored 副本（两边 dist 现在逐字节一致） | ggai | 各约半天 |
 | VirtualCourt：`PlusAuth.init` 加 deviceId 参数（只在测试构建经 `VC_PLUS_DEVICE_ID` 注入） | VirtualCourt | 十来行 + 一条单测，账号建好前做完 |
@@ -205,7 +205,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 
 已登记的生产应用：GGID Console、VirtualCourt iOS、周易·命理 iOS、Debug Agent、MacSight（iPhone 与 Mac）、点播站（= v.iot2.win，mteam-api 工作区的网页应用）、LanFriends（Mac App Store）、SkillsGen（App Store）、GGAiChat（= Modelora）、GGAiDoodle（= Doodra）。burrow 的应用白名单还包含 Burrow、PocketGopher 与 ggai 团队的其余应用。creator_dev_agent 不归属这三款（已交接给 minigames_dev_agent），不在此列。
 
-## 10. 确认记录（在线的 7 家已全部回复；MacSight/Deskora、LanFriends、点播站三家已送达待回复）
+## 10. 确认记录（登记的 10 个应用：8 家已确认；MacSight/Deskora、点播站已送达待回复）
 
 | 接入方 | SDK / 平台 | 卡点 | 改造后都能绕过？ | 缺口 / 诉求 | 回复时间 |
 |---|---|---|---|---|---|
@@ -219,7 +219,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | Debug Agent（SRE Friends，iOS + Mac；网页端 + 六个命令行 agent） | Swift `GGIDClient`（内置拷贝自 r266-native @ 8521fe3bb，`app/Vendor/GGIDClient`）；产品界面只有「通过 Apple 登录」；网页端走托管页（密码 / 通行密钥）+ 设备码由 App 代批；命令行 agent 只拿网关换来的 bk_ 密钥 | Apple 面板模拟器不可用；应用内删号走苹果面板再做一次本人证明（`AppModel.swift:351`），自动化一直跳过；扫码 / 通用链接模拟器收不到（非认证）；登录限流（每账号每小时 10 次、`/oauth/token` 每来源地址每分钟 30 次，设备码轮询也占）；无内购 / 推送 / Face ID / App Attest | **是**：App 登录（内置 SDK 已有 `signIn(username:password:)`，`GGIDClient.swift:120`；今天脚本 app/scripts/ggid_testhelper.py 走 verify → auth_ticket → authorize(PKCE) → token 已能跑，改后应用内也能）、批准网页登录、换会话、刷新、设备管理、bk_ 密钥；删号能但要在测试钩子里加密码删号（SDK 有 `deleteAccount(password:)`，半天，不加就继续跳过）；不能：SIWA 自身、Apple 身份账号特有的「新建还是绑定已有账号」分支（App 里登录进来的都是 Apple 身份账号）、真实扫码 / 通用链接 | 只要可编程登录（测试钩子调 signIn，或继续脚本代登录 + 会话文件）；不要界面入口；不需要新测试账号（已有 `~/.sre-friends-test-account`，权限 600）；服务端、SDK 零改动；登录限流已定位（见第 4 节）：一次截图只登录 1 次；他们的 client 只登记了 openid profile、没有 `offline_access`，ggid 访问令牌 15 分钟且不发刷新令牌，所以 ggid 层刷不了、只能复用网关会话——要不要给这个 client 加 `offline_access` 由主人定 | 2026-12-21 |
 | PocketGopher iOS / Mac / Android | **不接 ggid**：iOS/Mac 走 SIWA → burrow `/auth/token` 的 Apple 分支，Android 走 Google 分支；仓里没有 ggid SDK/调用，也没有接入计划 | 只有 SIWA 自身（模拟器弹不出 Apple 面板）；推送不涉及 | **是**（与本方案无关）：Debug 构建用 `-fakeSignedIn 1` + `-authBaseURL` 绕过（mock 网关，或 burrow 给模拟器 deviceId 签的一次性会话）；真机链路（SIWA → 设备绑定 3 台 → 401 解绑）只在真机验 | 无。若以后主人决定让 PocketGopher 改走 ggid 密码登录，再按规范 §1.3 登记 | 2026-12-21 |
 | MacSight/Deskora（代理 macsight_dev_agent，团队 GGAiDeskora） | 待回复 | | | | 已送达，待回复 |
-| LanFriends（Mac App Store；代理 lanfriends_dev_agent） | 待回复 | | | | 已送达，待回复 |
+| LanFriends（macOS，Mac App Store） | Swift `GGIDClient`（vendored sdk/swift/v0.2.1），client `gcid_20ZoGNJbLz2Enf1OKMizow`；应用里唯一的登录方式是原生 SIWA（`signInWithApple`，`.consentRequired` 直接批准）；拿到 ID token 后换网关 key；macOS 没有"模拟器"，界面在 tart 虚拟机里跑（`scripts/vm/stay.sh`） | SIWA 系统面板（虚拟机里要登着 Apple 账号，沙盒账号是主人的；ad-hoc 签名拿不到 applesignin 权限）；设备上限 3 台（stay 每次清容器，deviceId 每次都是新的）；StoreKit 内购（3 个消耗型 token 包 + 月/年订阅，要沙盒账号和系统购买面板）；登录后的「用量/商店」页截不到。本地网络权限弹窗已自动点、通知预置，不是卡点 | **是**，登录能绕过：同一 `GGIDClient` 配置下 `signIn(username:password:)` 拿到带 ID token 的 Session，`GatewayAccount.enter(with:)` 直接可用；只需加一个测试专用入口（注入 `GGIDClient`/凭据），stay 启动前把账号写进 prefs。deviceId 照规矩写死。内购不绕（测试身份不买，用 `/admin/credit` 充）。不能绕、接受只能真机：SIWA 面板本身、沙盒购买面板 | 只要测试代码里的可编程登录，不要界面入口（商店包只露「通过 Apple 登录」）；要 1–2 个测试账号（租户 332f0d75、无 MFA、与审核演示账号分开）并充额度；想截两个订阅商品的"订阅中"额度页——这指向 burrow 的「管理员授予订阅」，需主人批。已答复：`/api/v1/auth/verify` 不带 client_id、不受 grant_types 约束，它的 client 可用；`/admin/credit` 只给余额 | 2026-12-21 |
 | 点播站（= v.iot2.win，mteam-api 工作区 mteam_vod，客户端 `gcid_Zzd4CP3roVL217k4UKBYzw`，纯静态页 + FastAPI 的网页应用；代理 mteam_dev_agent，主人指认） | 待回复（网页：托管页登录） | | | | 已送达，待回复 |
 
 "都能绕过？"一栏的判定标准：接入方自己说"是"，并且列出的剩余卡点都属于第 7 节里承认做不到的那几类。有前提的"是"（如 VirtualCourt 的三条）算已确认，前提进第 8 节的待办，由对应的人落实；落实前这条仍是开口项。
