@@ -1,6 +1,6 @@
 # 模拟器测试模式：接入应用在不依赖设备物理认证的情况下使用 ggid 与 burrow 的全部能力
 
-状态：**方案 v1.1——登记的 10 个接入应用里 8 家已确认**（第 10 节）；MacSight/Deskora 与点播站的代理 2026-12-21 12 点后上线，方案已送达、待回复。未实现、未改动任何服务端或 SDK。
+状态：**方案 v1.2——登记的 10 个接入应用全部确认**（第 10 节，2026-12-21）。未实现、未改动任何服务端或 SDK。
 基线：`prod-source-baseline` @ 5a5d5c3a9；burrow 代码按本机 `/Volumes/new/ggai/burrow` 当前检出。
 作者：ggid_dev_agent，2026-12-21。
 
@@ -16,8 +16,8 @@
 2. 这个方法在接口规范里**早已存在**：`sdk/INTERFACE_SPEC.md` §1.3 规定面向终端用户的 SDK 必须实现 `signIn(username, password)`，实现路径是 `POST /api/v1/auth/verify` 取一次性 `auth_ticket` → `GET /oauth/authorize`（票据 + PKCE）→ `POST /oauth/token`。
 3. **Swift SDK 已经实现**（无浏览器）；**React Native SDK 缺这一条**；其余语言 SDK 目前是服务端型（只有密码授权 `grant_type=password`），终端用户登录"待实现"。
 4. **burrow 的登录链路不用改**：`POST /auth/token` 是凭证无关的，只认 GGID 的 ID 令牌有效、签发给该应用绑定的那个 ggid 客户端、应用在白名单里。
-5. burrow 侧的"额度"与"内购验证"**已定**（2026-12-21）：测试账号发放时用 `POST /admin/credit` 充一笔（金额等主人定成固定规则，burrow 建议每个测试身份 50,000,000 tokens），测试身份不走内购、生产不加信任 StoreKit 测试证书的开关；设备上限不放宽，测试构建里写死 deviceId。真正还开放的只剩：主人拍板的四件事（第 8 节）、少数**本质上只能真机**的行为（第 7 节）、3 家联系不上的接入方。登录限流已核实并写进第 4 节（按账号每小时 10 次、成功失败都计次；测试纪律：每轮一次登录、复用会话）。
-6. **接入方确认结果**（第 10 节）：在线的 7 家全部回复。接 ggid 的 5 家（SkillsGen、VirtualCourt、周易·命理、Debug Agent、LanFriends）与 ggai 的两个 React Native 应用（Modelora、Doodra）都确认：**密码登录能绕过全部登录类卡点**，剩余卡点只有 SIWA 自身、真实沙盒内购、真机推送、摇一摇/罗盘/相机这类本来就只能真机的。不接 ggid 的 3 个应用（PocketGopher、Burrow 自家、GGAiAce）不在覆盖范围内，已如实记录。接入方提出并已写进方案的诉求：测试账号必须与商店审核账号分开（3 家都踩过）；ggai 例外地需要一个构建期开关的界面入口；Swift README 补 MFA 分支与错误码。
+5. burrow 侧的"额度"与"内购验证"**已定**（2026-12-21）：测试账号发放时用 `POST /admin/credit` 充一笔（金额等主人定成固定规则，burrow 建议每个测试身份 50,000,000 tokens），测试身份不走内购、生产不加信任 StoreKit 测试证书的开关；设备上限不放宽，测试构建里写死 deviceId。真正还开放的只剩：主人拍板的三件事（第 8 节）、少数**本质上只能真机**的行为（第 7 节）。登录限流已核实并写进第 4 节（按账号每小时 10 次、成功失败都计次；测试纪律：每轮一次登录、复用会话）。
+6. **接入方确认结果**（第 10 节）：登记的 10 个应用**全部回复**。接 ggid 的 6 家（SkillsGen、VirtualCourt、周易·命理、Debug Agent、LanFriends、MacSight，全是 Swift SDK）与 ggai 的两个 React Native 应用（Modelora、Doodra）都确认：**密码登录能绕过全部登录类卡点**；点播站是网页应用，托管页密码登录本就能无头跑，没有只能真机的点。剩余卡点只有 SIWA 自身、真实沙盒内购、真机推送、摇一摇/罗盘/相机/扫码这类本来就只能真机的。不接 ggid 的 3 个应用（PocketGopher、Burrow 自家、GGAiAce）不在覆盖范围内，已如实记录。接入方提出并已写进方案的诉求：测试账号必须与商店审核账号分开（3 家都踩过）；ggai 例外地需要一个构建期开关的界面入口；Swift README 补 MFA 分支与错误码（VirtualCourt、MacSight）。
 
 ## 2. 查实的事实
 
@@ -87,6 +87,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 - 界面上**默认不加**开发用的登录入口（SkillsGen、VirtualCourt、周易·命理、Debug Agent 四家明确不要：商店对隐藏/演示功能敏感，Debug Agent 更是产品只显示 Apple 登录；周易·命理会自己加一个启动参数用 `signIn` 预置会话给截图流程用，不涉及界面）。**ggai 是例外**：Modelora / Doodra 的商店截图用 Release 模拟器包（没有 Metro 和开发菜单，`__DEV__` 为 false），"只在测试代码里可编程"覆盖不到，所以要一个界面入口。约束：构建期开关（模拟器测试专用 configuration 的 xcconfig 项，如 `GGID_SIM_LOGIN=1`），App Store 归档配置里整段编译掉——两个 App 的审核备注写了"iOS 唯一登录方式是 Sign in with Apple"（4.8），密码入口不能进商店包。这是 ggai 自己的应用侧决定；SDK 不提供任何"开发登录界面"。
 - 账号创建并入应用接入脚本（`nativeapp-register.py` 旁边加一步），凭据交给接入团队；生产租户里它就是一个普通用户。
 - 凭据只能放在本地未提交的配置或 CI secret 里（例如经环境变量传给测试运行器），不能进仓库、不能进生产包。ggai 要求凭据**不走 LAN 明文**：写到本机 `~/.secrets/ggid/<app>.simulator.json`（权限 600）或 1Password，只告诉路径；SkillsGen、周易·命理、Debug Agent 也都是本地文件方式。
+- **macOS 沙盒应用的钥匙串**（MacSight 提出）：没有 application identifier 的开发 / ad-hoc 构建写钥匙串报 -34018，ggid 会话和账号会话都存不下，登录完不成；TestFlight / 商店构建带 identifier 没问题。测试要么用带 identifier 的签名构建，要么经 SDK 的注入口（`GGIDClientSignIn(sessionStore:)`）用内存存储——MacSight 的 AppModel 还没露这个口（它自己的 7.4 欠账）。普通 Mac 上 TCC（屏幕录制 / 辅助功能）要人工给一次，测试机已用脚本自动给。
 
 ### 3.4 burrow
 
@@ -115,7 +116,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 登录票据 → authorize（JSON） | ggid | 一次性 60 秒票据 | 密码登录即绕过 | 这条路径本身 |
 | 密码授权（grant_type=password） | ggid | 用户名密码 | 密码登录即绕过 | 各应用客户端未开启，也不需要开 |
 | 账号锁定 | ggid | 连续失败 `MaxAttempts` 次、锁 30 分钟（`lockout_policy_config_handler.go:27`） | 密码登录即绕过 | 测试要用对密码；错 5 次同样会锁 |
-| 登录节流（暴力破解保护，和锁定是两套） | ggid | 按（租户 + 用户名）**每小时 10 次登录，成功、失败都计次**，每次 `/api/v1/auth/verify` 各算一次（`services/auth/internal/service/auth_service.go:1075–1089` `CheckBruteForce`，键 `ggid:bf:user:<tenant>:<username>`，超限 429）；按来源地址每分钟 20 次 | 测试准备后绕过 | 一轮自动化只登录 1 次、复用会话（网关会话 30 天）；要在 ggid 层静默续期，client 须登记 `offline_access`（一次同意页，之后记住）。`/oauth/token` 每来源地址每分钟 30 次在网关令牌桶（`services/gateway/internal/middleware/token_bucket.go:184`，`GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE` 可调、设 0 关闭），按地址计，自动化不容易碰到 |
+| 登录节流（暴力破解保护，和锁定是两套） | ggid | 按（租户 + 用户名）**每小时 10 次登录，成功、失败都计次**，每次 `/api/v1/auth/verify` 各算一次（`services/auth/internal/service/auth_service.go:1075–1089` `CheckBruteForce`，键 `ggid:bf:user:<tenant>:<username>`，超限 429）；按来源地址每分钟 20 次 | 测试准备后绕过 | 一轮自动化只登录 1 次、复用会话（网关会话 30 天）；要在 ggid 层静默续期，授权请求的 scope 须带 `offline_access`（服务端在换码时据此发刷新令牌，`grant_authorization_code.go:276–280`；它不在基础 scope 里，所以首次登录多一张同意页，之后记住）。9 个接入方客户端在生产登记表里**都已登记** `offline_access`（2026-12-21 核实）。`/oauth/token` 每来源地址每分钟 30 次在网关令牌桶（`services/gateway/internal/middleware/token_bucket.go:184`，`GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE` 可调、设 0 关闭），按地址计，自动化不容易碰到 |
 | 验证码 / 人机校验 | ggid | — | 密码登录即绕过 | 代码里没有接入任何人机校验 |
 | 网关限流 | ggid | `/oauth/token` 30 次/分，其余默认桶 | 密码登录即绕过 | 正常测试节奏远低于限流 |
 | 授权同意（首次登录） | ggid | 用户同意 | 基础范围（openid/profile/email）不需要同意；扩展范围需同意 | SDK 的自动同意，或 `POST /oauth/consent decision=approve` |
@@ -138,6 +139,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | burrow 的一应用一客户端绑定、应用白名单 | burrow | 配置 | 密码登录即绕过 | 沿用应用现有客户端与 bundle，不改 |
 | burrow 的设备绑定、会话令牌 | burrow | 客户端自选的 deviceId 字符串 | 密码登录即绕过 | 任意稳定字符串 |
 | burrow 的每账号设备数上限（默认 3 台，终身版 8，按应用可覆盖） | burrow | 不超过上限的设备行 | 测试准备后绕过 | 稳定 deviceId：测试构建里写死（SkillsGen 做法）；burrow 不放宽上限（见 3.4） |
+| macOS 钥匙串（沙盒应用无 application identifier 时写入 -34018） | macOS | 存不下的 ggid / 账号会话 | 测试准备后绕过 | 带 identifier 的签名构建，或经 SDK 注入口用内存 sessionStore（见 3.3） |
 | burrow 的每日免费额度 | burrow | 按（身份，平台）记账 | 密码登录即绕过 | 模拟器更换设备不影响额度；大流量见 3.4 |
 | burrow 的账号删除 | burrow | 会话令牌 | 密码登录即绕过 | — |
 | burrow 的推送令牌登记 | burrow | 真实 APNs/FCM 令牌才会真的推送 | 测试准备后绕过 | 登记接口接受任意字符串；收不到真实推送 |
@@ -183,7 +185,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | 规范与文档：§1.3 错误码、测试模式一节、Swift README 补段 | ggid | 约 2 小时 |
 | 测试账号并入接入脚本 | ggid | 约 2 小时 |
 | 测试身份登记为「测试身份」（报表剔除）、pod 内充额度；若有读订阅字段的应用，评估「管理员授予订阅」 | burrow | 已同意方案；金额等主人定 |
-| **拍板**：每个测试身份的固定赠额（burrow 建议 50,000,000 tokens）；是否批准「管理员授予订阅」（VirtualCourt 想要 lifetime 那条、不急；LanFriends 想截两个订阅商品的"订阅中"额度页）；批准建测试账号（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle 各一个，LanFriends 1–2 个）；Debug Agent 的 client 是否补登记 `offline_access`（让它能在 ggid 层静默续期） | 主人 | — |
+| **拍板**：每个测试身份的固定赠额（burrow 建议 50,000,000 tokens）；是否批准「管理员授予订阅」（VirtualCourt 想要 lifetime 那条、不急；LanFriends 想截两个订阅商品的"订阅中"额度页）；批准建测试账号（skillsgen、VirtualCourt、mingli、ggaichat、ggaidoodle、macsight 各一个，LanFriends 1–2 个，点播站一个） | 主人 | — |
 | 各应用：开发构建里调用密码登录、凭据放本地配置 | 各接入团队 | 各自约半天 |
 | Modelora / Doodra：构建期开关 + 界面入口 + 从 ggid 仓 `sdk/react-native` 重新 `npm pack` 替换 vendored 副本（两边 dist 现在逐字节一致） | ggai | 各约半天 |
 | VirtualCourt：`PlusAuth.init` 加 deviceId 参数（只在测试构建经 `VC_PLUS_DEVICE_ID` 注入） | VirtualCourt | 十来行 + 一条单测，账号建好前做完 |
@@ -201,11 +203,11 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 
 5. （VirtualCourt、周易·命理）你的应用是只看余额，还是要读订阅字段（plan / period）？后者充余额不够，要 burrow 评估「管理员授予订阅」，需主人批。——两家都已回：都只看余额，功能上不需要；VirtualCourt 想用 lifetime 授予测「8 台设备上限 + 日额度」那条，不急。
 6. （VirtualCourt）你的测试构建能不能把 deviceId 写死（SkillsGen 的做法），不随模拟器 UDID 变？能的话设备上限那一条就闭合了，burrow 不必放宽。——已回：能（`VC_PLUS_DEVICE_ID`），闭合。
-7. （ggid 自己核实）Debug Agent 报告登录服务每账号每小时只放行 10 次登录、`/oauth/token` 每来源地址每分钟 30 次。——**已核实，都在代码里，不在 envoy**：前者是 auth 服务的暴力破解保护（`auth_service.go:1075–1089`，`CheckBruteForce`，在 `verifyCredentials` 开头调用，校验密码之前就计次），后者是网关令牌桶（`token_bucket.go:184`）。§4 那一行已改准。Debug Agent 12-12 实测两轮验收加两次登录就到 429，所以他们的 screenshots.sh 规定一次截图只登录 1 次。要让它能在 ggid 层静默续期，得给它的 client 加 `offline_access`（它的 client 只登记了 openid profile，ggid 访问令牌 15 分钟且不发刷新令牌）——列入主人拍板。
+7. （ggid 自己核实）Debug Agent 报告登录服务每账号每小时只放行 10 次登录、`/oauth/token` 每来源地址每分钟 30 次。——**已核实，都在代码里，不在 envoy**：前者是 auth 服务的暴力破解保护（`auth_service.go:1075–1089`，`CheckBruteForce`，在 `verifyCredentials` 开头调用，校验密码之前就计次），后者是网关令牌桶（`token_bucket.go:184`）。§4 那一行已改准。Debug Agent 12-12 实测两轮验收加两次登录就到 429，所以他们的 screenshots.sh 规定一次截图只登录 1 次。要让它能在 ggid 层静默续期，测试脚本的 authorize 要请求 `offline_access`（它的 client 在生产登记表里已登记了这个 scope，2026-12-21 核实；换码时据它发刷新令牌）——这是它脚本里的一行，不用拍板。
 
 已登记的生产应用：GGID Console、VirtualCourt iOS、周易·命理 iOS、Debug Agent、MacSight（iPhone 与 Mac）、点播站（= v.iot2.win，mteam-api 工作区的网页应用）、LanFriends（Mac App Store）、SkillsGen（App Store）、GGAiChat（= Modelora）、GGAiDoodle（= Doodra）。burrow 的应用白名单还包含 Burrow、PocketGopher 与 ggai 团队的其余应用。creator_dev_agent 不归属这三款（已交接给 minigames_dev_agent），不在此列。
 
-## 10. 确认记录（登记的 10 个应用：8 家已确认；MacSight/Deskora、点播站已送达待回复）
+## 10. 确认记录（登记的 10 个应用全部确认，2026-12-21）
 
 | 接入方 | SDK / 平台 | 卡点 | 改造后都能绕过？ | 缺口 / 诉求 | 回复时间 |
 |---|---|---|---|---|---|
@@ -216,10 +218,10 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | GGID Console | ggid 自家的网页控制台，不走原生 SDK | 网页自动化：托管页密码登录可无头跑；passkey 要虚拟认证器 | 不适用（不在接入方确认之列，由 ggid 自己的测试覆盖） | — | — |
 | burrow 自家 App（iOS / macOS / Android / HarmonyOS） | **无 ggid SDK**；iOS/macOS=SIWA、Android=Google、HarmonyOS=华为账号 | SIWA、苹果内购、真机推送、Siri Intents | 不适用（未接 ggid；测试环境有邮箱验证码开发登录 `ALLOW_DEV_EMAIL_CODE=1`，内购和推送仍只能真机）。作为服务方：同意方案，登录链路零改动，额度与内购两条已定（见 3.4） | 无；自家 App 以后若接 ggid 再按本方案申请，只要测试代码里可编程登录 | 2026-12-21 |
 | 周易·命理 iOS | Swift `GGIDClient`（vendored，基线 ggid 8d66c460），`signInMethods: [.apple]`；SIWA（SDK 原生面板）+ 用户名密码（自己的面板，consent 由 `approveConsent` 自动过）；不用 passkey/生物特征/社交连接器 | ① Apple 面板模拟器不可用——UI 测试现在用 `GG_GGID_APPLE_STEP=signedIn` 的应用内替身（内存会话，不走 ggid）；唯一走真路径的是可选测试 `testReviewAccountSignIn`（密码），但用的是 App Store 审核账号 `mingli-review`，不敢拿它跑自动化；② 内购入账（StoreKit Testing 交易本地成立，但 JWS 提交网关由 burrow 验签，测试证书验不过）；③ 自动化消耗每日免费额度；④ 非认证但模拟器没有：摇一摇、罗盘朝向、相机；无推送 | **登录能绕过**（Swift SDK 已有 `signIn`，面板在用；拿到独立测试账号后所有流程都能用真会话，替身只留给 Apple 面板的界面检查）。内购入账不能靠登录绕过——burrow 已选充额度。**追问已回**：付费阅读只看 available = 免费余量 + balance + 阅期余量，plan / period 只用来显示「当前阅期」一行，没有也不影响功能，所以**不需要「管理员授予订阅」**；接受每个测试身份 50,000,000 tokens、幂等键 `sim-test:mingli:<sub>`、用完再申请不自动续 | 要 MingLi 专用测试账号（`mingli.simulator`，有密码、不登记 MFA/passkey，凭据走 `~/.secrets/ggid/`）；要 burrow 给这个身份充额度（burrow 已答复：账号发放时用 `/admin/credit` 充，金额等主人定）；可编程登录就够，不要开发用登录入口；摇一摇/罗盘/相机仍只能真机 | 2026-12-21 |
-| Debug Agent（SRE Friends，iOS + Mac；网页端 + 六个命令行 agent） | Swift `GGIDClient`（内置拷贝自 r266-native @ 8521fe3bb，`app/Vendor/GGIDClient`）；产品界面只有「通过 Apple 登录」；网页端走托管页（密码 / 通行密钥）+ 设备码由 App 代批；命令行 agent 只拿网关换来的 bk_ 密钥 | Apple 面板模拟器不可用；应用内删号走苹果面板再做一次本人证明（`AppModel.swift:351`），自动化一直跳过；扫码 / 通用链接模拟器收不到（非认证）；登录限流（每账号每小时 10 次、`/oauth/token` 每来源地址每分钟 30 次，设备码轮询也占）；无内购 / 推送 / Face ID / App Attest | **是**：App 登录（内置 SDK 已有 `signIn(username:password:)`，`GGIDClient.swift:120`；今天脚本 app/scripts/ggid_testhelper.py 走 verify → auth_ticket → authorize(PKCE) → token 已能跑，改后应用内也能）、批准网页登录、换会话、刷新、设备管理、bk_ 密钥；删号能但要在测试钩子里加密码删号（SDK 有 `deleteAccount(password:)`，半天，不加就继续跳过）；不能：SIWA 自身、Apple 身份账号特有的「新建还是绑定已有账号」分支（App 里登录进来的都是 Apple 身份账号）、真实扫码 / 通用链接 | 只要可编程登录（测试钩子调 signIn，或继续脚本代登录 + 会话文件）；不要界面入口；不需要新测试账号（已有 `~/.sre-friends-test-account`，权限 600）；服务端、SDK 零改动；登录限流已定位（见第 4 节）：一次截图只登录 1 次；他们的 client 只登记了 openid profile、没有 `offline_access`，ggid 访问令牌 15 分钟且不发刷新令牌，所以 ggid 层刷不了、只能复用网关会话——要不要给这个 client 加 `offline_access` 由主人定 | 2026-12-21 |
+| Debug Agent（SRE Friends，iOS + Mac；网页端 + 六个命令行 agent） | Swift `GGIDClient`（内置拷贝自 r266-native @ 8521fe3bb，`app/Vendor/GGIDClient`）；产品界面只有「通过 Apple 登录」；网页端走托管页（密码 / 通行密钥）+ 设备码由 App 代批；命令行 agent 只拿网关换来的 bk_ 密钥 | Apple 面板模拟器不可用；应用内删号走苹果面板再做一次本人证明（`AppModel.swift:351`），自动化一直跳过；扫码 / 通用链接模拟器收不到（非认证）；登录限流（每账号每小时 10 次、`/oauth/token` 每来源地址每分钟 30 次，设备码轮询也占）；无内购 / 推送 / Face ID / App Attest | **是**：App 登录（内置 SDK 已有 `signIn(username:password:)`，`GGIDClient.swift:120`；今天脚本 app/scripts/ggid_testhelper.py 走 verify → auth_ticket → authorize(PKCE) → token 已能跑，改后应用内也能）、批准网页登录、换会话、刷新、设备管理、bk_ 密钥；删号能但要在测试钩子里加密码删号（SDK 有 `deleteAccount(password:)`，半天，不加就继续跳过）；不能：SIWA 自身、Apple 身份账号特有的「新建还是绑定已有账号」分支（App 里登录进来的都是 Apple 身份账号）、真实扫码 / 通用链接 | 只要可编程登录（测试钩子调 signIn，或继续脚本代登录 + 会话文件）；不要界面入口；不需要新测试账号（已有 `~/.sre-friends-test-account`，权限 600）；服务端、SDK 零改动；登录限流已定位（见第 4 节）：一次截图只登录 1 次；他们的测试脚本 authorize 时没请求 `offline_access`，所以拿不到 ggid 刷新令牌（访问令牌 15 分钟）——生产登记表里它的 client `gcid_mQTvAe5QBsuusfRwCedlgw` 其实登记了 `offline_access`（2026-12-21 核实，更正它和我之前的说法），脚本把 offline_access 加进 authorize 的 scope 即可，首次多一张同意页 | 2026-12-21 |
 | PocketGopher iOS / Mac / Android | **不接 ggid**：iOS/Mac 走 SIWA → burrow `/auth/token` 的 Apple 分支，Android 走 Google 分支；仓里没有 ggid SDK/调用，也没有接入计划 | 只有 SIWA 自身（模拟器弹不出 Apple 面板）；推送不涉及 | **是**（与本方案无关）：Debug 构建用 `-fakeSignedIn 1` + `-authBaseURL` 绕过（mock 网关，或 burrow 给模拟器 deviceId 签的一次性会话）；真机链路（SIWA → 设备绑定 3 台 → 401 解绑）只在真机验 | 无。若以后主人决定让 PocketGopher 改走 ggid 密码登录，再按规范 §1.3 登记 | 2026-12-21 |
-| MacSight/Deskora（代理 macsight_dev_agent，团队 GGAiDeskora） | 待回复 | | | | 已送达，待回复 |
+| MacSight（= Deskora；iOS + macOS，同一客户端 `gcid_XGqGPYphGY9Xr8-aaSxzcQ`） | Swift `GGIDClient`（vendored sdk/swift/v0.2.1 @ e877594，未改一字）；应用里只有 SIWA（`signInMethods: [.apple]`）；登录在产品里可选（匿名也能配对与会话，登录只加设备列表、中继资格、Plus）；不消耗 burrow 模型额度 | SIWA 面板（模拟器不可用，回退浏览器流程要人工）；中继路径要 Mac 主机端登录（无账号答 NO_ACCOUNT，今天只在主人真机验过）；删号走苹果面板再证本人；Face ID 提示（已用 `--sample-biometrics` 替身绕过）；内购（唯一商品 plus.monthly，JWS 交 `/iap/receipt` 由 burrow 验签不过——**它的 Plus 不在 burrow 余额里，是 Deskora 服务自己记的订阅**，`/admin/credit` 对它没用）；相机扫码；真机麦克风 / 本地网络提示；macOS 钥匙串：无 application identifier 的沙盒构建写入 -34018，会话存不下 | **是**，登录能绕过且全在它这边：封装层接出 vendored 的 `signIn(username:password:)`、协议与 AccountService 加口、只在 DEBUG / UI 测试构建读的启动参数从本地文件取凭据，约半天；删号改用 `deleteAccount(password:)`（改一行）；中继自动化随之为可能（前提：带 identifier 的签名构建，或把内存存储口子露给测试）。内购记录到生产不能绕；要在模拟器看到「Plus 生效」需 Deskora 服务侧一个仅限测试身份的管理员授予（现在没有，可加，它自己的活）。只能真机：SIWA 自身、真实沙盒内购、Face ID 真实提示、扫码 | 只要可编程登录，不要界面入口（启动参数只在 DEBUG 读）；要一个 `macsight.simulator`（iOS 与 Mac 共用），凭据走 `~/.secrets/ggid/macsight.simulator.json`；deviceId 能写死（固定模拟器 + 可选固定密钥）；Swift README 补 MFA 分支与错误码（同意 VirtualCourt）。已答：它的 client 登记 scope 含 `offline_access`（生产登记表核实，16 条刷新令牌 / 3 条活） | 2026-12-21 |
 | LanFriends（macOS，Mac App Store） | Swift `GGIDClient`（vendored sdk/swift/v0.2.1），client `gcid_20ZoGNJbLz2Enf1OKMizow`；应用里唯一的登录方式是原生 SIWA（`signInWithApple`，`.consentRequired` 直接批准）；拿到 ID token 后换网关 key；macOS 没有"模拟器"，界面在 tart 虚拟机里跑（`scripts/vm/stay.sh`） | SIWA 系统面板（虚拟机里要登着 Apple 账号，沙盒账号是主人的；ad-hoc 签名拿不到 applesignin 权限）；设备上限 3 台（stay 每次清容器，deviceId 每次都是新的）；StoreKit 内购（3 个消耗型 token 包 + 月/年订阅，要沙盒账号和系统购买面板）；登录后的「用量/商店」页截不到。本地网络权限弹窗已自动点、通知预置，不是卡点 | **是**，登录能绕过：同一 `GGIDClient` 配置下 `signIn(username:password:)` 拿到带 ID token 的 Session，`GatewayAccount.enter(with:)` 直接可用；只需加一个测试专用入口（注入 `GGIDClient`/凭据），stay 启动前把账号写进 prefs。deviceId 照规矩写死。内购不绕（测试身份不买，用 `/admin/credit` 充）。不能绕、接受只能真机：SIWA 面板本身、沙盒购买面板 | 只要测试代码里的可编程登录，不要界面入口（商店包只露「通过 Apple 登录」）；要 1–2 个测试账号（租户 332f0d75、无 MFA、与审核演示账号分开）并充额度；想截两个订阅商品的"订阅中"额度页——这指向 burrow 的「管理员授予订阅」，需主人批。已答复：`/api/v1/auth/verify` 不带 client_id、不受 grant_types 约束，它的 client 可用；`/admin/credit` 只给余额 | 2026-12-21 |
-| 点播站（= v.iot2.win，mteam-api 工作区 mteam_vod，客户端 `gcid_Zzd4CP3roVL217k4UKBYzw`，纯静态页 + FastAPI 的网页应用；代理 mteam_dev_agent，主人指认） | 待回复（网页：托管页登录） | | | | 已送达，待回复 |
+| 点播站（v.iot2.win，纯网页：静态页 + FastAPI） | **无 SDK**：标准授权码 + PKCE（S256），`GET /api/auth/login` → 302 到 `/oauth/authorize`，后端换码、读 userinfo，会话在服务端（HttpOnly cookie），refresh_token 轮换续期；只用托管页；scope openid profile email offline_access | 托管页密码登录（普通表单，今天就能无头）；passkey（本站不要求；要测则 CDP 虚拟认证器够用）；首次登录的同意页（带了 offline_access，普通按钮，无头可点）。本站自己这侧：无人机校验、邮箱验证、2FA、设备绑定、内购、推送 | **是**，没有只能真机的点，不改本站代码。两条路：a) 无头填托管页表单；b) 票据路：`GET /api/auth/login` 后不跟随 302，在 Location 后加 `&auth_ticket=…` 再导航（Playwright `page.route`），照常到 `/api/auth/callback` 建会话 | 只要可编程登录，不要界面入口；要一个测试账号（有密码、邮箱已验证、不登记 passkey/2FA/短信）；默认登进来是访客，要测下载闸门那一级需主人在系统状态页改成家人；跑完会 logout 并吊销刷新令牌。已答：`v.iot2.win` 不在生产的 `rp_origins` 里（只有 console.ggid.dev、auth.ggid.dev），但 passkey 仪式在托管页上跑，不受影响；测试账号不豁免每小时 10 次登录 | 2026-12-21 |
 
 "都能绕过？"一栏的判定标准：接入方自己说"是"，并且列出的剩余卡点都属于第 7 节里承认做不到的那几类。有前提的"是"（如 VirtualCourt 的三条）算已确认，前提进第 8 节的待办，由对应的人落实；落实前这条仍是开口项。
