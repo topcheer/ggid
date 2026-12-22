@@ -331,6 +331,58 @@ When a user logs in via a social provider:
 2. If yes → link the social account to the existing user
 3. If no → auto-provision a new user (configurable)
 
+### Account Choice (first sign-in)
+
+A tenant can turn the silent auto-provisioning off for a provider with
+`account_linking_prompt: true` in the provider's config. From then on a
+provider identity that belongs to no account stops at an account-choice page:
+nothing is written before the person decides. The page (or the app, which may
+render its own) posts the choice:
+
+```bash
+POST /api/v1/auth/social/provision
+Content-Type: application/json
+
+{"state": "<state the account-choice page published>", "action": "create"}
+
+# bind: prove control of an existing account with its password (mfa_code when it has MFA)
+{"state": "...", "action": "bind", "username": "ada", "password": "...", "mfa_code": "..."}
+
+# adopt: the device's anonymous session becomes the account (R279)
+Authorization: Bearer <anonymous session's access_token>
+{"state": "...", "action": "adopt"}
+
+# → 200 {"redirect": "<the /oauth/authorize continuation>"}
+```
+
+| action | what happens | bearer |
+|---|---|---|
+| `create` | a new account is made for the identity, under a name derived from the address | none |
+| `bind` | the identity is linked to the account whose password was proven | none |
+| `adopt` | the anonymous device user the bearer names is converted in place - same `sub`, `is_anonymous` cleared, address and name from the provider, the identity attached; its refresh tokens stay valid | the anonymous session's access token |
+
+`adopt` is for a native app that started an anonymous session
+(`POST /api/v1/auth/anonymous`) before anyone signed in: what the device stored
+under that `sub` stays with the person. The user the bearer names must be a
+live anonymous user of the tenant of the pending sign-in; otherwise the
+request is refused with `401` and the anonymous user is not touched.
+
+The answers, with a stable `error_code` the page maps to its own wording:
+
+| status | `error_code` | meaning |
+|---|---|---|
+| `400` | `invalid_state` | the `state` is unknown or expired (10 minutes): start the sign-in over |
+| `400` | `invalid_request` | unknown action |
+| `400` | `password_not_set` | `bind`: the account has no password - sign in to it links |
+| `401` | `invalid_credentials` | `bind`: wrong password. `adopt`: no bearer, a bearer that does not verify, or one that names no live anonymous user of the tenant. The state is kept: refresh the session and post again |
+| `409` | `email_taken` | the provider's address belongs to another account: sign in to that account. For `adopt` the anonymous user is left untouched |
+| `409` | `already_linked` | the identity belongs to another live account. For `adopt` the anonymous user is left untouched |
+| `503` | `server_error` | `adopt` without a database: nothing written, the state is kept |
+
+Audit: `user.social_login` on every completed choice, `user.social_link` on a
+`bind`, `anonymous.adopted` on an `adopt`. The lifecycle of an anonymous user is
+in [identity-lifecycle.md](identity-lifecycle.md#anonymous-device-users).
+
 ### Configuration
 
 ```yaml

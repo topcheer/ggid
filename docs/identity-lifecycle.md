@@ -176,9 +176,84 @@ whatever an unprivileged, unverified account can do; policy and the client's
 scopes decide the rest. Nothing about the row keeps it from being deleted or
 locked like any other account.
 
-**Part B (not yet implemented):** adopting an anonymous user into a
-signed-in account (keeping what the device stored under its `sub`), and
-self-service deletion of an anonymous user.
+**Adoption.** When the person signs in with a provider for the first time and
+the tenant asks for the account choice (`account_linking_prompt` on the
+provider), the app posts `action=adopt` with the anonymous session's access
+token, and the anonymous user becomes the signed-in account in place - see
+[Adoption](#adoption-signing-in) below. **Deletion.** The app offers the
+deletion of the account with the bearer alone - see
+[Deleting an anonymous user](#deleting-an-anonymous-user).
+
+### Adoption (signing in)
+
+The device has a session, and the person signs in with a provider whose
+identity belongs to no account yet. Where the tenant asks for the account
+choice, the app has a third choice besides creating an account or binding the
+identity to one with a password:
+
+```bash
+POST /api/v1/auth/social/provision
+Authorization: Bearer <anonymous session's access_token>
+Content-Type: application/json
+
+{"state": "<state the account-choice page published>", "action": "adopt"}
+# → 200 {"redirect": "<the /oauth/authorize continuation create would give>"}
+```
+
+The tenant is the state entry's, never a header's, as for the other choices.
+The bearer is checked the way the service checks every access token (signature,
+algorithm, expiry), and the user it names must be a **live anonymous user of
+the tenant of the pending sign-in** - status `active`, not deleted,
+`is_anonymous` true. Then, in one transaction:
+
+| what | result |
+|---|---|
+| `id` | kept - everything the device stored under this `sub` stays with the person |
+| `anonymous_device_id` | kept |
+| `is_anonymous` | `false` |
+| `email`, `display_name` | from the provider where it sent them; otherwise kept |
+| `email_verified` | `true` where the provider vouches for the address (as the account `create` makes), otherwise kept |
+| `user_external_identities` | the provider identity is attached to the user |
+| refresh tokens | **not** revoked: the device keeps its session, now for a signed-in account |
+
+The answer is the `{redirect}` continuation `create` gives (the code ticket
+for `/oauth/authorize`, or the legacy redirect); the next access token carries
+`is_anonymous: false`. Audit: `anonymous.adopted` (with the provider).
+
+| status | `error_code` | meaning |
+|---|---|---|
+| `400` | `invalid_state` | unknown or expired `state` - the same as for `create`/`bind` |
+| `400` | `invalid_request` | unknown action |
+| `401` | `invalid_credentials` | no bearer, a bearer that does not verify, or one that names no live anonymous user of the tenant (an ordinary account, another tenant's user). The state is kept: refresh the session and post again |
+| `409` | `email_taken` | the provider's address belongs to another account; sign in to that account instead |
+| `409` | `already_linked` | the provider identity belongs to another live account |
+| `503` | `server_error` | no database to convert the user; the state is kept |
+
+The two `409`s leave the anonymous user exactly as it was - nothing is
+written - and consume the state: the sign-in has to start over. `create` and
+`bind` send no bearer and are unaffected by one.
+
+### Deleting an anonymous user
+
+An anonymous user has no password and no provider identity to prove with, so
+the self-service deletion takes the session as the proof:
+
+```bash
+POST /api/v1/auth/account/delete
+Authorization: Bearer <anonymous session's access_token>
+Content-Type: application/json
+
+{"confirm": "DELETE"}
+# → 200 {"deleted": true}
+```
+
+The account is read in the tenant the gateway names and must be a live
+anonymous user; for any other account a request without `password` or
+`apple_code` is refused as before (`400 reauth_required`). Everything else is
+the ordinary self-service deletion: the confirmation text, token revocation
+before anything is deleted, the soft delete and the purges. The deleted
+anonymous user also gives up its `anonymous_device_id` (the row keeps
+`is_anonymous`), so the device's next anonymous session makes a new user.
 
 ---
 
@@ -293,6 +368,7 @@ Removes all references including:
 POST /api/v1/auth/account/delete          # with the session's access token
 {"confirm": "DELETE", "password": "..."}  # or {"confirm": "DELETE", "apple_code": "...", "client_id": "..."}
 {"confirm": "DELETE", "password": "...", "apple_code": "...", "client_id": "..."}  # a password and a linked Apple identity
+{"confirm": "DELETE"}                      # an anonymous device user: the bearer alone (see Anonymous Device Users)
 ```
 
 The account is soft-deleted and what let it sign in goes with it: sessions,
@@ -449,6 +525,9 @@ LDAP changes without requiring user login.
 | `mfa.disable` | MFA method removed | Self or admin |
 | `session.revoke` | Session revoked | Self or admin |
 | `user.social_grant.revoke` | Sign in with Apple authorization taken back, not taken back, or left standing at account deletion | Self |
+| `anonymous.created` | An anonymous device user was made (`POST /api/v1/auth/anonymous`) | Device |
+| `anonymous.token_issued` | A token set was issued for an anonymous device user | Device |
+| `anonymous.adopted` | An anonymous device user became a signed-in account (`action=adopt`) | Self |
 | `user.scim.create` | Created via SCIM | System (IdP) |
 | `user.scim.update` | Updated via SCIM | System (IdP) |
 | `user.ldap.sync` | Attributes synced from LDAP | System |
