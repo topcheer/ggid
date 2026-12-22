@@ -86,6 +86,102 @@ When `LDAP_AUTO_PROVISION=true`, first LDAP login creates the user:
 
 ---
 
+## Anonymous Device Users
+
+A native app on a fresh device can start a session before anyone has signed
+in. `POST /api/v1/auth/anonymous` gives the device a user of the tenant that
+belongs to that device, and a token set for it. Nothing is proven except the
+device: no password, no e-mail, no social identity.
+
+```bash
+POST /api/v1/auth/anonymous
+X-Tenant-ID: <tenant uuid>
+{
+  "device_id": "7F3A9C2E-1B4D-4E6A-9C8D-0A1B2C3D4E5F",
+  "platform": "ios",              # ios | macos | android
+  "client_id": "<public OAuth client of the tenant>"
+}
+# → 200
+{
+  "sub": "<user id>",
+  "access_token": "...", "refresh_token": "...", "id_token": "...",
+  "token_type": "Bearer", "expires_in": 900, "scope": "openid profile offline_access"
+}
+```
+
+- `device_id`: 8-128 printable ASCII characters without spaces; the app
+  generates it once and keeps it. The same `device_id` always gets the same
+  `sub`.
+- `client_id`: an enabled **public** client of the tenant (the device holds
+  no secret). Unknown or non-public: `404`.
+- Rate limit: 10 requests per minute per device and per source address
+  (`429`, `Retry-After`).
+- Audit: `anonymous.created` (the call that made the row) and
+  `anonymous.token_issued` (every call that answered tokens).
+
+### The row
+
+The first call for a device creates a user row the way the social JIT makes
+one, minus the person:
+
+| column | value |
+|---|---|
+| `username` | `anon_` + 16 hex characters |
+| `email` | `''` (the partial unique index on e-mail leaves `''` free) |
+| `password_hash` | `''` (no password) |
+| `status` | `active` |
+| `email_verified` | `false` |
+| `is_anonymous` | `true` |
+| `anonymous_device_id` | the `device_id` |
+
+`(tenant_id, anonymous_device_id)` is unique among anonymous users
+(`users_tenant_anonymous_device_uk`). Two first calls for one device race on
+that index; the loser re-reads the winner's row and answers with it, so a
+device never gets two users.
+
+### Tokens, refresh, claims
+
+The tokens are the OAuth service's to issue. The auth service mints a
+one-time `auth_ticket` for the user (`openid profile offline_access`, 60 s,
+single use, bound to user and tenant) and redeems it at the token endpoint
+with the `urn:ggid:grant-type:auth-ticket` grant, server to server:
+
+```bash
+POST /oauth/token
+X-Tenant-ID: <tenant uuid>
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=urn:ggid:grant-type:auth-ticket&ticket=<ticket>&client_id=<public client>
+# → access_token, token_type, expires_in, refresh_token, id_token, scope
+```
+
+Only a public client of the ticket's tenant may redeem a ticket; a ticket
+is consumed on the first attempt, whoever presents it. The auth service
+reaches the OAuth service at `OAUTH_SERVICE_URL` (default `http://oauth:9005`,
+the compose service network; point it at the OAuth service of your deployment).
+The refresh token
+works with the ordinary `refresh_token` grant (rotation, reuse detection, a
+fresh ID token), and no e-mail-verification or password gate applies to
+these users.
+
+Every access token, ID token and `/oauth/userinfo` response carries
+`is_anonymous`: `true` for an anonymous device user, `false` for everyone
+else, and the refresh grant keeps it on rotation. Holders of the token can
+tell a device session from a signed-in one without reading the ID token.
+
+### What such a user may do
+
+An anonymous user is a real user of the tenant with a session, so it can do
+whatever an unprivileged, unverified account can do; policy and the client's
+scopes decide the rest. Nothing about the row keeps it from being deleted or
+locked like any other account.
+
+**Part B (not yet implemented):** adopting an anonymous user into a
+signed-in account (keeping what the device stored under its `sub`), and
+self-service deletion of an anonymous user.
+
+---
+
 ## Email Verification
 
 After registration, users receive a verification email:

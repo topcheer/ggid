@@ -204,6 +204,21 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/lockout-policy"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Lockout Policy")}
 	m["/api/v1/auth/lockout-policy/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Lockout Policy Config")}
 	m["/api/v1/auth/verify"] = OpenAPIPath{Post: op([]string{"Auth"}, "User login — authenticate with username/password, returns JWT tokens")}
+	// (R279) an anonymous device session: no credentials, X-Tenant-ID and
+	// {device_id, platform, client_id}; answers the OAuth token set of the
+	// device's anonymous user. 404 for an unknown or non-public client, 429
+	// over 10/min per device or per source address.
+	m["/api/v1/auth/anonymous"] = OpenAPIPath{Post: &OpenAPIOperation{
+		Tags:    []string{"Auth"},
+		Summary: "Anonymous device session - start a session for a device before anyone signs in; returns {sub, access_token, refresh_token, id_token, token_type, expires_in, scope}",
+		Responses: map[string]OpenAPIResponse{
+			"200": {Description: "Token set of the device's anonymous user"},
+			"400": {Description: "Bad Request - invalid device_id (8-128 printable ASCII), platform (ios|macos|android) or missing tenant"},
+			"404": {Description: "Not Found - client_id is not an enabled public client of the tenant"},
+			"429": {Description: "Too Many Requests - 10/min per device and per source address"},
+			"503": {Description: "Service Unavailable - token issuance failed"},
+		},
+	}}
 	m["/api/v1/auth/login-analytics"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Analytics")}
 	m["/api/v1/auth/login-attempts"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Attempts")}
 	m["/api/v1/auth/login-flow/record"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Flow Record")}
@@ -540,7 +555,7 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/stats/oauth-2-1-audit"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Stats Oauth 2 1 Audit")}
 	m["/api/v1/oauth/stats/token-binding"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Binding")}
 	m["/api/v1/oauth/stats/token-revocation"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Revocation")}
-	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token)")}
+	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token, urn:ggid:grant-type:auth-ticket - a one-time auth_ticket for a public client: grant_type, ticket, client_id, no secret)")}
 	m["/api/v1/oauth/token-entropy"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Entropy")}
 	m["/api/v1/oauth/token-events/stream"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Events Stream")}
 	m["/api/v1/oauth/token-families/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Families")}
