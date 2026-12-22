@@ -35,6 +35,9 @@ var publicPaths = []string{
 	"/api/v1/auth/login",
 	"/api/v1/auth/verify",
 	"/api/v1/auth/register",
+	// (R279) an anonymous device session starts before anyone has signed
+	// in: the device holds no token yet.
+	"/api/v1/auth/anonymous",
 	// The verification mail is the only way to finish a sign-up while the
 	// email-verification switch is on: sign-in waits for the link, so the
 	// browser that opens it holds no token yet. The link, its JSON form and

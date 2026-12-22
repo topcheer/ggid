@@ -94,6 +94,15 @@ type Handler struct {
 	socialUserCreator         socialUserProvisioner
 	socialIdentityOwner       socialIdentityOwner
 	socialConnectorLister     socialConnectorLister
+
+	// Test seams for the anonymous device session (R279): nil in production,
+	// where the pool-backed store and the HTTP call to the OAuth token
+	// endpoint run (anonymous.go).
+	anonymousStore anonymousStore
+	ticketRedeemer ticketRedeemer
+	// anonymousAuditSink receives the anonymous.* events in tests; nil ->
+	// auditPublisher.
+	anonymousAuditSink interface{ PublishAsync(audit.Event) }
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -275,6 +284,10 @@ func (h *Handler) registerRoutes() {
 	h.mux.HandleFunc("/readyz", h.readyz)
 	h.mux.Handle("/metrics", promhttp.Handler())
 	h.mux.HandleFunc("/api/v1/auth/verify", h.verifyCredentials)
+	// (R279) an anonymous device session: no credentials, X-Tenant-ID and
+	// {device_id, platform, client_id}; answers a token set for the device's
+	// anonymous user (anonymous.go).
+	h.mux.HandleFunc("/api/v1/auth/anonymous", h.anonymousSession)
 	h.mux.HandleFunc("/api/v1/auth/register", h.register)
 	h.mux.HandleFunc("/api/v1/auth/logout", h.logout)
 	h.mux.HandleFunc("/api/v1/auth/password/forgot", h.forgotPassword)
