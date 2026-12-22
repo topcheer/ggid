@@ -29,9 +29,17 @@ func TestAnonymousStore_WithDatabase(t *testing.T) {
 	t.Cleanup(func() { pool.Close() })
 
 	tenant := uuid.New()
+	// The rows are the tenant's own: the connection may be the application
+	// role, which row-level security holds to app.tenant_id (as in production).
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `delete from users where tenant_id = $1`, tenant)
-		_, _ = pool.Exec(ctx, `delete from oauth_clients where tenant_id = $1`, tenant)
+		_ = linkingInTenant(ctx, pool, tenant, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `delete from users where tenant_id = $1`, tenant)
+			return err
+		})
+		_ = linkingInTenant(ctx, pool, tenant, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `delete from oauth_clients where tenant_id = $1`, tenant)
+			return err
+		})
 	})
 
 	for _, c := range []struct {
@@ -42,11 +50,9 @@ func TestAnonymousStore_WithDatabase(t *testing.T) {
 		{"conf-" + tenant.String()[:8], "confidential", true},
 		{"off-" + tenant.String()[:8], "public", false},
 	} {
-		if _, err := pool.Exec(ctx,
+		linkingAsTenant(t, pool, tenant,
 			`insert into oauth_clients (tenant_id, client_id, name, type, enabled) values ($1, $2, $3, $4, $5)`,
-			tenant, c.id, "anonymous test client", c.typ, c.enabled); err != nil {
-			t.Fatalf("insert client %s: %v", c.typ, err)
-		}
+			tenant, c.id, "anonymous test client", c.typ, c.enabled)
 	}
 
 	h := &Handler{pool: pool}
