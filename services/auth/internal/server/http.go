@@ -108,6 +108,9 @@ type Handler struct {
 	// pool-backed conversion and the Bearer check of the header run.
 	anonymousAdopter anonymousAdopter
 	anonymousBearer  anonymousBearerResolver
+	// accountAnonymous is the test seam of accountIsAnonymous (the anonymous
+	// device user's deletion, R279); nil -> the pool-backed read.
+	accountAnonymous func(ctx context.Context, userID, tenantID uuid.UUID) bool
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -1876,7 +1879,10 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 // Body: {"password": "...", "confirm": "DELETE"} - or, for an account that
 // has no password because a social sign-in made it,
 // {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
-// proveAccountDeletionWithApple).
+// proveAccountDeletionWithApple). An anonymous device user (R279) has neither
+// a password nor a provider identity: for it {"confirm": "DELETE"} with the
+// bearer alone is the whole request (accountIsAnonymous). Every other rule is
+// the same for it.
 // The person's Sign in with Apple authorization is taken back once the account
 // is deleted, when the request carried what does it
 // (revokeSocialGrantAfterDeletion): the refresh token of the proof's
@@ -1940,6 +1946,12 @@ var accountDeletionSQL = struct {
 	// RFC 2606). The account stays deleted; what is made later is a new one.
 	// It is the last statement: an earlier one still reads the username.
 	releaseUserHandles string
+	// releaseAnonymousDevice gives up the device of a deleted anonymous device
+	// user (R279). One anonymous user per (tenant, device) is the index
+	// users_tenant_anonymous_device_uk, and the row keeps is_anonymous: with
+	// the device still named, the device could never start another anonymous
+	// session. Runs after releaseUserHandles, for an anonymous account only.
+	releaseAnonymousDevice string
 }{
 	softDeleteUser:               `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
 	revokeSessions:               `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
@@ -1957,6 +1969,7 @@ var accountDeletionSQL = struct {
 	purgePasskeys:           `DELETE FROM webauthn_credentials WHERE user_id = $1 AND tenant_id = $2`,
 	purgeEmails:             `DELETE FROM user_emails WHERE user_id::text = $1`,
 	releaseUserHandles:      `UPDATE users SET email = 'deleted+' || replace(id::text, '-', '') || '@deleted.invalid', username = 'deleted-' || replace(id::text, '-', ''), email_verified = false, primary_email_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
+	releaseAnonymousDevice:  `UPDATE users SET anonymous_device_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
 }
 
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
@@ -1991,11 +2004,19 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	// The person deleting the account proves they are its owner. A password
 	// is the ordinary proof. An account that has none - a social sign-in
 	// made it - is proven by signing in to the provider once more, on this
-	// request (proveAccountDeletionWithApple).
+	// request (proveAccountDeletionWithApple). An anonymous device user (R279)
+	// has neither: no password, no provider identity; what the gateway checked
+	// of its session is the proof, so the bearer alone is accepted - for that
+	// account and no other (accountIsAnonymous).
 	req.AppleCode = strings.TrimSpace(req.AppleCode)
+	anonymous := false
 	if req.Password == "" && req.AppleCode == "" {
-		writeDeletionError(w, http.StatusBadRequest, "reauth_required", "password or apple_code is required")
-		return
+		tenantIDStr := r.Header.Get("X-Tenant-ID")
+		if tenantIDStr == "" || !h.accountIsAnonymous(r.Context(), userID, tenantIDStr) {
+			writeDeletionError(w, http.StatusBadRequest, "reauth_required", "password or apple_code is required")
+			return
+		}
+		anonymous = true
 	}
 
 	if req.Password != "" {
@@ -2187,6 +2208,15 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 					userID, tenantIDStr)
 				if rhErr != nil {
 					slog.Error("Account deletion: handle release failed - the address and the name stay reserved", "user_id", userID, "error", rhErr)
+				}
+				// The anonymous device user gives up its device too (see
+				// releaseAnonymousDevice), so the device can start over.
+				if anonymous {
+					if _, adErr := h.pool.Exec(r.Context(),
+						accountDeletionSQL.releaseAnonymousDevice,
+						userUUID, tenantUUID); adErr != nil {
+						slog.Error("Account deletion: device release failed - the device cannot start another anonymous session", "user_id", userID, "error", adErr)
+					}
 				}
 			} else {
 				slog.Error("Account deletion: invalid tenant id, purge skipped", "error", terr)

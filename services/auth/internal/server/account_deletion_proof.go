@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -52,6 +53,41 @@ func (h *Handler) proveAccountDeletionWithPassword(ctx context.Context, userID, 
 	}
 	match, _ := crypto.VerifyPassword(password, storedHash)
 	return match, false
+}
+
+// accountIsAnonymous reports whether the account is a live anonymous device
+// user of the tenant (R279): the one account whose deletion is proven by the
+// bearer alone (handleAccountDeletion). It has no password and no provider
+// identity to prove with; its session is what the gateway checked. False
+// without a database, or when the row cannot be read: the caller then asks
+// for the ordinary proof, as for any account.
+func (h *Handler) accountIsAnonymous(ctx context.Context, userID, tenantID string) bool {
+	user, uerr := uuid.Parse(userID)
+	tenant, terr := uuid.Parse(tenantID)
+	if uerr != nil || terr != nil {
+		return false
+	}
+	if h.accountAnonymous != nil {
+		return h.accountAnonymous(ctx, user, tenant)
+	}
+	if h.pool == nil {
+		return false
+	}
+	tx, err := h.beginTenantTx(ctx, tenant)
+	if err != nil {
+		slog.Warn("Account deletion: read the account", "err", err)
+		return false
+	}
+	defer tx.Rollback(ctx)
+	var anonymous bool
+	err = tx.QueryRow(ctx,
+		`SELECT is_anonymous FROM users WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+		user, tenant).Scan(&anonymous)
+	if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
+		slog.Warn("Account deletion: read the account", "err", err)
+		return false
+	}
+	return err == nil && anonymous
 }
 
 // writeDeletionError answers handleAccountDeletion with the service's usual

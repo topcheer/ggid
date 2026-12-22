@@ -105,10 +105,12 @@ func TestAccountDeletionStatementsRunOnADatabase(t *testing.T) {
 	exec(`insert into user_emails (id, user_id, email, is_primary, created_at) values ($1, $2, $3, true, now())`, uuid.New(), other, otherName+"@example.invalid")
 
 	// The statements in the handler's order, each with its own argument count.
-	// One row is seeded for the user on the first five tables and on the last
-	// one, two on the seven tables between them; the control account in the other
-	// tenant keeps its rows.
-	want := []int64{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1}
+	// One row is seeded for the user on the first five tables and on the two
+	// last ones - the second of which is the anonymous device user's, and this
+	// account is an ordinary one, so it touches nothing - two on the seven
+	// tables between them; the control account in the other tenant keeps its
+	// rows.
+	want := []int64{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1, 0}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i).Name
 		stmt := value.Field(i).String()
