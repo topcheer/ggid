@@ -237,11 +237,21 @@ CREATE TABLE IF NOT EXISTS users (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_at      TIMESTAMPTZ,
+    -- 086_users_anonymous.sql adds these to databases created before the columns existed.
+    is_anonymous         BOOLEAN      NOT NULL DEFAULT FALSE,
+    anonymous_device_id  VARCHAR(128),
 
-    -- Unique username and email per tenant
-    CONSTRAINT users_tenant_username_uk UNIQUE (tenant_id, username),
-    CONSTRAINT users_tenant_email_uk UNIQUE (tenant_id, email)
+    -- Unique username per tenant. The address is unique per tenant among
+    -- non-empty addresses (users_tenant_email_uk, created below): an
+    -- anonymous device user has none, and '' is not a taken address.
+    CONSTRAINT users_tenant_username_uk UNIQUE (tenant_id, username)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_uk
+    ON users (tenant_id, email) WHERE email <> '';
+-- One anonymous user per device per tenant, while it is anonymous.
+CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_anonymous_device_uk
+    ON users (tenant_id, anonymous_device_id) WHERE is_anonymous;
 
 CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status) WHERE deleted_at IS NULL;
