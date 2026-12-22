@@ -254,6 +254,7 @@ POST {issuer}/oauth/token           grant_type=authorization_code + code_verifie
 | macsight.simulator | gcid_XGqGPYphGY9Xr8-aaSxzcQ | gg.ai.deskora（不进 burrow 登记：Plus 是 Deskora 自己的账） | 7ba6ae84-e77b-45d6-8cfb-a4775a1c099e |
 | lanfriends.simulator | gcid_20ZoGNJbLz2Enf1OKMizow | dev.lanfriends.LanFriends | 72966a88-4038-4789-928e-6d3afe0a0900 |
 | vod.simulator（点播站） | gcid_Zzd4CP3roVL217k4UKBYzw | 不登记：点播站不用 burrow（代码与部署配置里没有任何网关调用），账号只用于 ggid 登录 | 8b4b9f90-0cd7-4099-bc3c-b230973cd4b9 |
+| xiyou-guandan.simulator（西游掼蛋，iOS，2026-12-22 新接入） | gcid_iPmfWcfm-WN4Sd51marHnQ（public PKCE，authorization_code + refresh_token，native 登录已开，SIWA-only；Apple connector native_apps 已映射 dev.ggcode.xiyouguandan） | dev.ggcode.xiyouguandan（登记行已交 guandan_dev 转 burrow） | a7ba06b3-8d48-4982-ab7d-49d00a832099 |
 
 Debug Agent 不需要新账号（已有自己的）。清单已于 2026-12-21 发 burrow，它逐条对过网关的绑定表（issuerClients）：5 条一致，Doodra 的 bundle 大小写已更正，点播站经确认不用 burrow、不登记（不加 audience、不绑定）。登记表（无限量标志 + 绑定 + 报表剔除 + 日上限）已于 2026-12-21 20:52 随 burrow 上线写入：六个身份（skillsgen、VirtualCourt、Mingli、ggaichat、Doodra、LanFriends）无限量、各绑各的 App、每日 2 亿 tokens 兜底；MacSight、点播站不登记，仍是普通用户（100 万 tokens、3 台）。登记之前这六个也曾是普通用户。
 
