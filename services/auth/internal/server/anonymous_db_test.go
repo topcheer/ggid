@@ -78,10 +78,14 @@ func TestAnonymousStore_WithDatabase(t *testing.T) {
 	var username, email, status, passwordHash string
 	var anonymous, emailVerified bool
 	var deviceID *string
-	if err := pool.QueryRow(ctx,
-		`select username, email, status, password_hash, email_verified, is_anonymous, anonymous_device_id
-		 from users where id = $1 and tenant_id = $2`, id, tenant).
-		Scan(&username, &email, &status, &passwordHash, &emailVerified, &anonymous, &deviceID); err != nil {
+	// Read as the tenant: under the application role the row is behind the
+	// same row-level security the store writes through.
+	if err := linkingInTenant(ctx, pool, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			`select username, email, status, password_hash, email_verified, is_anonymous, anonymous_device_id
+			 from users where id = $1 and tenant_id = $2`, id, tenant).
+			Scan(&username, &email, &status, &passwordHash, &emailVerified, &anonymous, &deviceID)
+	}); err != nil {
 		t.Fatalf("read the row: %v", err)
 	}
 	if !anonymous || deviceID == nil || *deviceID != device {
