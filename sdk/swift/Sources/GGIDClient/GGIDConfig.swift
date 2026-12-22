@@ -166,7 +166,8 @@ public struct GGIDConfig: Sendable, Equatable {
     }
 
     /// `POST /api/v1/auth/social/provision`: the account choice of a first
-    /// social sign-in - a new account, or an existing one to bind to.
+    /// social sign-in - a new account, an existing one to bind to, or the
+    /// anonymous account the app already signed the person in with.
     public var socialProvisionURL: URL {
         issuer.appendingPathComponent("api/v1/auth/social/provision")
     }
