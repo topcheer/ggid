@@ -27,7 +27,8 @@ func (s *OAuthService) GetUserInfo(tokenStr string) (*UserInfoResponse, error) {
 	}
 
 	resp := &UserInfoResponse{
-		Sub: getStringClaim(claims, "sub"),
+		Sub:         getStringClaim(claims, "sub"),
+		IsAnonymous: getBoolClaim(claims, "is_anonymous"),
 	}
 
 	// If no scope claim, return all claims (backward compatibility for

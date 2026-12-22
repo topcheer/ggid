@@ -119,19 +119,38 @@ func (s *OAuthService) trackSessionJTI(ctx context.Context, sessionID, jti strin
 // in Redis with a short TTL (60s as of #5727). This method reads, validates, and deletes the ticket (single-use).
 // Returns the verified user UUID and the tenant_id from the ticket.
 func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uuid.UUID, uuid.UUID, error) {
+	t, err := s.consumeAuthTicket(ctx, ticket)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	return t.UserID, t.TenantID, nil
+}
+
+// authTicket is a verified auth_ticket: who signed in, for which tenant, and
+// the scopes the sign-in asked for (none for a plain login).
+type authTicket struct {
+	UserID   uuid.UUID
+	TenantID uuid.UUID
+	Scopes   []string
+}
+
+// consumeAuthTicket reads, validates and deletes an auth_ticket (single use).
+// The ticket is gone whoever asks next, so a failure after this point cannot
+// be retried with the same ticket.
+func (s *OAuthService) consumeAuthTicket(ctx context.Context, ticket string) (*authTicket, error) {
 	if s.rdb == nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("redis not configured")
+		return nil, fmt.Errorf("redis not configured")
 	}
 	if ticket == "" {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("empty ticket")
+		return nil, fmt.Errorf("empty ticket")
 	}
 
 	key := "auth_ticket:" + ticket
-	// GetDel is atomic — Get+Del allowed concurrent replay of the same
+	// GetDel is atomic: Get+Del allowed concurrent replay of the same
 	// single-use ticket (R-cron P2).
 	val, err := s.rdb.GetDel(ctx, key)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid or expired ticket")
+		return nil, fmt.Errorf("invalid or expired ticket")
 	}
 	data := []byte(val)
 
@@ -141,20 +160,20 @@ func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uui
 		Scopes   []string `json:"scopes"`
 	}
 	if err := json.Unmarshal(data, &ticketData); err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("malformed ticket data")
+		return nil, fmt.Errorf("malformed ticket data")
 	}
 
 	userID, err := uuid.Parse(ticketData.UserID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid user_id in ticket")
+		return nil, fmt.Errorf("invalid user_id in ticket")
 	}
 
 	tenantID, err := uuid.Parse(ticketData.TenantID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid tenant_id in ticket")
+		return nil, fmt.Errorf("invalid tenant_id in ticket")
 	}
 
-	return userID, tenantID, nil
+	return &authTicket{UserID: userID, TenantID: tenantID, Scopes: ticketData.Scopes}, nil
 }
 
 // IssueAuthTicket creates a one-time auth ticket in Redis, using the same
@@ -710,12 +729,26 @@ func (s *OAuthService) fetchUserClaims(ctx context.Context, tenantID, userID uui
 	if s.pool == nil {
 		return attrs
 	}
+	// is_anonymous (R279) rides along: it becomes a claim of the access token,
+	// the ID token and /userinfo.
 	row := s.pool.QueryRow(ctx, `
-		SELECT email, COALESCE(display_name, username, '') as name
+		SELECT email, COALESCE(display_name, username, '') as name, is_anonymous
 		FROM users WHERE id = $1 AND tenant_id = $2`,
 		userID, tenantID)
 	var email, name string
-	_ = row.Scan(&email, &name)
+	var isAnonymous bool
+	if err := row.Scan(&email, &name, &isAnonymous); err != nil {
+		// A database without the column (migration 086 pending): the two
+		// columns every token has carried so far.
+		_ = s.pool.QueryRow(ctx, `
+			SELECT email, COALESCE(display_name, username, '') as name
+			FROM users WHERE id = $1 AND tenant_id = $2`,
+			userID, tenantID).Scan(&email, &name)
+		isAnonymous = false
+	}
+	if isAnonymous {
+		attrs["is_anonymous"] = "true"
+	}
 	if email != "" {
 		attrs["email"] = email
 		attrs["email_verified"] = "false"
@@ -1044,6 +1077,9 @@ func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, t
 		claimsMap["auth_time"] = authTime.Unix()
 	}
 	// Include user profile claims for /userinfo endpoint
+	// is_anonymous (R279) is on every access token: false unless the user is an
+	// anonymous device user, which only a token minted from the user's row knows.
+	claimsMap["is_anonymous"] = userAttrs["is_anonymous"] == "true"
 	if email, ok := userAttrs["email"]; ok && email != "" {
 		claimsMap["email"] = email
 		claimsMap["email_verified"] = userAttrs["email_verified"] == "true"
@@ -1320,6 +1356,9 @@ type IDTokenOptions struct {
 	AuthTime int64    // unix timestamp when the user authenticated
 	AtHash   string   // OIDC Core §3.1.3.6: access_token hash for binding
 	CHash    string   // OIDC Core §3.1.3.6: authorization code hash for binding
+	// IsAnonymous marks the ID token of an anonymous device user (R279); the
+	// claim is a boolean on every ID token, false for everyone else.
+	IsAnonymous bool
 }
 
 func (s *OAuthService) issueIDToken(userID, tenantID uuid.UUID, audience, nonce string, opts *IDTokenOptions) (string, error) {
@@ -1327,13 +1366,14 @@ func (s *OAuthService) issueIDToken(userID, tenantID uuid.UUID, audience, nonce 
 	expiresAt := now.Add(1 * time.Hour)
 
 	claims := jwt.MapClaims{
-		"iss":       s.issuer,
-		"sub":       userID.String(),
-		"aud":       audience,
-		"iat":       now.Unix(),
-		"exp":       expiresAt.Unix(),
-		"nonce":     nonce,
-		"tenant_id": tenantID.String(),
+		"iss":          s.issuer,
+		"sub":          userID.String(),
+		"aud":          audience,
+		"iat":          now.Unix(),
+		"exp":          expiresAt.Unix(),
+		"nonce":        nonce,
+		"tenant_id":    tenantID.String(),
+		"is_anonymous": opts != nil && opts.IsAnonymous,
 	}
 
 	// Enrich with OIDC authentication context claims if provided.
@@ -1429,6 +1469,10 @@ type UserInfoResponse struct {
 	EmailVerified bool   `json:"email_verified,omitempty"`
 	Picture       string `json:"picture,omitempty"`
 	TenantID      string `json:"tenant_id,omitempty"`
+	// IsAnonymous is true for an anonymous device user (R279), on every
+	// response: the holder of the token can tell a device session from a
+	// signed-in one without reading the ID token.
+	IsAnonymous bool `json:"is_anonymous"`
 	// KB-295: Extended fields for downstream applications.
 	Roles       []string `json:"roles,omitempty"`
 	Groups      []string `json:"groups,omitempty"`

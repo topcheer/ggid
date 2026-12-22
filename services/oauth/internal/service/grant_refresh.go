@@ -225,7 +225,11 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		return nil, errors.Internal("fetch user role keys", rkErr)
 	}
 	accessTokenScope := strings.TrimSpace(joinScopes(safeScopes) + " " + strings.Join(roleKeys, " "))
-	accessToken, expiresIn, err := s.issueAccessTokenWithAMR(ctx, record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope, nil, "", time.Time{}, nil, roleNames)
+	// (R279) the user's profile claims, as every other grant embeds them: an
+	// anonymous device user keeps its is_anonymous mark (and the address and
+	// name it may have gained) on the refreshed access token and ID token.
+	userAttrs := s.fetchUserClaims(ctx, req.TenantID, record.UserID)
+	accessToken, expiresIn, err := s.issueAccessTokenWithAMR(ctx, record.UserID, req.TenantID, resolveAudience(req.Audience, client.ClientID), accessTokenScope, nil, "", time.Time{}, userAttrs, roleNames)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +356,8 @@ func (s *OAuthService) RefreshToken(ctx context.Context, req *RefreshTokenReques
 		accessTokenHash := sha256.Sum256([]byte(accessToken))
 		atHash := base64.RawURLEncoding.EncodeToString(accessTokenHash[:16])
 		idToken, err := s.issueIDToken(record.UserID, req.TenantID, client.ClientID, "", &IDTokenOptions{
-			AtHash: atHash,
+			AtHash:      atHash,
+			IsAnonymous: userAttrs["is_anonymous"] == "true",
 		})
 		if err == nil {
 			resp.IDToken = idToken
