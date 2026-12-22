@@ -103,6 +103,11 @@ type Handler struct {
 	// anonymousAuditSink receives the anonymous.* events in tests; nil ->
 	// auditPublisher.
 	anonymousAuditSink interface{ PublishAsync(audit.Event) }
+	// anonymousAdopter and anonymousBearer are the seams of action=adopt at
+	// the account choice (social_adopt.go): nil in production, where the
+	// pool-backed conversion and the Bearer check of the header run.
+	anonymousAdopter anonymousAdopter
+	anonymousBearer  anonymousBearerResolver
 }
 
 // New creates a new Auth Service HTTP handler.
