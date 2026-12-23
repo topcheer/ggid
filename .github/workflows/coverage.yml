@@ -16,6 +16,11 @@ jobs:
           go-version-file: go.mod
 
       - name: Run tests with coverage
+        # Same environment as `make test`: without GGID_ENV=test the gateway
+        # router package's TestMain aborts and the whole run fails before any
+        # coverage is measured.
+        env:
+          GGID_ENV: test
         run: go test -cover -coverprofile=coverage.out ./...
 
       - name: Check per-package coverage
