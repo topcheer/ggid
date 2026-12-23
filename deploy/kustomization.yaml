@@ -91,3 +91,4 @@ configMapGenerator:
       - migrations/082_users_search_trgm_completion.sql
       - migrations/084_oauth_clients_auth_methods.sql
       - migrations/085_client_idp_configs.sql
+      - migrations/086_users_anonymous.sql
