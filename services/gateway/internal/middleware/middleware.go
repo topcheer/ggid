@@ -753,6 +753,19 @@ const (
 	UserInfoMethod = http.MethodGet
 )
 
+// isOAuthClientAuthEndpoint reports the endpoints where the OAuth client itself
+// authenticates in the Authorization header - RFC 6749 §2.3.1 client_secret_basic
+// on the token endpoint, RFC 7009 revocation, RFC 7662 introspection. A non-Bearer
+// Authorization header there is the client's own credential, not a forged user
+// token, and is passed through for the oauth service to validate.
+func isOAuthClientAuthEndpoint(path string) bool {
+	switch path {
+	case "/oauth/token", "/oauth/revoke", "/oauth/introspect":
+		return true
+	}
+	return false
+}
+
 // JWTAuth returns middleware that validates JWT Bearer tokens.
 // If required is true, requests without a valid token get 401.
 // If required is false, requests without a token pass through.
@@ -825,6 +838,20 @@ func jwtAuth(jwks *JWKSClient, required bool, issuer, audience string) func(http
 			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 				if required {
 					writeUnauthorized(w, r, "invalid Authorization header format")
+					return
+				}
+				// (R280) RFC 6749 §2.3.1 client_secret_basic: on the token, revoke
+				// and introspect endpoints the OAuth CLIENT authenticates with an
+				// `Authorization: Basic` header. That is not a bearer token, so the
+				// forged-bearer strip below must not eat it: with the header gone
+				// the oauth service saw neither credentials nor a form client_id,
+				// could not resolve the tenant, and every confidential client using
+				// Basic got "missing or invalid tenant context" (the discovery
+				// document advertises the method). Pass the header through for
+				// exactly these endpoints; the oauth service validates it. Any other
+				// non-Bearer scheme on a public path keeps the old behaviour.
+				if isOAuthClientAuthEndpoint(r.URL.Path) {
+					next.ServeHTTP(w, r)
 					return
 				}
 				// SECURITY (R226 P0): token present but invalid — clear the
