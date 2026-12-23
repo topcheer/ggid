@@ -1125,6 +1125,19 @@ func buildHandler(oauthSvc *service.OAuthService, cfg *conf.Config, rotatingKP *
 				Scope:        scopes,
 				Audience:     r.FormValue("audience"),
 			})
+		case service.AuthTicketGrantType:
+			// (R279) a one-time auth_ticket for a public client - the grant a
+			// device session uses (POST /api/v1/auth/anonymous redeems it
+			// server to server). No client secret: the ticket is the proof.
+			if r.FormValue("ticket") == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "missing ticket"})
+				return
+			}
+			resp, tokenErr = oauthSvc.AuthTicketGrant(ctx, &service.AuthTicketGrantRequest{
+				TenantID:   tenantID,
+				ClientID:   clientID,
+				AuthTicket: r.FormValue("ticket"),
+			})
 		case "client_credentials":
 			resp, tokenErr = oauthSvc.ClientCredentials(ctx, &service.ClientCredentialsRequest{
 				TenantID:     tenantID,

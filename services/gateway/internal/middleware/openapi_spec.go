@@ -126,6 +126,18 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/access-keys"] = OpenAPIPath{Get: op([]string{"API Keys"}, "Access Keys"), Post: op([]string{"API Keys"}, "Access Keys")}
 	m["/api/v1/auth/access-keys/"] = OpenAPIPath{Get: op([]string{"API Keys"}, "Access Keys"), Post: op([]string{"API Keys"}, "Access Keys")}
 	m["/api/v1/auth/account-linking"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Account Linking")}
+	// (R279 part B) the bearer alone deletes an anonymous device user's account;
+	// an ordinary account still proves with password or apple_code.
+	m["/api/v1/auth/account/delete"] = OpenAPIPath{Post: &OpenAPIOperation{
+		Tags:    []string{"Auth"},
+		Summary: "Delete the signed-in user's own account - {confirm:\"DELETE\", password} or {confirm:\"DELETE\", apple_code, client_id}; an anonymous device user sends {confirm:\"DELETE\"} with the bearer alone",
+		Responses: map[string]OpenAPIResponse{
+			"200": {Description: "Deleted - {deleted: true}; sessions and tokens revoked, account soft-deleted"},
+			"400": {Description: "Bad Request - invalid_request (confirm text), reauth_required (no proof; not an anonymous account), password_not_set"},
+			"401": {Description: "Unauthorized - password_verification_failed, or no session"},
+			"403": {Description: "Forbidden - tenant context required"},
+		},
+	}}
 	// (#548 V3 R31) bare gateway rewrite aliases: the frontend calls these
 	// unprefixed forms; the router rewrites them to the /api/v1/auth/ paths
 	// above (router.go prefix table + auth handleAccessKeys internal alias).
@@ -204,6 +216,21 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/lockout-policy"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Lockout Policy")}
 	m["/api/v1/auth/lockout-policy/config"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Lockout Policy Config")}
 	m["/api/v1/auth/verify"] = OpenAPIPath{Post: op([]string{"Auth"}, "User login — authenticate with username/password, returns JWT tokens")}
+	// (R279) an anonymous device session: no credentials, X-Tenant-ID and
+	// {device_id, platform, client_id}; answers the OAuth token set of the
+	// device's anonymous user. 404 for an unknown or non-public client, 429
+	// over 10/min per device or per source address.
+	m["/api/v1/auth/anonymous"] = OpenAPIPath{Post: &OpenAPIOperation{
+		Tags:    []string{"Auth"},
+		Summary: "Anonymous device session - start a session for a device before anyone signs in; returns {sub, access_token, refresh_token, id_token, token_type, expires_in, scope}",
+		Responses: map[string]OpenAPIResponse{
+			"200": {Description: "Token set of the device's anonymous user"},
+			"400": {Description: "Bad Request - invalid device_id (8-128 printable ASCII), platform (ios|macos|android) or missing tenant"},
+			"404": {Description: "Not Found - client_id is not an enabled public client of the tenant"},
+			"429": {Description: "Too Many Requests - 10/min per device and per source address"},
+			"503": {Description: "Service Unavailable - token issuance failed"},
+		},
+	}}
 	m["/api/v1/auth/login-analytics"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Analytics")}
 	m["/api/v1/auth/login-attempts"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Attempts")}
 	m["/api/v1/auth/login-flow/record"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Auth Login Flow Record")}
@@ -309,6 +336,21 @@ func addAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/auth/sessions/termination-reasons"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Sessions Termination Reasons")}
 	m["/api/v1/auth/sessions/unbind-device"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Sessions Unbind Device")}
 	m["/api/v1/auth/sessions/{id}"] = OpenAPIPath{Delete: op([]string{"Sessions"}, "Revoke a session by ID")}
+	// (R279 part B) the account choice of a first social sign-in: action
+	// create | bind | adopt, answered with {redirect} to the /oauth/authorize
+	// continuation. adopt carries the anonymous session's access token as a
+	// Bearer and converts that user into the account, in place.
+	m["/api/v1/auth/social/provision"] = OpenAPIPath{Post: &OpenAPIOperation{
+		Tags:    []string{"Auth"},
+		Summary: "Account choice after a first social sign-in - {state, action: create|bind|adopt} (bind adds username, password, mfa_code; adopt adds the anonymous session's Bearer access token); returns {redirect}",
+		Responses: map[string]OpenAPIResponse{
+			"200": {Description: "The continuation of the sign-in - {redirect}"},
+			"400": {Description: "Bad Request - invalid_request, invalid_state (unknown or expired state), password_not_set (bind)"},
+			"401": {Description: "Unauthorized - invalid_credentials: a wrong password (bind), or a missing, invalid or non-anonymous Bearer (adopt)"},
+			"409": {Description: "Conflict - email_taken, already_linked; the anonymous user is left untouched"},
+			"503": {Description: "Service Unavailable - no database to convert the anonymous user"},
+		},
+	}}
 	m["/api/v1/auth/stats/credential-stuffing"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Stats Credential Stuffing")}
 	m["/api/v1/auth/stats/social-providers"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Stats Social Providers")}
 	m["/api/v1/auth/step-up"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Auth Step Up")}
@@ -540,7 +582,7 @@ func addOAuthPaths(m map[string]OpenAPIPath) {
 	m["/api/v1/oauth/stats/oauth-2-1-audit"] = OpenAPIPath{Get: op([]string{"Auth"}, "V1 Oauth Stats Oauth 2 1 Audit")}
 	m["/api/v1/oauth/stats/token-binding"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Binding")}
 	m["/api/v1/oauth/stats/token-revocation"] = OpenAPIPath{Post: op501([]string{"Auth"}, "V1 Oauth Stats Token Revocation")}
-	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token)")}
+	m["/api/v1/oauth/token"] = OpenAPIPath{Post: op([]string{"OAuth"}, "Issue token (client_credentials, authorization_code, refresh_token, urn:ggid:grant-type:auth-ticket - a one-time auth_ticket for a public client: grant_type, ticket, client_id, no secret)")}
 	m["/api/v1/oauth/token-entropy"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Entropy")}
 	m["/api/v1/oauth/token-events/stream"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Events Stream")}
 	m["/api/v1/oauth/token-families/"] = OpenAPIPath{Post: op([]string{"Auth"}, "V1 Oauth Token Families")}

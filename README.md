@@ -127,6 +127,7 @@ graph TB
 - [x] Adaptive MFA (risk-based step-up)
 - [x] SAML 2.0 federation
 - [x] Social login (Google, GitHub, Microsoft, Apple)
+- [x] Anonymous device sessions (a native app starts a session before sign-in; it becomes the signed-in account, or is deleted)
 - [x] China GM (SM2/SM3) signing
 
 ### Authorization

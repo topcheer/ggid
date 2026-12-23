@@ -69,8 +69,9 @@ func hashToken(token string) string {
 
 const createUserSQL = `
 INSERT INTO users (id, tenant_id, username, email, phone, status, email_verified, phone_verified,
-    primary_email_id, display_name, avatar_url, locale, timezone, password_hash)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    primary_email_id, display_name, avatar_url, locale, timezone, password_hash,
+    is_anonymous, anonymous_device_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 RETURNING created_at, updated_at`
 
 func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
@@ -88,12 +89,17 @@ func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
 	if user.PrimaryEmailID != nil {
 		primaryEmailID = user.PrimaryEmailID
 	}
+	var anonymousDeviceID any
+	if user.AnonymousDeviceID != "" {
+		anonymousDeviceID = user.AnonymousDeviceID
+	}
 
 	err = tx.QueryRow(ctx, createUserSQL,
 		user.ID, user.TenantID, user.Username, user.Email, user.Phone,
 		string(user.Status), user.EmailVerified, user.PhoneVerified,
 		primaryEmailID, user.DisplayName, user.AvatarURL, user.Locale,
 		user.Timezone, user.PasswordHash,
+		user.IsAnonymous, anonymousDeviceID,
 	).Scan(&user.CreatedAt, &user.UpdatedAt)
 
 	if err != nil {
@@ -109,16 +115,18 @@ func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
 const userColumns = `
     id, tenant_id, username, email, phone, status, email_verified, phone_verified,
     primary_email_id, display_name, avatar_url, locale, timezone,
-    last_login_at, last_login_ip, password_hash, created_at, updated_at, deleted_at`
+    last_login_at, last_login_ip, password_hash, created_at, updated_at, deleted_at,
+    is_anonymous, anonymous_device_id`
 
 func scanUser(row pgx.Row) (*domain.User, error) {
 	u := &domain.User{}
 	var (
-		status       string
-		primaryEmail *uuid.UUID
-		lastLoginAt  *time.Time
-		lastLoginIP  *string
-		deletedAt    *time.Time
+		status          string
+		primaryEmail    *uuid.UUID
+		lastLoginAt     *time.Time
+		lastLoginIP     *string
+		deletedAt       *time.Time
+		anonymousDevice *string
 	)
 
 	err := row.Scan(
@@ -126,6 +134,7 @@ func scanUser(row pgx.Row) (*domain.User, error) {
 		&u.EmailVerified, &u.PhoneVerified, &primaryEmail, &u.DisplayName,
 		&u.AvatarURL, &u.Locale, &u.Timezone, &lastLoginAt, &lastLoginIP,
 		&u.PasswordHash, &u.CreatedAt, &u.UpdatedAt, &deletedAt,
+		&u.IsAnonymous, &anonymousDevice,
 	)
 	if err != nil {
 		return nil, err
@@ -135,6 +144,9 @@ func scanUser(row pgx.Row) (*domain.User, error) {
 	u.PrimaryEmailID = primaryEmail
 	u.LastLoginAt = lastLoginAt
 	u.DeletedAt = deletedAt
+	if anonymousDevice != nil {
+		u.AnonymousDeviceID = *anonymousDevice
+	}
 	if lastLoginIP != nil {
 		if addr, err := netip.ParseAddr(*lastLoginIP); err == nil {
 			u.LastLoginIP = &addr
@@ -172,6 +184,11 @@ func (r *pgRepo) GetUserByUsername(ctx context.Context, tenantID uuid.UUID, user
 }
 
 func (r *pgRepo) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*domain.User, error) {
+	// An anonymous device user has no address: users.email is ''. A lookup by
+	// the empty address is nobody's address, so it must not find one of them.
+	if strings.TrimSpace(email) == "" {
+		return nil, ggiderrors.NotFound("user", "")
+	}
 	// (#250 R100) case-insensitive match: legacy rows may hold mixed case
 	// and callers may pass either variant - lower() on both sides.
 	return r.getUserByColumn(ctx, tenantID, "lower(email) = lower($1)", email)

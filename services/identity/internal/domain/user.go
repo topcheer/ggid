@@ -52,9 +52,16 @@ type User struct {
 	LastLoginAt    *time.Time
 	LastLoginIP    *netip.Addr
 	PasswordHash   string // Argon2id encoded hash; empty for external-only users
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	DeletedAt      *time.Time // soft delete
+	// IsAnonymous marks a user made by POST /api/v1/auth/anonymous for a device
+	// that had nobody signed in (migration 086). Such a user has no address
+	// (Email is "") and no password until a social sign-in adopts it.
+	IsAnonymous bool
+	// AnonymousDeviceID is the device an anonymous user was made for; kept after
+	// adoption, empty for every other user.
+	AnonymousDeviceID string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	DeletedAt         *time.Time // soft delete
 }
 
 // CreateUserInput holds the parameters for creating a new user.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/ggid/ggid/pkg/social"
 	"github.com/ggid/ggid/pkg/tenant"
@@ -213,9 +214,18 @@ func (h *Handler) renderAccountLinkingPage(w http.ResponseWriter, r *http.Reques
 //	action=create  create a new account for the pending identity
 //	action=bind    bind it to an existing account, after proving control of
 //	               that account with its password
+//	action=adopt   the device's anonymous session (anonymous.go) becomes the
+//	               account: the request carries that session's access token
+//	               as a Bearer, and the anonymous user is converted in place
+//	               (social_adopt.go)
 //
 // A successful choice answers {"redirect": <url>}: the code ticket for
 // /oauth/authorize, or the legacy redirect with the token in its fragment.
+// create and bind send no bearer and are not affected by one; adopt answers
+// 401 (invalid_credentials, what bind answers a wrong password) when the
+// bearer is missing or does not name a live anonymous user of the tenant,
+// and the 409s create and bind give - email_taken, already_linked - with the
+// anonymous user left untouched.
 func (h *Handler) handleSocialProvision(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -301,6 +311,9 @@ func (h *Handler) handleSocialProvision(w http.ResponseWriter, r *http.Request) 
 		socialStates.Delete(req.State)
 		h.publishAuditEvent("user.social_link", "success", st.TenantID, userID)
 		h.finishSocialProvision(w, r, st, userID)
+
+	case "adopt":
+		h.adoptAtProvision(w, r, st, req.State)
 
 	default:
 		writeProvisionError(w, http.StatusBadRequest, "invalid_request", "unknown action")
@@ -494,20 +507,36 @@ func (h *Handler) externalIdentityOwner(ctx context.Context, tenantID uuid.UUID,
 		return uuid.Nil, false
 	}
 	defer tx.Rollback(ctx)
+	owner, linked, err := externalIdentityOwnerInTx(ctx, tx, tenantID, info)
+	if err != nil {
+		slog.Warn("social linking: read the owner of the identity", "provider", info.Provider, "err", err)
+		return uuid.Nil, false
+	}
+	return owner, linked
+}
+
+// externalIdentityOwnerInTx is externalIdentityOwner on an open transaction
+// that names the tenant (beginTenantTx). A read that fails is returned, so
+// a caller that writes in the same transaction can refuse instead of
+// reading "nobody" from an error.
+func externalIdentityOwnerInTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, info *social.UserInfo) (uuid.UUID, bool, error) {
 	var userIDStr string
-	err = tx.QueryRow(ctx,
+	err := tx.QueryRow(ctx,
 		`SELECT user_id::text FROM user_external_identities
 		 WHERE provider = $1 AND external_id = $2
 		 AND user_id IN (SELECT id FROM users WHERE tenant_id = $3 AND deleted_at IS NULL)`,
 		info.Provider, info.ExternalID, tenantID).Scan(&userIDStr)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
 	if err != nil {
-		return uuid.Nil, false
+		return uuid.Nil, false, fmt.Errorf("read the owner of the identity: %w", err)
 	}
 	id, err := uuid.Parse(userIDStr)
 	if err != nil {
-		return uuid.Nil, false
+		return uuid.Nil, false, fmt.Errorf("identity owner id %q: %w", userIDStr, err)
 	}
-	return id, true
+	return id, true, nil
 }
 
 // socialProviderLabel names a provider the way a reader recognises it.

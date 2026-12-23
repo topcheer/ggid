@@ -104,6 +104,21 @@ spec:
         - protocol: TCP
           port: {{ $svc.service.grpcPort }}
         {{- end }}
+        {{- /* (R279) the auth service redeems anonymous-session tickets at the OAuth
+           token endpoint, server to server: the OAuth service takes the auth
+           service's calls on its HTTP port as well as the gateway's. */}}
+        {{- if eq $name "oauth" }}
+        - from:
+            - podSelector:
+                matchLabels:
+                  {{- include "ggid.selectorLabels" $root | nindent 18 }}
+                  app.kubernetes.io/component: auth
+          ports:
+            {{- if $svc.service.httpPort }}
+            - protocol: TCP
+              port: {{ $svc.service.httpPort }}
+            {{- end }}
+        {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -156,6 +156,15 @@ spec:
             - name: AUDIT_SERVICE_URL
               value: {{ printf "http://%s-audit:%v" (include "ggid.fullname" $) (index $.Values.audit.service "httpPort") | quote }}
             {{- end }}
+            {{- /* (R279) the auth service redeems anonymous-session tickets at the
+               OAuth token endpoint, server to server (POST /api/v1/auth/anonymous):
+               it needs the address the gateway already has. Without it the auth
+               service falls back to the compose default http://oauth:9005, which
+               does not exist here. */}}
+            {{- if eq $name "auth" }}
+            - name: OAUTH_SERVICE_URL
+              value: {{ printf "http://%s-oauth:9005" (include "ggid.fullname" $) | quote }}
+            {{- end }}
             {{- range $key, $val := $svc.env }}
             - name: {{ $key }}
               value: {{ $val | quote }}
