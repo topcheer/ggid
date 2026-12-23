@@ -2,12 +2,12 @@ name: SDK OpenAPI Drift Detection
 
 on:
   push:
-    branches: [main]
+    branches: [main, prod-source-baseline]
     paths:
       - 'deploy/openapi.yaml'
       - 'docs/openapi.yaml'
   pull_request:
-    branches: [main]
+    branches: [main, prod-source-baseline]
     paths:
       - 'deploy/openapi.yaml'
       - 'docs/openapi.yaml'

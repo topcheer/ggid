@@ -2,7 +2,7 @@ name: Coverage Gate
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, prod-source-baseline]
 
 jobs:
   coverage:
