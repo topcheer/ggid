@@ -2,12 +2,12 @@ name: SDK OpenAPI Drift Detection
 
 on:
   push:
-    branches: [main]
+    branches: [main, prod-source-baseline]
     paths:
       - 'deploy/openapi.yaml'
       - 'docs/openapi.yaml'
   pull_request:
-    branches: [main]
+    branches: [main, prod-source-baseline]
     paths:
       - 'deploy/openapi.yaml'
       - 'docs/openapi.yaml'
@@ -76,7 +76,7 @@ jobs:
               spec_endpoints = json.load(f)
 
           spec_paths = set(e['path'] for e in spec_endpoints)
-          spec_ops = set(f\"{e['method']} {e['path']}\" for e in spec_endpoints)
+          spec_ops = set(f"{e['method']} {e['path']}" for e in spec_endpoints)
 
           # Parse Node SDK for API paths
           sdk_paths = set()
@@ -100,12 +100,12 @@ jobs:
               drift = True
               report.append(f'### In OpenAPI but missing from Node SDK ({len(in_spec_not_sdk)})\n')
               for p in sorted(in_spec_not_sdk)[:20]:
-                  report.append(f'- \`{p}\`')
+                  report.append(f'- `{p}`')
           if in_sdk_not_spec:
               drift = True
               report.append(f'\n### In Node SDK but not in OpenAPI ({len(in_sdk_not_spec)})\n')
               for p in sorted(in_sdk_not_spec)[:20]:
-                  report.append(f'- \`{p}\`')
+                  report.append(f'- `{p}`')
 
           if drift:
               print('::warning::SDK drift detected')
@@ -148,12 +148,12 @@ jobs:
               drift = True
               report.append(f'### In OpenAPI but missing from Python SDK ({len(in_spec_not_sdk)})\n')
               for p in sorted(in_spec_not_sdk)[:20]:
-                  report.append(f'- \`{p}\`')
+                  report.append(f'- `{p}`')
           if in_sdk_not_spec:
               drift = True
               report.append(f'\n### In Python SDK but not in OpenAPI ({len(in_sdk_not_spec)})\n')
               for p in sorted(in_sdk_not_spec)[:20]:
-                  report.append(f'- \`{p}\`')
+                  report.append(f'- `{p}`')
 
           if drift:
               print('::warning::Python SDK drift detected')

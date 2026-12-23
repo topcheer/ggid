@@ -11,10 +11,10 @@ import (
 
 // OpenAPISpec represents a minimal OpenAPI 3.0 document for aggregation.
 type OpenAPISpec struct {
-	OpenAPI    string                      `json:"openapi"`
-	Info       OpenAPIInfo                 `json:"info"`
-	Paths      map[string]map[string]any   `json:"paths"`
-	Components map[string]any              `json:"components,omitempty"`
+	OpenAPI    string                    `json:"openapi"`
+	Info       OpenAPIInfo               `json:"info"`
+	Paths      map[string]map[string]any `json:"paths"`
+	Components map[string]any            `json:"components,omitempty"`
 }
 
 type OpenAPIInfo struct {

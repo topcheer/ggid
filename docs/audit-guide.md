@@ -323,7 +323,7 @@ nats:
       durable: "audit-pg-consumer"
       filter_subject: "audit.events.>"
       ack_policy: explicit
-      max_deliver: 3
+      max_deliver: 5    # NATS_MAX_DELIVER; the fifth failed delivery keeps the event
 ```
 
 ### Reliability
@@ -334,7 +334,39 @@ nats:
 | Ordering | Events ordered per-tenant via subject partitioning |
 | Backpressure | JetStream handles flow control |
 | Replay | Can replay from stream offset after DB recovery |
-| Dead-letter | Failed events after 3 attempts → DLQ for manual inspection |
+| Retry | A failed delivery is retried after 2s, 10s, 50s and 250s, so five deliveries span about five minutes |
+| Dead-letter | An event no delivery can store is kept in the `audit_dead_letters` table and acknowledged |
+
+### When an event cannot be stored
+
+Until this existed, a failed event was redelivered at once, spent its three
+deliveries in about a second and was never seen again. Nothing said so.
+
+Now an event that fails to store is retried with a growing delay. When no
+delivery is left (`NATS_MAX_DELIVER`, default 5), or when the bytes are not an
+event at all, the consumer keeps it in `audit_dead_letters` and acknowledges
+the message, so it is neither retried forever nor dropped. What is kept is the
+event as it would have been stored, masked the same way; bytes that are not an
+event are kept as received. If the event cannot be kept either (the database is
+down), the message is left unacknowledged and stays visible at the broker.
+
+To see it:
+
+- `GET /readyz` of the audit service answers 200 with a body such as
+  `{"status":"ready","ingest":{"stored_total":120,"retried_total":2,"dead_lettered_total":1,"unkept_total":0,"pending_dead_letters":1,"last_error":"..."}}`.
+  The counts are since the service started; `pending_dead_letters` is how many
+  kept events are waiting to be put back.
+- The log names each kept event (`event could not be stored and is kept in audit_dead_letters`).
+- With `ALERT_WEBHOOK_URL` set on the audit service, a signed POST is sent to it, at most once a minute.
+
+To put kept events back, once the cause is fixed (the event is stored through
+the same write the service uses, so it gets its place in the hash chain, and
+marked replayed; one that fails again stays where it is):
+
+```sh
+DATABASE_URL=... AUDIT_HASH_CHAIN_SECRET=... go run ./services/audit/cmd/replay-dead-letters
+# REPLAY_DRY_RUN=true reports and writes nothing; REPLAY_LIMIT caps one run (1000).
+```
 
 ### Monitoring
 

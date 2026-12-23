@@ -5,9 +5,9 @@ import (
 )
 
 type ScopeNode struct {
-	Scope        string      `json:"scope"`
-	Description  string      `json:"description"`
-	ChildScopes  []ScopeNode `json:"child_scopes,omitempty"`
+	Scope       string      `json:"scope"`
+	Description string      `json:"description"`
+	ChildScopes []ScopeNode `json:"child_scopes,omitempty"`
 }
 
 // GET /api/v1/oauth/scopes/hierarchy
@@ -70,8 +70,8 @@ func handleScopeHierarchy(w http.ResponseWriter, r *http.Request) {
 	countNodes(hierarchy)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hierarchy":     hierarchy,
-		"total_scopes":  count,
-		"root_scopes":   len(hierarchy),
+		"hierarchy":    hierarchy,
+		"total_scopes": count,
+		"root_scopes":  len(hierarchy),
 	})
 }

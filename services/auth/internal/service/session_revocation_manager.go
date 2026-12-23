@@ -91,6 +91,20 @@ func (m *SessionRevocationManager) RevokeUser(ctx context.Context, tenantID, use
 		}
 		blockedJTIs = append(blockedJTIs, j.JTI)
 	}
+	// 2b. Sweep each session's jti registry: ListActiveJTIForUser only carries
+	// the CURRENT token per session; rotated-away tokens live in the registry.
+	if m.jtiBlocklist != nil {
+		for _, j := range jtis {
+			if j.SessionID == uuid.Nil {
+				continue
+			}
+			if _, err := m.jtiBlocklist.RevokeSessionJTIs(ctx, j.SessionID.String()); err != nil {
+				slog.Warn("SessionRevocationManager: session jti registry sweep failed",
+					"session_id", j.SessionID, "error", err)
+			}
+		}
+	}
+
 	result.JTIsBlocked = len(blockedJTIs)
 	result.BlockedJTIs = blockedJTIs
 

@@ -131,6 +131,83 @@ type BucketRateLimitConfig struct {
 	DefaultMaxTokens    float64
 	DefaultRefillPerSec float64
 	TierOverrides       map[string]BucketTierConfig
+	// (#MEDIUM-2) RouteOverrides maps an EXACT request path to a dedicated
+	// per-IP bucket. Anonymous, expensive endpoints (tenant self-registration:
+	// writes a tenant + admin user + roles and sends mail) need a far stricter
+	// budget than the shared anonymous bucket. The bucket key is
+	// "route:<path>:<ip>" so it never shares tokens with the general bucket,
+	// and the route bucket is checked INSTEAD of (not in addition to) the
+	// generic one - one request costs one token from exactly one bucket.
+	RouteOverrides map[string]BucketTierConfig
+}
+
+// SelfRegisterPath is the anonymous B2B self-registration endpoint.
+const SelfRegisterPath = "/api/v1/identity/tenants/self-register"
+
+// OAuthTokenPath is the OAuth2 token endpoint (password / refresh_token /
+// client_credentials grants). The password grant is the credential-stuffing
+// target: without a dedicated bucket it fell into the shared anonymous
+// "free" tier bucket (20 burst, 2 tokens/s = ~120/min per IP), far above the
+// 10/min the legacy RateLimitConfig.TokenLimit documented (#s2-3).
+const OAuthTokenPath = "/oauth/token"
+
+// UserRegisterPath is the anonymous user registration endpoint of the auth
+// service: one account per request. It sat only in the general anonymous
+// bucket, whose sustained rate is right for an API and lets one address
+// create accounts by the hundred per minute.
+const UserRegisterPath = "/api/v1/auth/register"
+
+// userRegisterRouteLimit returns the per-IP budget for UserRegisterPath: 60
+// per hour by default (60 burst, then one a minute), tunable with
+// GATEWAY_REGISTER_RATE_PER_HOUR (0 disables the override). Mobile clients
+// often sit behind carrier-grade NAT, where thousands of people share one
+// address, so the budget is not set as tight as tenant self-registration's.
+func userRegisterRouteLimit() (BucketTierConfig, bool) {
+	n := 60.0
+	if v := os.Getenv("GATEWAY_REGISTER_RATE_PER_HOUR"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			n = f
+		}
+	}
+	if n <= 0 {
+		return BucketTierConfig{}, false
+	}
+	return BucketTierConfig{MaxTokens: n, RefillPerSec: n / 3600}, true
+}
+
+// oauthTokenRouteLimit returns the per-IP budget for OAuthTokenPath: 30 per
+// minute by default (30 burst, refill 0.5/s), tunable with
+// GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE (0 disables the override). The budget
+// is deliberately generous enough for a NATed office login burst while
+// capping sustained guessing at a quarter of the previous effective rate.
+// Per-account lockout (5 failures, auth service) remains the primary control.
+func oauthTokenRouteLimit() (BucketTierConfig, bool) {
+	n := 30.0
+	if v := os.Getenv("GATEWAY_OAUTH_TOKEN_RATE_PER_MINUTE"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			n = f
+		}
+	}
+	if n <= 0 {
+		return BucketTierConfig{}, false
+	}
+	return BucketTierConfig{MaxTokens: n, RefillPerSec: n / 60}, true
+}
+
+// selfRegisterRouteLimit returns the strict per-IP budget for
+// SelfRegisterPath: 5 per hour by default, tunable with
+// GATEWAY_SELF_REGISTER_RATE_PER_HOUR (0 disables the override).
+func selfRegisterRouteLimit() (BucketTierConfig, bool) {
+	n := 5.0
+	if v := os.Getenv("GATEWAY_SELF_REGISTER_RATE_PER_HOUR"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			n = f
+		}
+	}
+	if n <= 0 {
+		return BucketTierConfig{}, false
+	}
+	return BucketTierConfig{MaxTokens: n, RefillPerSec: n / 3600}, true
 }
 
 // BucketTierConfig defines rate limits for a specific tier.
@@ -172,6 +249,23 @@ func DefaultBucketRateLimitConfig() *BucketRateLimitConfig {
 				cfg.TierOverrides[tier] = t
 			}
 		}
+	}
+
+	// (#MEDIUM-2) strict per-route budget for anonymous self-registration.
+	// Deliberately NOT touched by the generic env overrides above - the
+	// point is that loosening the general limit must not loosen this one.
+	cfg.RouteOverrides = map[string]BucketTierConfig{}
+	if ov, ok := selfRegisterRouteLimit(); ok {
+		cfg.RouteOverrides[SelfRegisterPath] = ov
+	}
+	// (#s2-3) password-grant brute force: same mechanism, per-IP budget for
+	// the token endpoint.
+	if ov, ok := oauthTokenRouteLimit(); ok {
+		cfg.RouteOverrides[OAuthTokenPath] = ov
+	}
+	// User registration, the same mechanism.
+	if ov, ok := userRegisterRouteLimit(); ok {
+		cfg.RouteOverrides[UserRegisterPath] = ov
 	}
 
 	return cfg
@@ -357,6 +451,13 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 
 		ip := ClientIP(r)
 
+		// (#MEDIUM-2) exact-path route override: its own per-IP bucket with a
+		// strict budget, independent of the anonymous/tenant bucket below.
+		if ov, ok := tbl.cfg.RouteOverrides[r.URL.Path]; ok {
+			tbl.serveRouteLimited(w, r, next, "route:"+r.URL.Path, ip, ov)
+			return
+		}
+
 		tier := string(TierFromContext(r.Context()))
 		if tier == "" {
 			tier = "free"
@@ -381,6 +482,29 @@ func (tbl *TenantBucketLimiter) Middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%.0f", bucket.Tokens()))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// serveRouteLimited enforces a per-route bucket for the given client IP.
+// One token per request from "<prefix>:<ip>"; exhaustion answers 429 with
+// the same headers as the generic limiter.
+func (tbl *TenantBucketLimiter) serveRouteLimited(w http.ResponseWriter, r *http.Request, next http.Handler, prefix, ip string, ov BucketTierConfig) {
+	key := prefix + ":" + ip
+	tbl.mu.Lock()
+	bucket, ok := tbl.buckets[key]
+	if !ok {
+		bucket = NewTokenBucket(ov.MaxTokens, ov.RefillPerSec)
+		tbl.buckets[key] = bucket
+	}
+	tbl.mu.Unlock()
+
+	if !bucket.Allow() {
+		w.Header().Set("Retry-After", strconv.Itoa(bucket.RetryAfter()))
+		w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%.0f", bucket.MaxTokens()))
+		w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%.0f", bucket.Tokens()))
+		WriteError(w, r, http.StatusTooManyRequests, "resource_exhausted", "too many requests")
+		return
+	}
+	next.ServeHTTP(w, r)
 }
 
 // TenantMiddleware is the stage-2, POST-AUTH rate limiter (#123 R51): it

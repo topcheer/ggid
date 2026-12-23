@@ -762,7 +762,6 @@ func enhanceExtendedPaths(m map[string]OpenAPIPath) {
 	}
 }
 
-
 // ---------------------------------------------------------------------------
 // Fluent builder methods on EnhancedOperation
 // ---------------------------------------------------------------------------

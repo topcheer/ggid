@@ -95,13 +95,37 @@ func (e *AuditEvent) ComputeHash(prevHash string) string {
 		secret = hashChainSecrets[0] // backward compat
 		hashChainMu.RUnlock()
 	}
+	return e.hashWith(prevHash, secret, version)
+}
 
+// hashWith is the hash of the event under one secret and version.
+func (e *AuditEvent) hashWith(prevHash string, secret []byte, version int) string {
 	mac := hmac.New(sha256.New, secret)
 	// Write version tag + prev_hash + canonical data
 	mac.Write([]byte(fmt.Sprintf("v%d:", version)))
 	mac.Write([]byte(prevHash))
 	mac.Write(canonicalEventData(e))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// LinkHash is the hash this event adds to the chain after prevHash: its stored
+// hash when that is the hash of the event - as read, or with an absent
+// identifier named the other way (otherReadings) - and otherwise the hash of
+// the event as read. verified says which. A walk of the chain goes on with the
+// hash returned: when the event verifies, that is the hash the next event was
+// chained to.
+func (e *AuditEvent) LinkHash(prevHash string) (hash string, verified bool) {
+	computed := e.ComputeHash(prevHash)
+	if e.Hash != "" && hmac.Equal([]byte(e.Hash), []byte(computed)) {
+		return e.Hash, true
+	}
+	others := e.otherReadings()
+	for i := range others {
+		if e.Hash != "" && hmac.Equal([]byte(e.Hash), []byte(others[i].ComputeHash(prevHash))) {
+			return e.Hash, true
+		}
+	}
+	return computed, false
 }
 
 // VerifyHashWithVersion checks the hash using the secret at the event's
@@ -116,11 +140,58 @@ func (e *AuditEvent) VerifyHashWithVersion(prevHash string, secretVersion int) b
 		secret = hashChainSecrets[0]
 	}
 	hashChainMu.RUnlock()
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(fmt.Sprintf("v%d:", secretVersion)))
-	mac.Write([]byte(prevHash))
-	mac.Write(canonicalEventData(e))
-	return hmac.Equal([]byte(e.Hash), []byte(hex.EncodeToString(mac.Sum(nil))))
+	if hmac.Equal([]byte(e.Hash), []byte(e.hashWith(prevHash, secret, secretVersion))) {
+		return true
+	}
+	// An absent identifier may have been hashed the other way (otherReadings).
+	others := e.otherReadings()
+	for i := range others {
+		if hmac.Equal([]byte(e.Hash), []byte(others[i].hashWith(prevHash, secret, secretVersion))) {
+			return true
+		}
+	}
+	return false
+}
+
+// otherReadings are the other forms an absent identifier may have had when
+// the event was hashed. A service names no actor as nothing or as the zero
+// UUID; the hash keeps which, the store keeps neither (Insert writes NULL for
+// both), so a row read back cannot say. The hash is keyed, so accepting either
+// lets nothing through: a changed field fails under both.
+func (e *AuditEvent) otherReadings() []AuditEvent {
+	zero := uuid.Nil
+	absent := func(u *uuid.UUID) bool { return u == nil || *u == uuid.Nil }
+	var out []AuditEvent
+	for _, flipActor := range []bool{false, true} {
+		for _, flipResource := range []bool{false, true} {
+			if !flipActor && !flipResource {
+				continue
+			}
+			if flipActor && !absent(e.ActorID) {
+				continue
+			}
+			if flipResource && !absent(e.ResourceID) {
+				continue
+			}
+			other := *e
+			if flipActor {
+				if e.ActorID == nil {
+					other.ActorID = &zero
+				} else {
+					other.ActorID = nil
+				}
+			}
+			if flipResource {
+				if e.ResourceID == nil {
+					other.ResourceID = &zero
+				} else {
+					other.ResourceID = nil
+				}
+			}
+			out = append(out, other)
+		}
+	}
+	return out
 }
 
 // VerifyHash checks that this event's hash is valid given the previous hash.

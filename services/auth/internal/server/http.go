@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -75,9 +76,41 @@ type Handler struct {
 	verificationRepo        *verificationRepo
 	emailRepo               *emailRepo
 	keyRotationRepo         *keyRotationRepo
-	registrationConfigRepo  *registrationConfigRepo
+	registrationConfigRepo  registrationConfigStore
 	internalSecret          string
 	internalPrevSecret      string
+
+	// Test seams for the social sign-in flow. Production leaves them nil and
+	// the DB-backed implementations below run; unit tests substitute them to
+	// exercise the handlers without a database or a live provider.
+	socialConfigLoader        socialConfigLoader
+	clientSocialConfigLoader  clientSocialConfigLoader
+	socialConnectorFactory    socialConnectorFactory
+	socialUserProvisioner     socialUserProvisioner
+	socialTicketIssuer        socialTicketIssuer
+	socialLegacyTokenIssuer   socialLegacyTokenIssuer
+	socialLinkAuthenticator   socialLinkAuthenticator
+	socialPasswordlessAccount socialPasswordlessAccount
+	socialUserCreator         socialUserProvisioner
+	socialIdentityOwner       socialIdentityOwner
+	socialConnectorLister     socialConnectorLister
+
+	// Test seams for the anonymous device session (R279): nil in production,
+	// where the pool-backed store and the HTTP call to the OAuth token
+	// endpoint run (anonymous.go).
+	anonymousStore anonymousStore
+	ticketRedeemer ticketRedeemer
+	// anonymousAuditSink receives the anonymous.* events in tests; nil ->
+	// auditPublisher.
+	anonymousAuditSink interface{ PublishAsync(audit.Event) }
+	// anonymousAdopter and anonymousBearer are the seams of action=adopt at
+	// the account choice (social_adopt.go): nil in production, where the
+	// pool-backed conversion and the Bearer check of the header run.
+	anonymousAdopter anonymousAdopter
+	anonymousBearer  anonymousBearerResolver
+	// accountAnonymous is the test seam of accountIsAnonymous (the anonymous
+	// device user's deletion, R279); nil -> the pool-backed read.
+	accountAnonymous func(ctx context.Context, userID, tenantID uuid.UUID) bool
 }
 
 // New creates a new Auth Service HTTP handler.
@@ -88,11 +121,7 @@ type Handler struct {
 // bare DEV_MODE only, so a fleet that sets just GGID_ENV=production (or
 // GGID_DEV_MODE) left the magic-link / email-change token logs uncontrolled.
 func devModeEnabled() bool {
-	switch os.Getenv("GGID_ENV") {
-	case "test", "dev":
-		return true
-	}
-	return os.Getenv("DEV_MODE") == "true" || os.Getenv("GGID_DEV_MODE") == "true"
+	return service.DevModeEnabled()
 }
 func New(authSvc *service.AuthService) *Handler {
 	h := &Handler{
@@ -163,8 +192,66 @@ func (h *Handler) SetAttrMapRepo(r *attributeMappingRepo) {
 }
 
 // SetPool injects the DB pool for direct queries (account linking, etc).
+//
+// The WebAuthn handler is built in New() before this pool exists, so without
+// re-applying here the admin-managed WebAuthn settings (sys_config.webauthn_config:
+// rp_id / rp_name / rp_origins) never took effect at runtime: the handler kept
+// its built-in default origins and every passkey ceremony originating from a
+// console origin outside that list failed origin validation, surfacing as
+// SECURITY_ERROR "Security verification failed". Must run before serving.
 func (h *Handler) SetPool(pool *pgxpool.Pool) {
 	h.pool = pool
+	if pool == nil || h.waHandler == nil {
+		return
+	}
+	if dbCfg, ok := h.loadWebAuthnDBConfig(context.Background()); ok {
+		h.applyWebAuthnDBConfig(dbCfg)
+	}
+}
+
+// webAuthnDBConfig mirrors the admin-managed sys_config.webauthn_config row.
+type webAuthnDBConfig struct {
+	RPID      string   `json:"rp_id"`
+	RPName    string   `json:"rp_name"`
+	RPOrigins []string `json:"rp_origins"`
+}
+
+// loadWebAuthnDBConfig reads the persisted WebAuthn RP configuration.
+// Returns ok=false when there is no pool, the row is missing or unparsable.
+func (h *Handler) loadWebAuthnDBConfig(ctx context.Context) (webAuthnDBConfig, bool) {
+	if h.pool == nil {
+		return webAuthnDBConfig{}, false
+	}
+	var configJSON []byte
+	err := h.pool.QueryRow(ctx, `SELECT value::text FROM sys_config WHERE key = 'webauthn_config'`).Scan(&configJSON)
+	if err != nil || len(configJSON) == 0 {
+		return webAuthnDBConfig{}, false
+	}
+	return parseWebAuthnDBConfig(configJSON)
+}
+
+// parseWebAuthnDBConfig parses the sys_config.webauthn_config JSON value.
+func parseWebAuthnDBConfig(configJSON []byte) (webAuthnDBConfig, bool) {
+	var cfg webAuthnDBConfig
+	if err := json.Unmarshal(configJSON, &cfg); err != nil {
+		return webAuthnDBConfig{}, false
+	}
+	if cfg.RPID == "" && cfg.RPName == "" && len(cfg.RPOrigins) == 0 {
+		return webAuthnDBConfig{}, false
+	}
+	return cfg, true
+}
+
+// applyWebAuthnDBConfig pushes the DB-backed RP configuration onto the live
+// WebAuthn handler. Empty fields keep the current (env/default) setting.
+func (h *Handler) applyWebAuthnDBConfig(cfg webAuthnDBConfig) {
+	if h.waHandler == nil {
+		return
+	}
+	h.waHandler.ApplyRPConfig(cfg.RPID, cfg.RPName, cfg.RPOrigins)
+	if len(cfg.RPOrigins) > 0 {
+		log.Printf("webauthn: applied admin config rp_id=%q rp_origins=%v", h.waHandler.RPID(), cfg.RPOrigins)
+	}
 }
 
 // SetRedis injects the Redis client for auth tickets.
@@ -205,6 +292,10 @@ func (h *Handler) registerRoutes() {
 	h.mux.HandleFunc("/readyz", h.readyz)
 	h.mux.Handle("/metrics", promhttp.Handler())
 	h.mux.HandleFunc("/api/v1/auth/verify", h.verifyCredentials)
+	// (R279) an anonymous device session: no credentials, X-Tenant-ID and
+	// {device_id, platform, client_id}; answers a token set for the device's
+	// anonymous user (anonymous.go).
+	h.mux.HandleFunc("/api/v1/auth/anonymous", h.anonymousSession)
 	h.mux.HandleFunc("/api/v1/auth/register", h.register)
 	h.mux.HandleFunc("/api/v1/auth/logout", h.logout)
 	h.mux.HandleFunc("/api/v1/auth/password/forgot", h.forgotPassword)
@@ -376,24 +467,18 @@ func (h *Handler) registerRoutes() {
 	var waOpts []webauthn.HandlerOption
 
 	if h.pool != nil {
-		var configJSON []byte
-		err := h.pool.QueryRow(context.Background(), `SELECT value::text FROM sys_config WHERE key = 'webauthn_config'`).Scan(&configJSON)
-		if err == nil && len(configJSON) > 0 {
-			var dbCfg struct {
-				RPID      string   `json:"rp_id"`
-				RPName    string   `json:"rp_name"`
-				RPOrigins []string `json:"rp_origins"`
+		// Constructions that already own a pool at New() time. In the real
+		// wiring (cmd/auth) the pool is injected afterwards via SetPool, which
+		// re-applies this DB config to the already-built waHandler.
+		if dbCfg, ok := h.loadWebAuthnDBConfig(context.Background()); ok {
+			if dbCfg.RPID != "" {
+				rpID = dbCfg.RPID
 			}
-			if json.Unmarshal(configJSON, &dbCfg) == nil {
-				if dbCfg.RPID != "" {
-					rpID = dbCfg.RPID
-				}
-				if dbCfg.RPName != "" {
-					rpName = dbCfg.RPName
-				}
-				if len(dbCfg.RPOrigins) > 0 {
-					waOpts = append(waOpts, webauthn.WithOrigins(dbCfg.RPOrigins))
-				}
+			if dbCfg.RPName != "" {
+				rpName = dbCfg.RPName
+			}
+			if len(dbCfg.RPOrigins) > 0 {
+				waOpts = append(waOpts, webauthn.WithOrigins(dbCfg.RPOrigins))
 			}
 		}
 	}
@@ -439,6 +524,13 @@ func (h *Handler) registerRoutes() {
 		// SetAAGUIDAllowlistRepo whichever runs first.
 		if h.aaguidAllowlistRepo != nil {
 			webauthnHandler.SetAAGUIDGate(h.aaguidAllowlistRepo)
+		}
+		// A passkey signs its account in only while the account may sign in at
+		// all. Deleted, disabled and locked accounts do not - the password
+		// login's own rule, asked of the passkey login too. Order-safe: the
+		// auth service is set by New, before this runs.
+		if h.authSvc != nil {
+			webauthnHandler.SetAccountChecker(h.authSvc.AccountMaySignIn)
 		}
 		webauthnHandler.RegisterRoutes(h.mux)
 	}
@@ -540,6 +632,7 @@ func (h *Handler) registerRoutes() {
 	h.mux.HandleFunc("/api/v1/auth/stats/social-providers", h.handleSocialProvidersStats)
 	// Social login OAuth flow — public (pre-auth) endpoints.
 	h.mux.HandleFunc("/api/v1/auth/social/connectors", h.listSocialConnectors) // must be before /social/
+	h.mux.HandleFunc(socialProvisionPath, h.handleSocialProvision)             // exact path: wins over the /social/ prefix
 	h.mux.HandleFunc("/api/v1/auth/social/", h.handleSocialLogin)
 	h.mux.HandleFunc("/api/v1/auth/anomaly/detect", h.handleAnomalyDetect)
 	h.mux.HandleFunc("/api/v1/auth/brute-force/config", h.handleBruteForceConfig)
@@ -702,6 +795,19 @@ func (h *Handler) resolveTenantBySlug(ctx context.Context, slug string) uuid.UUI
 //
 // This is the ONLY credential verification endpoint. Tokens are issued
 // exclusively by the OAuth service.
+// lockedSignInEvent is the audit event of a sign-in that was refused because
+// the account is locked. The audit store takes three results only - success,
+// failure, denied - so the event says "denied" and keeps "account_locked" as
+// its reason: written with the result "locked" it could not be stored, and
+// the attempt left no trace in the audit trail.
+func lockedSignInEvent(tenantID uuid.UUID, username, ip string) audit.Event {
+	event := audit.NewEvent("user.login", "denied", tenantID, uuid.Nil)
+	event.ActorName = username
+	event.IPAddress = ip
+	event.Metadata = map[string]any{"reason": "account_locked"}
+	return event
+}
+
 func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -750,11 +856,8 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 			// the attempt trail consumed by risk tooling.
 			h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "account_locked")
 			if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
-				event := audit.NewEvent("user.login", "locked", tc.TenantID, uuid.Nil)
-				event.ActorName = req.Username
-				event.IPAddress = ip
 				if h.auditPublisher != nil {
-					h.auditPublisher.PublishAsync(event)
+					h.auditPublisher.PublishAsync(lockedSignInEvent(tc.TenantID, req.Username, ip))
 				}
 			}
 			writeJSON(w, http.StatusLocked, map[string]any{
@@ -781,6 +884,48 @@ func (h *Handler) verifyCredentials(w http.ResponseWriter, r *http.Request) {
 				"user_id":              userID,
 				"must_change_password": true,
 				"mfa_required":         false,
+			})
+			return
+		}
+		// The password is right; the account only awaits its verification
+		// link. Say so instead of "invalid credentials", and do not count it
+		// as a failed attempt towards lockout.
+		if stderrors.Is(err, service.ErrEmailVerificationRequired) {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "email_not_verified")
+			}
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "email verification required",
+				"code":  "email_verification_required",
+			})
+			return
+		}
+		// The address has used up its sign-ins for this minute and the password
+		// was never checked. That is neither a wrong password nor a failed
+		// sign-in of the account: it is said plainly and not counted towards
+		// lockout.
+		if stderrors.Is(err, service.ErrRateLimited) {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				h.authSvc.RecordLoginAttempt(r.Context(), tc.TenantID.String(), "", req.Username, ip, userAgent, false, "rate_limited")
+			}
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":       "too many login attempts",
+				"code":        "rate_limited",
+				"retry_after": 60,
+			})
+			return
+		}
+		// The limiter itself could not be read, so nothing was checked. The
+		// sign-in does not go through - it cannot be judged - and the account is
+		// not charged for it.
+		if stderrors.Is(err, service.ErrRateLimitUnavailable) {
+			slog.Error("sign-in: the limiter could not be read", "error", err)
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":       "sign-in temporarily unavailable",
+				"code":        "temporarily_unavailable",
+				"retry_after": 5,
 			})
 			return
 		}
@@ -957,6 +1102,15 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Per-tenant self-registration switch (KB-270). Until now the admin flag
+	// had NO consumer on this public endpoint - "registration disabled" changed
+	// nothing. Fail closed: no store / no row / lookup error / disabled => 403.
+	regCfg := h.selfRegistrationConfig(r.Context(), tc.TenantID.String())
+	if regCfg == nil {
+		writeError(w, http.StatusForbidden, "registration is disabled for this tenant")
+		return
+	}
+
 	userID := uuid.New()
 
 	// Validate email format before creating any records.
@@ -975,6 +1129,11 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 			h.writeErrorT(w, r, http.StatusBadRequest, "error.invalid_email")
 			return
 		}
+	}
+	// Tenant email-domain allowlist (empty list = any domain).
+	if !regCfg.IsDomainAllowed(req.Email) {
+		writeError(w, http.StatusForbidden, "email domain is not allowed for self-registration")
+		return
 	}
 
 	// P1: Username validation — consistent with registration_handler.go.
@@ -1013,6 +1172,13 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create user in Identity Service
+	// An account that has to verify its email needs a way to receive the
+	// link. Refuse before anything is created when nothing can deliver it:
+	// an account made now could never be unlocked.
+	if h.authSvc.RequireEmailVerification() && !h.authSvc.EmailDeliveryAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "email delivery is not configured")
+		return
+	}
 	user, err := h.authSvc.IdentityClient().CreateUserFromSocial(r.Context(), tc.TenantID, req.Username, req.Email, req.Username, "local", userID.String(), nil)
 	if err != nil {
 		errStr := strings.ToLower(err.Error())
@@ -1036,7 +1202,18 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	// Audit: user registration
 	h.publishAuditEvent("user.register", "success", tc.TenantID, uuid.Nil)
 
-	writeJSON(w, http.StatusCreated, map[string]string{"user_id": userID.String()})
+	resp := map[string]string{"user_id": userID.String()}
+	if h.authSvc.RequireEmailVerification() {
+		// The account cannot sign in until the link it is mailed is opened.
+		// The mail goes out in the background; the token is issued here, while
+		// the request still lives.
+		if _, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, userID, req.Email); err != nil {
+			log.Printf("register: verification email not sent for %s: %v", userID, err)
+		} else {
+			resp["email_verification_required"] = "true"
+		}
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // --- Logout ---
@@ -1045,27 +1222,95 @@ type logoutRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// logout terminates the caller's session. (#175 R71) Two accepted forms:
+//   - Bearer access token in the Authorization header (preferred): the jti is
+//     resolved to its session, the session is revoked ONLY if it is owned by
+//     the token's verified (tenant, user) claims, the refresh-token family is
+//     revoked, and the jti is blocklisted for the gateway CAE check.
+//   - refresh_token in the JSON body (legacy clients): revokes that family.
+//
+// Without either, the request is rejected: an anonymous body-less POST must
+// never be able to revoke anything.
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
+	// Identity from the verified JWT only (r215/r245/r246 convention).
+	var bearerJTI, bearerSub, bearerTenant string
+	var bearerExp time.Time
+	if raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); raw != "" && raw != r.Header.Get("Authorization") {
+		claims := jwt.MapClaims{}
+		if _, perr := jwt.ParseWithClaims(raw, claims, func(tok *jwt.Token) (any, error) {
+			if _, ok := tok.Method.(*jwt.SigningMethodRSA); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %s", tok.Header["alg"])
+			}
+			return h.authSvc.PublicKey(), nil
+		}); perr == nil {
+			bearerJTI, _ = claims["jti"].(string)
+			bearerSub, _ = claims["sub"].(string)
+			bearerTenant, _ = claims["tenant_id"].(string)
+			if exp, ok := claims["exp"].(float64); ok {
+				bearerExp = time.Unix(int64(exp), 0)
+			}
+		} else {
+			writeError(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+	}
+
 	var req logoutRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if r.Body != nil && r.ContentLength != 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+		// Body is optional; a decode error on a present body is a client error.
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+
+	if bearerJTI == "" && req.RefreshToken == "" {
+		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
-	if err := h.authSvc.Logout(r.Context(), req.RefreshToken); err != nil {
-		writeError(w, http.StatusInternalServerError, "logout failed")
-		return
+	tenantID := uuid.Nil
+	userID := uuid.Nil
+	if bearerJTI != "" {
+		var err error
+		if bearerTenant != "" {
+			tenantID, err = uuid.Parse(bearerTenant)
+		}
+		if tenantID == uuid.Nil {
+			if tc, terr := ggidtenant.FromContext(r.Context()); terr == nil {
+				tenantID = tc.TenantID
+			}
+		}
+		if bearerSub != "" {
+			userID, err = uuid.Parse(bearerSub)
+		}
+		if err != nil || tenantID == uuid.Nil || userID == uuid.Nil {
+			writeError(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+		if err := h.authSvc.LogoutByJTI(r.Context(), bearerJTI, userID, tenantID, bearerExp); err != nil {
+			writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
+	}
+	if req.RefreshToken != "" {
+		if err := h.authSvc.Logout(r.Context(), req.RefreshToken); err != nil {
+			writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
 	}
 
 	// Audit: logout
 	if tc, err := ggidtenant.FromContext(r.Context()); err == nil {
 		h.publishAuditEvent("user.logout", "success", tc.TenantID, uuid.Nil)
+	} else if tenantID != uuid.Nil {
+		h.publishAuditEvent("user.logout", "success", tenantID, userID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"logged_out": true})
@@ -1629,10 +1874,104 @@ func (h *Handler) mfaDisable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"disabled": true})
 }
 
-// handleAccountDeletion implements GDPR Article 17 — Right to Erasure.
+// handleAccountDeletion lets a signed-in user delete their own account.
 // POST /api/v1/auth/account/delete
-// Body: {"password": "...", "confirm": "DELETE"}
-// Soft-deletes the user, revokes all sessions, disables credentials.
+// Body: {"password": "...", "confirm": "DELETE"} - or, for an account that
+// has no password because a social sign-in made it,
+// {"apple_code": "...", "client_id": "...", "confirm": "DELETE"} (see
+// proveAccountDeletionWithApple). An anonymous device user (R279) has neither
+// a password nor a provider identity: for it {"confirm": "DELETE"} with the
+// bearer alone is the whole request (accountIsAnonymous). Every other rule is
+// the same for it.
+// The person's Sign in with Apple authorization is taken back once the account
+// is deleted, when the request carried what does it
+// (revokeSocialGrantAfterDeletion): the refresh token of the proof's
+// exchange, or of an apple_code sent beside the password.
+// Revokes every outstanding access and refresh token, revokes all sessions,
+// disables the credentials and soft-deletes the user. The soft delete is the
+// final state: no job purges or anonymizes the row afterwards, so the
+// account can no longer sign in but its other profile fields are retained.
+// What let it sign in goes with it: credentials, sessions, tokens, MFA, and -
+// as of r266 - its social sign-in identities. Whoever deleted an account and
+// signs in with Apple again is asked to create a new one, as the first time;
+// the identity used to keep naming the deleted account and signed straight
+// back into it. The account gives up its address and its name as well
+// (releaseUserHandles), which it used to keep: creating that new one was then
+// refused with email_taken.
+// accountDeletionSQL holds the statements of handleAccountDeletion. They are
+// named so that a test can check every column they reference against the
+// schema the migrations create: two of them named columns that do not exist
+// (oidc_refresh_tokens.revoked_at, password_history.tenant_id) and failed on
+// every deletion, silently, behind a logged error.
+var accountDeletionSQL = struct {
+	softDeleteUser     string
+	revokeSessions     string
+	disableCredentials string
+	// releaseCredentialIdentifiers gives up the account's username where the
+	// credentials table holds it. That table's unique key is (tenant_id,
+	// identifier, type), so a disabled row still named like the account would
+	// refuse a later account of the same name its password. It runs after
+	// disableCredentials, which finds the rows by that name, and before
+	// releaseUserHandles replaces the name.
+	releaseCredentialIdentifiers string
+	revokeRefreshTokens          string
+	revokeOIDCRefresh            string
+	purgePasswordHistory         string
+	// purgeExternalIdentities removes the social sign-in identities of the
+	// account (Apple, Google, ...). user_external_identities has no tenant
+	// column either; the rows are matched by user id alone, for the reason
+	// above. Its unique constraint is on (provider, external_id), so the row
+	// has to go for the person to sign in with that identity again.
+	purgeExternalIdentities string
+	purgeBackupCodes        string
+	purgeMFADevices         string
+	// purgePasskeys removes the account's passkeys. webauthn_credentials keeps
+	// them by user id and nothing cascades to it, so a deleted account kept
+	// its passkeys, and one of them signed the deleted account in again - a
+	// thing its password could no longer do. The passkey login asks the
+	// account rule as well (AuthService.AccountMaySignIn); this keeps a deleted
+	// account from carrying a sign-in credential it can never use again.
+	purgePasskeys string
+	// purgeEmails removes the account's addresses from user_emails, whose unique
+	// key on email would refuse the address to a new account. The table has no
+	// tenant column either; the rows are matched by user id alone, for the
+	// reason above.
+	purgeEmails string
+	// releaseUserHandles gives up the email address and the username of the
+	// deleted account. Both are unique in a tenant, and a deleted account kept
+	// them: signing in again with the same provider identity reached the account
+	// choice, and creating an account was refused with email_taken. In their
+	// place goes a value that names the account's own id: it collides with
+	// nobody, and the address is undeliverable (.invalid is reserved for that,
+	// RFC 2606). The account stays deleted; what is made later is a new one.
+	// It is the last statement: an earlier one still reads the username.
+	releaseUserHandles string
+	// releaseAnonymousDevice gives up the device of a deleted anonymous device
+	// user (R279). One anonymous user per (tenant, device) is the index
+	// users_tenant_anonymous_device_uk, and the row keeps is_anonymous: with
+	// the device still named, the device could never start another anonymous
+	// session. Runs after releaseUserHandles, for an anonymous account only.
+	releaseAnonymousDevice string
+}{
+	softDeleteUser:               `UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+	revokeSessions:               `UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	disableCredentials:           `UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+	releaseCredentialIdentifiers: `UPDATE credentials SET identifier = 'deleted-' || replace(user_id::text, '-', '') WHERE tenant_id::text = $2 AND user_id::text = $1 AND identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2)`,
+	revokeRefreshTokens:          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+	revokeOIDCRefresh:            `UPDATE oidc_refresh_tokens SET revoked = true, used = true WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked = false`,
+	// password_history has no tenant column, so the rows are matched by user
+	// id alone: the user's row was soft-deleted above, scoped to the tenant,
+	// and a user id belongs to exactly one tenant.
+	purgePasswordHistory:    `DELETE FROM password_history WHERE user_id::text = $1`,
+	purgeExternalIdentities: `DELETE FROM user_external_identities WHERE user_id::text = $1`,
+	purgeBackupCodes:        `DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+	purgeMFADevices:         `DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+	purgePasskeys:           `DELETE FROM webauthn_credentials WHERE user_id = $1 AND tenant_id = $2`,
+	purgeEmails:             `DELETE FROM user_emails WHERE user_id::text = $1`,
+	releaseUserHandles:      `UPDATE users SET email = 'deleted+' || replace(id::text, '-', '') || '@deleted.invalid', username = 'deleted-' || replace(id::text, '-', ''), email_verified = false, primary_email_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
+	releaseAnonymousDevice:  `UPDATE users SET anonymous_device_id = NULL WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NOT NULL`,
+}
+
 func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1640,8 +1979,10 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		Password string `json:"password"`
-		Confirm  string `json:"confirm"`
+		Password  string `json:"password"`
+		AppleCode string `json:"apple_code"`
+		ClientID  string `json:"client_id"`
+		Confirm   string `json:"confirm"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1650,7 +1991,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.Confirm != "DELETE" {
-		writeError(w, http.StatusBadRequest, "confirmation text must be 'DELETE'")
+		writeDeletionError(w, http.StatusBadRequest, "invalid_request", "confirmation text must be 'DELETE'")
 		return
 	}
 
@@ -1660,30 +2001,38 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Verify password before account deletion
-	if req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
-		return
+	// The person deleting the account proves they are its owner. A password
+	// is the ordinary proof. An account that has none - a social sign-in
+	// made it - is proven by signing in to the provider once more, on this
+	// request (proveAccountDeletionWithApple). An anonymous device user (R279)
+	// has neither: no password, no provider identity; what the gateway checked
+	// of its session is the proof, so the bearer alone is accepted - for that
+	// account and no other (accountIsAnonymous).
+	req.AppleCode = strings.TrimSpace(req.AppleCode)
+	anonymous := false
+	if req.Password == "" && req.AppleCode == "" {
+		tenantIDStr := r.Header.Get("X-Tenant-ID")
+		if tenantIDStr == "" || !h.accountIsAnonymous(r.Context(), userID, tenantIDStr) {
+			writeDeletionError(w, http.StatusBadRequest, "reauth_required", "password or apple_code is required")
+			return
+		}
+		anonymous = true
 	}
 
-	// (#215 R84) native UUID binding - column-side ::text cast seq-scanned.
-	verified := false
-	if userUUID, perr := uuid.Parse(userID); perr == nil && h.pool != nil {
-		var storedHash string
-		err := h.pool.QueryRow(r.Context(),
-			`SELECT c.secret FROM credentials c
-		 JOIN users u ON u.id = $1 AND u.tenant_id = c.tenant_id
-		 WHERE c.identifier = u.username AND c.type = 'password' AND c.enabled = true`,
-			userUUID).Scan(&storedHash)
-		if err == nil && storedHash != "" {
-			match, _ := crypto.VerifyPassword(req.Password, storedHash)
-			verified = match
+	if req.Password != "" {
+		verified, notSet := h.proveAccountDeletionWithPassword(r.Context(), userID, req.Password)
+		if notSet {
+			// No password can prove this account: the person is not sent
+			// back to type another, the client proves with the sign-in
+			// provider instead (proveAccountDeletionWithApple).
+			writeDeletionError(w, http.StatusBadRequest, "password_not_set", "this account has no password; prove ownership with its sign-in provider")
+			return
 		}
-	}
-	if !verified {
-		slog.Error("Account deletion: password verification failed", "user_id", userID)
-		writeError(w, http.StatusUnauthorized, "password verification failed")
-		return
+		if !verified {
+			slog.Error("Account deletion: password verification failed", "user_id", userID)
+			writeDeletionError(w, http.StatusUnauthorized, "password_verification_failed", "password verification failed")
+			return
+		}
 	}
 
 	// SECURITY: Extract tenant from JWT-validated header, not just X-User-ID.
@@ -1693,10 +2042,62 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// What the proof holds of the person's Sign in with Apple authorization
+	// (nil without an apple_code): it says what the deletion still has to do
+	// once the account is gone, and goes no further.
+	var grant *appleDeletionGrant
+	if req.AppleCode != "" {
+		var err error
+		grant, err = h.proveAccountDeletionWithApple(r.Context(), appleDeletionProof{
+			UserID: userID, TenantID: tenantIDStr, ClientID: req.ClientID, Code: req.AppleCode,
+		})
+		var proof *accountDeletionProofError
+		switch {
+		case stderrors.As(err, &proof):
+			// The person was not established: nothing was exchanged that a
+			// retry would make any better, except by proving again.
+			slog.Warn("Account deletion: the sign-in proof did not establish the owner",
+				"user_id", userID, "code", proof.Code)
+			writeDeletionError(w, proof.Status, proof.Code, proof.Message)
+			return
+		case err != nil:
+			slog.Error("Account deletion: sign-in proof failed", "user_id", userID, "error", err)
+			writeInternalError(w, "account deletion", err)
+			return
+		}
+	}
+
+	// Outstanding tokens must die with the account, and they must die BEFORE
+	// it is deleted. The statements below only touch PostgreSQL; the gateway
+	// enforces nothing but the Redis JTI blocklist and the per-user
+	// revoked-before watermark (it never reads the sessions table), so a
+	// deleted account's access token kept opening authenticated routes until
+	// it expired: 15 minutes for the password and authorization-code grants,
+	// an hour for the device grant (seen on the production deployment,
+	// 2026-12-10: GET /api/v1/auth/me answered 200 after the deletion).
+	// revokeTokensOnAccountDeletion writes both layers. It runs first and
+	// fails closed: once the row is soft-deleted the password no longer
+	// verifies, so a client asked to retry afterwards could only get 401.
+	if err := h.revokeTokensOnAccountDeletion(r.Context(), userID, tenantIDStr); err != nil {
+		slog.Error("Account deletion: token revocation failed - nothing deleted", "user_id", userID, "error", err)
+		writeInternalError(w, "account deletion", err)
+		return
+	}
+
+	// What the deletion will still have to do about the person's Sign in with
+	// Apple authorization is read now: the statements below remove the
+	// identity it asks about.
+	var pending *socialGrantPending
+	if userUUID, uerr := uuid.Parse(userID); uerr == nil {
+		if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
+			pending = h.socialGrantPendingOf(r.Context(), userUUID, tenantUUID, grant)
+		}
+	}
+
 	// Soft-delete user (tenant-scoped)
 	if h.pool != nil {
 		_, err := h.pool.Exec(r.Context(),
-			`UPDATE users SET deleted_at = NOW(), status = 'deleted' WHERE id::text = $1 AND tenant_id::text = $2 AND deleted_at IS NULL`,
+			accountDeletionSQL.softDeleteUser,
 			userID, tenantIDStr)
 		if err != nil {
 			slog.Error("Account deletion: DB error", "user_id", userID, "error", err)
@@ -1706,7 +2107,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// Revoke all sessions (tenant-scoped)
 		_, sErr := h.pool.Exec(r.Context(),
-			`UPDATE sessions SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeSessions,
 			userID, tenantIDStr)
 		if sErr != nil {
 			slog.Error("Account deletion: session revoke failed", "user_id", userID, "error", sErr)
@@ -1714,32 +2115,52 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 		// Disable all credentials (tenant-scoped)
 		_, cErr := h.pool.Exec(r.Context(),
-			`UPDATE credentials SET enabled = false WHERE identifier = (SELECT username FROM users WHERE id::text = $1 AND tenant_id::text = $2) AND tenant_id::text = $2`,
+			accountDeletionSQL.disableCredentials,
 			userID, tenantIDStr)
 		if cErr != nil {
 			slog.Error("Account deletion: credential disable failed", "user_id", userID, "error", cErr)
 		}
 
+		// The credentials of the account give up its username (see
+		// releaseCredentialIdentifiers); the account itself does so below, once
+		// nothing reads the name any more.
+		_, rcErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.releaseCredentialIdentifiers,
+			userID, tenantIDStr)
+		if rcErr != nil {
+			slog.Error("Account deletion: credential identifier release failed", "user_id", userID, "error", rcErr)
+		}
+
 		// SECURITY: Revoke all refresh tokens to prevent post-deletion token replay.
 		_, rtErr := h.pool.Exec(r.Context(),
-			`UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeRefreshTokens,
 			userID, tenantIDStr)
 		if rtErr != nil {
 			slog.Error("Account deletion: refresh token revoke failed", "user_id", userID, "error", rtErr)
 		}
 		_, ortErr := h.pool.Exec(r.Context(),
-			`UPDATE oidc_refresh_tokens SET revoked_at = NOW() WHERE user_id::text = $1 AND tenant_id::text = $2 AND revoked_at IS NULL`,
+			accountDeletionSQL.revokeOIDCRefresh,
 			userID, tenantIDStr)
 		if ortErr != nil {
 			slog.Error("Account deletion: OAuth refresh token revoke failed", "user_id", userID, "error", ortErr)
 		}
 
-		// GDPR Art. 17: Purge password history for deleted user.
+		// GDPR Art. 17: Purge password history for deleted user. The table has
+		// no tenant column, so the statement takes the user id alone.
 		_, phErr := h.pool.Exec(r.Context(),
-			`DELETE FROM password_history WHERE user_id::text = $1 AND tenant_id::text = $2`,
-			userID, tenantIDStr)
+			accountDeletionSQL.purgePasswordHistory,
+			userID)
 		if phErr != nil {
 			slog.Error("Account deletion: password history purge failed", "user_id", userID, "error", phErr)
+		}
+
+		// The account's social sign-in identities go with it: an identity that
+		// still names a deleted account must not sign in again.
+		_, eiErr := h.pool.Exec(r.Context(),
+			accountDeletionSQL.purgeExternalIdentities,
+			userID)
+		if eiErr != nil {
+			slog.Error("Account deletion: sign-in identity purge failed", "user_id", userID, "error", eiErr)
 		}
 
 		// GDPR Art. 17: Purge backup codes for deleted user.
@@ -1748,7 +2169,7 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 		if userUUID, perr := uuid.Parse(userID); perr == nil {
 			if tenantUUID, terr := uuid.Parse(tenantIDStr); terr == nil {
 				_, bcErr := h.pool.Exec(r.Context(),
-					`DELETE FROM backup_codes WHERE user_id = $1 AND tenant_id = $2`,
+					accountDeletionSQL.purgeBackupCodes,
 					userUUID, tenantUUID)
 				if bcErr != nil {
 					slog.Error("Account deletion: backup codes purge failed", "user_id", userID, "error", bcErr)
@@ -1756,10 +2177,46 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 
 				// GDPR Art. 17: Purge MFA devices for deleted user.
 				_, mfaErr := h.pool.Exec(r.Context(),
-					`DELETE FROM mfa_devices WHERE user_id = $1 AND tenant_id = $2`,
+					accountDeletionSQL.purgeMFADevices,
 					userUUID, tenantUUID)
 				if mfaErr != nil {
 					slog.Error("Account deletion: MFA devices purge failed", "user_id", userID, "error", mfaErr)
+				}
+
+				// The account's passkeys go with it: they live in their own table,
+				// nothing else removes them for a self-deleted account, and one left
+				// behind signed the deleted account in again.
+				_, pkErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgePasskeys,
+					userUUID, tenantUUID)
+				if pkErr != nil {
+					// Not fatal for the deletion: the passkey login asks whether the
+					// account may sign in, and this account is deleted.
+					slog.Error("Account deletion: passkey purge failed - the account is deleted, so its passkeys still do not sign in", "user_id", userID, "error", pkErr)
+				}
+				// The account gives up its addresses and its name (see purgeEmails and
+				// releaseUserHandles): the account is deleted and stays deleted, and a
+				// person who deletes it can register again with the same address.
+				_, emErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.purgeEmails,
+					userID)
+				if emErr != nil {
+					slog.Error("Account deletion: address purge failed", "user_id", userID, "error", emErr)
+				}
+				_, rhErr := h.pool.Exec(r.Context(),
+					accountDeletionSQL.releaseUserHandles,
+					userID, tenantIDStr)
+				if rhErr != nil {
+					slog.Error("Account deletion: handle release failed - the address and the name stay reserved", "user_id", userID, "error", rhErr)
+				}
+				// The anonymous device user gives up its device too (see
+				// releaseAnonymousDevice), so the device can start over.
+				if anonymous {
+					if _, adErr := h.pool.Exec(r.Context(),
+						accountDeletionSQL.releaseAnonymousDevice,
+						userUUID, tenantUUID); adErr != nil {
+						slog.Error("Account deletion: device release failed - the device cannot start another anonymous session", "user_id", userID, "error", adErr)
+					}
 				}
 			} else {
 				slog.Error("Account deletion: invalid tenant id, purge skipped", "error", terr)
@@ -1770,10 +2227,43 @@ func (h *Handler) handleAccountDeletion(w http.ResponseWriter, r *http.Request) 
 	}
 
 	slog.Info("Account deleted (GDPR Art. 17)", "user_id", userID)
+
+	// The person's Sign in with Apple authorization is taken back now that the
+	// account is gone, on a clock of its own (revokeSocialGrantAfterDeletion):
+	// the answer waits for Apple no longer than a moment, and whoever gives the
+	// request up cannot cut the asking short.
+	if pending != nil {
+		h.revokeSocialGrantAfterDeletion(r.Context(), pending)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": true,
 		"message": "Account scheduled for deletion. All sessions revoked.",
 	})
+}
+
+// revokeTokensOnAccountDeletion revokes every token of the user who is about
+// to delete their account: the JTIs of their active sessions go to the Redis
+// blocklist and a per-user revoked-before watermark makes the gateway reject
+// every token issued up to now, including the ones no session links to (the
+// authorization-code and device grants). A revocation that fails as a whole
+// is returned: the caller must not report an account deleted while its
+// tokens still open authenticated routes.
+func (h *Handler) revokeTokensOnAccountDeletion(ctx context.Context, userID, tenantID string) error {
+	if h.revocationMgr == nil {
+		return nil
+	}
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return fmt.Errorf("parse user id: %w", err)
+	}
+	tenantUUID, err := uuid.Parse(tenantID)
+	if err != nil {
+		return fmt.Errorf("parse tenant id: %w", err)
+	}
+	if _, err := h.revocationMgr.RevokeUser(ctx, tenantUUID, userUUID, "account_deletion"); err != nil {
+		return fmt.Errorf("revoke tokens: %w", err)
+	}
+	return nil
 }
 
 // --- Password Policy ---
@@ -2235,6 +2725,8 @@ func (h *Handler) magicLink(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// emailVerify handles POST /api/v1/auth/email/verify {"token": "..."}: the
+// JSON form of opening the verification link.
 func (h *Handler) emailVerify(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2244,26 +2736,12 @@ func (h *Handler) emailVerify(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		// Try query param fallback.
 		body.Token = r.URL.Query().Get("token")
 	}
-	if body.Token == "" {
-		body.Token = r.URL.Query().Get("token")
-	}
-	if body.Token == "" {
-		writeError(w, http.StatusBadRequest, "token is required")
-		return
-	}
-
-	_, _, _, err := h.authSvc.VerifyEmailToken(r.Context(), body.Token)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid or expired verification token")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "verified"})
+	h.finishEmailVerification(w, r, body.Token)
 }
 
 func (h *Handler) emailResend(w http.ResponseWriter, r *http.Request) {
@@ -2271,7 +2749,11 @@ func (h *Handler) emailResend(w http.ResponseWriter, r *http.Request) {
 }
 
 // sendVerification handles POST /api/v1/auth/send-verification and /api/v1/auth/email/resend.
-// Generates a verification token, stores it in Redis (24h TTL), and returns it in dev mode.
+//
+// It mails a new verification link to an account named by its address, its
+// username or its user id. The answer is the same whether or not the account
+// exists and whether or not the mail went out: an unauthenticated caller must
+// learn neither from the response. Both are in the log.
 func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2279,16 +2761,17 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Email  string `json:"email"`
-		UserID string `json:"user_id"`
+		Email    string `json:"email"`
+		UserID   string `json:"user_id"`
+		Username string `json:"username"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if body.Email == "" && body.UserID == "" {
-		writeError(w, http.StatusBadRequest, "email or user_id is required")
+	if body.Email == "" && body.UserID == "" && body.Username == "" {
+		writeError(w, http.StatusBadRequest, "email, username or user_id is required")
 		return
 	}
 
@@ -2298,52 +2781,74 @@ func (h *Handler) sendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If only email is provided, look up the user.
-	var userID uuid.UUID
-	if body.UserID != "" {
-		userID, err = uuid.Parse(body.UserID)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid user_id")
-			return
-		}
-	} else {
-		user, err := h.authSvc.LookupUser(r.Context(), tc.TenantID, body.Email)
-		if err != nil || user == nil {
-			// (#355 R167) same silent-err swallow as magic link.
-			if err != nil {
-				slog.Error("verify-email lookup failed", "err", err, "email_hint_len", len(body.Email))
-			}
-			// Don't reveal whether email exists.
-			writeJSON(w, http.StatusOK, map[string]string{
-				"status":  "sent",
-				"message": "If the email exists, a verification link has been sent.",
-			})
-			return
-		}
-		userID = user.ID
-		if body.Email == "" {
-			body.Email = user.Email
-		}
+	sent := func() {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "sent",
+			"message": "If the email exists, a verification link has been sent.",
+		})
 	}
 
-	token, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, userID, body.Email)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to send verification email")
+	// Checked before the lookup, so that the answer does not depend on it.
+	if !h.authSvc.EmailDeliveryAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "email delivery is not configured")
+		return
+	}
+	// The bound is per identifier: the address, the username the hosted
+	// login page sends for what was typed into its username box, or the
+	// account - whichever of them selects where the link goes. The request
+	// is valid only with at least one of the three, so the key is never empty.
+	identifier := body.UserID
+	if identifier == "" {
+		identifier = body.Email
+	}
+	if identifier == "" {
+		identifier = body.Username
+	}
+	if err := h.authSvc.CheckEmailVerificationLimit(r.Context(), tc.TenantID, identifier, clientIP(r)); err != nil {
+		writeError(w, http.StatusTooManyRequests, "too many verification requests")
 		return
 	}
 
-	// Don't reveal whether email exists. Log token only in DEV_MODE.
-	if devModeEnabled() {
-		log.Printf("[DEV] verification token for %s: %s", body.Email, token)
+	// The link goes to the account's own address. An address given by the
+	// caller is honoured only when it is that address, so a link meant for
+	// one person is never mailed to somebody else. A username names the
+	// account and has no such reading: whatever address it belongs to is
+	// where the link was going anyway.
+	var user *service.UserInfo
+	if body.UserID != "" {
+		userID, perr := uuid.Parse(body.UserID)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		user, err = h.authSvc.IdentityClient().GetUserByID(r.Context(), tc.TenantID, userID)
+		if err != nil {
+			slog.Error("send verification: user lookup failed", "err", err)
+		}
+	} else {
+		identifier := body.Email
+		if identifier == "" {
+			identifier = body.Username
+		}
+		user, err = h.authSvc.LookupUser(r.Context(), tc.TenantID, identifier)
+		if err != nil {
+			slog.Error("send verification: lookup failed", "err", err, "identifier_len", len(identifier))
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "sent",
-		"message": "If the email exists, a verification link has been sent.",
-	})
+	if user == nil || user.ID == uuid.Nil || user.Email == "" ||
+		(body.Email != "" && !strings.EqualFold(body.Email, user.Email)) {
+		sent()
+		return
+	}
+
+	if _, err := h.authSvc.SendVerificationEmail(r.Context(), tc.TenantID, user.ID, user.Email); err != nil {
+		slog.Error("send verification: could not send", "tenant_id", tc.TenantID, "error", err)
+	}
+	sent()
 }
 
-// verifyEmail handles GET /api/v1/auth/verify-email?token=xxx.
-// Also supports POST with JSON body for API clients.
+// verifyEmail handles GET /api/v1/auth/verify-email?token=... - the link in
+// the mail - and the same by POST with a JSON body for API clients.
 func (h *Handler) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2355,23 +2860,12 @@ func (h *Handler) verifyEmail(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Token string `json:"token"`
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
 			token = body.Token
 		}
 	}
-	if token == "" {
-		writeError(w, http.StatusBadRequest, "token is required")
-		return
-	}
-
-	_, _, _, err := h.authSvc.VerifyEmailToken(r.Context(), token)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid or expired verification token")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "verified"})
+	h.finishEmailVerification(w, r, token)
 }
 
 // --- Helpers ---
@@ -2532,12 +3026,26 @@ func httpStatusToCode(status int) string {
 // fed attacker-chosen IPs into login risk assessment. Headers are now
 // honored only when the TCP peer is a trusted proxy, and XFF resolves to
 // the RIGHTMOST entry (added by the last trusted proxy).
+//
+// (#394 R202 follow-up) the gateway's own value comes first. The gateway
+// strips the client's copies of both headers and sets X-Real-IP to the
+// address it vouched for (its rederiveClientIP). It deletes
+// X-Forwarded-For, but Go's ReverseProxy adds that header again afterwards
+// with the gateway's own TCP peer, the ingress pod. So of a request that
+// came through the gateway the rightmost X-Forwarded-For entry was the
+// ingress pod, never the client: every request was attributed to one
+// cluster address, and the per-IP brute-force window held every client.
+// Only an address is taken from the header: anything else would end up in
+// a rate-limit key and in a record.
 func clientIP(r *http.Request) string {
 	host := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = h
 	}
 	if isTrustedProxyPeer(host) {
+		if vouched := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(vouched) != nil {
+			return vouched
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
@@ -2546,9 +3054,6 @@ func clientIP(r *http.Request) string {
 					return ip
 				}
 			}
-		}
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return xri
 		}
 	}
 	return host
@@ -3545,7 +4050,11 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 
 	// If connection is specified, redirect to that social provider.
 	if connection != "" && connection != "Username-Password-Authentication" {
-		// Social connection — redirect to social login begin.
+		// Social connection - hand back the URL that starts the social flow.
+		// It carries the same rules as a direct link to the start endpoint: a
+		// client_id with an S256 code_challenge makes it an authorization-code
+		// + PKCE sign-in, so the Lock client gets a code at its redirect_uri
+		// instead of a token in the fragment.
 		scheme := "https"
 		if r.TLS == nil {
 			scheme = "http"
@@ -3554,8 +4063,14 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
 			host = fh
 		}
-		authURL := fmt.Sprintf("%s://%s/api/v1/auth/social/%s?redirect_uri=%s",
-			scheme, host, connection, redirectURI)
+		socialQ := url.Values{}
+		for _, key := range []string{"redirect_uri", "client_id", "code_challenge", "code_challenge_method", "state", "nonce", "scope"} {
+			if v := r.URL.Query().Get(key); v != "" {
+				socialQ.Set(key, v)
+			}
+		}
+		authURL := fmt.Sprintf("%s://%s/api/v1/auth/social/%s?%s",
+			scheme, host, url.PathEscape(connection), socialQ.Encode())
 		writeJSON(w, http.StatusOK, map[string]string{
 			"redirect_to": authURL,
 			"connection":  connection,
@@ -3619,23 +4134,105 @@ func (h *Handler) dbConnectionsSignup(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSocial routes social login requests: /api/v1/auth/social/{provider} and /api/v1/auth/social/{provider}/callback
-func (h *Handler) listSocialConnectors(w http.ResponseWriter, _ *http.Request) {
-	ids := h.socialReg.List()
-	connectors := make([]map[string]string, 0, len(ids))
-	for _, id := range ids {
+// listSocialConnectors returns the social sign-in buttons the login page
+// should render: the static registry (env-registered connectors) PLUS the
+// providers configured per tenant through the console "Quick setup"
+// (tenant_idp_configs rows of idp_type 'oidc' whose name is a supported
+// provider slug). The tenant is taken from X-Tenant-ID / ?tenant_id= - the
+// same pre-auth resolution the social login flow itself uses - so the list
+// never leaks another tenant's providers. Static connectors win on conflict.
+func (h *Handler) listSocialConnectors(w http.ResponseWriter, r *http.Request) {
+	type connectorInfo struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Provider string `json:"provider"`
+		Icon     string `json:"icon,omitempty"`
+		// Native is present only for a request that names its own OAuth
+		// client (client_id): whether that client may sign in with this
+		// provider from a native app. Native sign-in is registered per
+		// client, so the answer belongs to the client asking and says
+		// nothing about any other. Without the parameter the field is
+		// absent and the listing is what it has always been.
+		Native *bool `json:"native,omitempty"`
+		// Scope says where the connector comes from for the client named:
+		// "client" for one the app owns, "tenant" for the tenant's, "static"
+		// for one registered in the environment.
+		Scope string `json:"scope"`
+	}
+	// The OAuth client the request names for itself, if any (see Native).
+	clientID := nativeListingClient(r)
+	connectors := make([]connectorInfo, 0, 8)
+	bySlug := make(map[string]int, 8)
+	for _, id := range h.socialReg.List() {
 		conn, err := h.socialReg.Get(id)
 		if err != nil {
 			continue
 		}
-		connectors = append(connectors, map[string]string{
-			"id":       conn.ID(),
-			"name":     conn.DisplayName(),
-			"provider": conn.ID(),
-		})
+		bySlug[conn.ID()] = len(connectors)
+		item := connectorInfo{
+			ID: conn.ID(), Name: conn.DisplayName(), Provider: conn.ID(), Icon: conn.ID(),
+			Scope: "static",
+		}
+		if clientID != "" {
+			no := false
+			item.Native = &no
+		}
+		connectors = append(connectors, item)
 	}
+
+	// Tenant-configured providers (console Quick setup). A missing tenant,
+	// a database-less dev instance or a bad tenant id is not an error: the
+	// static list alone is returned.
+	lister := h.socialConnectorLister
+	if lister == nil && h.pool != nil {
+		lister = h.listSocialConnectorRows
+	}
+	if lister != nil {
+		if tenantID, err := resolveSocialTenant(r); err == nil {
+			tenantRows, err := lister(r.Context(), tenantID, clientID)
+			if err == nil {
+				for _, row := range tenantRows {
+					if i, ok := bySlug[row.Slug]; ok {
+						// A static connector wins on conflict, as before. The
+						// tenant row alone knows about native sign-in.
+						if clientID != "" {
+							yes := row.Native
+							connectors[i].Native = &yes
+						}
+						continue
+					}
+					bySlug[row.Slug] = len(connectors)
+					item := connectorInfo{
+						ID: row.ID, Name: socialProviderDisplayName(row.Slug), Provider: row.Slug, Icon: row.Slug,
+						Scope: row.Scope.String(),
+					}
+					if clientID != "" {
+						yes := row.Native
+						item.Native = &yes
+					}
+					connectors = append(connectors, item)
+				}
+			} else {
+				slog.Warn("social connectors: tenant provider query failed", "err", err)
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connectors": connectors,
 	})
+}
+
+// nativeListingClient is the OAuth client a listing request names for itself
+// (client_id, under the same bound the native endpoint puts on it), or empty.
+// Anything else counts as absent: the caller then gets the plain listing and
+// reads a missing field as "not registered".
+func nativeListingClient(r *http.Request) string {
+	v := strings.TrimSpace(r.URL.Query().Get("client_id"))
+	if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n+") {
+		return ""
+	}
+	return v
 }
 
 func (h *Handler) forceLogout(w http.ResponseWriter, r *http.Request) {
@@ -3884,7 +4481,7 @@ func (h *Handler) issueAuthTicket(ctx context.Context, tenantID, userID uuid.UUI
 	})
 
 	key := "auth_ticket:" + ticket
-	if err := h.rdb.Set(ctx, key, ticketData, 30*time.Second).Err(); err != nil {
+	if err := h.rdb.Set(ctx, key, ticketData, service.AuthTicketTTL).Err(); err != nil {
 		return "", fmt.Errorf("store ticket: %w", err)
 	}
 

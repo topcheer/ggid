@@ -270,7 +270,7 @@ func TestGeoRouter_ResolveBackend(t *testing.T) {
 		{"JP", "http://ap-svc:8080"},
 		{"CN", "http://ap-svc:8080"},
 		{"BR", "http://us-east-svc:8080"}, // fallback
-		{"", "http://us-east-svc:8080"},  // fallback
+		{"", "http://us-east-svc:8080"},   // fallback
 	}
 
 	for _, c := range cases {

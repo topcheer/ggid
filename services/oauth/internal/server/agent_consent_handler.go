@@ -16,7 +16,8 @@ import (
 // unchecked) - no reader ever existed (git log -S), so it was pure
 // unbounded memory growth. Per the 'fabricated API -> honest 501'
 // precedent, both arms now fail honestly until the real consent store
-// (pgConsentStore, currently dead code with a schema mismatch) is wired.
+// (pgConsentStore -> consent_records, wired for /oauth/authorize's remembered
+// consent; agent consent is a different record type) is wired for agents.
 func handleAgentConsent(w http.ResponseWriter, r *http.Request) {
 	// Path shape: /api/v1/oauth/agents/{agentID}/consent - after Split
 	// the agent id is parts[5]. (The old stub read parts[4], the literal

@@ -6,18 +6,18 @@ import (
 )
 
 type MonthlyTrend struct {
-	Month    string `json:"month"`
-	Joiners  int    `json:"joiners"`
-	Leavers  int    `json:"leavers"`
-	NetGrowth int   `json:"net_growth"`
+	Month     string `json:"month"`
+	Joiners   int    `json:"joiners"`
+	Leavers   int    `json:"leavers"`
+	NetGrowth int    `json:"net_growth"`
 }
 
 type MembershipTrendsResult struct {
-	MonthlyTrends      []MonthlyTrend `json:"monthly_trends"`
-	ByDepartment       map[string]int `json:"by_department_growth"`
-	RetentionRate      float64        `json:"retention_rate"`
-	AvgTenureDays      int            `json:"avg_tenure_days"`
-	TopAttritionReasons []string      `json:"top_attrition_reasons"`
+	MonthlyTrends       []MonthlyTrend `json:"monthly_trends"`
+	ByDepartment        map[string]int `json:"by_department_growth"`
+	RetentionRate       float64        `json:"retention_rate"`
+	AvgTenureDays       int            `json:"avg_tenure_days"`
+	TopAttritionReasons []string       `json:"top_attrition_reasons"`
 }
 
 func (s *HTTPServer) handleMembershipTrends(w http.ResponseWriter, r *http.Request) {
@@ -35,11 +35,11 @@ func (s *HTTPServer) handleMembershipTrends(w http.ResponseWriter, r *http.Reque
 			{Month: "2024-08", Joiners: 48, Leavers: 14, NetGrowth: 34},
 		},
 		ByDepartment: map[string]int{
-			"engineering":  120,
-			"sales":        45,
-			"marketing":    30,
-			"operations":   18,
-			"hr":           5,
+			"engineering": 120,
+			"sales":       45,
+			"marketing":   30,
+			"operations":  18,
+			"hr":          5,
 		},
 		RetentionRate:       0.94,
 		AvgTenureDays:       685,

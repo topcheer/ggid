@@ -21,11 +21,11 @@ type SODRule struct {
 }
 
 type SODConflict struct {
-	RuleID    string        `json:"rule_id"`
-	RoleA     string        `json:"role_a"`
-	RoleB     string        `json:"role_b"`
-	Level     ConflictLevel `json:"level"`
-	Suggestion string       `json:"suggestion"`
+	RuleID     string        `json:"rule_id"`
+	RoleA      string        `json:"role_a"`
+	RoleB      string        `json:"role_b"`
+	Level      ConflictLevel `json:"level"`
+	Suggestion string        `json:"suggestion"`
 }
 
 type SODDetectionService struct {

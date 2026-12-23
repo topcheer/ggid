@@ -21,37 +21,25 @@ func makeMockJWT(payload map[string]any) string {
 		"mocksig"
 }
 
+// The connector verifies the ID token (signature against Apple's published
+// keys, issuer, audience, expiry), so the mock has to stand up both a token
+// endpoint and a keys endpoint, and sign what it returns. Before that check
+// existed this test passed an unsigned token with a "mocksig" signature.
 func TestAppleHandleCallback_FullMock(t *testing.T) {
-	idToken := makeMockJWT(map[string]any{
+	m := newAppleMock(t)
+	m.signIDToken(t, map[string]any{
+		"iss":              appleIssuer,
+		"aud":              "test-client",
 		"sub":              "apple-123",
 		"email":            "user@apple.example.com",
 		"email_verified":   "true",
 		"is_private_email": "false",
 	})
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token": "mock-at",
-				"token_type":   "Bearer",
-				"expires_in":   3600,
-				"id_token":     idToken,
-			})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer ts.Close()
+	ac := NewAppleConnector("test-client", "test-secret").(*appleConnector)
+	ac.config.Endpoint = m.endpoint()
 
-	conn := NewAppleConnector("test-client", "test-secret")
-	ac := conn.(*appleConnector)
-	ac.config.Endpoint = oauth2.Endpoint{
-		AuthURL:  ts.URL + "/auth",
-		TokenURL: ts.URL + "/token",
-	}
-
-	info, err := ac.HandleCallback(mockCtx(ts.URL), "code", "state", ts.URL+"/callback")
+	info, err := ac.HandleCallback(mockCtx(m.ts.URL), "code", "state", m.ts.URL+"/callback")
 	if err != nil {
 		t.Fatalf("HandleCallback: %v", err)
 	}
@@ -63,6 +51,9 @@ func TestAppleHandleCallback_FullMock(t *testing.T) {
 	}
 	if info.Provider != "apple" {
 		t.Errorf("Provider = %s", info.Provider)
+	}
+	if !info.EmailVerified {
+		t.Errorf("EmailVerified = false, want true (Apple reported email_verified=true)")
 	}
 }
 

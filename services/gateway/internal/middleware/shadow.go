@@ -2,8 +2,8 @@ package middleware
 
 import (
 	"bytes"
-	"log/slog"
 	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"

@@ -6,7 +6,10 @@ import (
 
 // GET /api/v1/oauth/token-entropy
 func handleTokenEntropy(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"}); return }
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"avg_entropy_bits": 187.4,
 		"min_entropy_bits": 64,
@@ -19,6 +22,6 @@ func handleTokenEntropy(w http.ResponseWriter, r *http.Request) {
 			{"range": "0-64", "count": 2}, {"range": "64-128", "count": 47}, {"range": "128-192", "count": 312}, {"range": "192-256", "count": 184},
 		},
 		"total_tokens_analyzed": 545,
-		"weak_count": 2,
+		"weak_count":            2,
 	})
 }

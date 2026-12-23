@@ -23,6 +23,8 @@ CREATE TABLE oauth_clients (
     enabled                     BOOLEAN NOT NULL DEFAULT TRUE,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- 084_oauth_clients_auth_methods.sql adds this to databases created before the column existed.
+    auth_methods                TEXT[] NOT NULL DEFAULT '{password}',
 
     CONSTRAINT oauth_clients_tenant_client_uk UNIQUE (tenant_id, client_id)
 );

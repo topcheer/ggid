@@ -163,7 +163,7 @@ func (s *AuditService) InsertEvent(ctx context.Context, event *domain.AuditEvent
 func ObfuscateEventPII(e *domain.AuditEvent) {
 	e.ActorName = pii.Obfuscate(e.ActorName)
 	e.ResourceName = pii.Obfuscate(e.ResourceName)
-	e.IPAddress = pii.MaskIP(e.IPAddress)
+	e.IPAddress = pii.MaskIPForStorage(e.IPAddress)
 	if e.Metadata != nil {
 		for k, v := range e.Metadata {
 			if s, ok := v.(string); ok {

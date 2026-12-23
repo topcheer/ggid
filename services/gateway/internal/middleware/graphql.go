@@ -26,7 +26,7 @@ type GraphQLResponse struct {
 
 // GraphQLError represents a GraphQL error.
 type GraphQLError struct {
-	Message string `json:"message"`
+	Message string   `json:"message"`
 	Path    []string `json:"path,omitempty"`
 }
 
@@ -47,10 +47,11 @@ func NewGraphQLResolver(urls map[string]string) *GraphQLResolver {
 // GraphQLHandler handles POST /graphql requests.
 // It supports a simple subset of GraphQL: top-level field resolution by type name.
 // Example queries:
-//   { users { id email name } }
-//   { user(id: "123") { id email } }
-//   { roles { id name key } }
-//   { orgs { id name slug } }
+//
+//	{ users { id email name } }
+//	{ user(id: "123") { id email } }
+//	{ roles { id name key } }
+//	{ orgs { id name slug } }
 func (r *GraphQLResolver) GraphQLHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {

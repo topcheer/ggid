@@ -56,6 +56,12 @@
 | `gateway.replicaCount` | int | `2` | Number of replicas |
 | `gateway.service.type` | string | `ClusterIP` | Service type |
 | `gateway.service.port` | int | `8080` | Service port |
+| `gateway.accessLog.enabled` | bool | `false` | Keep every gateway request in a file on a volume of its own |
+| `gateway.accessLog.size` | string | `5Gi` | Size of that volume |
+| `gateway.accessLog.storageClass` | string | `""` | Storage class of that volume; the global one when empty |
+| `gateway.accessLog.mountPath` | string | `/var/log/ggid` | Where the gateway sees the volume |
+| `gateway.accessLog.maxSizeMB` | int | `100` | Megabytes per request log file before a roll |
+| `gateway.accessLog.maxAgeDays` | int | `30` | Days to keep the request log |
 | `gateway.resources.limits.cpu` | string | `500m` | CPU limit |
 | `gateway.resources.limits.memory` | string | `256Mi` | Memory limit |
 | `gateway.resources.requests.cpu` | string | `100m` | CPU request |

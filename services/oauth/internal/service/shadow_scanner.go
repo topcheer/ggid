@@ -13,7 +13,7 @@ type ShadowReport struct {
 }
 
 type ShadowScanner struct {
-	mu             sync.RWMutex
+	mu               sync.RWMutex
 	registeredAgents map[string]bool
 }
 

@@ -12,12 +12,12 @@ import (
 
 // DeptRole represents a department-scoped role assignment.
 type DeptRole struct {
-	ID           uuid.UUID
-	DeptID       uuid.UUID
-	UserID       uuid.UUID
-	Role         string    // role key (e.g. "dept.admin", "dept.member")
-	Permissions  []string  // permission keys scoped to department
-	AssignedAt   time.Time
+	ID          uuid.UUID
+	DeptID      uuid.UUID
+	UserID      uuid.UUID
+	Role        string   // role key (e.g. "dept.admin", "dept.member")
+	Permissions []string // permission keys scoped to department
+	AssignedAt  time.Time
 }
 
 // deptRoleStore is in-memory storage for department RBAC.

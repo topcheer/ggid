@@ -40,15 +40,19 @@ func GenerateSpanID() string {
 // TraceMiddleware adds W3C trace context to every request.
 // Sampling: 10% of requests are traced (configurable), 100% of errors.
 var (
-	sampleRate    = 0.1 // 10% sampling
-	sampleRateMu  sync.RWMutex
+	sampleRate   = 0.1 // 10% sampling
+	sampleRateMu sync.RWMutex
 )
 
 // SetSampleRate configures the trace sampling rate (0.0-1.0).
 func SetSampleRate(rate float64) {
 	sampleRateMu.Lock()
-	if rate < 0 { rate = 0 }
-	if rate > 1 { rate = 1 }
+	if rate < 0 {
+		rate = 0
+	}
+	if rate > 1 {
+		rate = 1
+	}
 	sampleRate = rate
 	sampleRateMu.Unlock()
 }

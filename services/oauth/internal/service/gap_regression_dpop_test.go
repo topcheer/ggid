@@ -22,8 +22,8 @@ func makeDPoPProofNoJTI(t *testing.T, key *ecdsa.PrivateKey) string {
 	pub := key.Public().(*ecdsa.PublicKey)
 	token.Header["jwk"] = map[string]any{
 		"kty": "EC", "crv": "P-256",
-		"x":   base64RawURL(pub.X.Bytes()),
-		"y":   base64RawURL(pub.Y.Bytes()),
+		"x": base64RawURL(pub.X.Bytes()),
+		"y": base64RawURL(pub.Y.Bytes()),
 	}
 	signed, err := token.SignedString(key)
 	if err != nil {

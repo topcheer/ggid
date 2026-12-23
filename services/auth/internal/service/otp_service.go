@@ -14,6 +14,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// AuthTicketTTL is how long a one-time auth_ticket (password verify, passkey,
+// OTP) stays redeemable at /oauth/authorize. The ticket is single-use (the
+// OAuth service deletes it atomically on first use), so the window only has
+// to cover one round trip on a slow mobile link: 30s proved too tight for
+// native clients on weak networks (Veridica #5727), 60s keeps the exposure
+// short while giving the authorize request room to complete.
+const AuthTicketTTL = 60 * time.Second
+
 // OTPChannel defines the delivery channel for one-time passwords.
 type OTPChannel string
 
@@ -166,7 +174,7 @@ func (s *OTPService) VerifyOTP(ctx context.Context, tenantID uuid.UUID, identifi
 	})
 
 	ticketKey := "auth_ticket:" + ticket
-	if err := s.rdb.Set(ctx, ticketKey, ticketData, 30*time.Second).Err(); err != nil {
+	if err := s.rdb.Set(ctx, ticketKey, ticketData, AuthTicketTTL).Err(); err != nil {
 		return "", fmt.Errorf("store ticket: %w", err)
 	}
 

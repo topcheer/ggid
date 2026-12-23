@@ -15,8 +15,8 @@ import (
 // token rows on tenant delete. This pins the must-have members.
 func TestUserOwnedTables_CriticalMembers(t *testing.T) {
 	have := map[string]bool{}
-	for _, name := range UserOwnedTables {
-		have[name] = true
+	for _, tbl := range UserOwnedTables {
+		have[tbl.Name] = true
 	}
 	must := []string{
 		"credentials", "passkey_credentials", "user_roles", "mfa_devices",

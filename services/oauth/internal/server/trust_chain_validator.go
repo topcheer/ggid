@@ -15,9 +15,9 @@ import (
 
 // TrustLevel constants for federation trust validation.
 const (
-	TrustLevelFull      = "full"
+	TrustLevelFull        = "full"
 	TrustLevelConditional = "conditional"
-	TrustLevelNone      = "none"
+	TrustLevelNone        = "none"
 )
 
 // TrustChainError describes why trust chain validation failed.
@@ -39,11 +39,11 @@ func NewTrustChainValidator(pool *pgxpool.Pool) *TrustChainValidator {
 }
 
 type fedEntityRow struct {
-	EntityID     string
-	Protocol     string
-	TrustLevel   string
-	Enabled      bool
-	ExpiresAt    *time.Time
+	EntityID   string
+	Protocol   string
+	TrustLevel string
+	Enabled    bool
+	ExpiresAt  *time.Time
 }
 
 // ValidateSAMLIssuer checks that the SAML assertion issuer is a trusted federation entity.
@@ -107,7 +107,8 @@ func (v *TrustChainValidator) lookupEntity(ctx context.Context, tenantID, entity
 
 // extractSAMLIssuer pulls the <Issuer> value from raw SAML XML without full parsing.
 // This is used to validate the trust chain before ParseAssertion.
-func extractSAMLIssuer(rawXML []byte) string {	type issuerWrapper struct {
+func extractSAMLIssuer(rawXML []byte) string {
+	type issuerWrapper struct {
 		XMLName xml.Name `xml:"Response"`
 		Issuer  string   `xml:"Issuer"`
 	}
@@ -130,9 +131,9 @@ func extractSAMLIssuer(rawXML []byte) string {	type issuerWrapper struct {
 
 // samlACSTrustConfig holds the trust anchors for inbound SAML assertions.
 type samlTrustConfig struct {
-	Cert          *x509.Certificate // trusted IdP signing certificate
-	IdPEntityID   string            // expected IdP entityID (optional)
-	SPEntityID    string            // our SP entityID for audience validation (optional)
+	Cert        *x509.Certificate // trusted IdP signing certificate
+	IdPEntityID string            // expected IdP entityID (optional)
+	SPEntityID  string            // our SP entityID for audience validation (optional)
 }
 
 // samlACSTrustConfig loads the trust configuration for the SAML ACS endpoint

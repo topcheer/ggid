@@ -31,9 +31,10 @@ func DefaultPoolConfig() PoolConfig {
 }
 
 // LoadPoolConfigFromEnv reads connection pool settings from environment variables:
-//   GATEWAY_MAX_IDLE_CONNS (default 100)
-//   GATEWAY_MAX_CONNS_PER_HOST (default 10)
-//   GATEWAY_IDLE_TIMEOUT (seconds, default 90)
+//
+//	GATEWAY_MAX_IDLE_CONNS (default 100)
+//	GATEWAY_MAX_CONNS_PER_HOST (default 10)
+//	GATEWAY_IDLE_TIMEOUT (seconds, default 90)
 func LoadPoolConfigFromEnv() PoolConfig {
 	cfg := DefaultPoolConfig()
 
@@ -59,13 +60,13 @@ func LoadPoolConfigFromEnv() PoolConfig {
 // NewTransport creates an *http.Transport configured with the given pool settings.
 func NewTransport(cfg PoolConfig) *http.Transport {
 	return &http.Transport{
-		MaxIdleConns:        cfg.MaxIdleConns,
-		MaxIdleConnsPerHost: cfg.MaxConnsPerHost,
-		MaxConnsPerHost:     cfg.MaxConnsPerHost,
-		IdleConnTimeout:     cfg.IdleConnTimeout,
-		TLSHandshakeTimeout: cfg.TLSHandshakeTimeout,
+		MaxIdleConns:          cfg.MaxIdleConns,
+		MaxIdleConnsPerHost:   cfg.MaxConnsPerHost,
+		MaxConnsPerHost:       cfg.MaxConnsPerHost,
+		IdleConnTimeout:       cfg.IdleConnTimeout,
+		TLSHandshakeTimeout:   cfg.TLSHandshakeTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2:     true,
 		DialContext: (&net.Dialer{
 			Timeout:   cfg.DialTimeout,
 			KeepAlive: cfg.KeepAlive,

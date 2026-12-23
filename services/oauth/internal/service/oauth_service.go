@@ -25,6 +25,7 @@ import (
 	"time"
 
 	stderrors "errors"
+	ggidauth "github.com/ggid/ggid/pkg/auth"
 	pkgcrypto "github.com/ggid/ggid/pkg/crypto"
 	"github.com/ggid/ggid/pkg/errors"
 	"github.com/ggid/ggid/pkg/rls"
@@ -50,6 +51,9 @@ type OAuthService struct {
 	tokenFamilyStore   TokenFamilyStore    // optional: RFC 6749 §10.4 family registry
 	introspectionCache *IntrospectionCache // (#302 R123) hot-path introspection cache
 	accessTokenTTL     time.Duration       // (#591 F1 R31) zero -> 15m via accessTokenLifetime()
+	// requireEmailVerification: the password grant refuses an unverified email.
+	requireEmailVerification bool
+	jtiStore                 ggidauth.SessionJTIStore // optional: per-session jti registry (pentest 2026-12-01 S2-2)
 }
 
 // PoolQuerier is the minimal interface for DB queries (user profile lookup).
@@ -90,24 +94,63 @@ func (s *OAuthService) SetRedisClient(rdb RedisCmdable) {
 	s.rdb = rdb
 }
 
+// SetJTIRegistry wires the per-session jti registry (pkg/auth). Every access
+// token minted here is tracked under its session so auth-service logout /
+// revoke can blocklist the rotated-away tokens too (pentest 2026-12-01 S2-2).
+func (s *OAuthService) SetJTIRegistry(st ggidauth.SessionJTIStore) {
+	s.jtiStore = st
+}
+
+// trackSessionJTI records the minted jti on the login / refresh path. Failure
+// is logged, never fatal: the token itself is valid, only a later logout's
+// reach over this session's older tokens is degraded.
+func (s *OAuthService) trackSessionJTI(ctx context.Context, sessionID, jti string, exp time.Time) {
+	if s.jtiStore == nil || sessionID == "" || jti == "" {
+		return
+	}
+	if err := ggidauth.TrackSessionJTI(ctx, s.jtiStore, sessionID, jti, exp); err != nil {
+		slog.Warn("oauth: session jti registry write failed - older access tokens of this session survive a logout blocklist until exp",
+			"session_id", sessionID, "error", err)
+	}
+}
+
 // VerifyAuthTicket validates a one-time auth ticket from passwordless authentication
 // (passkey, SMS OTP, email OTP). The ticket was created by the auth service and stored
-// in Redis with 30s TTL. This method reads, validates, and deletes the ticket (single-use).
+// in Redis with a short TTL (60s as of #5727). This method reads, validates, and deletes the ticket (single-use).
 // Returns the verified user UUID and the tenant_id from the ticket.
 func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uuid.UUID, uuid.UUID, error) {
+	t, err := s.consumeAuthTicket(ctx, ticket)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	return t.UserID, t.TenantID, nil
+}
+
+// authTicket is a verified auth_ticket: who signed in, for which tenant, and
+// the scopes the sign-in asked for (none for a plain login).
+type authTicket struct {
+	UserID   uuid.UUID
+	TenantID uuid.UUID
+	Scopes   []string
+}
+
+// consumeAuthTicket reads, validates and deletes an auth_ticket (single use).
+// The ticket is gone whoever asks next, so a failure after this point cannot
+// be retried with the same ticket.
+func (s *OAuthService) consumeAuthTicket(ctx context.Context, ticket string) (*authTicket, error) {
 	if s.rdb == nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("redis not configured")
+		return nil, fmt.Errorf("redis not configured")
 	}
 	if ticket == "" {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("empty ticket")
+		return nil, fmt.Errorf("empty ticket")
 	}
 
 	key := "auth_ticket:" + ticket
-	// GetDel is atomic — Get+Del allowed concurrent replay of the same
+	// GetDel is atomic: Get+Del allowed concurrent replay of the same
 	// single-use ticket (R-cron P2).
 	val, err := s.rdb.GetDel(ctx, key)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid or expired ticket")
+		return nil, fmt.Errorf("invalid or expired ticket")
 	}
 	data := []byte(val)
 
@@ -117,20 +160,20 @@ func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uui
 		Scopes   []string `json:"scopes"`
 	}
 	if err := json.Unmarshal(data, &ticketData); err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("malformed ticket data")
+		return nil, fmt.Errorf("malformed ticket data")
 	}
 
 	userID, err := uuid.Parse(ticketData.UserID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid user_id in ticket")
+		return nil, fmt.Errorf("invalid user_id in ticket")
 	}
 
 	tenantID, err := uuid.Parse(ticketData.TenantID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("invalid tenant_id in ticket")
+		return nil, fmt.Errorf("invalid tenant_id in ticket")
 	}
 
-	return userID, tenantID, nil
+	return &authTicket{UserID: userID, TenantID: tenantID, Scopes: ticketData.Scopes}, nil
 }
 
 // IssueAuthTicket creates a one-time auth ticket in Redis, using the same
@@ -138,7 +181,7 @@ func (s *OAuthService) VerifyAuthTicket(ctx context.Context, ticket string) (uui
 // server uses this to re-arm identity on the consent callback: the original
 // login ticket is single-use and already consumed by the first /authorize,
 // so the consent_url must carry a fresh ticket or the callback falls back to
-// the login page. TTL is caller-chosen (consent needs minutes, not 30s).
+// the login page. TTL is caller-chosen (consent needs minutes, not the 60s login ticket).
 func (s *OAuthService) IssueAuthTicket(ctx context.Context, tenantID, userID uuid.UUID, scopes []string, ttl time.Duration) (string, error) {
 	if s.rdb == nil {
 		return "", fmt.Errorf("redis not configured for auth tickets")
@@ -179,6 +222,12 @@ func (s *OAuthService) SetAccessTokenTTL(d time.Duration) {
 	}
 }
 
+// SetRequireEmailVerification wires the deployment's email-verification switch
+// for the password grant.
+func (s *OAuthService) SetRequireEmailVerification(on bool) {
+	s.requireEmailVerification = on
+}
+
 // SetPool wires a DB pool for user profile queries (used in access token claims).
 func (s *OAuthService) SetPool(pool PoolQuerier) {
 	s.pool = pool
@@ -216,6 +265,7 @@ type CreateClientInput struct {
 	PostLogoutRedirectURIs  []string
 	Scopes                  []string
 	TokenEndpointAuthMethod string
+	AuthMethods             []string
 	Metadata                map[string]any
 }
 
@@ -240,6 +290,7 @@ func (s *OAuthService) CreateClient(ctx context.Context, input *CreateClientInpu
 		RedirectURIs:            input.RedirectURIs,
 		Scopes:                  input.Scopes,
 		TokenEndpointAuthMethod: defaultIfEmpty(input.TokenEndpointAuthMethod, "client_secret_basic"),
+		AuthMethods:             input.AuthMethods,
 		Metadata:                input.Metadata,
 		Enabled:                 true,
 	}
@@ -415,6 +466,9 @@ func (s *OAuthService) UpdateClientMetadata(ctx context.Context, clientID string
 	if updates.TokenEndpointAuthMethod != nil {
 		client.TokenEndpointAuthMethod = *updates.TokenEndpointAuthMethod
 	}
+	if updates.AuthMethods != nil {
+		client.AuthMethods = updates.AuthMethods
+	}
 	if updates.Enabled != nil {
 		client.Enabled = *updates.Enabled
 	}
@@ -433,14 +487,16 @@ func (s *OAuthService) UpdateClientMetadata(ctx context.Context, clientID string
 // ClientMetadataUpdate holds optional metadata fields for RFC 7592 PATCH.
 // Nil fields are not updated; non-nil fields replace the existing value.
 type ClientMetadataUpdate struct {
-	Name                    *string        `json:"client_name,omitempty"`
-	RedirectURIs            []string       `json:"redirect_uris,omitempty"`
-	GrantTypes              []string       `json:"grant_types,omitempty"`
-	ResponseTypes           []string       `json:"response_types,omitempty"`
-	Scopes                  []string       `json:"scope,omitempty"`
-	TokenEndpointAuthMethod *string        `json:"token_endpoint_auth_method,omitempty"`
-	Enabled                 *bool          `json:"enabled,omitempty"`
-	Metadata                map[string]any `json:"metadata,omitempty"`
+	Name                    *string  `json:"client_name,omitempty"`
+	RedirectURIs            []string `json:"redirect_uris,omitempty"`
+	GrantTypes              []string `json:"grant_types,omitempty"`
+	ResponseTypes           []string `json:"response_types,omitempty"`
+	Scopes                  []string `json:"scope,omitempty"`
+	TokenEndpointAuthMethod *string  `json:"token_endpoint_auth_method,omitempty"`
+	// AuthMethods replaces the hosted-login auth method set when non-nil.
+	AuthMethods []string       `json:"auth_methods,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 
 // --- Authorization Code Flow ---
@@ -673,12 +729,26 @@ func (s *OAuthService) fetchUserClaims(ctx context.Context, tenantID, userID uui
 	if s.pool == nil {
 		return attrs
 	}
+	// is_anonymous (R279) rides along: it becomes a claim of the access token,
+	// the ID token and /userinfo.
 	row := s.pool.QueryRow(ctx, `
-		SELECT email, COALESCE(display_name, username, '') as name
+		SELECT email, COALESCE(display_name, username, '') as name, is_anonymous
 		FROM users WHERE id = $1 AND tenant_id = $2`,
 		userID, tenantID)
 	var email, name string
-	_ = row.Scan(&email, &name)
+	var isAnonymous bool
+	if err := row.Scan(&email, &name, &isAnonymous); err != nil {
+		// A database without the column (migration 086 pending): the two
+		// columns every token has carried so far.
+		_ = s.pool.QueryRow(ctx, `
+			SELECT email, COALESCE(display_name, username, '') as name
+			FROM users WHERE id = $1 AND tenant_id = $2`,
+			userID, tenantID).Scan(&email, &name)
+		isAnonymous = false
+	}
+	if isAnonymous {
+		attrs["is_anonymous"] = "true"
+	}
 	if email != "" {
 		attrs["email"] = email
 		attrs["email_verified"] = "false"
@@ -1007,6 +1077,9 @@ func (s *OAuthService) issueAccessTokenWithAMR(reqCtx context.Context, userID, t
 		claimsMap["auth_time"] = authTime.Unix()
 	}
 	// Include user profile claims for /userinfo endpoint
+	// is_anonymous (R279) is on every access token: false unless the user is an
+	// anonymous device user, which only a token minted from the user's row knows.
+	claimsMap["is_anonymous"] = userAttrs["is_anonymous"] == "true"
 	if email, ok := userAttrs["email"]; ok && email != "" {
 		claimsMap["email"] = email
 		claimsMap["email_verified"] = userAttrs["email_verified"] == "true"
@@ -1283,6 +1356,9 @@ type IDTokenOptions struct {
 	AuthTime int64    // unix timestamp when the user authenticated
 	AtHash   string   // OIDC Core §3.1.3.6: access_token hash for binding
 	CHash    string   // OIDC Core §3.1.3.6: authorization code hash for binding
+	// IsAnonymous marks the ID token of an anonymous device user (R279); the
+	// claim is a boolean on every ID token, false for everyone else.
+	IsAnonymous bool
 }
 
 func (s *OAuthService) issueIDToken(userID, tenantID uuid.UUID, audience, nonce string, opts *IDTokenOptions) (string, error) {
@@ -1290,13 +1366,14 @@ func (s *OAuthService) issueIDToken(userID, tenantID uuid.UUID, audience, nonce 
 	expiresAt := now.Add(1 * time.Hour)
 
 	claims := jwt.MapClaims{
-		"iss":       s.issuer,
-		"sub":       userID.String(),
-		"aud":       audience,
-		"iat":       now.Unix(),
-		"exp":       expiresAt.Unix(),
-		"nonce":     nonce,
-		"tenant_id": tenantID.String(),
+		"iss":          s.issuer,
+		"sub":          userID.String(),
+		"aud":          audience,
+		"iat":          now.Unix(),
+		"exp":          expiresAt.Unix(),
+		"nonce":        nonce,
+		"tenant_id":    tenantID.String(),
+		"is_anonymous": opts != nil && opts.IsAnonymous,
 	}
 
 	// Enrich with OIDC authentication context claims if provided.
@@ -1392,6 +1469,10 @@ type UserInfoResponse struct {
 	EmailVerified bool   `json:"email_verified,omitempty"`
 	Picture       string `json:"picture,omitempty"`
 	TenantID      string `json:"tenant_id,omitempty"`
+	// IsAnonymous is true for an anonymous device user (R279), on every
+	// response: the holder of the token can tell a device session from a
+	// signed-in one without reading the ID token.
+	IsAnonymous bool `json:"is_anonymous"`
 	// KB-295: Extended fields for downstream applications.
 	Roles       []string `json:"roles,omitempty"`
 	Groups      []string `json:"groups,omitempty"`
@@ -1987,6 +2068,10 @@ type DeviceAuthorizationRequest struct {
 	ClientID string
 	Scope    []string
 	Issuer   string
+	// ClientIP is the address the request came from, as vouched for by the
+	// gateway (X-Real-IP); empty when unknown. It keys the per-source limit
+	// and is kept on the entry for that count only.
+	ClientIP string
 }
 
 // DeviceAuthorizationResponse is the RFC 8628 §3.2 response.
@@ -1994,8 +2079,12 @@ type DeviceAuthorizationResponse struct {
 	DeviceCode      string `json:"device_code"`
 	UserCode        string `json:"user_code"`
 	VerificationURI string `json:"verification_uri"`
-	ExpiresIn       int    `json:"expires_in"`
-	Interval        int    `json:"interval"`
+	// VerificationURIComplete is the verification URI with the user_code
+	// filled in, on the tenant the code belongs to. Empty only when the
+	// request carries no tenant.
+	VerificationURIComplete string `json:"verification_uri_complete,omitempty"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
 }
 
 // DeviceCodeInfo is the internal representation of a pending device code.
@@ -2004,6 +2093,7 @@ type DeviceCodeInfo struct {
 	UserCode   string
 	ClientID   string
 	TenantID   uuid.UUID
+	ClientIP   string     // source address, kept for the per-source limit
 	UserID     *uuid.UUID // set when user authorizes
 	Scope      []string
 	Status     string // "pending", "approved", "denied", "expired"

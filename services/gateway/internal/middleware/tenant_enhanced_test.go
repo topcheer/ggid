@@ -13,16 +13,16 @@ import (
 
 func TestResolveTenantFromSubdomain(t *testing.T) {
 	tests := []struct {
-		host       string
-		suffix     string
-		want       string
+		host   string
+		suffix string
+		want   string
 	}{
 		{"acme.iam.com", ".iam.com", "acme"},
 		{"12345678-1234-1234-1234-123456789012.iam.com", ".iam.com", "12345678-1234-1234-1234-123456789012"},
-		{"www.iam.com", ".iam.com", ""}, // www is excluded
-		{"iam.com", ".iam.com", ""},     // no subdomain
+		{"www.iam.com", ".iam.com", ""},           // www is excluded
+		{"iam.com", ".iam.com", ""},               // no subdomain
 		{"acme.iam.com:8080", ".iam.com", "acme"}, // with port
-		{"acme.other.com", ".iam.com", ""}, // wrong domain
+		{"acme.other.com", ".iam.com", ""},        // wrong domain
 		{"", ".iam.com", ""},
 		{"acme.iam.com", "", ""}, // no suffix configured
 	}

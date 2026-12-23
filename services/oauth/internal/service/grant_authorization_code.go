@@ -260,11 +260,12 @@ func (s *OAuthService) ExchangeAuthorizationCode(ctx context.Context, req *Token
 		codeHashBytes := sha256.Sum256([]byte(req.Code))
 		cHash := base64.RawURLEncoding.EncodeToString(codeHashBytes[:16])
 		idTokenOpts := &IDTokenOptions{
-			AMR:      code.AMR,
-			ACR:      code.ACR,
-			AuthTime: code.AuthTime.Unix(),
-			AtHash:   atHash,
-			CHash:    cHash,
+			AMR:         code.AMR,
+			ACR:         code.ACR,
+			AuthTime:    code.AuthTime.Unix(),
+			AtHash:      atHash,
+			CHash:       cHash,
+			IsAnonymous: userAttrs["is_anonymous"] == "true",
 		}
 		idToken, err := s.issueIDToken(code.UserID, code.TenantID, client.ClientID, code.Nonce, idTokenOpts)
 		if err != nil {

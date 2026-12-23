@@ -315,7 +315,7 @@ func TestRouteBodySizeConfig_GetLimit(t *testing.T) {
 	}{
 		{"/api/v1/auth/verify", 1024},
 		{"/api/v1/auth/register", 2048},
-		{"/api/v1/audit/events", 0}, // unlimited
+		{"/api/v1/audit/events", 0},         // unlimited
 		{"/api/v1/users", 10 * 1024 * 1024}, // default
 		{"/unknown", 10 * 1024 * 1024},      // default
 	}

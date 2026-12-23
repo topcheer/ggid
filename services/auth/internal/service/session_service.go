@@ -25,6 +25,13 @@ func NewSessionService(sessionRepo SessionRepo) *SessionService {
 	}
 }
 
+// FindByJTI resolves the session that owns an access token's jti. Used by the
+// logout path (#175): the caller presents a Bearer access token and we need its
+// session to revoke the refresh-token family; the jti column is the join key.
+func (ss *SessionService) FindByJTI(ctx context.Context, jti string) (*domain.Session, error) {
+	return ss.sessionRepo.FindByJTI(ctx, jti)
+}
+
 // CreateSessionParams holds the data needed to create a new session.
 type CreateSessionParams struct {
 	TenantID  uuid.UUID

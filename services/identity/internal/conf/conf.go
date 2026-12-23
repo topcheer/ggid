@@ -9,12 +9,12 @@ import (
 type Config struct {
 	// Server configuration
 	GRPC struct {
-		Addr string `json:"addr" yaml:"addr"`
+		Addr    string        `json:"addr" yaml:"addr"`
 		Timeout time.Duration `json:"timeout" yaml:"timeout"`
 	} `json:"grpc" yaml:"grpc"`
 
 	HTTP struct {
-		Addr string `json:"addr" yaml:"addr"`
+		Addr    string        `json:"addr" yaml:"addr"`
 		Timeout time.Duration `json:"timeout" yaml:"timeout"`
 	} `json:"http" yaml:"http"`
 

@@ -26,6 +26,14 @@ type Config struct {
 	CodeTTL        time.Duration `yaml:"code_ttl"`         // authorization code lifetime
 	AccessTokenTTL time.Duration `yaml:"access_token_ttl"` // (#591 F1 R31) access-token lifetime; aligns oauth grants with auth's configurable access_token_ttl (both default 15m)
 	RequirePKCE    bool          `yaml:"require_pkce"`     // force PKCE for all authorization_code flows
+
+	// RequireEmailVerification makes the password grant refuse an account whose
+	// email is not verified. It stands for the auth service's
+	// AUTH_REQUIRE_EMAIL_VERIFICATION at the token endpoint: that grant is a
+	// password login too, and a link nobody opened must not become a token by
+	// this route. Off by default, like the auth service's switch, so that
+	// turning the feature on stays one deliberate step.
+	RequireEmailVerification bool `yaml:"require_email_verification"`
 }
 
 // DBConfig holds database connection parameters.

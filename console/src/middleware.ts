@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { CONSOLE_BASE_DOMAIN, getTenantSlugFromHost } from "./lib/tenant-domain";
 
 // Avoid checking tenant on these paths
 const SKIP_PATHS = [
@@ -21,21 +22,13 @@ const CACHE_TTL = 60_000; // 1 minute
 // without bound in the long-lived process. Hard cap as a backstop.
 const CACHE_MAX_ENTRIES = 10_000;
 
-function getTenantSlugFromHost(host: string): string | null {
-  // host format: slug.ggid-console.iot2.win or ggid-console.iot2.win
-  // Also handle localhost / IP (no subdomain)
-  if (!host || host.includes("localhost") || /^\d+\.\d+\.\d+\.\d+/.test(host)) {
-    return null;
-  }
-  const parts = host.split(".");
-  // Expected: slug.ggid-console.iot2.win → parts[0] = slug
-  // If parts[0] === "ggid-console" → no subdomain
-  if (parts.length >= 4 && parts[1] === "ggid-console") {
-    if (parts[0] === "ggid-console") return null;
-    return parts[0];
-  }
-  return null;
-}
+// Tenant-subdomain parsing lives in lib/tenant-domain.ts (single source of
+// truth for CONSOLE_BASE_DOMAIN; default console.ggid.dev).
+//
+// Client-side X-Tenant-ID header injection on the document navigation is
+// not possible (middleware cannot forward a rewritten request header), so
+// tenant scoping happens server-side in the page/route layer via the Host
+// header / cookie, never from a client-asserted header.
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -111,7 +104,7 @@ a:hover{background:#4f46e5}
 <div class="code">404</div>
 <h1>租户不存在 / Tenant Not Found</h1>
 <p>该子域名对应的租户不存在或已被停用。<br>The tenant for this subdomain does not exist or has been suspended.</p>
-<a href="https://ggid-console.iot2.win">← 返回主页 / Go to Console</a>
+<a href="https://${CONSOLE_BASE_DOMAIN}">← 返回主页 / Go to Console</a>
 </div>
 </body>
 </html>`;

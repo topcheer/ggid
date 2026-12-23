@@ -6,19 +6,19 @@ import (
 )
 
 type DepartmentAnalyticsItem struct {
-	DepartmentID        string  `json:"department_id"`
-	Name                string  `json:"name"`
-	Headcount           int     `json:"headcount"`
-	AvgTenureDays       int     `json:"avg_tenure_days"`
-	GrowthRate30d       float64 `json:"growth_rate_30d"`
+	DepartmentID         string  `json:"department_id"`
+	Name                 string  `json:"name"`
+	Headcount            int     `json:"headcount"`
+	AvgTenureDays        int     `json:"avg_tenure_days"`
+	GrowthRate30d        float64 `json:"growth_rate_30d"`
 	BudgetUtilizationPct float64 `json:"budget_utilization_pct"`
-	OpenPositions       int     `json:"open_positions"`
-	AttritionRate       float64 `json:"attrition_rate"`
+	OpenPositions        int     `json:"open_positions"`
+	AttritionRate        float64 `json:"attrition_rate"`
 }
 
 type DepartmentAnalyticsResult struct {
-	Departments   []DepartmentAnalyticsItem `json:"departments"`
-	TotalHeadcount int                      `json:"total_headcount"`
+	Departments    []DepartmentAnalyticsItem `json:"departments"`
+	TotalHeadcount int                       `json:"total_headcount"`
 	AvgGrowthRate  float64                   `json:"avg_growth_rate_30d"`
 	AvgAttrition   float64                   `json:"avg_attrition_rate"`
 	GeneratedAt    string                    `json:"generated_at"`

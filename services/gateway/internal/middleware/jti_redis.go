@@ -10,9 +10,9 @@ import (
 // RedisJTIReplayTracker uses Redis SETNX for distributed JTI replay detection.
 // Falls back to in-memory if Redis is unavailable.
 type RedisJTIReplayTracker struct {
-	rdb     *redis.Client
-	maxAge  time.Duration
-	memory  *JTIReplayTracker // fallback when Redis is down
+	rdb    *redis.Client
+	maxAge time.Duration
+	memory *JTIReplayTracker // fallback when Redis is down
 }
 
 // NewRedisJTIReplayTracker creates a Redis-backed tracker with memory fallback.

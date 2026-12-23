@@ -3,10 +3,10 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
-	"log/slog"
 
 	"github.com/redis/go-redis/v9"
 	"time"

@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -12,14 +14,20 @@ import (
 // interface does not promote Flush, and the oauth /token-events SSE
 // endpoint returned a hard 501 until Flush forwarding was added.
 func TestPanicRecovery_PreservesFlusher(t *testing.T) {
-	var sawFlush bool
+	// The handler runs on the server's goroutine, and the client's Get
+	// returns as soon as the headers arrive - which is the Flush itself.
+	// So the mark is set before the Flush, as an atomic, and the body is
+	// read to its end (the handler has returned) before it is read back.
+	var sawFlush atomic.Bool
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			t.Fatalf("http.Flusher assertion failed behind PanicRecovery(RequestID(...))")
+			// Not the test's goroutine: no Fatal here.
+			t.Error("http.Flusher assertion failed behind PanicRecovery(RequestID(...))")
+			return
 		}
+		sawFlush.Store(true)
 		flusher.Flush()
-		sawFlush = true
 	})
 
 	srv := httptest.NewServer(PanicRecovery(RequestID(handler)))
@@ -29,9 +37,10 @@ func TestPanicRecovery_PreservesFlusher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	resp.Body.Close()
-	if !sawFlush {
-		t.Fatal("handler never ran")
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if !sawFlush.Load() {
+		t.Fatal("handler never flushed")
 	}
 }
 

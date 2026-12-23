@@ -168,15 +168,23 @@ curl -X POST https://ggid.iot2.win/oauth/token \
 ### 3.4 Device Code Flow（IoT/无浏览器设备）
 
 ```bash
-# 1. 请求 device code
-curl -X POST https://ggid.iot2.win/api/v1/oauth/device_authorize \
+# 1. 请求 device code（匿名接口；必须带租户：X-Tenant-ID 头或 tenant_id 表单字段）
+curl -X POST https://ggid.iot2.win/api/v1/oauth/device_authorization \
+  -H "X-Tenant-ID: TENANT_ID" \
   -d "client_id=DEVICE_CLIENT_ID&scope=openid profile"
 
-# 返回: {"device_code":"...","user_code":"ABC123","verification_uri":"https://ggid.iot2.win/device"}
-# 用户在手机/电脑上访问 verification_uri 输入 user_code 授权
+# 返回: {"device_code":"...","user_code":"ABC123","expires_in":900,"interval":5,
+#        "verification_uri":"https://ggid.iot2.win/device?tenant_id=TENANT_ID",
+#        "verification_uri_complete":"https://ggid.iot2.win/device?tenant_id=TENANT_ID&user_code=ABC123"}
+# verification_uri 必须原样使用，不要自己拼接（它带 tenant_id）。
+# 用户在手机/电脑上打开 verification_uri_complete（用户码已预填）或 verification_uri 并输入 user_code，
+# 登录后点「授权」或「拒绝」。
+# client_id 不存在: 400 invalid_client；client 已停用: 400 unauthorized_client；
+# 超过限额: 429 too_many_requests（每来源地址每小时 60 次）
 
 # 2. 轮询 token
 curl -X POST https://ggid.iot2.win/oauth/token \
+  -H "X-Tenant-ID: TENANT_ID" \
   -d "grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=DEVICE_CODE&client_id=DEVICE_CLIENT_ID"
 # 未授权时返回: {"error":"authorization_pending"}
 # 授权后返回: {"access_token":"...","refresh_token":"..."}

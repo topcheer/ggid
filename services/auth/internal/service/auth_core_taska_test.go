@@ -208,6 +208,15 @@ func (m *taSessionRepo) ListActiveJTIForUser(_ context.Context, _, userID uuid.U
 	return nil, nil
 }
 
+func (m *taSessionRepo) FindByJTI(_ context.Context, jti string) (*domain.Session, error) {
+	for _, s := range m.sessions {
+		if s.JTI != "" && s.JTI == jti {
+			return s, nil
+		}
+	}
+	return nil, ErrSessionNotFound
+}
+
 type taRefreshRepo struct {
 	tokens map[string]*domain.RefreshToken
 }

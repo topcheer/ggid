@@ -193,6 +193,39 @@ curl -X POST "$GW/api/v1/admin/social/providers" \
   }'
 ```
 
+### Give One App Its Own Social Connectors
+
+The connectors above are the tenant's, and every app of the tenant signs in with
+them. An app can also own connectors: its sign-ins use its own entry for a
+provider when it has one, and the tenant's for the others, so no other app is
+affected. `$CLIENT` is the app's public client id (`gcid_...`); the body and the
+answers are those of the tenant's IdP config API, with `client_id` added.
+
+```bash
+# Give the app its own Google connector (one entry per provider per app)
+curl -X POST "$GW/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" \
+  -d '{"idp_type": "oidc", "name": "google", "config_json": {"client_id": "xxx.apps.googleusercontent.com", "client_secret": "xxx"}}'
+
+# Switch it off for this app: the provider is then not offered to the app
+curl -X PUT "$GW/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Tenant-ID: $TENANT" \
+  -H "Content-Type: application/json" -d '{"enabled": false}'
+
+# Remove it: the app goes back to the tenant's connector
+curl -X DELETE "$GW/api/v1/tenants/$TENANT/clients/$CLIENT/idp-config/$CONFIG_ID" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Tenant-ID: $TENANT"
+
+# What the app would actually use, provider by provider ("scope": client | tenant | static)
+curl "$GW/api/v1/auth/social/connectors?tenant_id=$TENANT&client_id=$CLIENT"
+```
+
+In the console the same is **OAuth Clients → the shield button on the app's row →
+Social connectors**.
+Design and guarantees: [design/social-connectors-per-app.md](design/social-connectors-per-app.md).
+
+
 ---
 
 ## MFA Policy

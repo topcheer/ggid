@@ -9,11 +9,11 @@ import (
 type DeprovisionStep string
 
 const (
-	StepRevokeTokens    DeprovisionStep = "revoke_tokens"
-	StepRemoveGroups    DeprovisionStep = "remove_groups"
-	StepDisableAccount  DeprovisionStep = "disable_account"
-	StepArchiveData     DeprovisionStep = "archive_data"
-	StepAudit           DeprovisionStep = "audit"
+	StepRevokeTokens   DeprovisionStep = "revoke_tokens"
+	StepRemoveGroups   DeprovisionStep = "remove_groups"
+	StepDisableAccount DeprovisionStep = "disable_account"
+	StepArchiveData    DeprovisionStep = "archive_data"
+	StepAudit          DeprovisionStep = "audit"
 )
 
 type DeprovisionStatus string

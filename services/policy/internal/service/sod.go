@@ -10,22 +10,22 @@ import (
 
 // SoDRule defines mutually exclusive roles.
 type SoDRule struct {
-	ID      uuid.UUID
-	Roles   []string // roles that are mutually exclusive
-	Reason  string
+	ID     uuid.UUID
+	Roles  []string // roles that are mutually exclusive
+	Reason string
 }
 
 // SoDViolation represents a detected conflict.
 type SoDViolation struct {
-	UserID  uuid.UUID
-	Roles   []string
-	RuleID  uuid.UUID
-	Reason  string
+	UserID uuid.UUID
+	Roles  []string
+	RuleID uuid.UUID
+	Reason string
 }
 
 var (
-	sodMu       sync.RWMutex
-	sodRules    = []SoDRule{
+	sodMu    sync.RWMutex
+	sodRules = []SoDRule{
 		{ID: uuid.New(), Roles: []string{"admin", "auditor"}, Reason: "admin + auditor mutually exclusive"},
 		{ID: uuid.New(), Roles: []string{"admin", "compliance"}, Reason: "admin + compliance mutually exclusive"},
 	}

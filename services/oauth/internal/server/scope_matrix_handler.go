@@ -9,8 +9,8 @@ import (
 
 // scopeMatrixEntry represents one client's scope grants in the matrix.
 type scopeMatrixEntry struct {
-	ClientID   string         `json:"client_id"`
-	ClientName string         `json:"client_name"`
+	ClientID   string          `json:"client_id"`
+	ClientName string          `json:"client_name"`
 	Scopes     map[string]bool `json:"scopes"` // scope → granted
 }
 
@@ -93,11 +93,11 @@ func handleScopeMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"scopes":         scopeList,
-		"matrix":         matrix,
-		"total_clients":  len(matrix),
-		"total_scopes":   len(scopeList),
-		"scope_usage":    scopeUsage,
+		"scopes":        scopeList,
+		"matrix":        matrix,
+		"total_clients": len(matrix),
+		"total_scopes":  len(scopeList),
+		"scope_usage":   scopeUsage,
 		"filter": func() string {
 			if f := r.URL.Query().Get("filter"); f != "" {
 				return f

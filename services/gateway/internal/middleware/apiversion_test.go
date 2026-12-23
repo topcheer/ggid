@@ -30,16 +30,16 @@ func TestVersionFromPath(t *testing.T) {
 func TestExtractAPIVersion_URLPath(t *testing.T) {
 	cfg := DefaultAPIVersionConfig()
 	tests := []struct {
-		path    string
-		header  string
-		query   string
-		want    string
+		path   string
+		header string
+		query  string
+		want   string
 	}{
 		{"/api/v2/users", "", "", "2"},
 		{"/api/v1/users", "3", "", "1"}, // URL takes precedence
-		{"/users", "3", "", "3"},      // header
-		{"/users", "", "4", "4"},      // query
-		{"/users", "", "", "1"},       // default
+		{"/users", "3", "", "3"},        // header
+		{"/users", "", "4", "4"},        // query
+		{"/users", "", "", "1"},         // default
 	}
 	for _, tt := range tests {
 		req := httptest.NewRequest("GET", tt.path, nil)

@@ -216,8 +216,14 @@ func TestDeviceAuth_VerificationURI(t *testing.T) {
 		t.Fatalf("CreateDeviceAuthorization: %v", err)
 	}
 
-	if !strings.HasPrefix(resp.VerificationURI, "https://auth.example.com") {
-		t.Errorf("verification_uri should start with issuer, got %s", resp.VerificationURI)
+	// The tenant rides on the URI: the hosted page has no other way to
+	// learn it, and a bare /device cannot sign anybody in.
+	wantURI := "https://auth.example.com/device?tenant_id=" + testTenantID.String()
+	if resp.VerificationURI != wantURI {
+		t.Errorf("verification_uri should be '%s', got %s", wantURI, resp.VerificationURI)
+	}
+	if resp.VerificationURIComplete != wantURI+"&user_code="+resp.UserCode {
+		t.Errorf("verification_uri_complete should carry the code, got %s", resp.VerificationURIComplete)
 	}
 
 	// Without issuer — should use relative path
@@ -230,8 +236,8 @@ func TestDeviceAuth_VerificationURI(t *testing.T) {
 		t.Fatalf("CreateDeviceAuthorization: %v", err)
 	}
 
-	if resp2.VerificationURI != "/device" {
-		t.Errorf("verification_uri should be '/device' for empty issuer, got '%s'", resp2.VerificationURI)
+	if want := "/device?tenant_id=" + testTenantID.String(); resp2.VerificationURI != want {
+		t.Errorf("verification_uri should be '%s' for empty issuer, got '%s'", want, resp2.VerificationURI)
 	}
 }
 

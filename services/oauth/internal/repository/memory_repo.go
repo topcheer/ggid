@@ -180,6 +180,16 @@ func (r *MemoryIDTokenRepository) StoreRefreshToken(_ context.Context, record *d
 func (r *MemoryIDTokenRepository) GetRefreshToken(_ context.Context, tenantID uuid.UUID, tokenHash string) (*domain.RefreshTokenRecord, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	// Nil tenant = lookup by hash only (RFC 7009 /revoke carries no tenant
+	// context; the hash is a SHA-256 of a high-entropy token). Mirrors pgIDTokenRepo.
+	if tenantID == uuid.Nil {
+		for _, c := range r.refresh {
+			if c.TokenHash == tokenHash {
+				return c, nil
+			}
+		}
+		return nil, fmt.Errorf("refresh token not found")
+	}
 	key := tenantID.String() + ":" + tokenHash
 	c, ok := r.refresh[key]
 	if !ok {
@@ -191,6 +201,16 @@ func (r *MemoryIDTokenRepository) GetRefreshToken(_ context.Context, tenantID uu
 func (r *MemoryIDTokenRepository) RevokeRefreshToken(_ context.Context, tenantID uuid.UUID, tokenHash string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Nil tenant: mark by hash (record kept so reuse detection and the session
+	// access-token cascade can still resolve it). Mirrors pgIDTokenRepo.
+	if tenantID == uuid.Nil {
+		for _, c := range r.refresh {
+			if c.TokenHash == tokenHash {
+				c.Revoked = true
+			}
+		}
+		return nil
+	}
 	key := tenantID.String() + ":" + tokenHash
 	delete(r.refresh, key)
 	return nil

@@ -145,11 +145,11 @@ func TestTraceExporter_Export(t *testing.T) {
 	defer exporter.Shutdown()
 
 	span := &Span{
-		TraceID:   "test-trace",
-		SpanID:    "test-span",
-		Name:      "test",
-		StartTime: time.Now(),
-		EndTime:   time.Now().Add(10 * time.Millisecond),
+		TraceID:    "test-trace",
+		SpanID:     "test-span",
+		Name:       "test",
+		StartTime:  time.Now(),
+		EndTime:    time.Now().Add(10 * time.Millisecond),
 		StatusCode: 200,
 	}
 	exporter.Export(span)

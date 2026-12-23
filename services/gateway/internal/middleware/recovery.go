@@ -22,6 +22,16 @@ import (
 type StructuredLogger struct {
 	logger  *log.Logger
 	service string
+	// access, when set, also keeps every request in the request log file.
+	access *AccessLog
+}
+
+// AttachAccessLog makes the logger write each request to the request log file
+// as well as to stderr. A nil log leaves the logger as it was.
+func (sl *StructuredLogger) AttachAccessLog(a *AccessLog) {
+	if sl != nil {
+		sl.access = a
+	}
 }
 
 // NewStructuredLogger creates a structured logger writing to stderr.
@@ -147,6 +157,8 @@ func RequestLogger(sl *StructuredLogger) func(http.Handler) http.Handler {
 				RemoteAddr: r.RemoteAddr,
 			}
 			sl.Emit(rec)
+			// The same request for the request log file, with the rest of what is known about it.
+			sl.access.Write(newAccessRecord(sl.service, r, sr, start, requestID, tenantID, userID))
 		})
 	}
 }

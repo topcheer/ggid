@@ -44,12 +44,15 @@ func TestFullChain_ProtectedPathReturns401(t *testing.T) {
 	}
 }
 
-// TestFullChain_MetricsAccessible verifies /metrics is exposed.
+// TestFullChain_MetricsAccessible verifies /metrics is exposed to in-cluster
+// scrapers (pod-direct private peer; public callers are covered by
+// TestMetrics_OnlyInClusterCallers and must get 404).
 func TestFullChain_MetricsAccessible(t *testing.T) {
 	gw := newTestGateway(t)
 	handler := gw.Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.RemoteAddr = "10.42.0.5:54321" // ServiceMonitor-style pod-direct scrape
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 
@@ -58,18 +61,33 @@ func TestFullChain_MetricsAccessible(t *testing.T) {
 	}
 }
 
-// TestFullChain_DeepHealthAccessible verifies /healthz/deep is exposed.
+// TestFullChain_DeepHealthAccessible verifies /healthz/deep is served only to
+// an in-cluster caller with the operator opt-in (external pentest 2026-12
+// S2-6: the body enumerates every backend route). Public callers get 404 by
+// default - see TestDeepHealth_DefaultOffIs404ForEveryone.
 func TestFullChain_DeepHealthAccessible(t *testing.T) {
 	gw := newTestGateway(t)
 	handler := gw.Handler()
 
+	// Default (flag off), public caller (httptest's 192.0.2.1 is TEST-NET): 404.
 	req := httptest.NewRequest(http.MethodGet, "/healthz/deep", nil)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for public /healthz/deep with the flag off, got %d", rr.Code)
+	}
 
-	// 200 (no backends = ok) or 503 (no backends = degraded)
+	// Operator opt-in + pod-direct in-cluster caller: 200 (no backends = ok)
+	// or 503 (no backends = degraded).
+	gw.mu.Lock()
+	gw.cfg.DeepHealthExpose = true
+	gw.mu.Unlock()
+	req = httptest.NewRequest(http.MethodGet, "/healthz/deep", nil)
+	req.RemoteAddr = "10.42.0.5:54321"
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK && rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 200 or 503 for /healthz/deep, got %d", rr.Code)
+		t.Fatalf("expected 200 or 503 for in-cluster /healthz/deep, got %d", rr.Code)
 	}
 }
 

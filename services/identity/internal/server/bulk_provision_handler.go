@@ -1,11 +1,11 @@
 package server
 
 import (
+	crand "crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"time"
-	"encoding/base64"
-	crand "crypto/rand"
 )
 
 type BulkUser struct {

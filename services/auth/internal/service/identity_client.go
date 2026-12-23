@@ -54,6 +54,9 @@ type IdentityClient interface {
 	CreateUserFromSocial(ctx context.Context, tenantID uuid.UUID, username, email, displayName string, provider, externalID string, metadata map[string]any) (*UserInfo, error)
 	// ResolveTenantBySlug resolves a tenant slug to a tenant ID.
 	ResolveTenantBySlug(ctx context.Context, slug string) (uuid.UUID, error)
+	// MarkEmailVerified records the user's email address as verified. The
+	// caller has already established that the mailbox is the user's.
+	MarkEmailVerified(ctx context.Context, tenantID, userID uuid.UUID, email string) error
 }
 
 // NoopIdentityClient is a fallback implementation used when the Identity Service

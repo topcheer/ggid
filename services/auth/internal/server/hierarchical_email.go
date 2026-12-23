@@ -96,7 +96,7 @@ func (h *HierarchicalEmailSender) SendEmail(msg EmailMessage) error {
 }
 
 func sendViaSMTP(cfg EmailConfig, msg EmailMessage) error {
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port)) // IPv6-safe host:port (go vet)
 	// (#R201, sa-179 residue) smtp.SendMail has no deadline - the #313 R129
 	// timeout fix landed in email_provider.sendSMTP but never here, so a
 	// blackholed hierarchical-scope host pinned the caller for minutes.

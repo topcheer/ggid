@@ -39,8 +39,14 @@ func TestDeviceAuthorization_FullFlow(t *testing.T) {
 	if resp.Interval != 5 {
 		t.Fatalf("expected interval=5, got %d", resp.Interval)
 	}
-	if resp.VerificationURI != "https://test.ggid.dev/device" {
+	wantURI := "https://test.ggid.dev/device?tenant_id=" + testTenantID.String()
+	if resp.VerificationURI != wantURI {
 		t.Fatalf("unexpected verification_uri: %s", resp.VerificationURI)
+	}
+	// The hosted page needs the tenant in the URL, and the complete form
+	// carries the code the user would otherwise type.
+	if resp.VerificationURIComplete != wantURI+"&user_code="+resp.UserCode {
+		t.Fatalf("unexpected verification_uri_complete: %s", resp.VerificationURIComplete)
 	}
 
 	// Step 2: Poll before approval -> should get authorization_pending

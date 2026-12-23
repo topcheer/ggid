@@ -9,13 +9,13 @@ import (
 // UserEmail represents an email address associated with a user.
 // A user can have multiple emails; exactly one should be primary.
 type UserEmail struct {
-	ID        uuid.UUID
-	UserID    uuid.UUID
-	TenantID  uuid.UUID // denormalised for RLS queries
-	Email     string
-	IsPrimary bool
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	TenantID   uuid.UUID // denormalised for RLS queries
+	Email      string
+	IsPrimary  bool
 	VerifiedAt *time.Time // nil = unverified
-	CreatedAt time.Time
+	CreatedAt  time.Time
 }
 
 // EmailVerificationToken is a short-lived token sent to a user's email

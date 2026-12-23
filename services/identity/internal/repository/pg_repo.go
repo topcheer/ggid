@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -68,8 +69,9 @@ func hashToken(token string) string {
 
 const createUserSQL = `
 INSERT INTO users (id, tenant_id, username, email, phone, status, email_verified, phone_verified,
-    primary_email_id, display_name, avatar_url, locale, timezone, password_hash)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    primary_email_id, display_name, avatar_url, locale, timezone, password_hash,
+    is_anonymous, anonymous_device_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 RETURNING created_at, updated_at`
 
 func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
@@ -87,12 +89,17 @@ func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
 	if user.PrimaryEmailID != nil {
 		primaryEmailID = user.PrimaryEmailID
 	}
+	var anonymousDeviceID any
+	if user.AnonymousDeviceID != "" {
+		anonymousDeviceID = user.AnonymousDeviceID
+	}
 
 	err = tx.QueryRow(ctx, createUserSQL,
 		user.ID, user.TenantID, user.Username, user.Email, user.Phone,
 		string(user.Status), user.EmailVerified, user.PhoneVerified,
 		primaryEmailID, user.DisplayName, user.AvatarURL, user.Locale,
 		user.Timezone, user.PasswordHash,
+		user.IsAnonymous, anonymousDeviceID,
 	).Scan(&user.CreatedAt, &user.UpdatedAt)
 
 	if err != nil {
@@ -108,16 +115,18 @@ func (r *pgRepo) CreateUser(ctx context.Context, user *domain.User) error {
 const userColumns = `
     id, tenant_id, username, email, phone, status, email_verified, phone_verified,
     primary_email_id, display_name, avatar_url, locale, timezone,
-    last_login_at, last_login_ip, password_hash, created_at, updated_at, deleted_at`
+    last_login_at, last_login_ip, password_hash, created_at, updated_at, deleted_at,
+    is_anonymous, anonymous_device_id`
 
 func scanUser(row pgx.Row) (*domain.User, error) {
 	u := &domain.User{}
 	var (
-		status       string
-		primaryEmail *uuid.UUID
-		lastLoginAt  *time.Time
-		lastLoginIP  *string
-		deletedAt    *time.Time
+		status          string
+		primaryEmail    *uuid.UUID
+		lastLoginAt     *time.Time
+		lastLoginIP     *string
+		deletedAt       *time.Time
+		anonymousDevice *string
 	)
 
 	err := row.Scan(
@@ -125,6 +134,7 @@ func scanUser(row pgx.Row) (*domain.User, error) {
 		&u.EmailVerified, &u.PhoneVerified, &primaryEmail, &u.DisplayName,
 		&u.AvatarURL, &u.Locale, &u.Timezone, &lastLoginAt, &lastLoginIP,
 		&u.PasswordHash, &u.CreatedAt, &u.UpdatedAt, &deletedAt,
+		&u.IsAnonymous, &anonymousDevice,
 	)
 	if err != nil {
 		return nil, err
@@ -134,6 +144,9 @@ func scanUser(row pgx.Row) (*domain.User, error) {
 	u.PrimaryEmailID = primaryEmail
 	u.LastLoginAt = lastLoginAt
 	u.DeletedAt = deletedAt
+	if anonymousDevice != nil {
+		u.AnonymousDeviceID = *anonymousDevice
+	}
 	if lastLoginIP != nil {
 		if addr, err := netip.ParseAddr(*lastLoginIP); err == nil {
 			u.LastLoginIP = &addr
@@ -171,6 +184,11 @@ func (r *pgRepo) GetUserByUsername(ctx context.Context, tenantID uuid.UUID, user
 }
 
 func (r *pgRepo) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*domain.User, error) {
+	// An anonymous device user has no address: users.email is ''. A lookup by
+	// the empty address is nobody's address, so it must not find one of them.
+	if strings.TrimSpace(email) == "" {
+		return nil, ggiderrors.NotFound("user", "")
+	}
 	// (#250 R100) case-insensitive match: legacy rows may hold mixed case
 	// and callers may pass either variant - lower() on both sides.
 	return r.getUserByColumn(ctx, tenantID, "lower(email) = lower($1)", email)
@@ -284,9 +302,14 @@ func (r *pgRepo) DeleteUser(ctx context.Context, tenantID, id uuid.UUID) error {
 	// These tables lack ON DELETE CASCADE FK constraints, so we clean them
 	// explicitly within the same transaction to prevent security-relevant
 	// orphan data (password hashes, permission bindings) from persisting.
-	for _, name := range UserOwnedTables {
-		if _, err := tx.Exec(ctx, "DELETE FROM "+name+" WHERE user_id = $1 AND tenant_id = $2", id, tenantID); err != nil {
-			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cascade cleanup "+name, err)
+	// (#HIGH-1) The predicate shape comes from OwnedTable: four members have
+	// no tenant_id column and the old blanket `AND tenant_id = $2` aborted
+	// the tx with 42703. The table name and driver error stay in the server
+	// log; the client gets a generic message (no schema leak).
+	for _, t := range UserOwnedTables {
+		if _, err := tx.Exec(ctx, t.DeleteByUserSQL(), t.UserArgs(id, tenantID)...); err != nil {
+			slog.Error("DeleteUser: cascade cleanup failed", "table", t.Name, "user_id", id, "tenant_id", tenantID, "error", err)
+			return ggiderrors.Wrap(ggiderrors.ErrInternal, "cleanup failed", err)
 		}
 	}
 
@@ -324,7 +347,7 @@ func (r *pgRepo) ListUsers(ctx context.Context, filter *domain.ListUsersFilter) 
 		// so the pushed-down disjunction must cover all four - the old
 		// two-column predicate let the server fall back to full-corpus
 		// pulls (see smart_search_handler listUsersCapped history).
-		where = append(where, fmt.Sprintf("(username ILIKE $%d OR email ILIKE $%d OR display_name ILIKE $%d OR phone ILIKE $%d) ESCAPE '\\'", argIdx, argIdx, argIdx, argIdx))
+		where = append(where, userSearchPredicate(argIdx))
 		args = append(args, "%"+escapeLikeWildcards(filter.Search)+"%")
 		argIdx++
 	}
@@ -1068,4 +1091,24 @@ func escapeLikeWildcards(s string) string {
 	s = strings.ReplaceAll(s, "%", "\\%")
 	s = strings.ReplaceAll(s, "_", "\\_")
 	return s
+}
+
+// userSearchPredicate builds the ListUsers search disjunction for the LIKE
+// pattern bound at $argIdx.
+//
+// ESCAPE is part of a single LIKE/ILIKE expression (PostgreSQL grammar:
+// `a_expr ILIKE a_expr ESCAPE a_expr`), so it has to follow each column. The
+// previous form hung one ESCAPE after the closing parenthesis of the OR-group,
+// which PostgreSQL rejects with "syntax error at or near \"ESCAPE\"" - every
+// GET /api/v1/users/search?q=... answered 500 in production while the handler
+// swallowed the error. TestUserSearchPredicate_PostgresParses runs the fragment
+// against a real server.
+func userSearchPredicate(argIdx int) string {
+	col := func(name string) string {
+		return fmt.Sprintf("%s ILIKE $%d ESCAPE '\\'", name, argIdx)
+	}
+	return "(" + strings.Join(
+		[]string{col("username"), col("email"), col("display_name"), col("phone")},
+		" OR ",
+	) + ")"
 }
