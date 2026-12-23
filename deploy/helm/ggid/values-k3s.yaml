@@ -70,7 +70,7 @@ externalNats:
 # All services: single replica, minimal resources
 gateway:
   enabled: true
-  image: {repository: ggid/gateway, tag: "r279-anonymous-df8979e5", pullPolicy: IfNotPresent}
+  image: {repository: ggid/gateway, tag: "r280-basic-auth-64efd37c", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: NodePort, port: 8080}
   # Every gateway request is kept 30 days in a file on a local volume (the chart creates the claim).
