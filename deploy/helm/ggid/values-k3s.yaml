@@ -70,7 +70,7 @@ externalNats:
 # All services: single replica, minimal resources
 gateway:
   enabled: true
-  image: {repository: ggid/gateway, tag: "r274-accesslog-0110ac9c", pullPolicy: IfNotPresent}
+  image: {repository: ggid/gateway, tag: "r279-anonymous-df8979e5", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: NodePort, port: 8080}
   # Every gateway request is kept 30 days in a file on a local volume (the chart creates the claim).
@@ -85,14 +85,14 @@ gateway:
 
 identity:
   enabled: true
-  image: {repository: ggid/identity, tag: "r275-appconnectors-46406517", pullPolicy: IfNotPresent}
+  image: {repository: ggid/identity, tag: "r279-anonymous-df8979e5", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 8080, grpcPort: 9090}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
 
 auth:
   enabled: true
-  image: {repository: ggid/auth, tag: "r275-appconnectors-46406517", pullPolicy: IfNotPresent}
+  image: {repository: ggid/auth, tag: "r279-anonymous-df8979e5", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9001, grpcPort: 50052}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
@@ -120,7 +120,7 @@ audit:
 
 oauth:
   enabled: true
-  image: {repository: ggid/oauth, tag: "r278-authorizeapi-0e9426a4", pullPolicy: IfNotPresent}
+  image: {repository: ggid/oauth, tag: "r279-anonymous-df8979e5", pullPolicy: IfNotPresent}
   replicaCount: 1
   service: {type: ClusterIP, httpPort: 9005}
   resources: {limits: {cpu: 200m, memory: 128Mi}, requests: {cpu: 50m, memory: 64Mi}}
