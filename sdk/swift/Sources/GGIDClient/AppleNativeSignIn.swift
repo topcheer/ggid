@@ -166,8 +166,9 @@ public enum GGIDAppleSignInOutcome: Sendable {
     /// Tokens are stored; `session.accessToken` is ready to use.
     case signedIn(Session)
     /// The Apple Account belongs to no account yet. Show your own choice -
-    /// create a new account, or sign in to an existing one to link it - and
-    /// call ``GGIDClient/resolveAccountChoice(_:action:)``.
+    /// create a new account, keep the anonymous one the person is signed in
+    /// with, or sign in to an existing one to link it - and call
+    /// ``GGIDClient/resolveAccountChoice(_:action:)``.
     case accountChoiceRequired(GGIDAccountChoice)
     /// The account to link has a second factor: collect the code and call
     /// ``GGIDClient/resolveAccountChoice(_:action:)`` again with it.
@@ -196,6 +197,14 @@ public enum GGIDAccountChoiceAction: Sendable, Equatable {
     case create
     /// Link it to an existing account, after proving control of that one.
     case bind(username: String, password: String, mfaCode: String?)
+    /// Keep the anonymous account the app signed the person in with, and
+    /// attach the Apple Account to it - so what the person did while
+    /// anonymous stays theirs. `bearer` is that anonymous user's ggid access
+    /// token; it goes in the request's `Authorization` header and nothing
+    /// else does, so no credentials are involved. The service answers a
+    /// missing bearer, or one that is not an anonymous user's, the way it
+    /// answers a wrong password (`invalidCredentials`).
+    case adoptAnonymous(bearer: String)
 }
 
 /// The values of one sign-in attempt. One attempt is one call; the same
@@ -262,7 +271,8 @@ public extension GGIDClient {
     /// chose and finish the sign-in.
     ///
     /// - Throws: ``GGIDError/invalidCredentials(remainingAttempts:)`` when
-    ///   the account's password was wrong; ``GGIDError/invalidMFACode`` when
+    ///   the account's password was wrong, or when `.adoptAnonymous` carries
+    ///   no valid anonymous user's token; ``GGIDError/invalidMFACode`` when
     ///   its code was wrong; ``GGIDError/accountLocked(retryAfter:)`` and
     ///   ``GGIDError/rateLimited(retryAfter:)`` as the sign-in reports them;
     ///   ``GGIDError/emailTaken`` when the address belongs to an account that
@@ -274,6 +284,10 @@ public extension GGIDClient {
     ///   choice expired.
     func resolveAccountChoice(_ choice: GGIDAccountChoice, action: GGIDAccountChoiceAction) async throws -> GGIDAppleSignInOutcome {
         var body: [String: Any] = ["state": choice.state]
+        // `.adoptAnonymous` proves who is choosing with the anonymous user's
+        // own token instead of credentials; the other actions send no bearer,
+        // and neither carries the SDK's stored session.
+        var bearer: String?
         switch action {
         case .create:
             body["action"] = "create"
@@ -282,8 +296,11 @@ public extension GGIDClient {
             body["username"] = username
             body["password"] = password
             if let mfaCode { body["mfa_code"] = mfaCode }
+        case .adoptAnonymous(let token):
+            body["action"] = "adopt"
+            bearer = token
         }
-        let response = try await api.postJSON(config.socialProvisionURL, json: body)
+        let response = try await api.postJSON(config.socialProvisionURL, json: body, bearer: bearer)
         let json = JSONValue.object(response.body)
         if response.status == 403, json["mfa_required"] as? Bool == true {
             return .mfaRequired(choice)
@@ -291,6 +308,13 @@ public extension GGIDClient {
         guard response.status == 200,
               let redirect = json["redirect"] as? String, !redirect.isEmpty
         else {
+            if response.status == 401, case .adoptAnonymous = action {
+                // No bearer, or one that is not an anonymous user's. The
+                // service refuses it as it refuses a wrong password; a
+                // gateway that stops it earlier answers 401 in its own
+                // words, which reads the same here.
+                throw GGIDError.invalidCredentials(remainingAttempts: nil)
+            }
             throw Self.accountChoiceError(response)
         }
         return try await followAppleRedirect(redirect, attempt: choice.attempt)

@@ -39,7 +39,7 @@ changes to paths or fields must be announced before they ship:
 | Register | `POST /api/v1/auth/register` `{username, email, password, tenant_id}` | `201`; `409` taken; `400` policy |
 | Social | `GET /api/v1/auth/social/connectors`; `GET /api/v1/auth/social/{provider}?client_id=&redirect_uri=&code_challenge=&tenant_id=` | `{connectors: [{id, name, provider, icon?}]}`; `302` to the provider, finally `302 <redirect_uri>?code=` |
 | Social, native | `POST /api/v1/auth/social/apple/native` `{code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, state, nonce, user?}` + `X-Tenant-ID` | `200 {redirect}` to `/oauth/authorize` (same continuation as above); first sign-in of an Apple Account: `200 {account_choice: {state, provider, email?, name?, expires_in}}`; `400 invalid_code`; `403 native_not_enabled` |
-| Account choice | `POST /api/v1/auth/social/provision` `{state, action: "create" \| "bind", username?, password?, mfa_code?}` | `200 {redirect}`; `403 {mfa_required: true}`; `401 invalid_credentials` / `invalid_mfa`; `423` locked; `429`; `409 email_taken` / `already_linked` - each with a stable `error_code` beside the usual envelope |
+| Account choice | `POST /api/v1/auth/social/provision` `{state, action: "create" \| "bind" \| "adopt", username?, password?, mfa_code?}`; `adopt` sends no credentials but `Authorization: Bearer <anonymous user's access token>` | `200 {redirect}`; `403 {mfa_required: true}`; `401 invalid_credentials` / `invalid_mfa` (for `adopt`: a missing bearer, or one that is not an anonymous user's); `423` locked; `429`; `409 email_taken` / `already_linked` - each with a stable `error_code` beside the usual envelope |
 | Account deletion | `POST /api/v1/auth/account/delete` `{confirm: "DELETE", password}` or `{confirm: "DELETE", apple_code, client_id}` with the session's access token | `200 {deleted: true}`; `401 password_verification_failed`; `400 password_not_set`; `401 apple_verification_failed`; `400 invalid_code`; `403 native_not_enabled` |
 | Account routes | any authenticated `/api/v1/...` route with the session's access token (`/api/v1/auth/me`, `/api/v1/auth/logout`, ...) | the service's answer; management routes need an admin scope in the token (`403` otherwise) |
 
@@ -52,6 +52,9 @@ flow against such a deployment; see *Social sign-in*.
 The **Social, native** row and the `password_not_set` answer need **r266 or
 later**. Against an older service `signInWithApple` finds no native endpoint
 and falls back to the browser flow (see `appleSignInMode`).
+
+The `adopt` action of the **Account choice** row needs **r279 or later** on the
+server.
 
 `auth_ticket` is single-use (the OAuth service deletes it atomically when the
 code is issued) and valid for **60 s** - long enough for one round trip on a
@@ -329,9 +332,12 @@ case .signedIn(let session):
 
 case .accountChoiceRequired(let choice):
     // First sign-in with this Apple Account. Show your own screen: create a
-    // new account, or sign in to an existing one to link it to.
+    // new account, keep the anonymous one the person is signed in with, or
+    // sign in to an existing one to link it to.
     //   choice.email, choice.name: what Apple asserted, to show the person
     let outcome = try await client.resolveAccountChoice(choice, action: .create)
+    // or, for a person signed in anonymously (see below):
+    //   .adoptAnonymous(bearer: anonymousAccessToken)
     // or: .bind(username: "alice", password: "...", mfaCode: nil)
 
 case .mfaRequired(let choice):
@@ -368,6 +374,18 @@ case .consentRequired(let consent):
   account - one that has not verified it, which signing in to links; or one that
   was deleted), `socialSignInFailed(code: "already_linked")` (the Apple Account
   is linked to another account) and `invalidState` (the choice expired).
+- `.adoptAnonymous(bearer:)`: when the person is signed in **anonymously** -
+  an account the app made itself with `POST /api/v1/auth/anonymous`
+  (`{device_id, platform, client_id}` + `X-Tenant-ID`), called by the app
+  directly, not wrapped by the SDK - and now signs in with Apple, pass that
+  anonymous user's access token as `bearer`. The service attaches the Apple
+  Account to the anonymous account, so what the person did while anonymous
+  stays theirs, and the sign-in continues exactly like `create` (authorize
+  redirect, code, PKCE exchange). The SDK sends the token in `Authorization`
+  and nothing else with it: no `username` / `password` / `mfa_code`, and not
+  the session the SDK may have stored. A missing bearer, or one that is not
+  an anonymous user's, is `invalidCredentials`; `emailTaken` and
+  `socialSignInFailed(code: "already_linked")` are thrown as for `create`.
 - A first authorization of this client answers `.consentRequired`; the session
   `approveConsent` stores then has `signInProvider == "apple"` like any other.
 
@@ -440,7 +458,7 @@ and a new subject; nothing of the deleted account comes back with it.
 | `socialConnectors(clientID:) -> [GGIDSocialConnector]` | the same, with `client_id` | each connector's `native`: whether that client may use the system sheet |
 | `signIn(with:session:) -> Session` | `GET /api/v1/auth/social/{provider}` in a browser sheet, then the token exchange | authorization code + PKCE; see above |
 | `signInWithApple(presentationAnchor:) -> GGIDAppleSignInOutcome` | the system sheet, `POST /api/v1/auth/social/apple/native`, then the continuation above | `.signedIn`, `.accountChoiceRequired`, `.mfaRequired`, `.consentRequired`; browser flow where the sheet cannot run |
-| `resolveAccountChoice(_:action:) -> GGIDAppleSignInOutcome` | `POST /api/v1/auth/social/provision`, then the continuation above | answers a first sign-in's choice: `.create`, or `.bind` |
+| `resolveAccountChoice(_:action:) -> GGIDAppleSignInOutcome` | `POST /api/v1/auth/social/provision`, then the continuation above | answers a first sign-in's choice: `.create`, `.bind`, or `.adoptAnonymous(bearer:)` (the anonymous user's access token in `Authorization`) |
 | `signInOptions() -> [GGIDSignInOption]` | `GET /api/v1/auth/social/connectors`, kept to `config.signInMethods` | what the sign-in screen may render |
 | `deleteAccount(password:)` / `deleteAccount(presentationAnchor:)` | `POST /api/v1/auth/account/delete` with the access token | proof: the password, or a fresh Sign in with Apple authorization |
 | `socialSignInRequest(for:) -> SocialSignInRequest` / `completeSocialSignIn(_:request:) -> Session` | same, in two halves | for apps that drive the browser themselves |
@@ -503,7 +521,7 @@ hand them to `GGIDClient(config:sessionStore:transport:)`.
 ## Tests
 
 ```sh
-swift test --filter GGIDClientTests   # 126 unit tests, no network
+swift test --filter GGIDClientTests   # 132 unit tests, no network
 swift test --filter GGIDClientE2E     # live suite, see below
 ```
 

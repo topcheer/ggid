@@ -282,6 +282,145 @@ final class AppleNativeSignInTests: XCTestCase {
         }
     }
 
+    // MARK: - adopting the anonymous account
+
+    func testAdoptingTheAnonymousAccountSendsItsBearerAndFinishesLikeCreate() async throws {
+        // The choice has a state of its own; the authorize redirect that
+        // finishes the sign-in carries the attempt's, as the service does.
+        var attemptState = ""
+        let transport = ScriptedTransport(responder: { request in
+            if request.url.path.hasSuffix("/auth/social/apple/native") {
+                attemptState = jsonBody(request)["state"] as? String ?? ""
+                return json(["account_choice": [
+                    "state": "CHOICE-STATE", "provider": "apple", "email": "ada@privaterelay.appleid.com",
+                    "name": "Ada Lovelace", "expires_in": 300,
+                ]])
+            }
+            if request.url.path.hasSuffix("/auth/social/provision") {
+                return authorizeRedirect(state: attemptState)
+            }
+            if request.url.path.hasSuffix("/oauth/authorize") {
+                return HTTPResponse(status: 302, headers: ["Location": "\(appleRedirectURI)?code=CODE&state=\(query(request)["state"] ?? "")"])
+            }
+            if request.url.path.hasSuffix("/oauth/token") {
+                return tokenResponse(access: "ACCESS", refresh: "REFRESH")
+            }
+            return json(["error": "unexpected request", "error_code": "unexpected"], status: 500)
+        })
+        let store = InMemorySessionStore()
+        let client = try appleClient(transport: transport, store: store)
+
+        guard case .accountChoiceRequired(let choice) = try await client.signInWithApple() else {
+            return XCTFail("expected the account choice")
+        }
+
+        let finished = try await client.resolveAccountChoice(choice, action: .adoptAnonymous(bearer: "ANON-ACCESS"))
+
+        guard case .signedIn(let session) = finished else {
+            return XCTFail("expected a signed-in session, got \(finished)")
+        }
+        XCTAssertEqual(session.accessToken, "ACCESS", "the session's tokens come from the token endpoint, as for create")
+        XCTAssertEqual(session.refreshToken, "REFRESH")
+        XCTAssertEqual(session.signInProvider, "apple")
+        XCTAssertEqual(client.currentSession(), session)
+
+        let provision = try XCTUnwrap(transport.requests.first { $0.url.path.hasSuffix("/auth/social/provision") })
+        XCTAssertEqual(provision.method, "POST")
+        XCTAssertEqual(provision.headers["Authorization"], "Bearer ANON-ACCESS",
+                       "the anonymous user's access token is the proof, in the Authorization header")
+        let body = jsonBody(provision)
+        XCTAssertEqual(body.keys.sorted(), ["action", "state"], "nothing but the state and the action: no credentials")
+        XCTAssertEqual(body["action"] as? String, "adopt")
+        XCTAssertEqual(body["state"] as? String, "CHOICE-STATE")
+        XCTAssertNil(body["username"])
+        XCTAssertNil(body["password"])
+        XCTAssertNil(body["mfa_code"])
+
+        // The continuation is create's, and the anonymous token is not
+        // carried into it.
+        let authorize = try XCTUnwrap(transport.requests.first { $0.url.path.hasSuffix("/oauth/authorize") })
+        let token = try XCTUnwrap(transport.requests.first { $0.url.path.hasSuffix("/oauth/token") })
+        XCTAssertNil(authorize.headers["Authorization"])
+        XCTAssertNil(token.headers["Authorization"])
+        XCTAssertEqual(formBody(token)["grant_type"], "authorization_code")
+        XCTAssertEqual(formBody(token)["code"], "CODE")
+        XCTAssertEqual(transport.requests.map(\.url.path), [
+            "/api/v1/auth/social/apple/native", "/api/v1/auth/social/provision", "/oauth/authorize", "/oauth/token",
+        ])
+    }
+
+    func testAdoptingSendsTheAnonymousTokenAndNotTheStoredSession() async throws {
+        // A device with someone's session stored: the provision request
+        // carries the anonymous bearer, and only that.
+        let stored = makeSession(expiresIn: 3600, refresh: "STORED-REFRESH")
+        let store = InMemorySessionStore(initialSession: stored)
+        let choice = pendingChoice()
+        let transport = ScriptedTransport(responder: { request in
+            let path = request.url.path
+            if path.hasSuffix("/auth/social/provision") {
+                return authorizeRedirect(state: choice.attempt.state)
+            }
+            if path.hasSuffix("/oauth/authorize") {
+                return HTTPResponse(status: 302, headers: ["Location": "\(appleRedirectURI)?code=CODE&state=\(query(request)["state"] ?? "")"])
+            }
+            if path.hasSuffix("/oauth/token") {
+                return tokenResponse(access: "ADOPTED-ACCESS", refresh: "ADOPTED-REFRESH")
+            }
+            return json(["error": "unexpected request", "error_code": "unexpected"], status: 500)
+        })
+        let client = try appleClient(transport: transport, store: store)
+
+        _ = try await client.resolveAccountChoice(choice, action: .adoptAnonymous(bearer: "ANON-ACCESS"))
+
+        let provision = try XCTUnwrap(transport.requests.first)
+        XCTAssertEqual(provision.headers["Authorization"], "Bearer ANON-ACCESS")
+        XCTAssertNotEqual(provision.headers["Authorization"], "Bearer \(stored.accessToken)")
+        XCTAssertEqual(client.currentSession()?.accessToken, "ADOPTED-ACCESS", "the adopted account's session replaces the stored one")
+    }
+
+    func testABearerTheServiceRefusesIsTheCredentialRefusal() async throws {
+        // The service's envelope for a refused bearer is the one for a wrong
+        // password: create and adopt read it the same way.
+        let refused = json(["error": "invalid credentials", "error_code": "invalid_credentials"], status: 401)
+        let actions: [GGIDAccountChoiceAction] = [.adoptAnonymous(bearer: "NOT-AN-ANONYMOUS-TOKEN"), .create]
+        for action in actions {
+            let client = try appleClient(transport: ScriptedTransport([refused]))
+            await assertThrows(
+                { _ = try await client.resolveAccountChoice(self.pendingChoice(config: client.config), action: action) },
+                { $0 == .invalidCredentials(remainingAttempts: nil) }
+            )
+            XCTAssertNil(client.currentSession())
+        }
+
+        // A gateway that refuses the token before the service sees it answers
+        // 401 in its own words: for adopt still the credential refusal.
+        let bare = try appleClient(transport: ScriptedTransport([json(["error": "unauthenticated"], status: 401)]))
+        await assertThrows(
+            { _ = try await bare.resolveAccountChoice(self.pendingChoice(config: bare.config), action: .adoptAnonymous(bearer: "NOT-AN-ANONYMOUS-TOKEN")) },
+            { $0 == .invalidCredentials(remainingAttempts: nil) }
+        )
+        XCTAssertNil(bare.currentSession())
+    }
+
+    func testAdoptingMapsEmailTakenAndAlreadyLinkedLikeCreate() async throws {
+        let cases: [(response: HTTPResponse, error: GGIDError)] = [
+            (json(["error": "an account with this email already exists", "error_code": "email_taken"], status: 409), .emailTaken),
+            (json(["error": "linked to another account", "error_code": "already_linked"], status: 409), .socialSignInFailed(code: "already_linked", description: nil)),
+            (json(["error": "invalid or expired state", "error_code": "invalid_state"], status: 400), .invalidState),
+        ]
+        let actions: [GGIDAccountChoiceAction] = [.adoptAnonymous(bearer: "ANON-ACCESS"), .create]
+        for (response, expected) in cases {
+            for action in actions {
+                let client = try appleClient(transport: ScriptedTransport([response]))
+                await assertThrows(
+                    { _ = try await client.resolveAccountChoice(self.pendingChoice(config: client.config), action: action) },
+                    { $0 == expected }
+                )
+                XCTAssertNil(client.currentSession())
+            }
+        }
+    }
+
     func testASheetThatCannotRunFallsBackToTheBrowserFlow() async throws {
         let transport = ScriptedTransport([tokenResponse(access: "WEB-ACCESS", refresh: "WEB-REFRESH")])
         let web = appleWebSession()

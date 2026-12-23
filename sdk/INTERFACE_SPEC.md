@@ -46,6 +46,10 @@ socialConnectors(clientID:) → [SocialConnector]   // 同上，带 client_id：
 signIn(with: connector, session: WebAuthenticationSession?) → Session   // 系统浏览器页（ASWebAuthenticationSession）或应用自带浏览器
 Session.signInProvider: String?                 // 会话来源，如 "apple" / "google"
 WebAuthenticationSession.start(url, callbackURLScheme) async throws → URL   // 协议注入
+
+// Sign in with Apple（系统面板）首次登录的账号选择：POST /api/v1/auth/social/provision {state, action}，之后的续接（authorize → code → PKCE 换令牌）与 create 相同
+resolveAccountChoice(choice, action) → AppleSignInOutcome     // action: .create | .bind(username, password, mfaCode?) | .adoptAnonymous(bearer)
+AccountChoiceAction.adoptAnonymous(bearer)                    // bearer 为匿名用户的 access token，放在 Authorization 头；匿名登录 POST /api/v1/auth/anonymous 由 App 直接调用，SDK 不封装
 ```
 
 `auth_ticket` 一次性（OAuth 服务以原子 GETDEL 消费），有效期 **60 秒**（`service.AuthTicketTTL`）。
